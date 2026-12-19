@@ -94,16 +94,11 @@ fn repetitive_tool_advisory_stays_on_original_branch() {
         let cid = start_patch_round(&mut h, repetitive, false);
         let original = h.selected_head_for_agent(&cid).expect("tool round");
         assert_ne!(original, tau_proto::AgentHead::Root);
-        h.publish_for_agent(
-            &cid,
-            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
-                agent_id: durable_agent_id_for_conversation(&h, &cid),
-                head: tau_proto::AgentHead::Root,
-            }),
-        );
+        move_patch_head(&mut h, &cid, tau_proto::AgentHead::Root);
         assert!(!has_patch_advisory(&h, &cid));
         finish_patch(&mut h);
         h.drain_publish_idle_dispatches();
+        assert_patch_settled(&h);
         for event in event_log_events(&h) {
             match event {
                 Event::AgentPromptSteered(p) => {
@@ -127,6 +122,246 @@ fn repetitive_tool_advisory_stays_on_original_branch() {
             .terminal_tool_result_node_id(&"patch".into())
             .expect("materialized patch result");
         assert!(tree.contains_head_ancestry(original, tau_proto::AgentHead::Node(result)));
+    }
+}
+
+fn move_patch_head(h: &mut Harness, cid: &AgentId, head: tau_proto::AgentHead) {
+    h.publish_for_agent(
+        cid,
+        Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+            agent_id: durable_agent_id_for_conversation(h, cid),
+            head,
+        }),
+    );
+}
+
+#[test]
+fn off_branch_unsolicited_cancel_settles_without_a_successor() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = start_patch_round(&mut h, false, false);
+    move_patch_head(&mut h, &cid, tau_proto::AgentHead::Root);
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("patch-owner"),
+        Event::ToolCancelledReported(tau_proto::ToolCancelled {
+            call_id: "patch".into(),
+            tool_name: ToolName::new("apply_test_patch"),
+            tool_type: tau_proto::ToolType::Function,
+            output: None,
+            captured_output: None,
+            presentation: Default::default(),
+            display: None,
+        }),
+    )
+    .expect("cancel");
+    assert_patch_settled(&h);
+}
+
+#[test]
+fn off_branch_parallel_failures_cannot_trigger_a_loop_guard_pivot() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    connect_ready_configured_extension(&mut h, "worker", "worker", tau_proto::ClientKind::Tool);
+    let owner = crate::test_connection_id("worker");
+    h.tool_routing.registry.register(
+        &owner,
+        scheduled_test_tool_spec("work", tau_proto::BackgroundSupport::Never),
+    );
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("do work".into()))
+        .expect("dispatch");
+    let prompt = read_nth_prompt_created(&h, 0);
+    let call = |id| provider_tool_response(&prompt, id, "work", CborValue::Map(Vec::new()));
+    let mut response = call("a");
+    for id in ["b", "c", "d"] {
+        response.output_items.extend(call(id).output_items);
+    }
+    h.handle_provider_response_finished(response)
+        .expect("tools");
+    move_patch_head(&mut h, &cid, tau_proto::AgentHead::Root);
+    for id in ["a", "b", "c", "d"] {
+        h.handle_extension_event_inner(
+            &owner,
+            Event::ToolErrorReported(tool_error(id, "work", "failed")),
+        )
+        .expect("failure");
+    }
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::ProviderToolError(_))),
+        4
+    );
+    assert_patch_settled(&h);
+}
+
+fn assert_patch_settled(h: &Harness) {
+    assert_eq!(
+        event_log_count(h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    assert_eq!(
+        event_log_count(h, |e| matches!(e, Event::AgentInferenceDispatchStarted(_))),
+        1
+    );
+    assert_eq!(
+        event_log_count(
+            h,
+            |e| matches!(e, Event::AgentOuterTurnFinished(f) if f.disposition == tau_proto::AgentOuterTurnDisposition::Settled)
+        ),
+        1
+    );
+    assert_eq!(
+        event_log_events(h).iter().rev().find_map(|e| match e {
+            Event::AgentState(change) => Some(change.state),
+            _ => None,
+        }),
+        Some(tau_proto::AgentRuntimeState::Idle)
+    );
+}
+
+#[test]
+fn off_branch_working_reminder_depends_on_selection_at_closure() {
+    for reselect in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = start_patch_round(&mut h, false, false);
+        let original = h.selected_head_for_agent(&cid).expect("round");
+        let status = &mut h
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(&cid)
+            .expect("agent")
+            .turn
+            .work_status;
+        for _ in 0..2 {
+            status.record_substantive_tool_admission();
+            assert!(!status.take_working_reminder());
+        }
+        status.record_substantive_tool_admission();
+        move_patch_head(&mut h, &cid, tau_proto::AgentHead::Root);
+        if reselect {
+            move_patch_head(&mut h, &cid, original);
+        }
+        finish_patch(&mut h);
+        assert_eq!(
+            event_log_count(
+                &h,
+                |e| matches!(e, Event::AgentPromptSteered(p) if p.text == crate::harness::STATUS_REMINDER)
+            ),
+            usize::from(reselect)
+        );
+        if !reselect {
+            assert_patch_settled(&h);
+        }
+    }
+}
+
+#[test]
+fn off_branch_closure_preserves_independent_input_under_a_fresh_turn() {
+    for (message, repair) in [(false, false), (true, false), (false, true)] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = start_patch_round(&mut h, false, false);
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        move_patch_head(&mut h, &cid, tau_proto::AgentHead::Root);
+        if message {
+            let publisher = tau_proto::MessagePublisherId::parse("bridge").expect("publisher");
+            h.commit_message_fact(
+                None,
+                Event::MessageDelivered(tau_proto::MessageDelivered::new(
+                    publisher.clone(),
+                    tau_proto::MessageAgentTarget::new(id.as_str()),
+                    tau_proto::MessageFactId::new("m1"),
+                    tau_proto::MessageParty {
+                        stable_id: "u1".into(),
+                        display_name: None,
+                        sender_auth: None,
+                        sender_trust: None,
+                    },
+                    None,
+                    "new task",
+                )),
+            );
+            h.commit_message_fact(
+                None,
+                Event::MessageSent(tau_proto::MessageSent::new(
+                    publisher,
+                    tau_proto::MessageAgentTarget::new(id.as_str()),
+                    tau_proto::MessageFactId::new("m2"),
+                    None,
+                    None,
+                    "later passive fact",
+                )),
+            );
+        } else {
+            assert!(matches!(
+                h.submit_prompt_to_agent(test_session_id("s1"), &id, "new task".to_owned())
+                    .expect("submit"),
+                PromptSubmission::Queued
+            ));
+        }
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            1
+        );
+        if repair {
+            // The projected round can retain a call absent from the durable
+            // tree.
+            seed_tools_running(&mut h, &cid, vec!["patch".into(), "stale".into()]);
+        }
+        if message {
+            // Accept the result but reject the outer-turn finish.
+            h.session_runtime
+                .persistence_owner
+                .as_ref()
+                .expect("owner")
+                .reject_admissions_after_for_test(2, 1);
+        }
+        finish_patch(&mut h);
+        if message {
+            assert!(matches!(
+                h.agent_runtime.agent_registry.agents[&cid].turn.outer_turn,
+                crate::agent::OuterTurnRuntimeState::FinishRetry(_)
+            ));
+            assert_eq!(
+                event_log_count(&h, |e| matches!(e, Event::AgentInferenceDispatchStarted(_))),
+                1
+            );
+            h.retry_pending_agent_publications();
+            assert_eq!(
+                event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
+                1
+            );
+        }
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            2
+        );
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnStarted(_))),
+            2
+        );
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
+            1
+        );
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptSteered(_))),
+            0
+        );
+        if !message {
+            assert_eq!(
+                event_log_count(
+                    &h,
+                    |e| matches!(e, Event::AgentPromptSubmitted(p) if p.text == "new task")
+                ),
+                1
+            );
+        }
+        let context =
+            serde_json::to_string(&read_nth_prompt_created(&h, 1).context).expect("context");
+        assert!(context.contains("new task"));
+        assert!(!context.contains("patch applied"));
     }
 }
 
@@ -5382,25 +5617,7 @@ fn context_size_alert_waits_for_tool_round_completion() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
     let cid = ensure_test_user_agent(&mut h);
-    h.config
-        .available_roles
-        .get_mut(&h.config.selected_role)
-        .expect("selected role")
-        .context_size_alerts
-        .insert(
-            "compact-soon".to_owned(),
-            tau_config::settings::ContextSizeAlert {
-                threshold: path_tau_config_settings::ContextSizeAlertThreshold::new(100)
-                    .expect("positive test threshold"),
-                enable: true,
-                message: "compact after tools".to_owned(),
-                when: tau_config::settings::ContextPolicyWhen {
-                    idle: None,
-                    at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
-                    statuses: None,
-                },
-            },
-        );
+    install_tool_alert(&mut h);
     h.set_agent_turn_state(
         &cid,
         AgentTurnState::ToolsRunning {
@@ -5427,6 +5644,119 @@ fn context_size_alert_waits_for_tool_round_completion() {
                     == Some(tau_proto::InternalPromptKind::ContextSizeAlert)
     )));
     h.shutdown().expect("shutdown");
+}
+
+fn install_tool_alert(h: &mut Harness) {
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("selected role")
+        .context_size_alerts
+        .insert(
+            "compact-soon".to_owned(),
+            tau_config::settings::ContextSizeAlert {
+                threshold: path_tau_config_settings::ContextSizeAlertThreshold::new(100)
+                    .expect("positive test threshold"),
+                enable: true,
+                message: "compact after tools".to_owned(),
+                when: tau_config::settings::ContextPolicyWhen {
+                    idle: None,
+                    at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
+                    statuses: None,
+                },
+            },
+        );
+}
+
+#[test]
+fn off_branch_context_alert_neither_activates_nor_spends_the_threshold() {
+    for tools in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        install_tool_alert(&mut h);
+        let alerts = h.config.available_roles[&h.config.selected_role]
+            .context_size_alerts
+            .clone();
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("task".to_owned()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let mut response = if tools {
+            provider_input_wait_response(&prompt, "wait", 1)
+        } else {
+            provider_text_response(&prompt.agent_prompt_id, prompt.agent_id.clone(), "done")
+        };
+        response.usage = Some(tau_proto::ProviderTokenUsage {
+            prompt_sent_tokens: 101,
+            ..Default::default()
+        });
+        move_patch_head(&mut h, &cid, tau_proto::AgentHead::Root);
+        h.handle_provider_response_finished(response)
+            .expect("response");
+        if let Some(timeout) = h.next_input_wait_deadline() {
+            h.process_runtime_deadlines_at(timeout);
+        }
+        assert_patch_settled(&h);
+        h.queue_crossed_context_size_alerts(&cid, Some(101), &alerts);
+        h.try_advance_queue();
+        assert_eq!(
+            event_log_count(
+                &h,
+                |e| matches!(e, Event::AgentPromptSubmitted(prompt) if prompt.text == "compact after tools")
+            ),
+            1
+        );
+    }
+}
+
+#[test]
+fn off_branch_finish_cannot_spend_alerts_against_sibling_usage() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("baseline".to_owned()))
+        .expect("baseline");
+    let prompt = read_nth_prompt_created(&h, 0);
+    let mut baseline =
+        provider_text_response(&prompt.agent_prompt_id, prompt.agent_id.clone(), "done");
+    baseline.usage = Some(tau_proto::ProviderTokenUsage {
+        prompt_sent_tokens: 101,
+        ..Default::default()
+    });
+    h.handle_provider_response_finished(baseline)
+        .expect("baseline response");
+    let sibling = h.selected_head_for_agent(&cid).expect("baseline head");
+    move_patch_head(&mut h, &cid, tau_proto::AgentHead::Root);
+    install_tool_alert(&mut h);
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("role")
+        .context_size_alerts
+        .get_mut("compact-soon")
+        .expect("alert")
+        .when
+        .at = path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished;
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("new branch".to_owned()))
+        .expect("dispatch");
+    let prompt = read_nth_prompt_created(&h, 1);
+    move_patch_head(&mut h, &cid, sibling);
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .execution
+            .context_input_tokens,
+        Some(tau_proto::TokenCount::new(101))
+    );
+    h.handle_provider_response_finished(provider_text_response(
+        &prompt.agent_prompt_id,
+        prompt.agent_id.clone(),
+        "done",
+    ))
+    .expect("response");
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        2
+    );
 }
 
 /// Operational snapshots must retain outer runtime activity while tool-round

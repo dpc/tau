@@ -116,6 +116,8 @@ pub(crate) struct AgentTurnRuntimeState {
     pub(crate) automatic_compaction: AutomaticCompactionRuntimeState,
     /// Typed runtime ownership of the open turn and its write-pending finish.
     pub(crate) outer_turn: OuterTurnRuntimeState,
+    /// A delayed finish or its UI rejection must recheck queued input.
+    pub(crate) advance_queue_after_finish: bool,
     /// Named runtime state for the current reasoning-only run's continuation.
     pub(crate) output_length_continuation: OutputLengthContinuationState,
     /// Whether the current turn was caused only by lifecycle notifications.

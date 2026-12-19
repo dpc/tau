@@ -161,6 +161,10 @@ pub(crate) enum OuterTurnRuntimeState {
 }
 
 impl OuterTurnRuntimeState {
+    /// New work must wait until the exact outer-turn finish commits.
+    pub(crate) fn finish_pending(&self) -> bool {
+        matches!(self, Self::FinishInFlight(_) | Self::FinishRetry(_))
+    }
     /// Returns the turn id only while new same-turn work remains legal.
     pub(crate) fn active_id(&self) -> Option<&tau_proto::AgentOuterTurnId> {
         match self {
@@ -1005,6 +1009,7 @@ impl Agent {
                 terminal_context_size_alerts: BTreeMap::new(),
                 automatic_compaction: Default::default(),
                 outer_turn: OuterTurnRuntimeState::None,
+                advance_queue_after_finish: false,
                 output_length_continuation: OutputLengthContinuationState::None,
                 lifecycle_notification_only_turn: false,
             },

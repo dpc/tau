@@ -2275,16 +2275,15 @@ fn stream_open_round_closes_off_branch() {
         .agent_store
         .snapshot_agent_events_for_test(agent.as_str())
         .expect("records");
-    // A subsequent continuation can extend Root with a user message. Check
-    // the exact closure cut separately from those later inputs.
-    let closure = records
-        .iter()
-        .position(|r| matches!(r.event, Event::ProviderToolResult(_)))
-        .expect("closure");
-    let prefix = tau_core::AgentTree::try_from_events(agent.clone(), &records[..=closure])
-        .expect("closure replay");
-    assert_eq!(prefix.head(), None);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(
+            e,
+            Event::AgentPromptCreated(_) | Event::AgentInferenceDispatchStarted(_)
+        )),
+        0
+    );
     let cold = tau_core::AgentTree::try_from_events(agent, &records).expect("replay");
+    assert_eq!(cold.head(), None);
     for tree in [agent_tree_for_conversation(&h, &cid), &cold] {
         let result = tree
             .terminal_tool_result_node_id(&"stream-call".into())

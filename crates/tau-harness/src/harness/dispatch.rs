@@ -1223,6 +1223,9 @@ impl Harness {
                         .capacity_rejected_activations
                         .contains_key(agent_id))
                 || !matches!(conv.turn.turn_state, AgentTurnState::Idle)
+                // A ready message can checkpoint directly from this queue.
+                // Wait for the old finish just as deferred dispatch does.
+                || conv.turn.outer_turn.finish_pending()
                 || conv.dispatch.terminating
                 || !matches!(
                     conv.dispatch.activation_dispatch,
@@ -1441,6 +1444,7 @@ impl Harness {
         match self.agent_runtime.agent_registry.agents.get(agent_id) {
             Some(conv) => {
                 conv.dispatch.terminating
+                    || conv.turn.outer_turn.finish_pending()
                     || matches!(
                         conv.turn.output_length_continuation,
                         path_crate_agent::OutputLengthContinuationState::Planned(_)

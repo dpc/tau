@@ -1240,7 +1240,7 @@ impl Harness {
                     }
                     self.continue_after_gated_final_challenge(cid);
                 }
-                GatedFinalDisposition::Accept { terminal } => {
+                GatedFinalDisposition::Accept { mut terminal } => {
                     let cancellation_owns_other_prompt = self
                         .agent_runtime
                         .agent_registry
@@ -1256,6 +1256,15 @@ impl Harness {
                             provider_terminal_timing::ProviderTerminalStage::CommitGatedReducer,
                         );
                         return;
+                    }
+                    // Navigation can commit before a parked response. Neither
+                    // its own usage nor the selected branch's baseline may
+                    // activate the abandoned response's alert policy.
+                    if self.owner_node_is_off_branch(cid, |_| through.as_option()) {
+                        terminal.input_tokens = None;
+                        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+                            agent.turn.terminal_context_size_alerts.clear();
+                        }
                     }
                     // Cancellation can replace a prepared success at the
                     // publication boundary. Only the committed success reports.
@@ -3468,15 +3477,17 @@ impl Harness {
         }
         match event {
             Event::ProviderToolResult(result) => {
-                if self
+                let self_compaction = self
                     .tool_routing
                     .tool_runtime
                     .self_compaction_results_without_progress
-                    .remove(call_id)
-                {
-                    self.record_self_compaction_loop_signature(&cid);
-                } else {
-                    self.reset_loop_guard_for_progress(&cid);
+                    .remove(call_id);
+                if !self.tool_round_is_off_branch(&cid, call_id) {
+                    if self_compaction {
+                        self.record_self_compaction_loop_signature(&cid);
+                    } else {
+                        self.reset_loop_guard_for_progress(&cid);
+                    }
                 }
                 self.record_wait_tool_result(result, Some(append_outcome.observation_id));
             }
@@ -3583,7 +3594,9 @@ impl Harness {
                 }
                 self.on_tool_call_complete(call_id.as_str());
                 self.clear_tool_call_tracking(call_id.as_str());
-                self.repair_closed_foreground_tool_turn(&cid, call_id);
+                if self.repair_closed_foreground_tool_turn(&cid, call_id) {
+                    self.try_advance_queue();
+                }
             }
         }
     }
@@ -3988,6 +4001,7 @@ impl Harness {
                 .automatic_compaction
                 .record_decision(decision.transaction_id.clone());
         }
+        let mut advance_queue_after_finish = false;
         if let Event::AgentOuterTurnFinished(finished) = event
             && let Some(cid) =
                 self.runtime_agent_id_for_target_agent(Some(finished.agent_id.as_str()))
@@ -3995,6 +4009,7 @@ impl Harness {
             && agent.turn.outer_turn.owned_id() == Some(&finished.outer_turn_id)
         {
             agent.turn.outer_turn = path_crate_agent::OuterTurnRuntimeState::None;
+            advance_queue_after_finish = std::mem::take(&mut agent.turn.advance_queue_after_finish);
 
             agent.turn.finished_normally = agent.turn.terminal_notice_eligible
                 && agent.turn.terminal_outer_turn_id.as_ref() == Some(&finished.outer_turn_id);
@@ -4031,11 +4046,25 @@ impl Harness {
             }) = eager
             {
                 self.start_eager_automatic_compaction(&cid, decision, cut);
-            } else if self.try_start_queued_ui_compaction(&cid)
-                == provider_closed_boundary::BoundaryOutcome::NoRequest
-                && live_terminal
-            {
-                self.arm_idle_compaction(&cid, Instant::now());
+            } else {
+                use provider_closed_boundary::BoundaryOutcome;
+                let outcome = self.try_start_queued_ui_compaction(&cid);
+                if live_terminal && outcome == BoundaryOutcome::NoRequest {
+                    self.arm_idle_compaction(&cid, Instant::now());
+                }
+                if outcome == BoundaryOutcome::TerminalPending {
+                    // Transfer queue release to the parked UI rejection.
+                    if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
+                        agent.turn.advance_queue_after_finish = true;
+                    }
+                } else if advance_queue_after_finish
+                    && matches!(
+                        outcome,
+                        BoundaryOutcome::NoRequest | BoundaryOutcome::TerminalCommitted
+                    )
+                {
+                    self.try_advance_queue();
+                }
             }
         }
         if let Event::AgentStandaloneCompactionStarted(started) = event {
@@ -4337,6 +4366,12 @@ impl Harness {
                     .compaction_runtime
                     .rejected_ui_boundary_facts
                     .remove(&cid);
+                if pending.request.is_ui_request()
+                    && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
+                    && std::mem::take(&mut agent.turn.advance_queue_after_finish)
+                {
+                    self.try_advance_queue();
+                }
             }
             if pending.request.is_ui_request() {
                 // The durable request terminal is the complete UI-visible

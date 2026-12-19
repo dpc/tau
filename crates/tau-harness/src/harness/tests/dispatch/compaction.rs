@@ -5855,6 +5855,132 @@ fn busy_ui_compaction_queues_and_claims_once_at_idle_boundary() {
     );
 }
 
+#[test]
+fn off_branch_wait_preemption_finishes_outer_turn_and_resolves_compaction() {
+    for (reject, delayed_finish) in [(false, false), (true, false), (true, true)] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("start");
+        enable_remote_compaction_for_test_model(&mut h);
+        h.provider_runtime
+            .model_info
+            .get_mut(&"test/model".into())
+            .expect("model")
+            .supports_standalone_compaction = true;
+        let cid = ensure_test_user_agent(&mut h);
+        let agent_id = durable_agent_id_for_conversation(&h, &cid);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("wait for input".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        h.handle_provider_response_finished(provider_input_wait_response(&prompt, "wait", 60))
+            .expect("wait");
+        assert!(h.input_wait_pending_for(&cid));
+        h.publish_for_agent(
+            &cid,
+            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                agent_id: agent_id.clone(),
+                head: tau_proto::AgentHead::Root,
+            }),
+        );
+        if reject {
+            let mut selectors = vec![
+                EventSelector::Exact(tau_proto::EventName::TOOL_CANCELLED),
+                EventSelector::Exact(tau_proto::EventName::AGENT_MANUAL_COMPACTION_REQUEST_FAILED),
+            ];
+            if delayed_finish {
+                selectors.push(EventSelector::Exact(
+                    tau_proto::EventName::AGENT_OUTER_TURN_FINISHED,
+                ));
+            }
+            connect_test_tool(&mut h, "compact-rejection");
+            h.handle_extension_event(
+                "compact-rejection",
+                TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                    selectors,
+                    priority: InterceptionPriority::new(0),
+                })),
+            )
+            .expect("intercept rejection");
+        }
+        h.handle_compact_request(
+            crate::harness::harness_connection_id(),
+            test_session_id("s1"),
+            Some(agent_id.as_str()),
+        );
+        if !reject {
+            assert_eq!(
+                event_log_count(&h, |e| matches!(
+                    e,
+                    Event::AgentStandaloneCompactionStarted(_)
+                )),
+                1
+            );
+            assert_eq!(
+                event_log_events(&h).iter().rev().find_map(|e| match e {
+                    Event::AgentState(change) if change.agent_id == agent_id => Some(change.state),
+                    _ => None,
+                }),
+                Some(tau_proto::AgentRuntimeState::Running)
+            );
+            continue;
+        }
+        if delayed_finish {
+            assert!(matches!(
+                h.submit_prompt_to_agent(test_session_id("s1"), &agent_id, "next task".to_owned())
+                    .expect("submit"),
+                PromptSubmission::Queued
+            ));
+        }
+        h.provider_runtime
+            .model_info
+            .get_mut(&"test/model".into())
+            .expect("model")
+            .supports_standalone_compaction = false;
+        h.handle_extension_event(
+            "compact-rejection",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("release cancellation after model capability change");
+        if delayed_finish {
+            h.handle_extension_event(
+                "compact-rejection",
+                TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                    action: InterceptAction::Pass(None),
+                })),
+            )
+            .expect("release finish");
+        }
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::ToolCancelled(_))),
+            1
+        );
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
+            1
+        );
+        assert!(h.runtime_io.publication.pending_intercept.is_some());
+        h.handle_extension_event(
+            "compact-rejection",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("release rejection");
+        assert_eq!(
+            event_log_count(&h, |e| matches!(
+                e,
+                Event::AgentManualCompactionRequestFailed(_)
+            )),
+            1
+        );
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            1 + usize::from(delayed_finish)
+        );
+    }
+}
+
 /// Manual compaction may claim the sole installed input wait, but it must first
 /// commit one canonical cancellation that closes the provider tool round.
 /// A later provider compaction failure cannot resurrect that cancelled wait.
@@ -8557,7 +8683,7 @@ fn reactive_context_overflow_compact_success_resumes_one_checkpoint() {
 /// once; cross may finish first and encounter Full again at terminal release.
 #[test]
 fn restored_waiting_request_survives_placeholder_pressure() {
-    for mode in ["self-idle", "self-running", "cross"] {
+    for mode in ["self-idle", "self-running", "cross", "cross-off-branch"] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
         enable_remote_compaction_for_test_model(&mut h);
@@ -8569,7 +8695,8 @@ fn restored_waiting_request_survives_placeholder_pressure() {
             .expect("model")
             .supports_standalone_compaction = true;
         let id = ToolCallId::from("delayed-ack");
-        let self_request = mode != "cross";
+        let off_branch = mode == "cross-off-branch";
+        let self_request = !mode.starts_with("cross");
         let (target, target_id, name, kind) = if self_request {
             (
                 caller.clone(),
@@ -8587,7 +8714,7 @@ fn restored_waiting_request_survives_placeholder_pressure() {
             )
         };
         seed_assistant_tool_round(&mut h, &caller, &[(id.as_str(), name)]);
-        if mode != "self-running" {
+        if mode != "self-running" && !off_branch {
             h.set_agent_turn_state(&caller, AgentTurnState::Idle);
         }
         let request = tau_proto::AgentManualCompactionRequested {
@@ -8617,6 +8744,24 @@ fn restored_waiting_request_survives_placeholder_pressure() {
             recovery,
             tau_core::ManualCompactionRecovery::Waiting(_)
         ));
+        if off_branch {
+            h.publish_for_agent(
+                &caller,
+                Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                    agent_id: caller_id.clone(),
+                    head: tau_proto::AgentHead::Root,
+                }),
+            );
+            assert!(matches!(
+                h.submit_prompt_to_agent(
+                    test_session_id("s1"),
+                    &caller_id,
+                    "after placeholder".to_owned()
+                )
+                .expect("submit"),
+                PromptSubmission::Queued
+            ));
+        }
         reject_next_semantic_admission(&h);
         h.restore_manual_compaction_tools(vec![(target.clone(), recovery)]);
         let session = h.session_runtime.current_session_id.clone();
@@ -8664,16 +8809,26 @@ fn restored_waiting_request_survives_placeholder_pressure() {
                     .pending_background_completions
                     .contains_key(&id)
             );
-            h.session_runtime
-                .persistence_owner
-                .as_ref()
-                .expect("owner")
+            if !off_branch {
                 // Reject both the immediate release and the same capacity
                 // wake's ordinary retained-terminal pass.
-                .reject_admissions_after_for_test(1, 2);
+                h.session_runtime
+                    .persistence_owner
+                    .as_ref()
+                    .expect("owner")
+                    .reject_admissions_after_for_test(1, 2);
+            }
         }
         h.handle_publication_capacity_ready();
-        if !self_request {
+        if off_branch {
+            assert_eq!(
+                event_log_count(
+                    &h,
+                    |e| matches!(e, Event::AgentPromptSubmitted(p) if p.text == "after placeholder")
+                ),
+                1
+            );
+        } else if !self_request {
             assert!(
                 h.tool_routing
                     .tool_runtime
@@ -8684,6 +8839,19 @@ fn restored_waiting_request_survives_placeholder_pressure() {
         h.handle_publication_capacity_ready();
         assert_eq!(starts(&h).len(), 1, "{mode}");
         assert!(!agent_tree_for_conversation(&h, &caller).has_open_foreground_tool_round());
+        if off_branch {
+            let result = agent_tree_for_conversation(&h, &caller)
+                .terminal_tool_result_node_id(&id)
+                .expect("placeholder");
+            h.publish_for_agent(
+                &caller,
+                Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                    agent_id: caller_id.clone(),
+                    head: tau_proto::AgentHead::Node(result),
+                }),
+            );
+            h.handle_publication_capacity_ready();
+        }
         if !self_request {
             assert_eq!(
                 event_log_count(

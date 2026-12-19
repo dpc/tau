@@ -569,6 +569,9 @@ impl Harness {
                     })
                 {
                     self.maybe_complete_agent_turn_for(&cid, call_id.as_str());
+                    // A nested terminal in release_placeholder can already
+                    // have retired the call owner used by post-commit dispatch.
+                    self.try_advance_queue();
                 } else if self
                     .prompt_coordination
                     .compaction_runtime
@@ -1441,34 +1444,67 @@ impl Harness {
         self.emit_agent_stats_updated(cid);
     }
 
+    /// Require positive branch evidence; synthetic rounds may lack a node.
+    pub(super) fn owner_node_is_off_branch(
+        &self,
+        cid: &AgentId,
+        owner: impl FnOnce(&tau_core::AgentTree) -> Option<tau_core::NodeId>,
+    ) -> bool {
+        let Some(agent_id) = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(cid)
+            .and_then(|agent| agent.identity.agent_id.as_deref())
+        else {
+            return false;
+        };
+        let Some(tree) = self.session_runtime.agent_store.agent(agent_id) else {
+            return false;
+        };
+        owner(tree)
+            .zip(self.selected_head_for_agent(cid))
+            .is_some_and(|(node, selected)| {
+                !tree.is_ancestor_head(tau_proto::AgentHead::Node(node), selected)
+            })
+    }
+
+    /// Loop accounting runs on every terminal, including partial batches.
+    pub(super) fn tool_round_is_off_branch(&self, cid: &AgentId, call_id: &ToolCallId) -> bool {
+        self.owner_node_is_off_branch(cid, |tree| {
+            tree.terminal_tool_result_node_id(call_id)
+                .or_else(|| tree.pending_tool_call_round_node_id(call_id))
+        })
+    }
     pub(super) fn maybe_complete_agent_turn_for(&mut self, cid: &AgentId, completed_call_id: &str) {
         if self.agent_shutdown_requested() {
             // Leave the journal's continuation obligation for cold restore.
             return;
         }
-        let should_send = if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+        if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+            && let AgentTurnState::ToolsRunning { remaining_calls } = &mut conv.turn.turn_state
+            && remaining_calls.complete(completed_call_id)
         {
-            if let AgentTurnState::ToolsRunning { remaining_calls } = &mut conv.turn.turn_state {
-                if remaining_calls.complete(completed_call_id) {
-                    conv.turn.turn_state = AgentTurnState::Idle;
-                    true
-                } else {
-                    false
+            conv.turn.turn_state = AgentTurnState::Idle;
+            let off_branch = self.owner_node_is_off_branch(cid, |tree| {
+                tree.terminal_tool_result_node_id(&ToolCallId::from(completed_call_id))
+            });
+            if off_branch {
+                if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+                    conv.turn.work_status.clear_working_reminder();
                 }
             } else {
-                false
+                self.queue_working_reminder_if_needed(cid);
             }
-        } else {
-            false
-        };
-        if should_send {
-            self.queue_working_reminder_if_needed(cid);
-            let pending_ui = self
+            // Off branch, the outer-turn finish rechecks standalone
+            // compaction after settlement, even if publication parks.
+            if let Some(pending) = self
                 .prompt_coordination
                 .compaction_runtime
                 .pending_ui_after_wait
-                .remove(cid);
-            if let Some(pending) = pending_ui {
+                .remove(cid)
+                && (pending.inline_only || !off_branch)
+            {
                 let remains_valid = pending.wait_call_id.as_str() == completed_call_id
                     && pending.session_generation
                         == self.session_runtime.current_session_generation
@@ -1520,6 +1556,13 @@ impl Harness {
                 return;
             }
             self.resolve_materialized_message_wakes(cid);
+            if off_branch {
+                // Settle the abandoned turn before independent input can
+                // start a fresh one on the selected branch.
+                self.set_agent_turn_state(cid, AgentTurnState::Idle);
+                self.drain_publish_idle_dispatches();
+                return;
+            }
             let has_ready_message_wake = self.has_ready_message_wake_on_selected_branch(cid);
             if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid)
                 && conv.execution.loop_guard.stop_automatic_continuation()
@@ -1565,9 +1608,9 @@ impl Harness {
         &mut self,
         cid: &AgentId,
         completed_call_id: &ToolCallId,
-    ) {
+    ) -> bool {
         if self.agent_shutdown_requested() {
-            return;
+            return false;
         }
         let projected_running = self
             .agent_runtime
@@ -1594,7 +1637,7 @@ impl Harness {
             || live_foreground_call
             || self.agent_has_open_foreground_tool_round(cid)
         {
-            return;
+            return false;
         }
 
         tracing::warn!(
@@ -1609,6 +1652,7 @@ impl Harness {
             };
         }
         self.maybe_complete_agent_turn_for(cid, completed_call_id.as_str());
+        true
     }
 
     /// Fold one pending Working reminder into the complete foreground
@@ -2421,6 +2465,11 @@ impl Harness {
         let call_signature = early_signature
             .or_else(|| self.take_tool_call_loop_signature(cid, &error.call_id))
             .unwrap_or_else(|| format!("{}:<arguments unavailable>", error.tool_name));
+        // Even an incomplete parallel round can otherwise queue a pivot
+        // on a newly selected branch before the last terminal settles.
+        if self.tool_round_is_off_branch(cid, &error.call_id) {
+            return;
+        }
         let failure = format!(
             "{call_signature}:{}",
             bounded_loop_text(&error.message, LOOP_GUARD_TOOL_ERROR_CHARS)

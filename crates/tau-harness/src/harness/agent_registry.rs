@@ -1593,6 +1593,8 @@ impl Harness {
                 agent.turn.published_runtime_state = new_state;
                 if new_state == tau_proto::AgentRuntimeState::Running {
                     agent.turn.turn_generation = agent.turn.turn_generation.saturating_next();
+                } else if new_state == tau_proto::AgentRuntimeState::Idle {
+                    agent.turn.lifecycle_notification_only_turn = false;
                 }
             }
             if new_state != tau_proto::AgentRuntimeState::Running
@@ -1603,22 +1605,38 @@ impl Harness {
                 let outer_turn_id = outer_turn_id.clone();
                 agent.turn.outer_turn =
                     path_crate_agent::OuterTurnRuntimeState::FinishInFlight(outer_turn_id.clone());
-                finish = Some(tau_proto::AgentOuterTurnFinished {
-                    automatic_compaction_decision: agent
-                        .turn
-                        .automatic_compaction
-                        .decision_id()
-                        .cloned(),
-                    agent_id,
-                    session_id: agent.identity.session_id.clone(),
-                    outer_turn_id,
-                    disposition: tau_proto::AgentOuterTurnDisposition::Settled,
-                });
+                finish = Some((
+                    agent.turn.turn_generation,
+                    tau_proto::AgentOuterTurnFinished {
+                        automatic_compaction_decision: agent
+                            .turn
+                            .automatic_compaction
+                            .decision_id()
+                            .cloned(),
+                        agent_id,
+                        session_id: agent.identity.session_id.clone(),
+                        outer_turn_id,
+                        disposition: tau_proto::AgentOuterTurnDisposition::Settled,
+                    },
+                ));
             }
         }
 
-        if let Some(finish) = finish {
+        if let Some((generation, finish)) = finish {
             self.publish_for_agent(cid, Event::AgentOuterTurnFinished(finish));
+            let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
+                return;
+            };
+            // A queued compaction can start synchronously at the finish.
+            // Don't publish stale Idle over the new generation.
+            if agent.turn.turn_generation != generation
+                || agent.turn.published_runtime_state != new_state
+            {
+                return;
+            }
+            // Inline completion leaves advancement to the caller (notably
+            // the last member of a disconnect batch).
+            agent.turn.advance_queue_after_finish |= agent.turn.outer_turn.finish_pending();
         }
         let Some(agent_id) = changed_agent_id else {
             return;
@@ -1653,11 +1671,6 @@ impl Harness {
             }),
         );
         self.emit_agent_stats_updated(cid);
-        if new_state == tau_proto::AgentRuntimeState::Idle
-            && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
-        {
-            agent.turn.lifecycle_notification_only_turn = false;
-        }
     }
 
     pub(super) fn remove_agent(&mut self, cid: &AgentId) {
