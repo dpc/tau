@@ -199,6 +199,86 @@ fn request_attention_shows_only_source_in_other_views() {
     );
 }
 
+#[test]
+fn live_retirement_clears_only_the_local_runtime_attention_row() {
+    use tau_harness::ui_alert::{UiAlert, UiAlertKind};
+    use tau_proto::{AgentAttentionRequested, Event, SessionId};
+
+    let (_term, handle, vt) = crate::tests::setup(80, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        tau_themes::Theme::builtin(),
+    );
+    let local: SessionId = "local".parse().expect("session");
+    let other: SessionId = "other".parse().expect("session");
+    let worker = agent_id("worker");
+    renderer.session.current_session_id = Some(local.clone());
+    renderer.switch_agent(worker.clone());
+    let ask = |id| {
+        Event::AgentAttentionRequested(AgentAttentionRequested {
+            session_id: local.clone(),
+            agent_id: id,
+            reason: "Pick a target.".into(),
+        })
+    };
+    renderer.handle(&ask(worker.clone()));
+    renderer.handle(&ask(agent_id("peer")));
+    renderer.show_live_ui_alert(
+        &local,
+        UiAlert {
+            session: other.clone(),
+            agent: worker.clone(),
+            kind: UiAlertKind::Attention,
+        },
+    );
+    let check = |active| {
+        handle.redraw_sync();
+        assert!(vt.screen_contains(80, "Pick a target."));
+        assert!(vt.screen_contains(80, "other/worker requests your attention"));
+        assert!(vt.screen_contains(80, "local/peer requests your attention"));
+        assert_eq!(
+            vt.screen_contains(80, "local/worker requests your attention"),
+            active
+        );
+    };
+    let unload = |session_id| {
+        Event::SessionAgentUnloaded(tau_proto::SessionAgentUnloaded {
+            session_id,
+            agent_id: worker.clone(),
+        })
+    };
+    let unavailable = Event::AgentRuntimeUnavailable(tau_proto::AgentRuntimeUnavailable {
+        session_id: local.clone(),
+        agent_id: worker.clone(),
+    });
+    renderer.handle(&unload(other));
+    for (n, event) in [(1, unload(local.clone())), (2, unavailable.clone())] {
+        renderer.handle_replay_socket_delivery(
+            &event,
+            tau_proto::UnixMicros::new(n),
+            RendererDeliveryId::new(n),
+        );
+        check(true);
+    }
+    renderer.handle(&unload(local.clone()));
+    check(false);
+    renderer.handle(&Event::AgentStarted(tau_proto::AgentStarted {
+        creator: Some(tau_proto::AgentCreator::default()),
+        agent_id: worker.clone(),
+        parent_agent: None,
+        role: "reviewer".into(),
+        display_name: None,
+        metadata: Vec::new(),
+        ephemeral: false,
+    }));
+    check(false);
+    renderer.handle(&ask(worker.clone()));
+    check(true);
+    renderer.handle(&unavailable);
+    check(false);
+}
+
 /// Attention belongs to the attachment, not a turn or transcript snapshot.
 #[test]
 fn attention_survives_switches_and_renews_only_the_foreign_deadline() {

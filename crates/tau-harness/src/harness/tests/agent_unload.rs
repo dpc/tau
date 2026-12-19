@@ -12,6 +12,114 @@ pub(super) fn request(agent_id: tau_proto::AgentId) -> tau_proto::UnloadSessionA
     }
 }
 
+#[test]
+fn live_retirement_broadcasts_one_clear_per_active_request() {
+    use crate::ui_alert::{UiAlertKind, UiAlertListener};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    crate::runtime_dir::with_runtime_dir(Some(temp.path()), || {
+        let listener = UiAlertListener::bind().expect("listener");
+        let mut h = quiet_provider_harness(temp.path()).expect("harness");
+        h.session_runtime.exact_socket_session_required = true;
+        let cid = ensure_test_user_agent(&mut h);
+        let agent = durable_agent_id_for_conversation(&h, &cid);
+        let session = h.session_runtime.current_session_id.clone();
+        let peer = crate::parse_agent_id("peer");
+        let unavailable = |session_id| {
+            Event::AgentRuntimeUnavailable(tau_proto::AgentRuntimeUnavailable {
+                session_id,
+                agent_id: peer.clone(),
+            })
+        };
+        h.observe_live_ui_alert(&unavailable(session.clone()));
+        assert!(h.runtime_io.ui_alerts.is_none());
+
+        h.install_internal_tool_handlers(vec![Arc::new(super::dispatch::RejectingStatusTool)]);
+        let role = h.role_name_for_agent_id(&cid);
+        h.config
+            .available_roles
+            .get_mut(&role)
+            .expect("role")
+            .enable_tools
+            .push(ToolName::new("request_attention"));
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("finish".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        h.handle_provider_response_finished(super::dispatch::provider_text_response(
+            &prompt.agent_prompt_id,
+            agent.clone(),
+            "Ready.\ntau-request-attention: Proceed?",
+        ))
+        .expect("finish");
+
+        let frames = connect_test_client_with_origin(
+            &mut h,
+            "operator",
+            tau_proto::ClientKind::Ui,
+            ConnectionOrigin::Socket,
+        );
+        let request = request(agent.clone());
+        h.handle_client_message(
+            &crate::test_connection_id("operator"),
+            HarnessInputMessage::UnloadSessionAgent(request.clone()),
+        )
+        .expect("request");
+        assert_eq!(
+            directed_outcome(&frames, &request),
+            Some(tau_proto::UnloadSessionAgentOutcome::Unloaded)
+        );
+
+        let ask = |agent_id| {
+            Event::AgentAttentionRequested(tau_proto::AgentAttentionRequested {
+                session_id: session.clone(),
+                agent_id,
+                reason: "Continue?".into(),
+            })
+        };
+        h.observe_live_ui_alert(&ask(peer.clone()));
+        h.observe_live_ui_alert(&unavailable("other".parse().expect("session")));
+        let fence = crate::parse_agent_id("fence");
+        h.observe_live_ui_alert(&ask(fence.clone()));
+        h.observe_live_ui_alert(&unavailable(session.clone()));
+        h.observe_live_ui_alert(&unavailable(session.clone()));
+        // A distinct final request fences the publisher FIFO after the
+        // duplicate.
+        let last = crate::parse_agent_id("last");
+        h.observe_live_ui_alert(&ask(last.clone()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        loop {
+            assert!(Instant::now() < deadline, "missing fence; saw {seen:?}");
+            let Some(alert) = listener.try_recv() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            assert_eq!(alert.session, session);
+            let kind = match alert.kind {
+                UiAlertKind::Attention => "ask",
+                UiAlertKind::AttentionCleared => "clear",
+                UiAlertKind::CacheMiss { .. } => panic!("unexpected cache miss"),
+            };
+            let done = alert.agent == last;
+            seen.push((alert.agent, kind));
+            if done {
+                break;
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                (agent.clone(), "ask"),
+                (agent, "clear"),
+                (peer.clone(), "ask"),
+                (fence, "ask"),
+                (peer, "clear"),
+                (last, "ask"),
+            ]
+        );
+    });
+}
+
 fn received_event(recipient_id: tau_proto::AgentId) -> Event {
     Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,

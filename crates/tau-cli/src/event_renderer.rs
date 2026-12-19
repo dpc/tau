@@ -4838,10 +4838,14 @@ impl EventRenderer {
             .then(|| self.delivery_agent_id(event, in_journal))
             .flatten()
             .filter(|target_agent_id| self.defers_initial_discovery(target_agent_id));
+        let removed_attention = !replay && self.remove_retired_attention(event);
         if deferred_metadata_target.is_none() {
             self.learn_agent_metadata(&prepared);
         } else {
             self.learn_deferred_routing_metadata(&prepared);
+        }
+        if removed_attention {
+            self.resources.handle.redraw();
         }
         if let Event::HarnessAgentContextInitialized(initialized) = event {
             self.resources.skill_state.apply_agent_snapshot(initialized);

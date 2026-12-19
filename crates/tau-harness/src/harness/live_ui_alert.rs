@@ -14,6 +14,16 @@ impl Harness {
             Event::AgentUserInteractionRecorded(input) if self.runtime_io.ui_alerts.is_some() => {
                 (input.agent_id.clone(), UiAlertKind::AttentionCleared)
             }
+            Event::SessionAgentUnloaded(e)
+                if &e.session_id == session && self.runtime_io.ui_alerts.is_some() =>
+            {
+                (e.agent_id.clone(), UiAlertKind::AttentionCleared)
+            }
+            Event::AgentRuntimeUnavailable(e)
+                if &e.session_id == session && self.runtime_io.ui_alerts.is_some() =>
+            {
+                (e.agent_id.clone(), UiAlertKind::AttentionCleared)
+            }
             Event::ProviderCacheMissDiagnostic(diagnostic)
                 if UiAlertKind::severe_miss(
                     diagnostic.cacheable_input_tokens,

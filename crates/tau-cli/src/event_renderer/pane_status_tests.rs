@@ -190,8 +190,21 @@ fn pane_tracks_only_the_live_selected_agent_across_catch_up_and_turns() {
 
     renderer.switch_agent(worker.clone());
     wire.assert_reports(&handle, &["blocked"]);
-    renderer.switch_agent(main.clone());
+    let unload = |agent: &AgentId| {
+        Event::SessionAgentUnloaded(tau_proto::SessionAgentUnloaded {
+            session_id: session.clone(),
+            agent_id: agent.clone(),
+        })
+    };
+    renderer.handle(&current(&worker, Working, "again", Running));
+    wire.assert_reports(&handle, &["working"]);
+    renderer.handle(&completed(&worker, "fresh answer"));
+    wire.assert_reports(&handle, &["blocked"]);
+    renderer.handle(&unload(&worker));
     wire.assert_reports(&handle, &["idle"]);
+    assert!(!renderer.has_local_attention(&worker));
+    renderer.switch_agent(main.clone());
+    wire.assert_reports(&handle, &[]);
 
     // Waits remain working, and only the explicit request wins over fresh Done.
     renderer.handle(&current(&main, Waiting, "self-resolving wait", Idle));
@@ -293,6 +306,15 @@ fn pane_tracks_only_the_live_selected_agent_across_catch_up_and_turns() {
     ));
     renderer.handle(&current(&main, Blocked, "stale blocker", Idle));
     wire.assert_reports(&handle, &["idle"]);
+
+    // Cancellation masks the request. Forgetting the runtime must not expose
+    // it.
+    renderer.handle(&attention(&main));
+    assert!(renderer.has_local_attention(&main));
+    wire.assert_reports(&handle, &[]);
+    renderer.handle(&unload(&main));
+    wire.assert_reports(&handle, &[]);
+    assert!(!renderer.has_local_attention(&main));
 
     renderer.handle(&current(&main, Working, "running at detach", Running));
     wire.assert_reports(&handle, &["working"]);

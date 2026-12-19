@@ -444,7 +444,9 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   transcript when it is visible. Across all views, an active row shows only the
   requester's identity. A new request from the same session and agent replaces
   the row. The next `agent.user_interaction_recorded` for that agent clears it,
-  including when Tau accepts queued input or an explicit empty Enter. Other
+  including when Tau accepts queued input or an explicit empty Enter. A live
+  `session.agent_unloaded` or `agent.runtime_unavailable` event also clears
+  the row without removing the reason from the transcript. Other
   sessions receive best-effort identity-only notices and clears, and their rows
   expire one hour after the latest request arrives. Same-session rows have no
   timeout.

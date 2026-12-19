@@ -30,7 +30,7 @@ pub struct UiAlert {
 pub enum UiAlertKind {
     /// The reason remains private to the source session.
     Attention,
-    /// A user responded to a previously announced request.
+    /// A user responded or the requesting runtime retired.
     AttentionCleared,
     /// A large estimated reusable prefix yielded few cache reads.
     CacheMiss {

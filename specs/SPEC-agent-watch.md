@@ -175,7 +175,9 @@ If both trailers are present, either order works. When Tau accepts an attention
 request, it emits a live `agent.attention_requested` event and leaves work status
 unchanged. Each attached CLI keeps one active row per session and agent and
 replaces it on a new request from that agent. The CLI clears the row when Tau
-accepts the next user interaction with that agent, including empty Enter.
+accepts the next user interaction with that agent, including empty Enter,
+or commits an unload or runtime unavailability for that agent. Tau sends
+best-effort clears to other sessions.
 Selection and turn changes leave the row in place. Same-session rows have no
 timeout; rows for other sessions expire one hour after the latest request
 arrives. An active request for the selected local agent contributes to OSC 7501

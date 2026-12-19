@@ -112,7 +112,25 @@ impl EventRenderer {
         self.remove_attention(|a| a.deadline.is_some_and(|deadline| deadline <= now));
     }
 
+    /// Let runtime retirement refresh the pane after forgetting the old phase.
+    pub(super) fn remove_retired_attention(&mut self, event: &tau_proto::Event) -> bool {
+        let (session, agent) = match event {
+            tau_proto::Event::SessionAgentUnloaded(e) => (&e.session_id, &e.agent_id),
+            tau_proto::Event::AgentRuntimeUnavailable(e) => (&e.session_id, &e.agent_id),
+            _ => return false,
+        };
+        self.session.current_session_id.as_ref() == Some(session)
+            && self.remove_attention_rows(|a| &a.session == session && &a.agent == agent)
+    }
+
     fn remove_attention(&mut self, remove: impl Fn(&Attention) -> bool) {
+        if self.remove_attention_rows(remove) {
+            self.resources.handle.redraw();
+            self.refresh_pane_status();
+        }
+    }
+
+    fn remove_attention_rows(&mut self, remove: impl Fn(&Attention) -> bool) -> bool {
         let before = self.attention.len();
         self.attention.retain(|entry| {
             if !remove(entry) {
@@ -123,10 +141,7 @@ impl EventRenderer {
             }
             false
         });
-        if before != self.attention.len() {
-            self.resources.handle.redraw();
-            self.refresh_pane_status();
-        }
+        before != self.attention.len()
     }
 
     pub(super) fn hide_attention(&mut self) {
