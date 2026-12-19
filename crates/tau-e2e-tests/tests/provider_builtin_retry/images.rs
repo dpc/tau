@@ -162,18 +162,18 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
             );
             assert!(!blobs.join("transcript-objects").join(digest).exists());
             let canonical = blobs.join("blake3").join(digest);
-            let metadata: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(canonical.join("meta.json"))?)?;
+            let data = canonical.join("data");
             assert_eq!(
-                metadata["version"], 3,
-                "MetadataV2 uses its explicit storage schema"
+                std::fs::read(&data).expect("read canonical prepared image bytes"),
+                bytes,
+                "the canonical object holds the same prepared bytes the provider received"
             );
             // A damaged object still exists: a cold provider must reject the
             // request rather than submitting a text-only substitute to the
             // scripted model.
             let mut corrupt = bytes.clone();
             corrupt[0] ^= 1;
-            std::fs::write(canonical.join("data"), corrupt)?;
+            std::fs::write(data, corrupt)?;
             let damaged = DaemonGuard::resume(&fixture, &socket)?;
             peer = connect_images(&socket)?;
             wait_replay(&mut peer, &mut observed)?;
