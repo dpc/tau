@@ -5,220 +5,234 @@ use super::*;
 use crate::harness::tests::main_agent::seed_test_peer;
 use crate::harness::tests::{channel_route as bridge, cli_messaging as cli};
 
+// Run each mode independently so Nextest can schedule the separate harness
+// boots across workers and report which dispatch surface fails.
+#[test]
+fn direct_control_and_session_discovery_rows_keep_their_identity() {
+    assert_control_and_session_discovery_rows(Codemode::Disabled);
+}
+
+#[test]
+fn hybrid_control_and_session_discovery_rows_keep_their_identity() {
+    assert_control_and_session_discovery_rows(Codemode::Hybrid);
+}
+
+#[test]
+fn exec_only_control_and_session_discovery_rows_keep_their_identity() {
+    assert_control_and_session_discovery_rows(Codemode::ExecOnly);
+}
+
 /// The real provider-to-harness dispatch and Python worker paths emit the same
 /// complete row for each call; only the nested path adds a parent.
-#[test]
-fn control_and_session_discovery_rows_keep_their_identity_in_all_dispatch_modes() {
+fn assert_control_and_session_discovery_rows(mode: Codemode) {
     use serde_json::json;
 
-    for mode in [Codemode::Disabled, Codemode::Hybrid, Codemode::ExecOnly] {
-        for (tool, args, verb, subject, failed) in [
-            (
-                "route",
-                json!({"operation":"deny","source":"&offline-peer"}),
-                "deny",
-                "inbound &offline-peer",
-                false,
-            ),
-            (
-                "route",
-                json!({"operation":"assign","source":"!bridge/missing","target":"@missing","purpose":"private purpose"}),
-                "assign",
-                "!bridge/missing",
-                true,
-            ),
-            (
-                "session_connect",
-                json!({"operation":"list"}),
-                "list",
-                "",
-                false,
-            ),
-            (
-                "session_connect",
-                json!({"operation":"inspect","peer":"&offline-peer"}),
-                "inspect",
-                "&offline-peer",
-                true,
-            ),
-            (
-                "session_list",
-                json!({"query":"café\u{202e}fixture","limit":1}),
-                "",
-                "query: café�fixture · limit: 1",
-                false,
-            ),
-            (
-                "channel_action",
-                json!({"operation":"topic_status","destination":"!route:bridge/room"}),
-                "topic_status",
-                "!bridge/room",
-                false,
-            ),
-            (
-                "channel_action",
-                json!({"operation":"topic_status","destination":"!bridge/room"}),
-                "topic_status",
-                "!bridge/room",
-                true,
-            ),
-            (
-                "channel_action",
-                json!({"operation":"describe","destination":"!bridge/missing"}),
-                "describe",
-                "!bridge/missing",
-                true,
-            ),
-        ] {
-            let td = TempDir::new().expect("state");
-            let mut h = messaging(&td);
-            h.config.accepted_harness_settings.startup.codemode = mode.into();
-            h.config
-                .available_roles
-                .get_mut(&h.config.selected_role)
-                .expect("role")
-                .enable_tools
-                .push(ToolName::new("session_list"));
-            let main = h.main_agent_id().expect("main").clone();
-            let sink = bridge::connect(&mut h);
-            if verb == "topic_status" {
-                bridge::register_route_backing(&mut h);
-                let offered = bridge::rpc(
+    for (tool, args, verb, subject, failed) in [
+        (
+            "route",
+            json!({"operation":"deny","source":"&offline-peer"}),
+            "deny",
+            "inbound &offline-peer",
+            false,
+        ),
+        (
+            "route",
+            json!({"operation":"assign","source":"!bridge/missing","target":"@missing","purpose":"private purpose"}),
+            "assign",
+            "!bridge/missing",
+            true,
+        ),
+        (
+            "session_connect",
+            json!({"operation":"list"}),
+            "list",
+            "",
+            false,
+        ),
+        (
+            "session_connect",
+            json!({"operation":"inspect","peer":"&offline-peer"}),
+            "inspect",
+            "&offline-peer",
+            true,
+        ),
+        (
+            "session_list",
+            json!({"query":"café\u{202e}fixture","limit":1}),
+            "",
+            "query: café�fixture · limit: 1",
+            false,
+        ),
+        (
+            "channel_action",
+            json!({"operation":"topic_status","destination":"!route:bridge/room"}),
+            "topic_status",
+            "!bridge/room",
+            false,
+        ),
+        (
+            "channel_action",
+            json!({"operation":"topic_status","destination":"!bridge/room"}),
+            "topic_status",
+            "!bridge/room",
+            true,
+        ),
+        (
+            "channel_action",
+            json!({"operation":"describe","destination":"!bridge/missing"}),
+            "describe",
+            "!bridge/missing",
+            true,
+        ),
+    ] {
+        let td = TempDir::new().expect("state");
+        let mut h = messaging(&td);
+        h.config.accepted_harness_settings.startup.codemode = mode.into();
+        h.config
+            .available_roles
+            .get_mut(&h.config.selected_role)
+            .expect("role")
+            .enable_tools
+            .push(ToolName::new("session_list"));
+        let main = h.main_agent_id().expect("main").clone();
+        let sink = bridge::connect(&mut h);
+        if verb == "topic_status" {
+            bridge::register_route_backing(&mut h);
+            let offered = bridge::rpc(
+                &mut h,
+                &sink,
+                ChannelRouteOperation::Outbound {
+                    request: OutboundRequest::Offer {
+                        destination: Box::new(OutboundDestination {
+                            key: tau_proto::ObservationId::random(),
+                            resource: bridge::resource(&main, &["room"], RouteLifetime::Stable),
+                            requestable: false,
+                            actions: vec![RouteAction {
+                                name: verb.into(),
+                                backing: ToolName::new("bridge_send"),
+                                options: json!({"type":"object","additionalProperties":false}),
+                                modes: vec![],
+                                attachments_only: false,
+                            }],
+                        }),
+                    },
+                },
+            );
+            assert!(matches!(offered, ChannelRouteOutcome::Offered { .. }));
+        }
+        finish_test_agent_context_wait(&mut h, &main);
+        h.dispatch_prompt_for_agent(&main, PendingPrompt::user("control".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let parent = (mode != Codemode::Disabled).then_some("outer");
+        if parent.is_some() {
+            let kwargs = args
+                .as_object()
+                .expect("object")
+                .iter()
+                .map(|(key, val)| format!("{key}={val}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let code = format!(
+                "value = await tools.{tool}({kwargs})\nassert isinstance(value, ToolError) == {expect}\n'ok'",
+                expect = if failed { "True" } else { "False" }
+            );
+            batch(&mut h, &prompt, &[("outer", "main", &code)]);
+        } else {
+            assert!(prompt.tools.iter().any(|spec| spec.name.as_str() == tool));
+            h.handle_provider_response_finished(provider_tool_response(
+                &prompt,
+                "direct",
+                tool,
+                tau_proto::json_to_cbor(&args),
+            ))
+            .expect("dispatch");
+        }
+
+        let assert_display = |display: &tau_proto::ToolUseState| {
+            assert_eq!(display.mode, verb);
+            assert_eq!(display.args, subject);
+            assert_eq!(
+                display.parent_call_id.as_ref().map(ToolCallId::as_str),
+                parent
+            );
+            if tool == "route" && failed {
+                assert_eq!(display.info_chips, ["@missing"]);
+            }
+        };
+        let find_progress = |h: &Harness| {
+            event_log_events(h).into_iter().find_map(|e| match e {
+                Event::ToolProgress(p) if p.tool_name.as_str() == tool => Some(p),
+                _ => None,
+            })
+        };
+        lock_loss::pump_until(&mut h, |h| find_progress(h).is_some());
+        let progress = find_progress(&h).expect("progress");
+        let display = progress.display.expect("pending row");
+        assert_display(&display);
+        assert_eq!(display.status, tau_proto::ToolUseStatus::InProgress);
+        assert_eq!(display.status_text, tau_proto::PROGRESS_INDICATOR_TEXT);
+        assert!(progress.message.is_none() && progress.progress.is_none());
+        let call_id = progress.call_id;
+        let find_terminal = |h: &Harness| {
+            event_log_events(h).into_iter().find(|e| match e {
+                Event::ProviderToolResult(r) => r.call_id == call_id,
+                Event::ProviderToolError(e) => e.call_id == call_id,
+                _ => false,
+            })
+        };
+        if verb == "topic_status" {
+            let invoke = sink
+                .lock()
+                .expect("sink")
+                .iter()
+                .find_map(|record| match &record.frame {
+                    HarnessOutputMessage::OutboundInvoke(invoke) => Some(invoke.clone()),
+                    _ => None,
+                })
+                .expect("forwarded native action");
+            assert_eq!(invoke.call_id, call_id);
+            assert!(find_terminal(&h).is_none(), "receipt not yet supplied");
+            assert_eq!(
+                bridge::rpc(
                     &mut h,
                     &sink,
                     ChannelRouteOperation::Outbound {
-                        request: OutboundRequest::Offer {
-                            destination: Box::new(OutboundDestination {
-                                key: tau_proto::ObservationId::random(),
-                                resource: bridge::resource(&main, &["room"], RouteLifetime::Stable),
-                                requestable: false,
-                                actions: vec![RouteAction {
-                                    name: verb.into(),
-                                    backing: ToolName::new("bridge_send"),
-                                    options: json!({"type":"object","additionalProperties":false}),
-                                    modes: vec![],
-                                    attachments_only: false,
-                                }],
-                            }),
-                        },
-                    },
-                );
-                assert!(matches!(offered, ChannelRouteOutcome::Offered { .. }));
-            }
-            finish_test_agent_context_wait(&mut h, &main);
-            h.dispatch_prompt_for_agent(&main, PendingPrompt::user("control".into()))
-                .expect("dispatch");
-            let prompt = read_nth_prompt_created(&h, 0);
-            let parent = (mode != Codemode::Disabled).then_some("outer");
-            if parent.is_some() {
-                let kwargs = args
-                    .as_object()
-                    .expect("object")
-                    .iter()
-                    .map(|(key, val)| format!("{key}={val}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let code = format!(
-                    "value = await tools.{tool}({kwargs})\nassert isinstance(value, ToolError) == {expect}\n'ok'",
-                    expect = if failed { "True" } else { "False" }
-                );
-                batch(&mut h, &prompt, &[("outer", "main", &code)]);
-            } else {
-                assert!(prompt.tools.iter().any(|spec| spec.name.as_str() == tool));
-                h.handle_provider_response_finished(provider_tool_response(
-                    &prompt,
-                    "direct",
-                    tool,
-                    tau_proto::json_to_cbor(&args),
-                ))
-                .expect("dispatch");
-            }
-
-            let assert_display = |display: &tau_proto::ToolUseState| {
-                assert_eq!(display.mode, verb);
-                assert_eq!(display.args, subject);
-                assert_eq!(
-                    display.parent_call_id.as_ref().map(ToolCallId::as_str),
-                    parent
-                );
-                if tool == "route" && failed {
-                    assert_eq!(display.info_chips, ["@missing"]);
-                }
-            };
-            let find_progress = |h: &Harness| {
-                event_log_events(h).into_iter().find_map(|e| match e {
-                    Event::ToolProgress(p) if p.tool_name.as_str() == tool => Some(p),
-                    _ => None,
-                })
-            };
-            lock_loss::pump_until(&mut h, |h| find_progress(h).is_some());
-            let progress = find_progress(&h).expect("progress");
-            let display = progress.display.expect("pending row");
-            assert_display(&display);
-            assert_eq!(display.status, tau_proto::ToolUseStatus::InProgress);
-            assert_eq!(display.status_text, tau_proto::PROGRESS_INDICATOR_TEXT);
-            assert!(progress.message.is_none() && progress.progress.is_none());
-            let call_id = progress.call_id;
-            let find_terminal = |h: &Harness| {
-                event_log_events(h).into_iter().find(|e| match e {
-                    Event::ProviderToolResult(r) => r.call_id == call_id,
-                    Event::ProviderToolError(e) => e.call_id == call_id,
-                    _ => false,
-                })
-            };
-            if verb == "topic_status" {
-                let invoke = sink
-                    .lock()
-                    .expect("sink")
-                    .iter()
-                    .find_map(|record| match &record.frame {
-                        HarnessOutputMessage::OutboundInvoke(invoke) => Some(invoke.clone()),
-                        _ => None,
-                    })
-                    .expect("forwarded native action");
-                assert_eq!(invoke.call_id, call_id);
-                assert!(find_terminal(&h).is_none(), "receipt not yet supplied");
-                assert_eq!(
-                    bridge::rpc(
-                        &mut h,
-                        &sink,
-                        ChannelRouteOperation::Outbound {
-                            request: OutboundRequest::Finish {
-                                attempt: invoke.attempt,
-                                receipt: if failed {
-                                    OutboundReceipt::Refused(json!("fixture refusal"))
-                                } else {
-                                    OutboundReceipt::Confirmed(json!({"open":true}))
-                                },
+                        request: OutboundRequest::Finish {
+                            attempt: invoke.attempt,
+                            receipt: if failed {
+                                OutboundReceipt::Refused(json!("fixture refusal"))
+                            } else {
+                                OutboundReceipt::Confirmed(json!({"open":true}))
                             },
                         },
-                    ),
-                    ChannelRouteOutcome::Updated
-                );
-            }
-            if parent.is_some() {
-                assert_snippet_result(&mut h, "ok");
-            }
-            lock_loss::pump_until(&mut h, |h| find_terminal(h).is_some());
-            match (failed, find_terminal(&h).expect("terminal")) {
-                (false, Event::ProviderToolResult(result)) => {
-                    let display = result.display.expect("success row");
-                    assert_display(&display);
-                    assert_eq!(display.status, tau_proto::ToolUseStatus::Success);
-                    assert_eq!(display.status_text, "ok");
-                    if tool == "session_list" || tool == "session_connect" {
-                        assert_eq!(display.stats.matches, Some(0));
-                    }
-                }
-                (true, Event::ProviderToolError(error)) => {
-                    let display = error.display.expect("failure row");
-                    assert_display(&display);
-                    assert_eq!(display.status, tau_proto::ToolUseStatus::Error);
-                }
-                (_, terminal) => panic!("{mode:?} {tool} {verb}: unexpected terminal {terminal:?}"),
-            }
-            h.shutdown().expect("shutdown");
+                    },
+                ),
+                ChannelRouteOutcome::Updated
+            );
         }
+        if parent.is_some() {
+            assert_snippet_result(&mut h, "ok");
+        }
+        lock_loss::pump_until(&mut h, |h| find_terminal(h).is_some());
+        match (failed, find_terminal(&h).expect("terminal")) {
+            (false, Event::ProviderToolResult(result)) => {
+                let display = result.display.expect("success row");
+                assert_display(&display);
+                assert_eq!(display.status, tau_proto::ToolUseStatus::Success);
+                assert_eq!(display.status_text, "ok");
+                if tool == "session_list" || tool == "session_connect" {
+                    assert_eq!(display.stats.matches, Some(0));
+                }
+            }
+            (true, Event::ProviderToolError(error)) => {
+                let display = error.display.expect("failure row");
+                assert_display(&display);
+                assert_eq!(display.status, tau_proto::ToolUseStatus::Error);
+            }
+            (_, terminal) => panic!("{mode:?} {tool} {verb}: unexpected terminal {terminal:?}"),
+        }
+        h.shutdown().expect("shutdown");
     }
 }
 
