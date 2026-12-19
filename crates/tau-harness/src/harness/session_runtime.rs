@@ -14,6 +14,42 @@ use crate::agent::{DeliverySchedule, PendingMessageIdentity};
 
 mod restored_wait_receipts;
 
+/// Compaction owns resumption, but only an inference checkpoint takes custody
+/// of the delivered message cohort.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplayActivation {
+    Pending,
+    Transferred,
+    Delivered,
+}
+
+fn replay_activation(
+    tree: &tau_core::AgentTree,
+    records: &[tau_core::PersistedAgentEvent],
+    seq: tau_core::PersistedAgentEventSeq,
+    node: Option<tau_core::NodeId>,
+) -> ReplayActivation {
+    let Some(node) = node else {
+        return ReplayActivation::Pending;
+    };
+    let covers = |head| tree.is_ancestor_head(tau_proto::AgentHead::Node(node), head);
+    let mut state = ReplayActivation::Pending;
+    for later in records.iter().skip(seq.get() as usize + 1) {
+        match &later.event {
+            Event::AgentInferenceDispatchStarted(checkpoint) if covers(checkpoint.through) => {
+                return ReplayActivation::Delivered;
+            }
+            Event::AgentStandaloneCompactionStarted(start)
+                if start.resume_through.is_some_and(covers) =>
+            {
+                state = ReplayActivation::Transferred
+            }
+            _ => {}
+        }
+    }
+    state
+}
+
 pub(super) const RESTORE_NOTICE_BODY_PREFIX: &str =
     "Previous session was interrupted and restored.";
 
@@ -2194,22 +2230,8 @@ impl Harness {
                     _ => None,
                 }?;
                 let node_id = tree.node_for_durable_event_seq(record.seq);
-                let covered = node_id.is_some_and(|node_id| {
-                    records
-                        .iter()
-                        .skip(record.seq.get() as usize + 1)
-                        .any(|later| {
-                            matches!(
-                                &later.event,
-                                Event::AgentInferenceDispatchStarted(checkpoint)
-                                    if tree.is_ancestor_head(
-                                        tau_proto::AgentHead::Node(node_id),
-                                        checkpoint.through,
-                                    )
-                            )
-                        })
-                });
-                if covered {
+                let state = replay_activation(tree, &records, record.seq, node_id);
+                if state == ReplayActivation::Delivered {
                     return None;
                 }
                 Some(crate::agent::PendingMessageWake {
@@ -2219,7 +2241,9 @@ impl Harness {
                     activation_observation: None,
                     source_observation: Some(record.observation_id),
                     delivery_schedule: Some(
-                        if record.event.delivery_delay() == Some(Duration::MAX) {
+                        if state == ReplayActivation::Transferred
+                            || record.event.delivery_delay() == Some(Duration::MAX)
+                        {
                             DeliverySchedule::passive(Instant::now())
                         } else {
                             DeliverySchedule::replay_ready(Instant::now())
@@ -2257,21 +2281,8 @@ impl Harness {
             })
             .filter_map(|record| {
                 let node_id = tree.node_for_durable_event_seq(record.seq);
-                let covered = node_id.is_some_and(|node_id| {
-                    records
-                        .iter()
-                        .skip(record.seq.get() as usize + 1)
-                        .any(|later| {
-                            matches!(
-                                &later.event,
-                                Event::AgentInferenceDispatchStarted(checkpoint)
-                                    if tree.is_ancestor_head(
-                                        tau_proto::AgentHead::Node(node_id),
-                                        checkpoint.through,
-                                    )
-                            )
-                        })
-                });
+                let covered = replay_activation(tree, &records, record.seq, node_id)
+                    != ReplayActivation::Pending;
                 (!covered).then_some(ReplayPromptActivationOccurrence {
                     source_seq: record.seq,
                     placement: node_id.map_or(

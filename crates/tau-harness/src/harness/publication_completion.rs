@@ -3716,6 +3716,65 @@ impl Harness {
         }
     }
 
+    /// The durable start takes over covered activations even if cancellation
+    /// or a preflight failure suppresses provider dispatch.
+    fn transfer_compaction_activations(
+        &mut self,
+        cid: &AgentId,
+        started: &tau_proto::AgentStandaloneCompactionStarted,
+    ) {
+        let Some(resume_through) = started.resume_through else {
+            return;
+        };
+        // A compact start can also take over the same ordinary
+        // work after a checkpoint hit Full. Do not re-plan that
+        // rejected attempt beside the transaction's continuation.
+        if self
+            .runtime_io
+            .publication
+            .capacity_rejected_activations
+            .get(cid)
+            .is_some_and(|owner| {
+                owner.agent_id == started.agent_id
+                    && self
+                        .session_runtime
+                        .agent_store
+                        .agent(started.agent_id.as_str())
+                        .is_some_and(|tree| tree.is_ancestor_head(owner.through, resume_through))
+            })
+        {
+            self.runtime_io
+                .publication
+                .capacity_rejected_activations
+                .remove(cid);
+            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+                agent.dispatch.pending_replay_activation = false;
+            }
+        }
+        self.acknowledge_deferred_activations_through(cid, resume_through);
+        // Transfer the trigger, not message custody. Fresh input or
+        // an explicit flush can still deliver these wakes at a
+        // checkpoint.
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+            && !agent.dispatch.pending_message_wakes.is_empty()
+            && let Some(tree) = self
+                .session_runtime
+                .agent_store
+                .agent(started.agent_id.as_str())
+        {
+            let covered = tree
+                .branch_node_ids_from(resume_through.as_option())
+                .into_iter()
+                .collect::<HashSet<_>>();
+            for wake in &mut agent.dispatch.pending_message_wakes {
+                if wake.node_id.is_some_and(|node| covered.contains(&node)) {
+                    wake.delivery_schedule =
+                        Some(path_crate_agent::DeliverySchedule::passive(Instant::now()));
+                }
+            }
+        }
+    }
+
     /// Run post-commit reactions after semantic persistence and observer
     /// delivery. Agent dispatch therefore sees the just-folded semantic state.
     pub(super) fn react_to_committed_event(
@@ -4070,6 +4129,7 @@ impl Harness {
             let suppressed = durable_preflight_reason.is_some() || suppressed_start.is_some();
             let cid = self.runtime_agent_id_for_target_agent(Some(started.agent_id.as_str()));
             if let Some(cid) = cid {
+                self.transfer_compaction_activations(&cid, started);
                 if suppressed {
                     if let Some(reason) = durable_preflight_reason {
                         let batch_parent = self
@@ -4165,37 +4225,7 @@ impl Harness {
                     );
                     return;
                 }
-                if let Some(resume_through) = started.resume_through {
-                    // A compact start can also take over the same ordinary
-                    // work after a checkpoint hit Full. Do not re-plan that
-                    // rejected attempt beside the transaction's continuation.
-                    if self
-                        .runtime_io
-                        .publication
-                        .capacity_rejected_activations
-                        .get(&cid)
-                        .is_some_and(|owner| {
-                            owner.agent_id == started.agent_id
-                                && self
-                                    .session_runtime
-                                    .agent_store
-                                    .agent(started.agent_id.as_str())
-                                    .is_some_and(|tree| {
-                                        tree.is_ancestor_head(owner.through, resume_through)
-                                    })
-                        })
-                    {
-                        self.runtime_io
-                            .publication
-                            .capacity_rejected_activations
-                            .remove(&cid);
-                        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
-                        {
-                            agent.dispatch.pending_replay_activation = false;
-                        }
-                    }
-                    self.acknowledge_deferred_activations_through(&cid, resume_through);
-                }
+
                 if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                     if let Some(tree) = self
                         .session_runtime
@@ -4715,15 +4745,17 @@ impl Harness {
                                 activation_cut: started.activation_cut,
                             },
                         };
-                    let retry_lineage_owner = self
+                    let inherited_owner = self
                         .session_runtime
                         .agent_store
                         .agent(started.agent_id.as_str())
                         .and_then(|tree| {
-                            tree.provider_retry_source(&started.agent_prompt_id)?;
+                            if started.transaction_id.is_none() {
+                                tree.provider_retry_source(&started.agent_prompt_id)?;
+                            }
                             tree.output_length_lineage_owner_for_prompt(&started.agent_prompt_id)
                         });
-                    if let Some(owner) = retry_lineage_owner {
+                    if let Some(owner) = inherited_owner {
                         agent.turn.activate_output_length_checkpoint(started, owner);
                     } else if matches!(
                         &agent.turn.output_length_continuation,

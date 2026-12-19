@@ -411,7 +411,10 @@ subsequently selected dormant wake to use ordinary dispatch.
 Explicit navigation is allowed while activation is owed. If the selected branch
 does not contain a wake node, that wake remains dormant, retains any live
 admission ownership, and is not scanned into context or acknowledged. Reselecting
-its branch makes it eligible again. Endpoint/session lifecycle cleanup, or the
+its branch restores its prior eligibility. A committed standalone compaction
+takes over triggering for wakes through its `resume_through` watermark. Those
+wakes retain admission ownership and can still join fresh input or an explicit
+flush until a checkpoint acknowledges them. Endpoint/session lifecycle cleanup, or the
 settled-empty provider failure above, may retire the runtime wake.
 
 The same branch ownership applies to committed activations parked behind
@@ -439,7 +442,8 @@ exact suffix content.
 Replay folds each canonical fact with the same sequence-aware placement and
 rendering. Except for pending peer reviews, replay rebuilds one payload-free wake
 for each uncovered activating typed receive or canonical `message.*` occurrence.
-These wakes are immediately trigger-ready unless MAX advice makes them pull-only.
+These wakes are immediately trigger-ready unless MAX advice or a covering
+standalone compaction start makes them pull-only.
 Pending peer reviews remain retained sources for explicit approval; replay does
 not rerun main for them. Replay does not
 recreate admission ownership, wait completion, watch fanout/edge, private reply

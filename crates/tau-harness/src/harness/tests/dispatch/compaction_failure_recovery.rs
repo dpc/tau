@@ -1146,3 +1146,489 @@ fn reactive_replay_terminalizes_plan_suppressed_by_prior_failure_once() {
     );
     reopened.shutdown().expect("shutdown");
 }
+
+fn before_inference_policy(h: &mut Harness) -> AgentId {
+    enable_remote_compaction_for_test_model(h);
+    let cid = ensure_test_user_agent(h);
+    establish_exact_provider_usage(h, &cid, 100);
+    let info = h
+        .provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("test model");
+    info.supports_standalone_compaction = true;
+    info.standalone_compaction_threshold = Some(tau_proto::TokenCount::new(u64::MAX));
+    let role = h
+        .config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("selected role");
+
+    role.compactions.insert(
+        "positive".to_owned(),
+        tau_config::settings::CompactionPolicy {
+            threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(100),
+            enable: true,
+            when: path_tau_config_settings::ContextPolicyWhen {
+                idle: None,
+                at: path_tau_config_settings::ContextPolicyPoint::BeforeInference,
+                statuses: None,
+            },
+        },
+    );
+    cid
+}
+
+fn fail_summary(h: &mut Harness, index: usize) {
+    let compact = read_nth_prompt_created(h, index);
+    assert_eq!(
+        compact.operation,
+        tau_proto::PromptOperation::StandaloneCompaction
+    );
+    let mut error = context_overflow_response(&compact);
+    error.failure_kind = Some(tau_proto::ProviderFailureKind::RequestRejected);
+    error.error_category = Some(tau_proto::ProviderErrorCategory::PromptFlagged);
+    h.handle_provider_response_finished(error)
+        .expect("terminal failure");
+}
+
+#[test]
+fn paused_compaction_keeps_wake_without_retriggering() {
+    for flush in [false, true] {
+        check_covered_wake(flush);
+    }
+}
+
+fn check_covered_wake(flush: bool) {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    let cid = before_inference_policy(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid).to_string();
+    h.publish_agent_delivery_with_advice(
+        &cid,
+        agent_id.clone(),
+        "first".into(),
+        tau_proto::AgentMessageKind::Message,
+        None,
+    )
+    .expect("first message");
+    h.try_advance_queue();
+    fail_summary(&mut h, 1);
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_message_wakes
+            .len(),
+        1
+    );
+    assert!(!h.has_ready_message_wake_on_selected_branch(&cid));
+    h.shutdown().expect("shutdown");
+    drop(h);
+    wait_for_session_unlock(td.path(), "s1");
+    let mut h =
+        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    let cid = h
+        .runtime_agent_id_for_target_agent(Some(&agent_id))
+        .expect("loaded");
+    add_second_model(&mut h);
+    select_asset_model(&mut h, "test/second");
+    assert!(!h.has_ready_message_wake_on_selected_branch(&cid));
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_message_wakes
+            .len(),
+        1
+    );
+    if flush {
+        h.flush_pending_input(&cid);
+    } else {
+        h.publish_agent_delivery_with_advice(
+            &cid,
+            agent_id,
+            "fresh".into(),
+            tau_proto::AgentMessageKind::Message,
+            None,
+        )
+        .expect("new message");
+        h.try_advance_queue();
+    }
+    assert_eq!(
+        event_log_count(&h, |event| matches!(event, Event::AgentPromptCreated(_))),
+        1
+    );
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_message_wakes
+            .is_empty()
+    );
+    h.shutdown().expect("shutdown");
+}
+
+pub(super) fn append_passive_suffix(h: &mut Harness, agent_id: &tau_proto::AgentId) {
+    connect_ready_configured_extension(h, "output-ext", "output-ext", tau_proto::ClientKind::Tool);
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("output-ext"),
+        Event::ExtPassiveContextAppendRequest(tau_proto::ExtPassiveContextAppendRequest {
+            kind: tau_proto::PassiveContextKind::ExtensionOutput,
+            inference_activation: false,
+            session_id: h.session_runtime.current_session_id.clone(),
+            agent_id: agent_id.clone(),
+            operation_id: "suffix-1".to_owned(),
+            body: "passive suffix".to_owned(),
+        }),
+    )
+    .expect("passive suffix");
+}
+
+#[test]
+fn paused_compaction_ui_follows_closed_suffix() {
+    for reactive in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("start");
+        let cid = before_inference_policy(&mut h);
+        if reactive {
+            h.config
+                .available_roles
+                .get_mut(&h.config.selected_role)
+                .expect("role")
+                .compactions
+                .clear();
+        }
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        h.submit_user_prompt(test_session_id("s1"), "queued".to_owned())
+            .expect("submit");
+        h.handle_compact_request(
+            crate::harness::harness_connection_id(),
+            test_session_id("s1"),
+            Some(&id),
+        );
+        append_passive_suffix(&mut h, &id);
+        if reactive {
+            let ordinary = read_nth_prompt_created(&h, 1);
+            h.handle_provider_response_finished(context_overflow_response(&ordinary))
+                .expect("overflow");
+        }
+        let head = h.agent_runtime.agent_registry.agents[&cid]
+            .identity
+            .head
+            .expect("suffix");
+        fail_summary(&mut h, 1 + usize::from(reactive));
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(id.as_str())
+            .expect("records");
+        let starts = records
+            .iter()
+            .filter_map(|r| match &r.event {
+                Event::AgentStandaloneCompactionStarted(start) => Some(start),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(starts.len(), 2, "reactive={reactive}");
+        assert_eq!(
+            starts[1].supersedes.as_ref(),
+            Some(&starts[0].transaction_id)
+        );
+        assert_eq!(starts[1].cut, starts[0].cut);
+        assert_eq!(
+            starts[1].resume_through,
+            Some(tau_proto::AgentHead::Node(head))
+        );
+        let index = records.iter().position(|record|
+            matches!(&record.event, Event::AgentStandaloneCompactionStarted(start) if start == starts[1])
+        ).expect("successor");
+        let before =
+            tau_core::AgentTree::try_from_events(id.clone(), &records[..index]).expect("prefix");
+        let mut invalid = starts[1].clone();
+        invalid.resume_through = Some(tau_proto::AgentHead::Root);
+        assert!(
+            before
+                .validate_event(&Event::AgentStandaloneCompactionStarted(invalid))
+                .is_err()
+        );
+        if !reactive {
+            let mut advanced = starts[1].clone();
+            advanced.cut = tau_proto::AgentHead::Node(head);
+            assert_ne!(advanced.cut, starts[0].cut);
+            assert!(
+                before
+                    .validate_event(&Event::AgentStandaloneCompactionStarted(advanced))
+                    .is_err()
+            );
+        }
+        assert!(
+            before
+                .validate_event_at(tau_core::AgentEventParent::Root, &records[index].event)
+                .is_err()
+        );
+        if reactive {
+            // Accept the UI request one prompt generation earlier, before
+            // materialization. Only the later claim should now be stale.
+            let mut stale = records[..index].to_vec();
+            let accepted = stale
+                .iter()
+                .position(|r| matches!(r.event, Event::AgentManualCompactionRequested(_)))
+                .expect("request");
+            let materialized = stale[..accepted]
+                .iter()
+                .rposition(|r| matches!(r.event, Event::AgentPromptStarted(_)))
+                .expect("materialization");
+            let mut events = stale[materialized..=accepted]
+                .iter()
+                .map(|r| r.event.clone())
+                .collect::<Vec<_>>();
+            events.rotate_right(1);
+            if let Event::AgentManualCompactionRequested(request) = &mut events[0] {
+                request.target_generation =
+                    tau_proto::MaterializedPromptGeneration::from_inference_generation(1);
+            }
+            for (record, event) in stale[materialized..=accepted].iter_mut().zip(events) {
+                record.event = event;
+            }
+            let tree = tau_core::AgentTree::try_from_events(id.clone(), &stale)
+                .expect("earlier acceptance");
+            assert!(tree.validate_event(&records[index].event).is_err());
+        }
+        tau_core::AgentTree::try_from_events(id, &records).expect("replay");
+        h.shutdown().expect("shutdown");
+    }
+}
+
+fn add_second_model(h: &mut Harness) {
+    let model: tau_proto::ModelId = "test/model".into();
+    let owner = h.provider_runtime.model_routes[&model].clone();
+    let mut alternate = h.provider_runtime.model_info[&model].clone();
+    alternate.id = "test/second".into();
+    h.provider_runtime
+        .available_models
+        .push(alternate.id.clone());
+    h.provider_runtime
+        .model_routes
+        .insert(alternate.id.clone(), owner);
+    h.provider_runtime
+        .model_info
+        .insert(alternate.id.clone(), alternate);
+}
+
+#[test]
+fn paused_compaction_model_switch_only_releases_new_input() {
+    for cold in [false, true] {
+        for fresh in [false, true] {
+            let td = TempDir::new().expect("tempdir");
+            let mut h = quiet_provider_harness(td.path()).expect("start");
+            let cid = before_inference_policy(&mut h);
+            let id = durable_agent_id_for_conversation(&h, &cid);
+            h.submit_user_prompt(test_session_id("s1"), "first".to_owned())
+                .expect("submit");
+            fail_summary(&mut h, 1);
+            if cold {
+                h.shutdown().expect("shutdown");
+                drop(h);
+                wait_for_session_unlock(td.path(), "s1");
+                h = quiet_provider_harness_with_start_reason(
+                    td.path(),
+                    tau_proto::SessionStartReason::Resume,
+                )
+                .expect("resume");
+            }
+            let cid = h
+                .runtime_agent_id_for_target_agent(Some(id.as_str()))
+                .expect("loaded");
+            add_second_model(&mut h);
+            if fresh {
+                h.submit_user_prompt(test_session_id("s1"), "second".to_owned())
+                    .expect("submit");
+            }
+            select_asset_model(&mut h, "test/second");
+            assert!(!projects_pause(&h, &id));
+            assert!(
+                h.inference_compaction_failure(&cid, None).is_none(),
+                "cold={cold} fresh={fresh}"
+            );
+            let records = h
+                .session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(id.as_str())
+                .expect("records");
+            let ordinary = records
+                .iter()
+                .filter(|record| {
+                    matches!(&record.event, Event::AgentInferenceDispatchStarted(start)
+                    if start.operation == tau_proto::PromptOperation::Inference)
+                })
+                .count();
+            assert_eq!(
+                ordinary,
+                1 + usize::from(fresh),
+                "cold={cold} fresh={fresh}"
+            );
+            if fresh {
+                let prompt = read_nth_prompt_created(&h, if cold { 0 } else { 2 });
+                h.handle_provider_response_finished(provider_text_response(
+                    &prompt.agent_prompt_id,
+                    prompt.agent_id,
+                    "done",
+                ))
+                .expect("complete");
+            }
+            select_asset_model(&mut h, "test/model");
+            assert!(projects_pause(&h, &id));
+            assert!(h.dispatch_blocked_for(&cid));
+            h.shutdown().expect("shutdown");
+        }
+    }
+}
+
+fn projects_pause(h: &Harness, id: &tau_proto::AgentId) -> bool {
+    h.agent_runtime
+        .agent_watch
+        .provider_status
+        .get(id.as_str())
+        .is_some_and(|status| {
+            matches!(
+                status.state,
+                tau_proto::AgentWatchProviderState::Blocked {
+                    category: tau_proto::AgentWatchProviderCategory::Compaction
+                }
+            )
+        })
+}
+
+#[test]
+fn paused_compaction_follows_pinned_role_not_default() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    let cid = before_inference_policy(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let role = h.config.selected_role.clone();
+    h.submit_user_prompt(test_session_id("s1"), "first".to_owned())
+        .expect("submit");
+    fail_summary(&mut h, 1);
+    add_second_model(&mut h);
+    let mut other = h.config.available_roles[&role].clone();
+    other.model = Some("test/second".into());
+    h.config.available_roles.insert("other".to_owned(), other);
+    let client = crate::harness::harness_connection_id();
+    h.handle_ui_role_select(
+        client,
+        tau_proto::UiRoleSelect {
+            role: "other".to_owned(),
+        },
+    )
+    .expect("default");
+    assert!(projects_pause(&h, &id));
+    h.submit_user_prompt(test_session_id("s1"), "second".to_owned())
+        .expect("submit");
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        2
+    );
+    h.handle_ui_role_update(
+        client,
+        tau_proto::UiRoleUpdate {
+            role,
+            action: tau_proto::UiRoleUpdateAction::SetModel {
+                model: Some("test/second".into()),
+            },
+        },
+    )
+    .expect("pin");
+    assert!(!projects_pause(&h, &id));
+    assert_eq!(
+        read_nth_prompt_created(&h, 2).operation,
+        tau_proto::PromptOperation::Inference
+    );
+    h.shutdown().expect("shutdown");
+}
+
+/// Cancellation suppresses summary delivery, not the committed activation
+/// transfer.
+#[test]
+fn paused_compaction_cancelled_start_still_takes_over_trigger() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    enable_remote_compaction_for_test_model(&mut h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model")
+        .supports_standalone_compaction = true;
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    h.submit_user_prompt(test_session_id("s1"), "ordinary".to_owned())
+        .expect("submit");
+    let inference = read_nth_prompt_created(&h, 0);
+    h.publish_agent_delivery_with_advice(
+        &cid,
+        id.to_string(),
+        "during inference".into(),
+        tau_proto::AgentMessageKind::Message,
+        None,
+    )
+    .expect("wake");
+    let _tool = connect_test_tool(&mut h, "hold-start");
+    h.handle_extension_event(
+        "hold-start",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_STANDALONE_COMPACTION_STARTED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register");
+    h.handle_provider_response_finished(context_overflow_response(&inference))
+        .expect("park start");
+    h.handle_cancel_prompt(
+        crate::harness::harness_connection_id(),
+        &tau_proto::UiCancelPrompt {
+            session_id: test_session_id("s1"),
+            target_agent_id: Some(id.clone()),
+            agent_prompt_id: Some(inference.agent_prompt_id),
+        },
+    );
+    h.handle_extension_event(
+        "hold-start",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release");
+    assert_eq!(
+        event_log_count(
+            &h,
+            |event| matches!(event,Event::AgentStandaloneCompactionFailed(failed) if failed.reason == tau_proto::StandaloneCompactionFailureReason::Cancelled)
+        ),
+        1
+    );
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_message_wakes
+            .len(),
+        1
+    );
+    assert!(!h.has_ready_message_wake_on_selected_branch(&cid));
+    h.shutdown().expect("shutdown");
+    drop(h);
+    wait_for_session_unlock(td.path(), "s1");
+    let mut h =
+        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    let cid = h
+        .runtime_agent_id_for_target_agent(Some(id.as_str()))
+        .expect("loaded");
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_message_wakes
+            .len(),
+        1
+    );
+    assert!(!h.has_ready_message_wake_on_selected_branch(&cid));
+    h.shutdown().expect("shutdown");
+}

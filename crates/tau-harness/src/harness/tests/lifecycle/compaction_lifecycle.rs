@@ -2,8 +2,8 @@
 
 use super::super::dispatch::compaction_reactive_rolling::append_capacity_history;
 use super::super::dispatch::{
-    context_overflow_response, enable_remote_compaction_for_test_model, provider_text_response,
-    provider_tool_response, standalone_compaction_success_response,
+    context_overflow_response, enable_remote_compaction_for_test_model, event_log_count,
+    provider_text_response, provider_tool_response, standalone_compaction_success_response,
 };
 use super::*;
 
@@ -1429,15 +1429,22 @@ fn output_length_continuation_delivers_exactly_one_captured_successor() {
 /// ordinary inference.
 #[test]
 fn output_length_reactive_compaction_terminalizes_exact_descendant() {
-    check_reactive_descendant(false);
+    check_reactive_descendant(false, false, true);
+}
+
+#[test]
+fn paused_compaction_manual_recovery_terminalizes_exact_descendant() {
+    for reopen in [false, true] {
+        check_reactive_descendant(false, true, reopen);
+    }
 }
 
 #[test]
 fn output_length_reactive_descendant_tool_round_rearms_budget() {
-    check_reactive_descendant(true);
+    check_reactive_descendant(true, false, false);
 }
 
-fn check_reactive_descendant(tool_round: bool) {
+fn check_reactive_descendant(tool_round: bool, manual: bool, reopen: bool) {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("start");
     enable_remote_compaction_for_test_model(&mut h);
@@ -1531,13 +1538,27 @@ fn check_reactive_descendant(tool_round: bool) {
             .map(|status| &status.state),
         Some(tau_proto::AgentWatchProviderState::RecoveringContext { attempt: 4 })
     ));
+    let compact = if manual {
+        h = restore_failed_reactive(h, &td, &compact);
+        read_nth_prompt_created(&h, 0)
+    } else {
+        compact
+    };
     h.handle_provider_response_finished(provider_text_response(
         &compact.agent_prompt_id,
         compact.agent_id.clone(),
         "compact replacement",
     ))
     .expect("compaction succeeds");
-    let descendant = read_nth_prompt_created(&h, 3);
+    let descendant = read_nth_prompt_created(&h, if manual { 1 } else { 3 });
+    assert!(
+        h.session_runtime
+            .agent_store
+            .agent(source.agent_id.as_str())
+            .expect("tree")
+            .output_length_lineage_owner_for_prompt(&descendant.agent_prompt_id)
+            .is_some()
+    );
     if tool_round {
         h.handle_provider_response_finished(provider_tool_response(
             &descendant,
@@ -1592,12 +1613,16 @@ fn check_reactive_descendant(tool_round: bool) {
         h.shutdown().expect("shutdown");
         return;
     }
-    h.shutdown().expect("shutdown at reactive descendant cut");
-    drop(h);
-    let mut h =
-        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
-            .expect("cold reactive restore");
-    enable_remote_compaction_for_test_model(&mut h);
+    if reopen {
+        h.shutdown().expect("shutdown at reactive descendant cut");
+        drop(h);
+        h = quiet_provider_harness_with_start_reason(
+            td.path(),
+            tau_proto::SessionStartReason::Resume,
+        )
+        .expect("cold reactive restore");
+        enable_remote_compaction_for_test_model(&mut h);
+    }
     let unrelated_cid = h.create_durable_user_agent(
         h.session_runtime.current_session_id.clone(),
         &h.config.selected_role.clone(),
@@ -1647,8 +1672,19 @@ fn check_reactive_descendant(tool_round: bool) {
         })
         .collect::<Vec<_>>();
     assert_eq!(
+        records
+            .iter()
+            .filter(|record| matches!(record.event, Event::AgentOuterTurnFinished(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
         reactive_trace,
-        ["rejection", "start"],
+        if manual {
+            vec!["rejection", "start", "start"]
+        } else {
+            vec!["rejection", "start"]
+        },
         "the canonical rejection must commit exactly once before recovery starts, including after cold replay"
     );
     let rejected = responses
@@ -1677,7 +1713,7 @@ fn check_reactive_descendant(tool_round: bool) {
             .iter()
             .filter(|record| matches!(record.event, Event::AgentStandaloneCompactionStarted(_)))
             .count(),
-        1
+        1 + usize::from(manual)
     );
     assert!(responses.iter().any(|response| {
         response.agent_prompt_id == descendant.agent_prompt_id
@@ -1702,7 +1738,7 @@ fn check_reactive_descendant(tool_round: bool) {
             .iter()
             .filter(|record| matches!(record.event, Event::AgentPromptStarted(_)))
             .count(),
-        4
+        4 + usize::from(manual)
     );
     h.shutdown().expect("shutdown");
 }
@@ -1712,6 +1748,12 @@ fn check_reactive_descendant(tool_round: bool) {
 /// that checkpoint and the sole Cancelled terminal without provider delivery.
 #[test]
 fn output_length_reactive_post_compaction_checkpoint_cut_is_cancellable() {
+    for manual in [false, true] {
+        check_reactive_checkpoint_cut(manual);
+    }
+}
+
+fn check_reactive_checkpoint_cut(manual: bool) {
     let td = TempDir::new().expect("tempdir");
     let source_agent_id;
     let descendant_prompt_id;
@@ -1734,6 +1776,12 @@ fn output_length_reactive_post_compaction_checkpoint_cut_is_cancellable() {
         h.handle_provider_response_finished(context_overflow_response(&successor))
             .expect("plan recovery");
         let compact = read_nth_prompt_created(&h, 2);
+        let compact = if manual {
+            h = restore_failed_reactive(h, &td, &compact);
+            read_nth_prompt_created(&h, 0)
+        } else {
+            compact
+        };
         let _interceptor = connect_test_tool(&mut h, "reactive-checkpoint-cut");
         h.handle_extension_event(
             "reactive-checkpoint-cut",
@@ -1769,22 +1817,7 @@ fn output_length_reactive_post_compaction_checkpoint_cut_is_cancellable() {
             .to_vec();
         h.shutdown().expect("shutdown before crash cut");
     }
-    let journal_path = td
-        .path()
-        .join("agents")
-        .join(source_agent_id.as_str())
-        .join("events.cbor");
-    let mut journal = File::create(&journal_path).expect("rewrite crash cut");
-    for record in &cut_records {
-        let mut encoded = Vec::new();
-        ciborium::into_writer(record, &mut encoded).expect("encode cut record");
-        journal
-            .write_all(&(encoded.len() as u64).to_le_bytes())
-            .expect("write cut length");
-        journal.write_all(&encoded).expect("write cut record");
-    }
-    journal.sync_all().expect("sync crash cut");
-
+    rewrite_crash_cut(&td, &source_agent_id, &cut_records);
     let mut restored =
         quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
             .expect("cold restore");
@@ -1965,6 +1998,128 @@ fn output_length_after_ordinary_compaction_commits_without_plan() {
             .prompt_runtime
             .pending_publish_completions
             .is_empty()
+    );
+    h.shutdown().expect("shutdown");
+}
+
+fn rewrite_crash_cut(
+    td: &TempDir,
+    source_agent_id: &tau_proto::AgentId,
+    cut_records: &[tau_core::PersistedAgentEvent],
+) {
+    let journal_path = td
+        .path()
+        .join("agents")
+        .join(source_agent_id.as_str())
+        .join("events.cbor");
+    let mut journal = File::create(&journal_path).expect("rewrite crash cut");
+    for record in cut_records {
+        let mut encoded = Vec::new();
+        ciborium::into_writer(record, &mut encoded).expect("encode cut record");
+        journal
+            .write_all(&(encoded.len() as u64).to_le_bytes())
+            .expect("write cut length");
+        journal.write_all(&encoded).expect("write cut record");
+    }
+    journal.sync_all().expect("sync crash cut");
+}
+fn fail_reactive(h: &mut Harness, compact: &tau_proto::AgentPromptCreated) {
+    let mut error = context_overflow_response(compact);
+    error.failure_kind = Some(tau_proto::ProviderFailureKind::RequestRejected);
+    error.error_category = Some(tau_proto::ProviderErrorCategory::PromptFlagged);
+    h.handle_provider_response_finished(error)
+        .expect("failed reactive summary");
+}
+
+/// Stop after the failure, before the ordinary idle transition settles the
+/// turn.
+fn restore_failed_reactive(
+    mut h: Harness,
+    td: &TempDir,
+    compact: &tau_proto::AgentPromptCreated,
+) -> Harness {
+    fail_reactive(&mut h, compact);
+    let source_agent_id = compact.agent_id.clone();
+    let mut cut_records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(source_agent_id.as_str())
+        .expect("records");
+    cut_records.truncate(
+        cut_records
+            .iter()
+            .position(|r| matches!(r.event, Event::AgentStandaloneCompactionFailed(_)))
+            .expect("failure")
+            + 1,
+    );
+    h.shutdown().expect("shutdown");
+    drop_and_wait_for_compaction_replay(h, td.path(), &source_agent_id);
+    rewrite_crash_cut(td, &source_agent_id, &cut_records);
+
+    h = quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+        .expect("restore");
+    enable_remote_compaction_for_test_model(&mut h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model")
+        .supports_standalone_compaction = true;
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        test_session_id("s1"),
+        Some(&compact.agent_id),
+    );
+
+    h
+}
+
+#[test]
+fn paused_compaction_manual_recovery_does_not_reopen_settled_turn() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    enable_remote_compaction_for_test_model(&mut h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model")
+        .supports_standalone_compaction = true;
+    h.submit_user_prompt(test_session_id("s1"), "closed turn".to_owned())
+        .expect("submit");
+    let source = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(reasoning_only_length_response(&source, 3))
+        .expect("plan");
+    let successor = read_nth_prompt_created(&h, 1);
+    h.handle_provider_response_finished(context_overflow_response(&successor))
+        .expect("reject");
+    let compact = read_nth_prompt_created(&h, 2);
+    fail_reactive(&mut h, &compact);
+    assert_eq!(
+        event_log_count(&h, |event| matches!(
+            event,
+            Event::AgentOuterTurnFinished(_)
+        )),
+        1
+    );
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        test_session_id("s1"),
+        Some(&compact.agent_id),
+    );
+    let retry = read_nth_prompt_created(&h, 3);
+    h.handle_provider_response_finished(provider_text_response(
+        &retry.agent_prompt_id,
+        retry.agent_id,
+        "summary",
+    ))
+    .expect("success");
+    let fresh = read_nth_prompt_created(&h, 4);
+    assert!(
+        h.session_runtime
+            .agent_store
+            .agent(source.agent_id.as_str())
+            .expect("tree")
+            .output_length_lineage_owner_for_prompt(&fresh.agent_prompt_id)
+            .is_none()
     );
     h.shutdown().expect("shutdown");
 }

@@ -282,9 +282,12 @@ impl Harness {
                     )
                 });
         let safe_boundary = target_tree.is_some_and(|tree| {
+            if blocked_recovery.is_some() && normalized_blocked_cut.is_none() {
+                return false;
+            }
             if ui_request {
                 tree.contains_head_ancestry(accepted.request.requested_target_head, current_head)
-                    && (blocked_recovery.is_some() && normalized_blocked_cut.is_some()
+                    && (blocked_recovery.is_some()
                         || tree.closed_provider_prefix_at_or_before(current_head) == current_head)
                     && tree.ordinary_inference_generation() == accepted.request.target_generation
             } else if accepted.request.required_tool_source().resume_inference {
@@ -296,11 +299,10 @@ impl Harness {
                             .required_tool_source()
                             .initiating_tool_call_id,
                     )
+            } else if blocked_recovery.is_some() {
+                tree.contains_head_ancestry(accepted.request.requested_target_head, current_head)
             } else {
-                blocked_recovery.as_ref().map_or_else(
-                    || current_head == accepted.request.requested_target_head,
-                    |_| normalized_blocked_cut.is_some(),
-                )
+                current_head == accepted.request.requested_target_head
             }
         });
         if !safe_boundary {

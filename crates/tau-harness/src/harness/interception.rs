@@ -2963,12 +2963,26 @@ impl Harness {
             );
             return;
         }
-        if !matches!(
-            self.try_start_queued_ui_compaction(cid),
-            super::provider_closed_boundary::BoundaryOutcome::NoRequest
-                | super::provider_closed_boundary::BoundaryOutcome::Ordinary
-                | super::provider_closed_boundary::BoundaryOutcome::TerminalCommitted
-        ) {
+        // This dispatch may itself be a reactive summary. A UI request
+        // accepted during inference must wait for its outcome.
+        if !self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(cid)
+            .is_some_and(|agent| {
+                matches!(
+                    agent.dispatch.activation_dispatch,
+                    crate::agent::ActivationDispatchState::Running { .. }
+                )
+            })
+            && !matches!(
+                self.try_start_queued_ui_compaction(cid),
+                super::provider_closed_boundary::BoundaryOutcome::NoRequest
+                    | super::provider_closed_boundary::BoundaryOutcome::Ordinary
+                    | super::provider_closed_boundary::BoundaryOutcome::TerminalCommitted
+            )
+        {
             return;
         }
         // A direct post-tool continuation can bypass the idle queue. When it

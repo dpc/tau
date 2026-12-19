@@ -1903,6 +1903,43 @@ impl Harness {
         );
     }
 
+    /// A role edit may change a pinned agent even when the default is
+    /// unchanged.
+    fn effective_agent_models(&self) -> Vec<(AgentId, Option<ModelId>)> {
+        self.agent_runtime
+            .agent_registry
+            .agents
+            .iter()
+            .map(|(id, agent)| (id.clone(), self.model_for_agent_role(agent)))
+            .collect()
+    }
+
+    fn advance_after_role_change(
+        &mut self,
+        previous: Vec<(AgentId, Option<ModelId>)>,
+        was_empty: bool,
+    ) {
+        if previous.iter().any(|(id, model)| {
+            self.agent_runtime
+                .agent_registry
+                .agents
+                .get(id)
+                .is_some_and(|agent| self.model_for_agent_role(agent) != *model)
+        }) {
+            self.advance_after_model_change();
+        } else if was_empty
+            && self.config.selected_model.is_some()
+            && self.session_runtime.turn_state.is_idle()
+        {
+            self.try_advance_queue();
+        }
+    }
+
+    fn advance_after_model_change(&mut self) {
+        self.drain_publish_idle_dispatches();
+        self.try_advance_queue();
+    }
+
     pub(super) fn handle_ui_role_select(
         &mut self,
         client_id: &tau_proto::ConnectionId,
@@ -1921,6 +1958,7 @@ impl Harness {
 
         self.clear_cache_refreshes(tau_proto::ProviderCacheRefreshCancelReason::PolicyChanged);
         let was_empty = self.config.selected_model.is_none();
+        let previous = self.effective_agent_models();
         self.config.selected_role = select.role.clone();
         self.reconcile_selected_model_with_available();
         self.reconcile_agent_context_usage_models();
@@ -1931,12 +1969,7 @@ impl Harness {
             );
         }
         self.publish_current_model_state();
-        if was_empty
-            && self.config.selected_model.is_some()
-            && self.session_runtime.turn_state.is_idle()
-        {
-            self.try_advance_queue();
-        }
+        self.advance_after_role_change(previous, was_empty);
         Ok(true)
     }
 
@@ -2036,6 +2069,9 @@ impl Harness {
             client_id,
             format!("agent `{agent_name}` model set to {}", select.model),
         );
+        if model_changed {
+            self.advance_after_model_change();
+        }
         Ok(true)
     }
 
@@ -2129,6 +2165,7 @@ impl Harness {
             );
             return Ok(true);
         }
+        let previous = self.effective_agent_models();
         let mut selected_role_changed = false;
         let selected_was_empty = self.config.selected_model.is_none();
         match req.action {
@@ -2154,13 +2191,8 @@ impl Harness {
         if selected_role_changed {
             self.reconcile_selected_model_with_available();
             self.publish_current_model_state();
-            if selected_was_empty
-                && self.config.selected_model.is_some()
-                && self.session_runtime.turn_state.is_idle()
-            {
-                self.try_advance_queue();
-            }
         }
+        self.advance_after_role_change(previous, selected_was_empty);
         self.publish_event(
             None,
             Event::HarnessRolesAvailable(tau_proto::HarnessRolesAvailable {

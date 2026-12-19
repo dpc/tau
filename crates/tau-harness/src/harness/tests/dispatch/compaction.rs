@@ -5394,12 +5394,38 @@ fn manual_cross_compaction_repairs_blocked_open_prefix_target() {
     let (prefix, assistant, results) =
         seed_historical_open_prefix_failure(&mut h, &target_cid, "echo/model");
 
+    let _interceptor = connect_test_tool(&mut h, "passive-interceptor");
+    h.handle_extension_event(
+        "passive-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PASSIVE_CONTEXT_APPENDED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register");
+    super::compaction_failure_recovery::append_passive_suffix(&mut h, &target_id);
     h.request_agent_tool_compaction(
         &caller_cid,
         &call,
         ToolName::new("agent_compact"),
         Some(&target_id),
     );
+    h.handle_extension_event(
+        "passive-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release");
+    let advanced = tau_proto::AgentHead::Node(
+        h.agent_runtime.agent_registry.agents[&target_cid]
+            .identity
+            .head
+            .expect("suffix"),
+    );
+    assert_ne!(results, advanced);
     let starts: Vec<_> = event_log_events(&h)
         .into_iter()
         .filter_map(|event| match event {
@@ -5413,7 +5439,7 @@ fn manual_cross_compaction_repairs_blocked_open_prefix_target() {
     assert_eq!(starts[0].cut, assistant);
     assert_eq!(starts[0].resume_through, Some(results));
     assert_eq!(starts[1].cut, prefix);
-    assert_eq!(starts[1].resume_through, Some(results));
+    assert_eq!(starts[1].resume_through, Some(advanced));
     assert_eq!(
         starts[1].supersedes.as_ref(),
         Some(&starts[0].transaction_id)
@@ -5422,10 +5448,9 @@ fn manual_cross_compaction_repairs_blocked_open_prefix_target() {
         starts[1].trigger,
         tau_proto::StandaloneCompactionTrigger::ManualAgentTool { .. }
     ));
-    let retry = read_nth_prompt_created(&h, 1);
     h.handle_provider_response_finished(provider_text_response(
-        &retry.agent_prompt_id,
-        retry.agent_id,
+        &starts[1].compact_prompt_id,
+        target_id,
         "cross-agent recovered summary",
     ))
     .expect("accept cross-agent recovery");
@@ -5435,6 +5460,9 @@ fn manual_cross_compaction_repairs_blocked_open_prefix_target() {
             .activation_dispatch,
         crate::agent::ActivationDispatchState::None
     ));
+    let events = event_log_events(&h);
+    assert_eq!(events.iter().filter(|event| matches!(event, Event::ProviderToolResult(result) if result.call_id==call.id && result.kind==tau_proto::ToolResultKind::BackgroundPlaceholder)).count(),1);
+    assert_eq!(events.iter().filter(|event| matches!(event, Event::ToolBackgroundResult(result) if result.call_id==call.id)).count(),1);
     h.shutdown().expect("shutdown");
 }
 

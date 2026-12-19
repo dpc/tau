@@ -6593,10 +6593,8 @@ impl AgentTree {
                 }
                 tau_proto::ManualCompactionTool::AgentCompact => {
                     if started.supersedes.is_some() {
-                        self.is_ancestor_head(started.cut, accepted.requested_target_head)
-                            && started
-                                .resume_through
-                                .is_none_or(|resume| resume == accepted.requested_target_head)
+                        self.is_ancestor_head(accepted.requested_target_head, head)
+                            && started.resume_through.is_none_or(|resume| resume == head)
                     } else {
                         self.active_provider_window_contains(
                             accepted.requested_target_head,
@@ -6618,16 +6616,10 @@ impl AgentTree {
                 ));
             };
             let accepted = &request.requested;
-            let valid_cut = if started.supersedes.is_some() {
-                self.is_ancestor_head(started.cut, accepted.requested_target_head)
-                    && started
-                        .resume_through
-                        .is_none_or(|resume| resume == accepted.requested_target_head)
-            } else {
-                self.is_ancestor_head(accepted.requested_target_head, head)
-                    && self.active_provider_window_contains(head, started.cut)
-                    && started.resume_through.is_none_or(|resume| resume == head)
-            };
+            // Acceptance pins ancestry, not the eventual closed boundary. The
+            // common checks below enforce the active window and failed cut.
+            let valid_cut = self.is_ancestor_head(accepted.requested_target_head, head)
+                && started.resume_through.is_none_or(|resume| resume == head);
             let eligible_automatic_finished = accepted
                 .ui_source()
                 .and_then(|source| source.eligible_automatic_transaction_id.as_ref())
@@ -7281,12 +7273,53 @@ impl AgentTree {
         ) {
             return None;
         }
-        let source = self.reactive_compaction_source_prompt(id)?;
-        self.inference_dispatches
-            .get(source)?
-            .recovery_disposition
-            .plans_compaction()
-            .then_some(source)
+        // An explicit repair inherits the rejected inference's spent budget,
+        // not its automatic retry or provider-watch authority.
+        use tau_proto::StandaloneCompactionTrigger as Trigger;
+        let mut current = transaction;
+        let source = loop {
+            let previous = match &current.started.trigger {
+                Trigger::ReactiveContextOverflow {
+                    failed_agent_prompt_id,
+                }
+                | Trigger::ReactivePreflightFailure {
+                    failed_agent_prompt_id,
+                    ..
+                } => break failed_agent_prompt_id,
+                Trigger::AutomaticContextRetreat {
+                    failed_transaction_id,
+                    ..
+                }
+                | Trigger::AutomaticOutputLengthContinuation {
+                    failed_transaction_id,
+                } => failed_transaction_id,
+                Trigger::Manual | Trigger::ManualUi { .. } | Trigger::ManualAgentTool { .. } => {
+                    current.started.supersedes.as_ref()?
+                }
+                _ => return None,
+            };
+            // Validated links point strictly backwards in commit order.
+            current = self.compaction_transactions.get(previous)?;
+        };
+        let dispatch = self.inference_dispatches.get(source)?;
+        let owner = self.output_length_lineage_owner(source)?;
+        if !dispatch.recovery_disposition.plans_compaction()
+            || !self.outer_turn_is_open(&owner.outer_turn_id)
+            || self.outer_turns.active.as_ref() != Some(&owner.outer_turn_id)
+        {
+            return None;
+        }
+        // Another model may already have settled or rearmed this turn.
+        let settled = self.inference_dispatch_order[dispatch.output_length_owner_index?..]
+            .iter()
+            .any(|prompt| {
+                let later = &self.inference_dispatches[prompt];
+                matches!(&later.output_length_disposition,
+                    tau_proto::OutputLengthDisposition::ContinuationTerminal { outer_turn_id, .. }
+                    if outer_turn_id == &owner.outer_turn_id)
+                    || self.output_length_response_rearms_budget(prompt)
+            });
+        (!settled).then_some(source)
     }
 
     /// Returns the durable harness-authored attempt for one finished inference.
