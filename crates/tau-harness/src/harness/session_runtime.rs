@@ -2949,6 +2949,20 @@ impl Harness {
                 self.derive_replay_prompt_activations(agent_id.as_str());
             if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                 if let Some(tree) = self.session_runtime.agent_store.agent(agent_id.as_str()) {
+                    // Navigation can abandon the reminder while waiting for
+                    // provider admission. Restore retirement only until its
+                    // activation transfers to a checkpoint or compaction.
+                    if derive_activations
+                        && let Some((response, steer)) = tree.selected_status_challenge_branch()
+                        && replay_prompt_activations
+                            .iter()
+                            .any(|occ| occ.node_id() == Some(steer))
+                    {
+                        conv.turn.challenge_branch = Some(path_crate_agent::ChallengeBranch {
+                            response: tau_proto::AgentHead::Node(response),
+                            through: tau_proto::AgentHead::Node(steer),
+                        });
+                    }
                     let triggers = &mut conv.dispatch.prompt_triggers;
                     triggers.first_live = tree.next_event_seq();
                     triggers

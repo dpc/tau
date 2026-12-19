@@ -83,7 +83,7 @@ fn prompt_trigger_observer_classifies_recovered_and_live_activations() {
 
 /// Changes current selection before startup so recovery must use its
 /// checkpoint.
-pub(super) fn resume_with_changed_model(state: &Path) -> Harness {
+pub(in crate::harness::tests) fn resume_with_changed_model(state: &Path) -> Harness {
     quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
         "s1",
         state,

@@ -256,20 +256,21 @@ fn abandoned_challenge() {
 #[test]
 fn abandoned_held_challenge_suffix() {
     for reject_first in [false, true] {
-        check_held_challenge(reject_first, None);
+        check_held_challenge(reject_first, None, true);
     }
     for restart in [false, true] {
-        check_held_challenge(false, Some(restart));
+        check_held_challenge(false, Some(restart), true);
     }
+    check_held_challenge(false, Some(true), false);
 }
 
-fn check_held_challenge(reject_first: bool, reselect_after_restart: Option<bool>) {
+fn check_held_challenge(reject_first: bool, reselect_after_restart: Option<bool>, cli: bool) {
     let temp = TempDir::new().expect("temp");
     let mut h = quiet_provider_harness(temp.path()).expect("start");
     h.install_internal_tool_handlers(vec![Arc::new(dispatch::RejectingStatusTool)]);
     let cid = ensure_test_user_agent(&mut h);
     let agent = durable_agent_id_for_conversation(&h, &cid);
-    let response = challenge(&mut h, &agent, true);
+    let response = challenge(&mut h, &agent, cli);
     let _frames = connect_test_tool(&mut h, "hold");
     h.handle_extension_event(
         "hold",
@@ -374,11 +375,32 @@ fn check_held_challenge(reject_first: bool, reselect_after_restart: Option<bool>
         initial
     );
     let next = read_nth_prompt_created(&h, initial);
-    assert!(prompt_context_contains(&next, "message tool"));
-    assert!(!prompt_context_contains(
-        &next,
-        crate::harness::WORKING_FINAL_STATUS_REMINDER
-    ));
+    assert_eq!(prompt_context_contains(&next, "message tool"), cli);
+    assert_eq!(
+        prompt_context_contains(&next, crate::harness::WORKING_FINAL_STATUS_REMINDER),
+        !cli
+    );
+    if !cli {
+        // Crash with the steer selected again, before its new dispatch.
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent.as_str())
+            .expect("events");
+        let moved = records
+            .iter()
+            .rposition(|r| matches!(r.event, Event::AgentHeadMoved(_)))
+            .expect("reselection");
+        let resumed = restart_at(h, &temp, &agent, &records[..=moved]);
+        assert_eq!(
+            dispatch::event_log_count(&resumed, |e| matches!(e, Event::AgentOuterTurnStarted(_))),
+            1
+        );
+        assert!(prompt_context_contains(
+            &read_nth_prompt_created(&resumed, 0),
+            crate::harness::WORKING_FINAL_STATUS_REMINDER
+        ));
+    }
 }
 
 /// Reselecting before the response keeps both reminders and the original turn.
@@ -849,18 +871,23 @@ fn restart_at(
         .expect("resume")
 }
 
+fn start_with_continues(h: &mut Harness, count: usize) -> AgentId {
+    let cid = ensure_test_user_agent(h);
+    let agent = durable_agent_id_for_conversation(h, &cid);
+    user(h, &agent, "original");
+    for index in 0..count {
+        let prompt = read_nth_prompt_created(h, index);
+        h.handle_provider_response_finished(response_continuation::partial_response(&prompt))
+            .expect("partial");
+    }
+    agent
+}
+
 /// Rewind onto the last claimed Continue, after the tool result commits but
 /// before its successor checkpoint. Crash between the move and the finish.
 fn rewind_exhausted_turn(temp: &TempDir) -> (Harness, AgentId, tau_core::NodeId) {
     let mut h = quiet_provider_harness(temp.path()).expect("start");
-    let cid = ensure_test_user_agent(&mut h);
-    let agent = durable_agent_id_for_conversation(&h, &cid);
-    user(&mut h, &agent, "original");
-    for index in 0..16 {
-        let prompt = read_nth_prompt_created(&h, index);
-        h.handle_provider_response_finished(response_continuation::partial_response(&prompt))
-            .expect("partial");
-    }
+    let agent = start_with_continues(&mut h, 16);
     let ancestor = h
         .session_runtime
         .agent_store
@@ -1163,4 +1190,228 @@ fn restored_budget_for_later_occurrence_cut() {
         turn
     );
     assert_eq!(tree.response_continuation_count(), 1);
+}
+
+#[test]
+fn selected_status_challenge_live() {
+    check_selected_challenge(16, None);
+}
+
+#[test]
+fn selected_status_challenge_after_steer() {
+    check_selected_challenge(
+        16,
+        Some(|event| matches!(event, Event::AgentPromptSteered(_))),
+    );
+}
+
+#[test]
+fn selected_status_challenge_after_checkpoint() {
+    check_selected_challenge(
+        16,
+        Some(|event| matches!(event, Event::AgentInferenceDispatchStarted(_))),
+    );
+}
+
+#[test]
+fn selected_status_challenge_after_prompt_start() {
+    check_selected_challenge(
+        16,
+        Some(|event| matches!(event, Event::AgentPromptStarted(_))),
+    );
+}
+
+#[test]
+fn selected_status_challenge_before_any_continue() {
+    check_selected_challenge(
+        0,
+        Some(|event| matches!(event, Event::AgentPromptSteered(_))),
+    );
+}
+
+/// The committed reminder keeps its successor in the same outer turn,
+/// including when the candidate consumed the last allowed Continue.
+fn selected_challenge(
+    temp: &TempDir,
+    count: usize,
+) -> (
+    Harness,
+    AgentId,
+    AgentPromptCreated,
+    Vec<tau_core::PersistedAgentEvent>,
+) {
+    let mut h = quiet_provider_harness(temp.path()).expect("start");
+    h.install_internal_tool_handlers(vec![Arc::new(dispatch::RejectingStatusTool)]);
+    let agent = start_with_continues(&mut h, count);
+    let last = read_nth_prompt_created(&h, count);
+    h.handle_provider_response_finished(dispatch::provider_text_response(
+        &last.agent_prompt_id,
+        agent.clone(),
+        "candidate\ntau-status: working - Checking",
+    ))
+    .expect("candidate");
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("events");
+    assert!(records.iter().any(|r| matches!(&r.event, Event::ProviderResponseFinished(res)
+        if res.agent_prompt_id == last.agent_prompt_id && res.final_status_disposition == FinalStatusDisposition::Challenged)));
+    (h, agent, last, records)
+}
+
+fn check_selected_challenge(count: usize, cut: Option<fn(&Event) -> bool>) {
+    let temp = TempDir::new().expect("temp");
+    let (mut h, agent, last, records) = selected_challenge(&temp, count);
+    let index = if let Some(select) = cut {
+        let end = records.iter().rposition(|r| select(&r.event)).expect("cut");
+        h = restart_at(h, &temp, &agent, &records[..=end]);
+        0
+    } else {
+        count + 1
+    };
+    assert_challenge_successor(h, &agent, &last, index, count);
+}
+
+fn assert_challenge_successor(
+    mut h: Harness,
+    agent: &AgentId,
+    last: &AgentPromptCreated,
+    index: usize,
+    count: usize,
+) {
+    let prompt = read_nth_prompt_created(&h, index);
+    assert!(prompt_context_contains(
+        &prompt,
+        crate::harness::WORKING_FINAL_STATUS_REMINDER
+    ));
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(agent.as_str())
+        .expect("tree");
+    assert_eq!(
+        tree.prompt_started(&prompt.agent_prompt_id)
+            .expect("successor")
+            .outer_turn_id,
+        tree.prompt_started(&last.agent_prompt_id)
+            .expect("candidate")
+            .outer_turn_id
+    );
+    if count == 0 {
+        return;
+    }
+    h.handle_provider_response_finished(response_continuation::partial_response(&prompt))
+        .expect("partial");
+    assert_eq!(
+        dispatch::event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        index + 1
+    );
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("events");
+    assert!(
+        records
+            .iter()
+            .any(|r| matches!(&r.event, Event::ProviderResponseFinished(res)
+            if res.agent_prompt_id == prompt.agent_prompt_id
+                && res.failure_kind == Some(tau_proto::ProviderFailureKind::RequestRejected)))
+    );
+}
+
+fn cut_after_status_steer(temp: &TempDir) -> (AgentId, AgentPromptCreated, tau_core::NodeId) {
+    let (mut h, agent, last, records) = selected_challenge(temp, 16);
+    let end = records
+        .iter()
+        .rposition(|r| matches!(r.event, Event::AgentPromptSteered(_)))
+        .expect("steer");
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(agent.as_str())
+        .expect("tree");
+    let ancestor = records
+        .iter()
+        .rev()
+        .find_map(|r| match &r.event {
+            Event::ProviderResponseFinished(res)
+                if res.stop_reason == tau_proto::ProviderStopReason::Continue =>
+            {
+                tree.assistant_response_node_for_durable_event_seq(r.seq)
+            }
+            _ => None,
+        })
+        .expect("last Continue");
+    h.shutdown().expect("shutdown");
+    drop(h);
+    dispatch::interrupted_inference::install_agent_crash_cut(
+        temp.path(),
+        agent.as_str(),
+        &records[..=end],
+    );
+    (agent, last, ancestor)
+}
+
+#[test]
+fn selected_status_challenge_switch_before_checkpoint() {
+    let temp = TempDir::new().expect("temp");
+    let (agent, last, _) = cut_after_status_steer(&temp);
+    let mut h = dispatch::interrupted_inference::resume_with_changed_model(temp.path());
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("events");
+    let end = records.iter().rposition(|r| matches!(&r.event, Event::AgentInferenceDispatchStarted(d) if d.model == tau_proto::ModelId::from("other/model"))).expect("switched checkpoint");
+    h.shutdown().expect("shutdown");
+    drop(h);
+    dispatch::interrupted_inference::install_agent_crash_cut(
+        temp.path(),
+        agent.as_str(),
+        &records[..=end],
+    );
+    let h = dispatch::interrupted_inference::resume_with_changed_model(temp.path());
+    assert_challenge_successor(h, &agent, &last, 0, 16);
+}
+
+#[test]
+fn selected_status_challenge_departure_before_checkpoint() {
+    let temp = TempDir::new().expect("temp");
+    let (agent, _, ancestor) = cut_after_status_steer(&temp);
+    let mut h = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
+        "s1",
+        temp.path(),
+        tau_proto::SessionStartReason::Resume,
+        crate::HarnessStorageMode::Durable,
+        Some(Box::new(|h| {
+            for entry in h.extensions.entries.values_mut() {
+                entry
+                    .peer_capabilities
+                    .insert(tau_proto::PeerCapability::ProviderAttemptAdmission);
+            }
+        })),
+    )
+    .expect("resume");
+    assert_eq!(h.prompt_coordination.provider_admission.pending.len(), 1);
+    navigate(&mut h, &agent, UiTreeNavigationTarget::Node(ancestor));
+    assert!(h.prompt_coordination.provider_admission.pending.is_empty());
+    for entry in h.extensions.entries.values_mut() {
+        entry
+            .peer_capabilities
+            .remove(&tau_proto::PeerCapability::ProviderAttemptAdmission);
+    }
+    user(&mut h, &agent, "independent");
+    let prompt = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(response_continuation::partial_response(&prompt))
+        .expect("partial");
+    assert_eq!(
+        dispatch::event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        2
+    );
+    assert_eq!(
+        dispatch::event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
+        1
+    );
 }

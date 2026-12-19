@@ -192,6 +192,12 @@ impl AgentTree {
             }
             return self.interrupted_inference_outer_turn(checkpoint);
         }
+        let source = self
+            .inference_dispatches
+            .get(self.inference_dispatch_order.last()?)?;
+        if self.selected_status_challenge(source, head).is_some() {
+            return self.outer_turns.active.clone();
+        }
         let turn = self.response_continuation_outer_turn()?;
         if self.pending_inference_boundary().is_some() {
             return Some(turn);
@@ -216,9 +222,6 @@ impl AgentTree {
                 _ => return None,
             },
         };
-        let source = self
-            .inference_dispatches
-            .get(self.inference_dispatch_order.last()?)?;
         if !self.is_ancestor_head(through, head)
             || !self.response_continuation_dispatch_is_selected(source)
         {
@@ -230,6 +233,45 @@ impl AgentTree {
                 .completed_tool_round_head(source)
                 .is_some_and(|node| self.is_ancestor_head(node, head)))
         .then_some(turn)
+    }
+
+    /// Return the latest selected challenge's response and reminder nodes.
+    /// Only an uncovered reminder still needs branch retirement on navigation.
+    #[must_use]
+    pub fn selected_status_challenge_branch(&self) -> Option<(NodeId, NodeId)> {
+        let source = self
+            .inference_dispatches
+            .get(self.inference_dispatch_order.last()?)?;
+        self.selected_status_challenge(source, AgentHead::Node(self.head?))
+    }
+
+    /// The steer owns activation; its challenged source proves turn identity,
+    /// even before the first Continue. A CLI SessionNotice alone is ambiguous.
+    pub(super) fn selected_status_challenge(
+        &self,
+        source: &InferenceDispatchFold,
+        through: AgentHead,
+    ) -> Option<(NodeId, NodeId)> {
+        let response = source.response_node?;
+        if !source.finished
+            || !source.final_status_challenged
+            || !self.response_continuation_dispatch_is_selected(source)
+            || !self.is_ancestor_head(AgentHead::Node(response), through)
+        {
+            return None;
+        }
+        let mut current = through.as_option();
+        while let Some(id) = current {
+            if id == response {
+                break;
+            }
+            let node = self.node(id)?;
+            if is_activating_status_reminder(&node.entry) {
+                return Some((response, id));
+            }
+            current = node.parent_id;
+        }
+        None
     }
 
     /// Return the completed response still owed a new sampling. A committed
@@ -374,4 +416,24 @@ impl AgentTree {
             self.head.map_or(AgentHead::Root, AgentHead::Node),
         )
     }
+}
+
+fn is_activating_status_reminder(entry: &AgentEntry) -> bool {
+    let AgentEntry::UserInput {
+        submission_source: Some(tau_proto::PromptSubmissionSource::HarnessInternal),
+        inference_activation: true,
+        items,
+        ..
+    } = entry
+    else {
+        return false;
+    };
+    items.iter().any(|item| {
+        matches!(item, ContextItem::Message(message)
+        if message.content.iter().any(|part| matches!(part, ContentPart::HarnessInternalText {
+            authority: tau_proto::ContextAuthority::System,
+            envelope: Some(tau_proto::SemanticEnvelope::StatusReminder),
+            ..
+        })))
+    })
 }

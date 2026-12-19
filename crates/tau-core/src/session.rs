@@ -2388,15 +2388,21 @@ impl AgentTree {
                     .completed_tool_round_head(previous)
                     .is_some_and(|head| self.is_ancestor_head(head, checkpoint.through));
             let continuation_link = self.is_response_continuation_successor(previous, checkpoint);
-            // Direct inference keeps its captured model. A queued manual
+            // Unlike explicit continuation, an activating reminder selects
+            // the current role model, which can change before dispatch.
+            let challenge_link = self.inference_checkpoint_allows_interrupted_retry(checkpoint)
+                && self
+                    .selected_status_challenge(previous, checkpoint.through)
+                    .is_some();
+            // Other direct inference keeps its captured model. A queued manual
             // compaction may take custody after a model switch; its own
             // transaction validates the replacement model and cut.
             let model_matches = previous.checkpoint.model == checkpoint.model
                 || self.compaction_resumes_checkpoint(checkpoint, &previous.checkpoint);
-            if !(continuation_link || retry_link || compaction_link || tool_link)
-                || !model_matches
-                || !self.is_ancestor_head(previous.checkpoint.through, checkpoint.through)
-            {
+            let linked = challenge_link
+                || (model_matches
+                    && (continuation_link || retry_link || compaction_link || tool_link));
+            if !linked || !self.is_ancestor_head(previous.checkpoint.through, checkpoint.through) {
                 return None;
             }
             checkpoint = &previous.checkpoint;
