@@ -4545,6 +4545,8 @@ impl Harness {
                             Some(original_event)
                         }
                     } else if immutable_protected_fact_was_modified(&original_event, &new_event)
+                        || (source.peer_context.tool_cancellation_expiry
+                            && original_event != new_event)
                         || (must_pass
                             && matches!(original_event, Event::UiCancelPrompt(_))
                             && original_event != new_event)
@@ -4606,7 +4608,14 @@ impl Harness {
                     None
                 } else {
                     let must_pass_default = event_is_effectively_must_pass(&original_event, false);
-                    if event_is_effectively_must_pass(&original_event, must_pass) {
+                    if source.peer_context.tool_cancellation_expiry {
+                        tracing::warn!(
+                            target: "tau_harness::interception",
+                            event = %event_name,
+                            "interceptor tried to drop a scheduled cancellation; publishing original instead",
+                        );
+                        Some(original_event)
+                    } else if event_is_effectively_must_pass(&original_event, must_pass) {
                         tracing::warn!(
                             target: "tau_harness::interception",
                             event = %event_name,

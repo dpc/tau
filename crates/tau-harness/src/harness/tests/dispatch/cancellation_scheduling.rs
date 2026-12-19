@@ -1,5 +1,156 @@
 use super::*;
 
+fn intercept_cancellation(h: &mut Harness, event: tau_proto::EventName) {
+    let _sink = connect_test_tool(h, "cancel-interceptor");
+    h.handle_extension_event(
+        "cancel-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(event)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register cancellation interceptor");
+}
+
+fn reply(h: &mut Harness, action: InterceptAction) {
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    h.handle_extension_event(
+        "cancel-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+    )
+    .expect("reply to cancellation intercept");
+}
+
+/// Only expiry owns an irrevocable request for the accepted target.
+#[test]
+fn cancellation_schedule_expiry_survives_drop_and_redirection() {
+    let target: ToolCallId = "scheduled".into();
+    let other: ToolCallId = "other".into();
+    let redirect = Event::ToolCancelRequest(tau_proto::ToolCancelRequest {
+        target_call_id: other.clone(),
+    });
+    for action in [
+        InterceptAction::Drop,
+        InterceptAction::Pass(Some(Box::new(redirect.clone()))),
+    ] {
+        let (_td, mut h) = setup_routed_test_tool_calls(&["scheduled", "other"], "slow");
+        let owner = h.tool_routing.tool_runtime.tool_agents[&target].clone();
+        let foreign = AgentId::parse("foreign").expect("agent");
+        h.tool_routing
+            .tool_runtime
+            .tool_agents
+            .insert(other.clone(), foreign.clone());
+        let call = AgentToolCall {
+            call_ref: None,
+            id: "schedule-cancel".into(),
+            name: ToolName::new("cancel"),
+            tool_type: tau_proto::ToolType::Function,
+            arguments: CborValue::Map(Vec::new()),
+        };
+        seed_assistant_tool_round(&mut h, &owner, &[(call.id.as_str(), "cancel")]);
+        h.ensure_harness_owned_tool_tracking(&owner, &call, &call.name);
+        intercept_cancellation(&mut h, tau_proto::EventName::TOOL_CANCEL_REQUEST);
+        h.schedule_tool_cancellation_for(&owner, &call, call.name.clone(), target.clone(), 0)
+            .expect("schedule");
+        assert_eq!(tool_result_count(&h, call.id.as_str()), 1);
+        h.process_tool_cancellation_deadlines(Instant::now());
+        assert_eq!(effective_requests(&h, &target), 0);
+        reply(&mut h, action);
+        assert_eq!(effective_requests(&h, &target), 1);
+        assert_eq!(effective_requests(&h, &other), 0);
+        assert_eq!(
+            h.enqueue_tool_cancellation(&owner, None, target.clone(), 0, None),
+            Err("cancellation-already-requested".to_owned())
+        );
+        h.process_tool_cancellation_deadlines(Instant::now());
+        assert_eq!(effective_requests(&h, &target), 1);
+
+        // Lifecycle requests still use ordinary interception.
+        h.publish_event(
+            Some(crate::harness::harness_connection_id()),
+            redirect.clone(),
+        );
+        reply(&mut h, InterceptAction::Drop);
+        assert_eq!(effective_requests(&h, &other), 0);
+        h.enqueue_tool_cancellation(&foreign, None, other.clone(), 60, None)
+            .expect("foreign call remains live and cancellable");
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// Replace a sibling's timer synchronously during dispatch of the first expiry.
+struct ReplaceSibling(AgentId);
+
+impl crate::InternalToolHandler for ReplaceSibling {
+    fn tool_specs(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    fn handles(&self, _: &ToolName) -> bool {
+        false
+    }
+
+    fn handle_event(
+        &self,
+        host: &mut crate::InternalToolHost<'_>,
+        event: &Event,
+    ) -> Result<(), HarnessError> {
+        if matches!(event, Event::ToolCancelRequest(request) if request.target_call_id.as_str() == "first")
+        {
+            host.publish_tool_cancel_request_for(&self.0, None, "second".into())
+                .expect("replace sibling schedule");
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn cancellation_schedule_reentrant_replacement_supersedes_due_snapshot() {
+    let (_td, mut h) = setup_routed_test_tool_calls(&["first", "second"], "slow");
+    let first: ToolCallId = "first".into();
+    let second: ToolCallId = "second".into();
+    let owner = h.tool_routing.tool_runtime.tool_agents[&first].clone();
+    // The reentrant zero-delay replacement can share this same clock
+    // tick too. Only its revision distinguishes it from the stale entry.
+    let deadline = Instant::now();
+    h.tool_routing
+        .tool_runtime
+        .cancellation
+        .fixed_acceptance_time = Some(deadline);
+    for target in [&first, &second] {
+        h.enqueue_tool_cancellation(&owner, None, target.clone(), 0, None)
+            .expect("initial schedule");
+    }
+    assert_eq!(h.next_tool_cancellation_deadline(), Some(deadline));
+    intercept_cancellation(&mut h, tau_proto::EventName::TOOL_CANCELLATION_SCHEDULED);
+    h.tool_routing
+        .internal_tool_handlers
+        .push(Arc::new(ReplaceSibling(owner.clone())));
+    h.process_tool_cancellation_deadlines(deadline);
+    h.tool_routing
+        .tool_runtime
+        .cancellation
+        .fixed_acceptance_time = None;
+    assert_eq!(effective_requests(&h, &first), 1);
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+
+    // A queued request would be hidden behind interception. Prove the
+    // replacement is still retractable before releasing either publication.
+    let before = Instant::now();
+    h.enqueue_tool_cancellation(&owner, None, second.clone(), 60, None)
+        .expect("stale snapshot must not consume the replacement");
+    reply(&mut h, InterceptAction::Pass(None));
+    reply(&mut h, InterceptAction::Pass(None));
+    let latest = h.next_tool_cancellation_deadline().expect("latest armed");
+    assert!(before + Duration::from_secs(60) <= latest);
+    h.process_tool_cancellation_deadlines(latest - Duration::from_nanos(1));
+    assert_eq!(effective_requests(&h, &second), 0);
+    h.process_tool_cancellation_deadlines(latest);
+    h.process_tool_cancellation_deadlines(latest);
+    assert_eq!(effective_requests(&h, &second), 1);
+    h.shutdown().expect("shutdown");
+}
+
 /// Count effective requests independently of informative updates and terminals.
 fn effective_requests(h: &Harness, target: &ToolCallId) -> usize {
     event_log_count(

@@ -42,6 +42,9 @@ pub(super) struct ToolCancellationRuntime {
     /// Monotonic identity prevents stale publications from replacing newer
     /// work.
     next_revision: u64,
+    /// Pin admissions to the same clock tick for tied-deadline tests.
+    #[cfg(test)]
+    pub(super) fixed_acceptance_time: Option<Instant>,
     /// One current schedule per target; replacement never accumulates timers.
     schedules: HashMap<ToolCallId, ToolCancellationSchedule>,
     /// Informational publications still awaiting their ordinary commit.
@@ -143,7 +146,15 @@ impl Harness {
         if MAX_CANCELLATION_TIMEOUT < timeout {
             return Err("cancellation-timeout-out-of-range".to_owned());
         }
-        let deadline = Instant::now()
+        let now = Instant::now();
+        #[cfg(test)]
+        let now = self
+            .tool_routing
+            .tool_runtime
+            .cancellation
+            .fixed_acceptance_time
+            .unwrap_or(now);
+        let deadline = now
             .checked_add(Duration::from_secs(timeout))
             .ok_or("cancellation-timeout-out-of-range")?;
         let runtime = &mut self.tool_routing.tool_runtime.cancellation;
@@ -253,7 +264,7 @@ impl Harness {
             })
             .collect();
         due.sort();
-        for (_, _, target) in due {
+        for (due_deadline, due_revision, target) in due {
             let Some(schedule) = self
                 .tool_routing
                 .tool_runtime
@@ -263,6 +274,11 @@ impl Harness {
             else {
                 continue;
             };
+            // Publishing an earlier request can synchronously replace a
+            // sibling schedule. Only consume the generation we collected.
+            if schedule.revision != due_revision || schedule.deadline != Some(due_deadline) {
+                continue;
+            }
             let owner = schedule.owner.clone();
             if self
                 .validate_tool_cancellation(&owner, &target, schedule.child)
