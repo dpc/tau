@@ -260,21 +260,26 @@ struct PauseState {
 }
 
 /// Test-owned release handle that prevents panic cleanup from stranding I/O.
-struct ImagePause(Arc<PauseState>);
+pub(super) struct ImagePause(Arc<PauseState>);
 
 impl ImagePause {
     /// Installs a deterministic worker boundary before any image job is queued.
     fn install(fixture: &mut ImageFixture, cut: ImageVerificationCut) -> Self {
+        Self::install_on(&mut fixture.h, cut)
+    }
+
+    /// Hold verification on a harness with live worker callbacks.
+    pub(super) fn install_on(h: &mut Harness, cut: ImageVerificationCut) -> Self {
         let state = Arc::new(PauseState {
             cut,
             state: Mutex::new((false, false)),
             wake: Condvar::new(),
         });
         let worker_state = state.clone();
-        fixture.h.runtime_io.blobs = Some(
+        h.runtime_io.blobs = Some(
             BlobWorker::start_with_image_hook(
-                &fixture.h.session_runtime.state_dir,
-                fixture.h.runtime_io.tx.clone(),
+                &h.session_runtime.state_dir,
+                h.runtime_io.tx.clone(),
                 Arc::new(move |cut| {
                     if cut != worker_state.cut {
                         return;
@@ -293,7 +298,7 @@ impl ImagePause {
     }
 
     /// Waits for a positive worker observation, not a guessed delay.
-    fn wait(&self) {
+    pub(super) fn wait(&self) {
         let state = self.0.state.lock().expect("pause");
         let (state, _) = self
             .0
@@ -304,7 +309,7 @@ impl ImagePause {
     }
 
     /// Releases the worker; calling twice is harmless.
-    fn release(&self) {
+    pub(super) fn release(&self) {
         self.0.state.lock().expect("pause").1 = true;
         self.0.wake.notify_all();
     }

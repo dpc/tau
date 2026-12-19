@@ -3952,6 +3952,9 @@ impl Harness {
         received_at: Option<PublicationReceipt>,
         tool_cancellation_expiry: bool,
     ) {
+        if !self.claim_print_terminal(&event) {
+            return;
+        }
         self.stamp_exec_terminal_parent(&mut event);
         let EnqueuePublishOptions {
             report_route,

@@ -3547,14 +3547,21 @@ impl Harness {
             self.commit_tool_cancellation_schedule(schedule);
         }
         if let Event::ToolCancelRequest(cancel) = event {
-            if let Some(owner) = self.runtime_io.codemode.cancel(&cancel.target_call_id) {
-                self.settle_exec(
-                    owner,
-                    Ok(String::new()),
-                    true,
-                    Vec::new(),
-                    Default::default(),
-                );
+            use crate::codemode::CancelledWork;
+            match self.runtime_io.codemode.cancel(&cancel.target_call_id) {
+                Some(CancelledWork::Queued(owner)) => {
+                    self.settle_exec(
+                        owner,
+                        Ok(String::new()),
+                        true,
+                        Vec::new(),
+                        Default::default(),
+                    );
+                }
+                // Even on expiry the interrupted callback has no consumer.
+                // Retire only harness verification, never the utility itself.
+                Some(CancelledWork::Print(child)) => self.cancel_tool_image_admission(&child),
+                None => {}
             }
             if !tool_cancellation_expiry {
                 self.cancel_tool_image_admission(&cancel.target_call_id);

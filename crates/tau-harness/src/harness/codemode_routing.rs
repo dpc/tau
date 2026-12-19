@@ -993,6 +993,7 @@ impl Harness {
         runtime.exec_inner_calls.insert(
             request.call_id.clone(),
             super::tool_runtime::ExecChildOwner {
+                print_terminal_claimed: false,
                 prompt: target.prompt,
                 parent_call_id: intent.outer().clone(),
             },

@@ -2,6 +2,8 @@
 use tau_proto::{InputModality, ToolResultContentPart};
 
 use super::*;
+
+mod custody;
 use crate::blob_store::{BlobStore, put_fixture};
 use crate::harness::tests::dedup;
 
@@ -93,6 +95,11 @@ pub(super) fn report(h: &mut Harness, durable: bool) {
     let call = nested_calls(h, "outer", "read_image")
         .pop()
         .expect("private call");
+    let result = prepared_result(h, call, durable, dedup::encoded_test_png());
+    send_report(h, result);
+}
+
+fn prepared_result(h: &Harness, call: ToolCallId, durable: bool, bytes: Vec<u8>) -> ToolResult {
     assert_eq!(
         h.tool_routing.tool_runtime.pending_tools[&call].image_storage,
         if durable {
@@ -102,7 +109,6 @@ pub(super) fn report(h: &mut Harness, durable: bool) {
         },
         "prepared-image storage must agree with the producer fixture",
     );
-    let bytes = dedup::encoded_test_png();
     let mut result = dedup::image_result(&call, bytes.clone());
     if durable {
         let mut store = BlobStore::new(&h.session_runtime.state_dir);
@@ -118,6 +124,10 @@ pub(super) fn report(h: &mut Harness, durable: bool) {
             },
         )];
     }
+    result
+}
+
+fn send_report(h: &mut Harness, result: ToolResult) {
     h.handle_extension_event_inner(
         &crate::test_connection_id("reader"),
         Event::ToolResultReported(result),

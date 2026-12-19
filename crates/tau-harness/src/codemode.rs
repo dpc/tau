@@ -713,25 +713,38 @@ impl crate::Harness {
     }
 }
 
+/// Work left to settle after cancelling an exec snippet.
+pub(crate) enum CancelledWork {
+    /// A queued snippet will never reach its worker.
+    Queued(AgentOwnedInternalToolCall),
+    /// The interrupted callback no longer consumes its private media.
+    Print(ToolCallId),
+}
+
 impl Runtime {
-    pub(crate) fn cancel(&mut self, target: &ToolCallId) -> Option<AgentOwnedInternalToolCall> {
+    /// Interrupt active execution or remove a queued snippet.
+    pub(crate) fn cancel(&mut self, target: &ToolCallId) -> Option<CancelledWork> {
         for vm in self.vms.values_mut() {
             if vm.active.as_ref().is_some_and(|a| &a.call().id == target) {
                 vm.cancelled = true;
-                if let Some(pending) = vm.printing.take() {
+                let interrupted = vm.printing.take().map(|pending| {
                     let _ = pending
                         .reply
                         .try_send(serde_json::json!({"interrupt":true}));
-                }
+                    CancelledWork::Print(pending.id)
+                });
                 vm.events.cancel_wait();
-                return None;
+                return interrupted;
             }
             if let Some(i) = vm
                 .queue
                 .iter()
                 .position(|job| &job.owner.call().id == target)
             {
-                return vm.queue.remove(i).map(|job| job.owner);
+                return vm
+                    .queue
+                    .remove(i)
+                    .map(|job| CancelledWork::Queued(job.owner));
             }
         }
         None
