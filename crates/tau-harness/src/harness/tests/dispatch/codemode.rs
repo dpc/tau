@@ -18,6 +18,7 @@ mod peer_cancellation;
 mod pressure;
 mod scheme;
 mod scoped;
+mod skill_queries;
 mod status;
 
 fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) {

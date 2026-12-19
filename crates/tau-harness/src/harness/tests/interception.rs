@@ -11,7 +11,7 @@ mod metadata_request;
 mod notice_request;
 mod passive_context;
 mod prompt_fragment;
-mod session_discovery;
+pub(super) mod session_discovery;
 mod start_agent;
 mod terminal_output;
 mod tool_lifecycle;

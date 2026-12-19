@@ -23,18 +23,23 @@ pub(super) fn observe(frame: &RoutedFrame) {
 }
 
 pub(super) fn serve(h: &mut Harness) {
-    while let Some((source, request)) = READS.with_borrow_mut(Vec::pop) {
-        let path =
-            FILES.with_borrow(|files| files[&request.catalog][request.entry.0 as usize].clone());
-        let outcome = std::fs::read(path)
-            .map(|mut bytes| {
-                let total = bytes.len() as u64;
-                bytes.truncate(MAX_SKILL_CONTENT_BYTES);
-                SkillPrefix::new(bytes, total).expect("bounded fixture prefix")
-            })
-            .map_err(|_| SkillReadError::Unreadable);
-        h.finish_skill_read(&source, SkillReadReply { request, outcome });
-    }
+    while serve_one(h) {}
+}
+
+pub(super) fn serve_one(h: &mut Harness) -> bool {
+    let Some((source, request)) = READS.with_borrow_mut(Vec::pop) else {
+        return false;
+    };
+    let path = FILES.with_borrow(|files| files[&request.catalog][request.entry.0 as usize].clone());
+    let outcome = std::fs::read(path)
+        .map(|mut bytes| {
+            let total = bytes.len() as u64;
+            bytes.truncate(MAX_SKILL_CONTENT_BYTES);
+            SkillPrefix::new(bytes, total).expect("bounded fixture prefix")
+        })
+        .map_err(|_| SkillReadError::Unreadable);
+    h.finish_skill_read(&source, SkillReadReply { request, outcome });
+    true
 }
 
 fn capture(

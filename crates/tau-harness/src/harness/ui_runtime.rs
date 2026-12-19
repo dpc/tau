@@ -2662,24 +2662,33 @@ impl Harness {
 
         self.claim_waits_for_teardown(cid, to_cancel.iter().map(|target| &target.call_id));
         for target in to_cancel {
+            // Background skill cancellation normally activates inference.
+            // Let teardown publish its typed cancellation with a passive
+            // notice (or none on unload), even if the request commits inline.
+            if self.cancel_target_should_finish_as_background_error(&target) {
+                self.retire_skill_tool(&target.call_id);
+            }
             self.publish_event(
                 Some(crate::harness::harness_connection_id()),
                 Event::ToolCancelRequest(tau_proto::ToolCancelRequest {
                     target_call_id: target.call_id.clone(),
                 }),
             );
-            if self
-                .tool_routing
-                .tool_runtime
-                .images
-                .is_settling(&target.call_id)
+            let background = self.cancel_target_should_finish_as_background_error(&target);
+            let runtime = &self.tool_routing.tool_runtime;
+            if runtime.images.is_settling(&target.call_id)
+                || runtime
+                    .pending_terminal_observations
+                    .contains_key(&target.call_id)
             {
-                // The committed request already submitted this harness-owned
-                // verification phase's cancellation. Preserve its one terminal.
-                foreground_call_ids.push(target.call_id);
+                // The request already submitted a terminal, possibly parked
+                // in interception. Only foreground calls hold this turn open.
+                if !background {
+                    foreground_call_ids.push(target.call_id);
+                }
                 continue;
             }
-            if self.cancel_target_should_finish_as_background_error(&target) {
+            if background {
                 // A background placeholder is already the foreground terminal
                 // result. After broadcasting cancellation, synthesize a
                 // background error only if no synchronous handler completed the
@@ -2714,6 +2723,9 @@ impl Harness {
             {
                 continue;
             }
+            // If the request itself parked or was dropped, teardown owns
+            // settlement. A late owner reply must not resume the search.
+            self.retire_skill_tool(&target.call_id);
             self.tool_routing
                 .tool_runtime
                 .tool_agents

@@ -435,14 +435,25 @@ impl Harness {
     /// Check owner-read continuations without making nested calls targets of
     /// the model's direct cancellation tool.
     pub(crate) fn live_skill_read(&self, cid: &AgentId, call: &ToolCallId) -> bool {
-        self.is_running_cancellable_tool_call_for(cid, call)
-            || self.live_exec_internal_owner(call, SKILL_TOOL_NAME) == Some(cid)
-                && self
-                    .tool_routing
-                    .tool_runtime
+        let runtime = &self.tool_routing.tool_runtime;
+        if self.is_running_cancellable_tool_call_for(cid, call) {
+            return true;
+        }
+        if runtime.exec_inner_calls.contains_key(call) {
+            return self.live_exec_internal_owner(call, SKILL_TOOL_NAME) == Some(cid)
+                && runtime
                     .pending_tools
                     .get(call)
-                    .is_some_and(|p| p.cancellable)
+                    .is_some_and(|p| p.cancellable);
+        }
+        // A configured peer can request an internal skill without gaining
+        // cancellation authority or owning a provider transcript entry.
+        runtime.peer_internal_tool_agents.get(call) == Some(cid)
+            && !runtime.peer_tool_requests.contains(call)
+            && runtime
+                .pending_tools
+                .get(call)
+                .is_some_and(|p| p.internal_name.as_str() == SKILL_TOOL_NAME)
     }
 
     /// Only these handlers accept Python's runtime-only owner proof in

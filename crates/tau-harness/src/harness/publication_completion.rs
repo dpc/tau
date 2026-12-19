@@ -2925,7 +2925,11 @@ impl Harness {
         // Runtime-only rejection clears tracking before publishing projections.
         let (runtime_only_cid, early_signature) =
             self.take_post_commit_runtime_only_tool_cid(call_id).unzip();
-        self.retire_skill_tool(call_id);
+        // A placeholder closes the foreground turn, not the owner query.
+        if !matches!(event, Event::ProviderToolResult(result) if result.kind == ToolResultKind::BackgroundPlaceholder)
+        {
+            self.retire_skill_tool(call_id);
+        }
         if append_outcome.is_some() {
             self.retire_native_tool_output_wakes(call_id);
         }

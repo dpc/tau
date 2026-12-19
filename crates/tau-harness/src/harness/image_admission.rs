@@ -521,7 +521,14 @@ impl Harness {
             tool_type: tool.tool_type,
             display: None,
         };
-        if self.print_child_owner(call_id).is_some() {
+        // Runtime-only calls (including exec children) have no transcript
+        // declaration against which an agent-stamped cancellation can commit.
+        if self
+            .tool_routing
+            .tool_runtime
+            .peer_internal_tool_agents
+            .contains_key(call_id)
+        {
             self.publish_event(
                 Some(harness_connection_id()),
                 Event::ToolCancelled(cancelled),

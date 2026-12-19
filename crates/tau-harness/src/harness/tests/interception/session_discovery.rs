@@ -107,7 +107,7 @@ fn configured_user_instructions_without_shell() {
     h.shutdown().expect("shutdown");
 }
 
-fn skill(
+pub(in crate::harness::tests) fn skill(
     path: &std::path::Path,
     name: &str,
     modified: Option<i64>,
@@ -163,7 +163,7 @@ fn local_user_instructions_keep_in_budget_files_independently_of_skills()
     Ok(())
 }
 
-fn snapshot(
+pub(in crate::harness::tests) fn snapshot(
     skills: Vec<tau_proto::DiscoverySkillCandidate>,
     agents_files: Vec<tau_proto::DiscoveryAgentsFile>,
 ) -> tau_proto::ExtensionSessionDiscoverySnapshotDeclared {
