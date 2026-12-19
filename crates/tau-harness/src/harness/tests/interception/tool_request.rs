@@ -1,4 +1,5 @@
 use super::*;
+use crate::harness::tests::dispatch::shared_test_tool_spec;
 use crate::{event_log as path_crate_event_log, extension as path_crate_extension};
 
 /// Internal fixture that immediately backgrounds its routed call.
@@ -1957,7 +1958,7 @@ fn scoped_peer_selection_recognizes_projected_external_search() {
             ),
             ("external_search", crate::test_connection_id("web"), None),
         ] {
-            let mut tool = super::super::dispatch::shared_test_tool_spec(name);
+            let mut tool = shared_test_tool_spec(name);
             tool.provider_scope = scope;
             tool.model_visible_name = Some(ToolName::new("web_search"));
             tool.tags.extend(

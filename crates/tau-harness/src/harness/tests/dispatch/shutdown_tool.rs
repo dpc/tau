@@ -2,6 +2,7 @@
 
 use super::super::lifecycle::{connect_socket_ui, seed_restored_compaction_checkpoint};
 use super::*;
+use crate::event::ShutdownCause;
 
 const CALL: &str = "finish-session";
 
@@ -554,7 +555,7 @@ fn shutdown_stops_parked_delivery_after_prompt_start() {
         &h,
         |event| matches!(event, Event::AgentPromptStarted(start) if start.agent_prompt_id == id)
     ));
-    h.request_canonical_shutdown(crate::event::ShutdownCause::AgentToolRequest);
+    h.request_canonical_shutdown(ShutdownCause::AgentToolRequest);
     h.handle_extension_event(
         "delivery",
         TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {

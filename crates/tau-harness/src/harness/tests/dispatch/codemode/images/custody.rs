@@ -1,5 +1,8 @@
 //! Race private media verification against cancellation and terminal
 //! publication.
+
+use std::io::Cursor;
+
 use tau_proto::EventName;
 
 use super::*;
@@ -113,7 +116,7 @@ fn interrupted_verification_frees_nested_slot_before_physical_completion() {
         drain_verification(&mut h);
         assert_eq!(terminals(&child), [EventName::TOOL_CANCELLED]);
 
-        let mut png = std::io::Cursor::new(Vec::new());
+        let mut png = Cursor::new(Vec::new());
         image::DynamicImage::new_rgba8(2, 2)
             .write_to(&mut png, image::ImageFormat::Png)
             .expect("encode");

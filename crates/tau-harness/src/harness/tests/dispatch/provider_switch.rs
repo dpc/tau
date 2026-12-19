@@ -787,7 +787,7 @@ fn provider_switch_warnings_follow_delivered_requests() {
         if deliver {
             pass_switch(&mut h, &gate);
             assert!(h.provider_runtime.pending_prompts.contains_key(id));
-            if model == &a && warnings > 0 {
+            if model == &a && 0 < warnings {
                 let items = prompt.context.flatten();
                 assert!(items.contains(&reasoning("a")));
                 assert!(!items.contains(&reasoning("b")));

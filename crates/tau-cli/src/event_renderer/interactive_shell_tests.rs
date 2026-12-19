@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tau_cli_term_raw::{Event, RawEvent, Term};
+use tau_config::settings::CliSettings;
 use tau_proto::{UiCreateAgentOutcome, UiCreateAgentResult};
 use tau_shell_interaction as shell;
 
@@ -147,7 +148,7 @@ fn check_result(input: Input, reject: bool) {
         Box::new(std::io::sink()),
         tau_cli_term::CursorShape::Bar,
     );
-    let mut settings = tau_config::settings::CliSettings::built_in();
+    let mut settings = CliSettings::built_in();
     if matches!(input, Input::RemappedLeft) {
         settings.bind.get_mut("Left").expect("binding").action = "agent-next".into();
     }

@@ -528,7 +528,7 @@ fn create_private_state_tree(root: &Path, relative: &Path) -> Result<(), Harness
     let mut current = root.to_path_buf();
     for component in relative.components() {
         current.push(component.as_os_str());
-        match std::fs::DirBuilder::new().mode(0o700).create(&current) {
+        match path_std_fs::DirBuilder::new().mode(0o700).create(&current) {
             Ok(()) => {}
             Err(error) if error.kind() == path_std_io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),

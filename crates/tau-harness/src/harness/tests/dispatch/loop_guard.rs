@@ -1103,7 +1103,7 @@ fn loop_guard_passive_restore_extra_batch_resets_once() {
         .extend([
             PendingPrompt::loop_guard(
                 "stale pivot".to_owned(),
-                std::sync::Arc::new(tau_proto::ObservationId::random()),
+                Arc::new(tau_proto::ObservationId::random()),
             ),
             PendingPrompt::passive_background_completion("passive completion".to_owned()),
         ]);

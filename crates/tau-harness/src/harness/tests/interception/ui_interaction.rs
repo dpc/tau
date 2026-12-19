@@ -4,6 +4,7 @@ use tau_proto::UiCancelPrompt;
 
 use super::*;
 use crate::harness::tests::dispatch::{enable_remote_compaction_for_test_model, event_log_count};
+use crate::harness::tests::history_reader::cold_user_agent;
 
 /// UI interaction publication cannot reset an occurrence's decoded receipt,
 /// even though that publication asynchronously owns admission.
@@ -840,7 +841,7 @@ fn cold_history_prompt_rewind_precedes_replacement_even_when_parked() {
             .expect("second prompt")
             .parent_id
             .expect("second prompt parent");
-        crate::harness::tests::history_reader::cold_user_agent(&mut h);
+        cold_user_agent(&mut h);
         responses(&requester);
         if parked {
             connect_test_tool(&mut h, "ui-interaction-gate");

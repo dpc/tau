@@ -264,8 +264,13 @@ fn standalone_restore_filters_each_writer_and_replays_one_generic_warning() {
                 .as_picodollars(),
             if denied_creation { 0 } else { 101 }
         );
+        let mut warnings = replay_warnings(&mut h);
+        // The startup hint depends on the ambient Tau config, not on restore.
+        warnings.retain(|message| {
+            message != "no config found; run `tau init` to create sample config files"
+        });
         assert_eq!(
-            replay_warnings(&mut h),
+            warnings,
             [
                 "Some historical records were excluded by project policy; restored accounting and creator attribution may be incomplete."
             ]

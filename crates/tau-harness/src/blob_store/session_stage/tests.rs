@@ -1,4 +1,5 @@
 use std::os::unix::fs::symlink;
+use std::sync::Arc;
 
 use tau_proto::{
     AgentInitializationId, AgentPromptSubmitted, AgentStarted, AudioReference,
@@ -185,7 +186,7 @@ fn staged_checkpoints_support_live_capture_and_inactive_names_before_repair() ->
     assert_eq!(fs::read(destination.join(nested))?, b"extension");
 
     let agents = destination.join("agents");
-    let owner = std::sync::Arc::new(tau_core::SemanticPersistenceOwner::new(Default::default())?);
+    let owner = Arc::new(tau_core::SemanticPersistenceOwner::new(Default::default())?);
     let mut live = AgentStore::open_managed(&agents, owner)?;
     live.prepare_existing_agent("loaded")?;
     tau_core::AgentJournalSnapshot::capture(&agents, [AgentId::parse("loaded")?])?;
@@ -247,8 +248,7 @@ fn staging_admits_session_provenance_like_strict_resume() -> Result<()> {
         }
         stage_session(&source, &session, None, &[])?;
         stage_session(&source, &session, Some(&destination), &[])?;
-        let owner =
-            std::sync::Arc::new(tau_core::SemanticPersistenceOwner::new(Default::default())?);
+        let owner = Arc::new(tau_core::SemanticPersistenceOwner::new(Default::default())?);
         let mut store = SessionStore::open_managed(destination.join("sessions"), owner)?;
         assert_eq!(
             store.prepare_session(session.as_str(), tau_core::SessionPreparationMode::Resume)?,

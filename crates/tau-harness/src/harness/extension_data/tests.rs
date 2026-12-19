@@ -1,4 +1,5 @@
 use std::fs as path_std_fs;
+use std::os::unix::fs::symlink;
 
 use super::*;
 
@@ -821,7 +822,7 @@ fn absent_list_and_delete_leave_ancestor_names_available() -> std::io::Result<()
                 .kind,
             NotDir
         );
-        std::os::unix::fs::symlink("listed", root.join("link"))?;
+        symlink("listed", root.join("link"))?;
         assert_eq!(delete("link/sub").expect_err("symlink").kind, InvalidPath);
         assert_eq!(
             run_extension_data_list_files(&root, "link/sub".into())

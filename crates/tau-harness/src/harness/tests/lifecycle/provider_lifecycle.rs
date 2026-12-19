@@ -1713,7 +1713,10 @@ fn provider_startup_prepares_private_secret_tree_before_spawn()
         if seeded {
             std::fs::create_dir_all(state.join("secrets/ext"))?;
             for name in &directories[..2] {
-                std::fs::set_permissions(state.join(name), std::fs::Permissions::from_mode(0o755))?;
+                std::fs::set_permissions(
+                    state.join(name),
+                    path_std_fs::Permissions::from_mode(0o755),
+                )?;
             }
         }
         provider_startup::snapshot_and_materialize_named_provider_credentials(
