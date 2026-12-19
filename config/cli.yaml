@@ -7,9 +7,9 @@
 # Disable terminal mouse reporting while Tau owns the CLI UI. The terminal keeps
 # wheel scrolling, text selection, and link handling native.
 # mouse: false
-# Send full prompt buffers in ui.prompt_draft liveness events. Disabled by
-# default so live subscribers and best-effort events.jsonl do not receive
-# in-progress prompt content.
+# Include prompt buffers in ui.prompt_draft liveness events, subject to the
+# sensitive-command policy. Disabled by default so live subscribers and
+# best-effort events.jsonl do not receive in-progress prompt content.
 # send_prompt_draft_content: false
 # prompt_symbol: "◯"
 # submitted_prompt_symbol: "⬤"

@@ -38,12 +38,9 @@ fn cancel() -> ToolStarted {
     )
 }
 
-fn configured(name: &str, minor: Option<u32>) -> TimerRuntime {
+fn configured(name: &str, version: Option<ProtocolVersion>) -> TimerRuntime {
     let mut state = runtime();
-    state.configure_timer_publisher(
-        ExtensionName::parse(name).expect("publisher"),
-        minor.map(|m| ProtocolVersion::new(29, m)),
-    );
+    state.configure_timer_publisher(ExtensionName::parse(name).expect("publisher"), version);
     state
 }
 
@@ -56,14 +53,14 @@ fn fire(state: &mut TimerRuntime, seconds: u64) -> String {
 struct Replay(ManualExtensionRuntime<TimerRuntime>);
 
 impl Replay {
-    fn new(name: &str, minor: Option<u32>) -> Self {
+    fn new(name: &str, version: Option<ProtocolVersion>) -> Self {
         let input = configured_input(CborValue::Map(Vec::new()), Default::default(), []);
         Self(
             TauExtensionRunner::new(UtilsExtension)
                 .start_manual_loop(
                     Cursor::new(input),
                     SharedWriter::default(),
-                    configured(name, minor),
+                    configured(name, version),
                 )
                 .expect("start timer replay runtime"),
         )
@@ -161,7 +158,7 @@ fn numeric_prompt_sources_and_same_id_reuse() {
     ] {
         for steered in [false, true] {
             for interval in [None, Some(60)] {
-                let mut replay = Replay::new("std-utils", Some(3));
+                let mut replay = Replay::new("std-utils", Some(tau_proto::PROTOCOL_VERSION));
                 replay.success(0, schedule("schedule", interval));
                 replay.prompt(at(10), "timer:wake:1", source.clone(), steered);
                 let expected = match (applies, interval) {
@@ -182,7 +179,7 @@ fn numeric_prompt_sources_and_same_id_reuse() {
 
 #[test]
 fn numeric_interval_uses_timestamp_not_count() {
-    let mut replay = Replay::new("std-utils", Some(3));
+    let mut replay = Replay::new("std-utils", Some(tau_proto::PROTOCOL_VERSION));
     replay.success(0, schedule("first", Some(60)));
     replay.success(600000, cancel());
     replay.success(600000, schedule("second", Some(86400)));
@@ -209,23 +206,23 @@ fn numeric_interval_uses_timestamp_not_count() {
 #[test]
 fn tagged_interval_restores_exact_live_progress() {
     let call = schedule("first", Some(60));
-    let mut live = configured("utils-a", Some(3));
+    let mut live = configured("utils-a", Some(tau_proto::PROTOCOL_VERSION));
     live.handle_live_tool(&call, at(0)).expect("live");
     let first = fire(&mut live, 10);
     let second = fire(&mut live, 70);
     assert!(first.ends_with(".70000000"));
     assert!(second.ends_with(".130000000"));
     for order in [[&first, &second], [&second, &first]] {
-        let mut replay = Replay::new("utils-a", Some(3));
+        let mut replay = Replay::new("utils-a", Some(tau_proto::PROTOCOL_VERSION));
         replay.success(0, call.clone());
         for ctx in [order[0], order[1], &second] {
             replay.prompt(at(80), ctx, extension("utils-a", true), true);
         }
         assert_eq!(replay.progress(), Some((at(130), 2)));
     }
-    let mut live = configured("utils-a", Some(3));
+    let mut live = configured("utils-a", Some(tau_proto::PROTOCOL_VERSION));
     live.handle_live_tool(&call, at(0)).expect("live");
-    let mut replay = Replay::new("utils-a", Some(3));
+    let mut replay = Replay::new("utils-a", Some(tau_proto::PROTOCOL_VERSION));
     replay.success(0, call);
     replay.prompt(
         at(50),
@@ -240,10 +237,10 @@ fn tagged_interval_restores_exact_live_progress() {
 fn tagged_wakes_follow_firing_publisher_across_renames() {
     for interval in [None, Some(60)] {
         let call = schedule("first", interval);
-        let mut live = configured("utils-a", Some(3));
+        let mut live = configured("utils-a", Some(tau_proto::PROTOCOL_VERSION));
         live.handle_live_tool(&call, at(0)).expect("live");
         let from_a = fire(&mut live, 10);
-        let mut renamed = Replay::new("utils-b", Some(3));
+        let mut renamed = Replay::new("utils-b", Some(tau_proto::PROTOCOL_VERSION));
         assert!(!renamed.0.state().owns_presets());
         renamed.success(0, call.clone());
         let from_b = fire(renamed.resume(), 10);
@@ -254,7 +251,7 @@ fn tagged_wakes_follow_firing_publisher_across_renames() {
                 (&from_a, "utils-a", "utils-b"),
                 (&from_b, "utils-b", "utils-c"),
             ] {
-                let mut replay = Replay::new(reader, Some(3));
+                let mut replay = Replay::new(reader, Some(tau_proto::PROTOCOL_VERSION));
                 replay.success(0, call.clone());
                 for wrong in [
                     extension("utils-x", true),
@@ -276,15 +273,15 @@ fn tagged_wakes_follow_firing_publisher_across_renames() {
 #[test]
 fn hosts_without_timer_flag_emit_numeric_but_still_verify_tags() {
     let call = schedule("first", None);
-    let mut live = configured("utils-a", Some(3));
+    let mut live = configured("utils-a", Some(tau_proto::PROTOCOL_VERSION));
     live.handle_live_tool(&call, at(0)).expect("schedule");
     let tagged = fire(&mut live, 10);
-    for minor in [None, Some(2)] {
-        let mut old = configured("utils-a", minor);
+    for version in [None, Some(ProtocolVersion::new(29, 2))] {
+        let mut old = configured("utils-a", version);
         old.handle_live_tool(&call, at(0)).expect("schedule");
         assert_eq!(fire(&mut old, 10), "timer:wake:1");
         for steered in [false, true] {
-            let mut replay = Replay::new("utils-b", minor);
+            let mut replay = Replay::new("utils-b", version);
             replay.success(0, call.clone());
             for wrong in [
                 extension("utils-b", false),
@@ -305,7 +302,7 @@ fn hosts_without_timer_flag_emit_numeric_but_still_verify_tags() {
 fn malformed_tags_never_fall_back_to_numeric() {
     for interval in [None, Some(60)] {
         let call = schedule("first", interval);
-        let mut live = configured("utils-a", Some(3));
+        let mut live = configured("utils-a", Some(tau_proto::PROTOCOL_VERSION));
         live.handle_live_tool(&call, at(0)).expect("live");
         let ctx = fire(&mut live, 10);
         let bare = ctx.strip_suffix(".70000000").unwrap_or(&ctx);
@@ -315,7 +312,7 @@ fn malformed_tags_never_fall_back_to_numeric() {
             tag.bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         );
-        let mut replay = Replay::new("utils-a", Some(3));
+        let mut replay = Replay::new("utils-a", Some(tau_proto::PROTOCOL_VERSION));
         replay.success(0, call);
         for bad in [
             "timer:wake:1.".to_owned(),
@@ -339,8 +336,8 @@ fn malformed_tags_never_fall_back_to_numeric() {
 fn parked_steer_cannot_retire_same_id_replacement() {
     for first in [None, Some(60)] {
         for second in [None, Some(60)] {
-            let mut live = configured("std-utils", Some(3));
-            let mut replay = Replay::new("std-utils", Some(3));
+            let mut live = configured("std-utils", Some(tau_proto::PROTOCOL_VERSION));
+            let mut replay = Replay::new("std-utils", Some(tau_proto::PROTOCOL_VERSION));
             let prefix = "a".repeat(80);
             let v1 = schedule(&format!("{prefix}1"), first);
             live.handle_live_tool(&v1, at(0)).expect("schedule");
@@ -376,11 +373,11 @@ fn preset_steer_does_not_consume_tool_replacement() {
                 .expect("preset"),
         )]),
     };
-    let mut live = configured("std-utils", Some(3));
+    let mut live = configured("std-utils", Some(tau_proto::PROTOCOL_VERSION));
     live.apply_presets(&preset);
     live.replay_complete_agents.insert(call.agent_id.clone());
     let stale = fire(&mut live, 10);
-    let mut replay = Replay::new("std-utils", Some(3));
+    let mut replay = Replay::new("std-utils", Some(tau_proto::PROTOCOL_VERSION));
     replay.0.state_mut().apply_presets(&preset);
     replay.success(11, call);
     replay.prompt(at(12), &stale, extension("std-utils", true), true);

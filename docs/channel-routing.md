@@ -34,7 +34,7 @@ arrive, use `acp_close` to release the alias.
 
 ## Connecting two known peers
 
-Both harnesses must run protocol 29.53 or later for direct or connected peer
+Both harnesses must run protocol major 30 for direct or connected peer
 messaging, remote discovery, connection consent, and peer assignments. Upgrade
 both harnesses before using these operations.
 Remote consent and assignment queries need at least one direction that both
@@ -91,7 +91,7 @@ can be offline. `list` reads local decisions. To revoke, pass
 under `local` in the list entry for `&B`. A durable session restores its own
 decision, not a live socket, remote consent, or a previous send.
 
-With protocol 29.53 or later on both harnesses, A's main can send to `&B`
+With protocol major 30 on both harnesses, A's main can send to `&B`
 after the mains connect. B looks up a receive assignment by authenticated
 sending session and agent. If B finds no assignment, it selects its
 canonical main.

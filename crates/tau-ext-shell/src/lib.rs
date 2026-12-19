@@ -1504,7 +1504,7 @@ impl tau_client::TauExtension for ShellExtension {
                 cx.state.ordered_starts = cx
                     .configure
                     .harness_protocol_version
-                    .is_some_and(|v| v.major == 29 && v.minor >= 34);
+                    .is_some_and(tau_proto::ProtocolVersion::supports_ordered_starts);
                 cx.state.apply_config(
                     cx.configure.instance_name.clone(),
                     cx.configure.tool_prefix.clone(),

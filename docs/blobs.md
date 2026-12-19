@@ -271,7 +271,7 @@ Listing uses a coalesced asynchronous three-second cache and an off-loop scan
 with bounded result memory and a two-second decision budget checked between
 filesystem operations. Failed/incomplete scans are reported unavailable, not as
 partially recent pages. No separate durable index or timestamp migration is
-needed. The UI requires harness protocol major 29 for this feature.
+needed. The UI requires harness protocol major 30 for this feature.
 
 ## Shared original-byte storage
 
@@ -644,7 +644,7 @@ Blobs persist independently of session transcripts, including ephemeral
 ones, and these textual references do not pin retention.
 
 Uploads reuse the existing interactive UI transport; there is no extra UI
-connection or lifecycle participant. They require harness protocol major 29
+connection or lifecycle participant. They require harness protocol major 30
 and a persistent blob store. A memory-only/older harness reports failure
 without inserting the original text.
 

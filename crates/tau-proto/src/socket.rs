@@ -16,12 +16,12 @@ pub const SETUP: Duration = Duration::from_secs(10);
 
 /// Require support advertised by the opposite endpoint.
 pub fn supported(version: Option<ProtocolVersion>) -> bool {
-    version.is_some_and(|v| v.major == 29 && v.minor >= 32)
+    version.is_some_and(|v| v.supports_since_29(32))
 }
 
 /// Optional capability operations require explicit support at both ends.
 pub fn capabilities_supported(version: Option<ProtocolVersion>) -> bool {
-    version.is_some_and(|v| v.major == 29 && v.minor >= 57)
+    version.is_some_and(|v| v.supports_since_29(57))
 }
 
 /// Opaque 256-bit bearer. Only its canonical text form is shareable.

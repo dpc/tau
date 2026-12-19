@@ -123,16 +123,16 @@ impl MessageAcceptanceClient {
             });
         if rich_content
             && !harness_protocol_version.is_some_and(|version| {
-                matches!(version.major, 25..=29) || (version.major == 24 && version.minor >= 1)
+                matches!(version.major, 25..=30) || (version.major == 24 && version.minor >= 1)
             })
         {
             return Err(ClientError::handler(
-                "rich producer content requires harness protocol 25 through 29, or 24.1 and later in major 24",
+                "rich producer content requires harness protocol 25 through 30, or 24.1 and later in major 24",
             ));
         }
         if report.connection_id.is_some()
             && !harness_protocol_version
-                .is_some_and(|version| matches!(version.major, 24..=29) || version.minor >= 4)
+                .is_some_and(|version| matches!(version.major, 24..=30) || version.minor >= 4)
         {
             return Err(ClientError::handler(
                 "connection display IDs require harness protocol 23.4 or later in major 23",
@@ -140,7 +140,7 @@ impl MessageAcceptanceClient {
         }
         if report.incoming_notice.is_some()
             && !harness_protocol_version
-                .is_some_and(|version| matches!(version.major, 24..=29) || version.minor >= 3)
+                .is_some_and(|version| matches!(version.major, 24..=30) || version.minor >= 3)
         {
             return Err(ClientError::handler(
                 "incoming notices require harness protocol 23.3 or later in major 23",
@@ -167,10 +167,10 @@ impl MessageAcceptanceClient {
 /// Gate the new wire shape before any output on older or unknown runtimes.
 fn validate_version(version: Option<ProtocolVersion>) -> Result<(), ClientError> {
     if !version.is_some_and(|version| {
-        matches!(version.major, 24..=29) || (version.major == 23 && version.minor >= 2)
+        matches!(version.major, 24..=30) || (version.major == 23 && version.minor >= 2)
     }) {
         return Err(ClientError::handler(
-            "canonical message acceptance requires harness protocol 24 through 29, or 23.2 and later in major 23",
+            "canonical message acceptance requires harness protocol 24 through 30, or 23.2 and later in major 23",
         ));
     }
     Ok(())

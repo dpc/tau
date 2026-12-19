@@ -43,6 +43,7 @@ fn captured_turn_selects_one_compatible_frame_before_sending() {
         Some(ProtocolVersion::new(29, 8)),
         Some(ProtocolVersion::new(29, 59)),
         Some(ProtocolVersion::new(29, 60)),
+        Some(tau_proto::PROTOCOL_VERSION),
     ];
     for version in versions {
         handle
@@ -107,12 +108,14 @@ fn captured_turn_selects_one_compatible_frame_before_sending() {
             let mut content = request.content;
             assert_eq!(
                 content.audio(),
-                version.filter(|v| v.minor >= 60).map(|_| &audio)
+                version
+                    .filter(|v| *v >= ProtocolVersion::new(29, 60))
+                    .map(|_| &audio)
             );
             content.clear_audio();
             assert_eq!(
                 content,
-                if captured && version.is_some_and(|v| v.minor >= 9) {
+                if captured && version.is_some_and(|v| v >= ProtocolVersion::new(29, 9)) {
                     InternalPromptContent::CapturedTurn(
                         CapturedTurn::new("ordinary".into(), split.clone()).expect("turn"),
                     )

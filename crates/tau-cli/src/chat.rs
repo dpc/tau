@@ -3620,7 +3620,7 @@ impl<'a> TerminalInputSession<'a> {
                     self.term.handle().finish_paste_upload(
                         id,
                         Err(
-                            "harness does not support UI uploads (requires protocol major 29)"
+                            "harness does not support UI uploads (requires protocol major 30)"
                                 .to_owned(),
                         ),
                     );
@@ -3639,7 +3639,7 @@ impl<'a> TerminalInputSession<'a> {
                     self.term.handle().finish_paste_upload(
                         id,
                         Err(
-                            "harness does not support UI uploads (requires protocol major 29)"
+                            "harness does not support UI uploads (requires protocol major 30)"
                                 .to_owned(),
                         ),
                     );
@@ -3658,7 +3658,7 @@ impl<'a> TerminalInputSession<'a> {
                     self.term.handle().finish_paste_upload(
                         id,
                         Err(
-                            "harness does not support UI uploads (requires protocol major 29)"
+                            "harness does not support UI uploads (requires protocol major 30)"
                                 .to_owned(),
                         ),
                     );
@@ -3906,7 +3906,7 @@ impl<'a> TerminalInputSession<'a> {
     fn edit_blob(&mut self, args: &str) -> Result<(), CliError> {
         if !blob_rpc::supported(self.ctx.harness_protocol_version) {
             self.output
-                .command_feedback("Blob editing requires harness protocol major 29.");
+                .command_feedback("Blob editing requires harness protocol major 30.");
             return Ok(());
         }
         let result = self
@@ -3934,7 +3934,7 @@ impl<'a> TerminalInputSession<'a> {
         };
         if !blob_rpc::supported(self.ctx.harness_protocol_version) {
             self.output
-                .command_feedback("Clipboard export requires harness protocol major 29.");
+                .command_feedback("Clipboard export requires harness protocol major 30.");
         } else if let Err(error) = self
             .ctx
             .clipboard_export

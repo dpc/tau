@@ -175,7 +175,7 @@ Use `&<session-id>` to send a message to another session:
 message({"recipient_id":"&01JZ...","message":"Please compare this with your session."})
 ```
 
-Both harnesses must run protocol 29.53 or later for direct or connected peer
+Both harnesses must run protocol major 30 for direct or connected peer
 messaging, remote discovery, connection consent, and peer assignments. Upgrade
 both harnesses before using these operations.
 
@@ -260,7 +260,7 @@ pending, live, restored-unavailable, and stopped agents in the caller's current
 session.
 
 By default, Tau denies cross-session discovery and messaging, even within one
-project. Both harnesses must run protocol 29.53 or later and allow the operation
+project. Both harnesses must run protocol major 30 and allow the operation
 in the same sender-to-recipient direction. If both harnesses share a
 `harness.yaml`, one matching allow rule can cover both endpoints. For example,
 allow reports to contact engineering and engineering to contact support:

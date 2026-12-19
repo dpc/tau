@@ -344,10 +344,10 @@ fn ui_blob_rpc_version_gate() {
     use crate::chat::blob_rpc::supported;
 
     assert!(!supported(None));
-    assert!(!supported(Some(ProtocolVersion::new(28, u32::MAX))));
-    assert!(supported(Some(ProtocolVersion::new(29, 0))));
-    assert!(supported(Some(ProtocolVersion::new(29, 1))));
-    assert!(!supported(Some(ProtocolVersion::new(30, 0))));
+    assert!(!supported(Some(ProtocolVersion::new(29, u32::MAX))));
+    assert!(supported(Some(ProtocolVersion::new(30, 0))));
+    assert!(supported(Some(ProtocolVersion::new(30, 1))));
+    assert!(!supported(Some(ProtocolVersion::new(31, 0))));
 }
 
 /// Completed clipboard blobs carry their known media claim beside the

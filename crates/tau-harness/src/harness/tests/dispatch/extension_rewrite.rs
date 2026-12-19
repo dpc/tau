@@ -87,7 +87,7 @@ fn check_rewrite(
     for connection in h.provider_runtime.model_routes.values() {
         h.runtime_io
             .bus
-            .set_protocol_version(connection, tau_proto::ProtocolVersion::new(29, 52));
+            .set_protocol_version(connection, tau_proto::PROTOCOL_VERSION);
     }
     let cid = ensure_test_user_agent(&mut h);
     let id = durable_agent_id_for_conversation(&h, &cid);

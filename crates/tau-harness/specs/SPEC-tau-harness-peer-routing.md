@@ -12,7 +12,7 @@ The harness-owned `message` tool accepts bare `&<session-id>` and the exact-agen
 form `[&]<session-id>/[@]<agent-id>`, where `&` and `@` are independently optional.
 A plain agent id remains local.
 
-Both harnesses require protocol 29.53 or later for remote discovery, consent,
+Both harnesses require protocol major 30 for remote discovery, consent,
 selection, submission and callback. Each applies startup policy to the same
 ordered sender and recipient roots. No grant means no access, even between
 different sessions in one project. Listing the current session is local.

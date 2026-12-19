@@ -573,7 +573,7 @@ agent-controlled configured components; Tau does not claim procfs, ptrace, or
 hostile same-UID containment. Harness-owned cross-session messaging retains
 runtime socket discovery. A dedicated external-message connection is admitted
 only to its peer control and versioned data RPCs, not UI or Action handlers.
-Both harnesses require protocol 29.53 or later and independently check the
+Both harnesses require protocol major 30 and independently check the
 same logical send against their startup project policies (default deny).
 Discovery and selection require live caller confirmation before returning
 peer metadata. Replies require a reverse grant; callbacks do not.

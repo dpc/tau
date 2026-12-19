@@ -199,7 +199,7 @@ pub use tool_validation::{
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 65);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(30, 0);
 
 /// Models accepting a Scheme grammar for the harness's Function exec.code.
 pub const SCHEME_EXEC_GRAMMAR_TAG: &str = "tools:scheme-exec-grammar";
@@ -220,7 +220,7 @@ pub const BACKGROUND_IMAGES_TAG: &str = "tools:background-images";
 pub const AUDIO_RESULTS_TAG: &str = "tools:audio-results";
 
 /// Minimum wire revision for typed audio in tool output and directed prompts.
-pub const AUDIO_PROTOCOL: ProtocolVersion = ProtocolVersion::new(29, 52);
+pub const AUDIO_PROTOCOL: ProtocolVersion = ProtocolVersion::new(30, 0);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";

@@ -12,7 +12,7 @@ use crate::{
 
 /// Whether this peer understands owner-bound catalogs and directed reads.
 pub fn supported_by(version: Option<crate::ProtocolVersion>) -> bool {
-    version.is_some_and(|version| version.major == 29 && version.minor >= 1)
+    version.is_some_and(|version| version.supports_since_29(1))
 }
 
 /// Byte budget before UTF-8 decoding, shared by sampling and live reads.

@@ -47,7 +47,7 @@ impl ClientHandle {
         parts: Vec<ContextMessage>,
         audio: Option<tau_proto::AudioReference>,
     ) -> ClientResult<()> {
-        let content = if version.is_some_and(|v| v.major == 29 && v.minor >= 9) {
+        let content = if version.is_some_and(ProtocolVersion::supports_captured_turns) {
             InternalPromptContent::CapturedTurn(
                 CapturedTurn::new(unsplit, parts).map_err(ClientError::handler)?,
             )
@@ -90,7 +90,7 @@ impl ClientHandle {
         audio: Option<tau_proto::AudioReference>,
     ) -> ClientResult<()> {
         let content = match audio {
-            Some(audio) if version.is_some_and(|v| v.major == 29 && v.minor >= 60) => {
+            Some(audio) if version.is_some_and(ProtocolVersion::supports_prompt_audio) => {
                 content.with_audio(audio).map_err(ClientError::handler)?
             }
             _ => content,

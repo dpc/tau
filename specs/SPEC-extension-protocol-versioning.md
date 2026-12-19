@@ -8,6 +8,12 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 30.0 starts a new compatibility generation. It inherits the optional
+features introduced through 29.65. Their historical minor thresholds describe
+individual wire shapes, not permission to operate across majors. Configured
+extensions must rebuild together. UI admission stays best-effort; UI blob
+operations require the same major.
+
 Protocol 29.65 adds optional recall intent and a recalled flag on initial
 prompt failures. Older peers may omit or ignore them. The CLI requires 29.65
 before requesting recall so that it can identify its own replies.
@@ -983,7 +989,7 @@ configuration:
 - UI connections continue across any revision skew and receive a directed visible
   warning after exact-session admission when applicable;
 - dedicated cross-harness connections may complete diagnostic Hello admission
-  across major skew. Both peers need protocol 29.53 or later in major 29
+  across major skew. Both peers need protocol major 30
   before exchanging discovery, consent, selection or message requests.
 
 The configured-extension diagnostic concisely identifies the peer and both

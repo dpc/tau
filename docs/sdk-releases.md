@@ -1,5 +1,21 @@
 # Extension SDK releases
 
+## SDK 0.72.0 / skills 0.29.0 (source only)
+
+Rebuild all configured extensions with protocol 30.0 before switching the
+harness. Use proto and client 0.72.0 together and update optional skills to
+0.29.0. If upgrading from 0.70.0, also apply the source changes below for
+0.71.0. Protocol 30.0 includes the features through 29.65; use capability
+checks rather than comparing minor numbers across majors.
+
+The harness rejects 29.x extensions before Configure. Upgrade both harnesses
+for inter-session messaging. UI attachment remains best-effort across majors;
+upgrade the UI for blob operations.
+
+By default, protocol 30 refuses to open journals marked 29.x and leaves them
+intact. Use the [opt-in startup reset](session-startup.md#opt-in-reset-after-protocol-upgrades)
+only if you intend to discard the selected session.
+
 ## SDK 0.71.0 / skills 0.28.0 (source only)
 
 Protocol 29.65 adds `recall_intent` to `UiRecallQueuedPrompt` and

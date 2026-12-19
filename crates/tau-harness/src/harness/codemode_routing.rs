@@ -60,8 +60,7 @@ impl Harness {
         let version = self.runtime_io.bus.protocol_version(provider)?;
         let local_reader = match media {
             tau_proto::ToolMedia::Image => {
-                if version.major != 29
-                    || version.minor < 46
+                if !version.supports_background_images()
                     || !info
                         .tags
                         .iter()

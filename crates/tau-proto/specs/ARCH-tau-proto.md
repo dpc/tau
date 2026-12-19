@@ -650,7 +650,7 @@ Secret request and result debug projections expose lengths and operation metadat
 never payload bytes.
 
 Remote discovery, consent, assignment and ordinary inter-session messages
-require protocol 29.53 or later at both ends. Both harnesses check the same
+require protocol major 30 at both ends. Both harnesses check the same
 direction, independently of direct or connected routing. Connected sends
 also need matching live connection decisions. The dedicated submission and callback carry the
 original message or authentication request and its pin. Sender and recipient

@@ -48,10 +48,8 @@ impl TimerRuntime {
         version: Option<tau_proto::ProtocolVersion>,
     ) {
         self.instance_name = Some(name);
-        self.timer_fired_supported = version.is_some_and(|v| {
-            v.major == tau_proto::PROTOCOL_VERSION.major
-                && v >= tau_proto::ProtocolVersion::new(29, 3)
-        });
+        self.timer_fired_supported =
+            version.is_some_and(|v| v.major == tau_proto::PROTOCOL_VERSION.major);
     }
 
     pub(super) fn owns_presets(&self) -> bool {

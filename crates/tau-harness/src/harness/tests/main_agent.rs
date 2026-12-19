@@ -885,9 +885,9 @@ fn direct_send_refuses_peer_revision_29_19_without_fallback() {
 /// Even the previous revision must not receive metadata before policy
 /// admission.
 #[test]
-fn peer_policy_requires_29_53_before_any_selection() {
+fn peer_policy_requires_same_major_before_any_selection() {
     for connected in [true, false] {
-        check_send_refuses_older_peer(connected, 52, "peer unavailable");
+        check_send_refuses_older_peer(connected, 65, "peer unavailable");
     }
 }
 

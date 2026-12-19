@@ -2023,7 +2023,10 @@ fn captured_turn_is_visible_together_at_idle_and_active_cuts() {
 /// Prompt interceptors see the transcript but never the fetchable recording.
 #[test]
 fn data_prompt_audio_requires_a_compatible_provider_wire() {
-    for minor in [51, 52] {
+    for (version, supported) in [
+        (tau_proto::ProtocolVersion::new(29, 65), false),
+        (tau_proto::PROTOCOL_VERSION, true),
+    ] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("harness");
         connect_ready_configured_extension(
@@ -2038,9 +2041,7 @@ fn data_prompt_audio_requires_a_compatible_provider_wire() {
                 .push(tau_proto::ModelTag::new(tau_proto::AUDIO_RESULTS_TAG));
         }
         for connection in h.provider_runtime.model_routes.values() {
-            h.runtime_io
-                .bus
-                .set_protocol_version(connection, tau_proto::ProtocolVersion::new(29, minor));
+            h.runtime_io.bus.set_protocol_version(connection, version);
         }
         let cid = ensure_test_user_agent(&mut h);
         let agent_id = durable_agent_id_for_conversation(&h, &cid);
@@ -2087,10 +2088,10 @@ fn data_prompt_audio_requires_a_compatible_provider_wire() {
         )
         .expect("release");
         let prompt = read_nth_prompt_created(&h, 0);
-        assert_eq!(prompt.context.has_audio(), minor >= 52);
+        assert_eq!(prompt.context.has_audio(), supported);
         assert!(prompt.context.flatten_iter().any(|item| matches!(item, ContextItem::Message(m)
             if m.role==tau_proto::ContextRole::ToolData
             && m.content.iter().any(|part| matches!(part,ContentPart::Text{text} if text.contains("spoken words")))
-            && m.provider_content.len()==usize::from(minor>=52))));
+            && m.provider_content.len()==usize::from(supported))));
     }
 }

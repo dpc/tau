@@ -34,7 +34,7 @@ survive shutdown/unload; rewatch after reload.
 
 ## Address another session
 
-Both harnesses must run protocol 29.53 or later for direct or connected peer
+Both harnesses must run protocol major 30 for direct or connected peer
 messaging, remote discovery, connection consent, and peer assignments. Upgrade
 both harnesses before using these operations.
 

@@ -164,7 +164,7 @@ impl ConnectionEntry {
             tau_proto::Event::AgentAttentionRequested(_) => {
                 return self
                     .protocol_version
-                    .is_some_and(|v| v.major == 29 && v.minor >= 2);
+                    .is_some_and(tau_proto::ProtocolVersion::supports_attention_requests);
             }
             tau_proto::Event::AgentTimerPresetsApplied(_)
             | tau_proto::Event::AgentTimerPresetsAbandoned(_)
