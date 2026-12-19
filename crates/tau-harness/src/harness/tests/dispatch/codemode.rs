@@ -17,6 +17,7 @@ mod monitor;
 mod peer_cancellation;
 mod pressure;
 mod scheme;
+mod scoped;
 mod status;
 
 fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) {
@@ -3130,12 +3131,21 @@ assert caught
     h.shutdown().expect("shutdown");
 }
 
-/// A Lite tool and the external alias must both survive exec projection,
-/// admission and the second live backing check after interception.
-#[test]
-fn nested_lite_search_freezes_native_and_explicit_external_routes() {
-    let td = TempDir::new().expect("directory");
-    let mut h = quiet_provider_harness(td.path()).expect("harness");
+fn lite_policy(external: bool) -> tau_config::WebToolsPolicy {
+    serde_json::from_value(serde_json::json!({
+        "allowed_domains":["example.org"],
+        "search":{"candidates":{
+            "native":{"kind":"model_provider","priority":10,"access":"live","context_size":"high"},
+            "standalone":{"kind":"tool","tool":"codex_search_PROVIDER"},
+            "external":{"enable":external,"kind":"tool","tool":"external_search","priority":20}
+        }},
+        "fetch":{"candidates":{"off":{"enable":false}}}
+    }))
+    .expect("policy")
+}
+
+fn lite_harness(dir: &std::path::Path) -> Harness {
+    let mut h = quiet_provider_harness(dir).expect("harness");
     enable_worker(&mut h, Codemode::ExecOnly);
     connect_ready_configured_extension(&mut h, "web", "web", tau_proto::ClientKind::Tool);
     let model: tau_proto::ModelId = "test/model".into();
@@ -3155,16 +3165,7 @@ fn nested_lite_search_freezes_native_and_explicit_external_routes() {
         .get_mut(&h.config.selected_role)
         .expect("role");
     role.enable_tools.push(ToolName::new("web_search"));
-    role.web_tools = serde_json::from_value(serde_json::json!({
-        "allowed_domains":["example.org"],
-        "search":{"candidates":{
-            "native":{"kind":"model_provider","priority":10,"access":"live","context_size":"high"},
-            "standalone":{"kind":"tool","tool":"codex_search_PROVIDER"},
-            "external":{"kind":"tool","tool":"external_search","priority":20}
-        }},
-        "fetch":{"candidates":{"off":{"enable":false}}}
-    }))
-    .expect("policy");
+    role.web_tools = lite_policy(true);
     let external = crate::test_connection_id("web");
     for (name, connection, scope) in [
         (native.as_str(), &owner, Some(model.provider.clone())),
@@ -3186,6 +3187,19 @@ fn nested_lite_search_freezes_native_and_explicit_external_routes() {
         tool.exec_signature = Some("(*, query: str) -> str".into());
         h.tool_routing.registry.register(connection, tool);
     }
+    h
+}
+
+/// A Lite tool and the external alias must both survive exec projection,
+/// admission and the second live backing check after interception.
+#[test]
+fn nested_lite_search_freezes_native_and_explicit_external_routes() {
+    let td = TempDir::new().expect("directory");
+    let mut h = lite_harness(td.path());
+    let model: tau_proto::ModelId = "test/model".into();
+    let owner = h.provider_runtime.model_routes[&model].clone();
+    let native = tau_proto::StandaloneSearch::tool_name(&model.provider);
+    let external = crate::test_connection_id("web");
     let prompt = start_exec_prompt(&mut h, true);
     assert!(prompt.hosted_tools.is_empty());
     assert!(

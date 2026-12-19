@@ -3228,3 +3228,46 @@ fn assert_cancelled_status(h: &Harness, cid: &AgentId) {
         1
     );
 }
+
+/// Two routes where only test/model has a matching scoped asset tool.
+fn register_asset_routes(h: &mut Harness) {
+    let model: tau_proto::ModelId = "test/model".into();
+    let owner = h.provider_runtime.model_routes[&model].clone();
+    let mut alternate = h.provider_runtime.model_info[&model].clone();
+    alternate.id = "other/model".into();
+    h.provider_runtime
+        .available_models
+        .push(alternate.id.clone());
+    h.provider_runtime
+        .model_routes
+        .insert(alternate.id.clone(), owner.clone());
+    h.provider_runtime
+        .model_info
+        .insert(alternate.id.clone(), alternate);
+    connect_ready_configured_extension(h, "assets", "assets", tau_proto::ClientKind::Tool);
+    for (name, connection, scope) in [
+        ("generic_asset", crate::test_connection_id("assets"), None),
+        ("scoped_asset", owner, Some(model.provider)),
+    ] {
+        let mut spec = dispatch::shared_test_tool_spec(name);
+        spec.provider_scope = scope;
+        spec.model_visible_name = Some(ToolName::new("render_asset"));
+        spec.exec_signature = Some("() -> str".into());
+        spec.tags.push(tau_proto::ToolTag::new(name));
+        h.tool_routing.registry.register(&connection, spec);
+    }
+    select_asset_model(h, "test/model");
+}
+
+fn select_asset_model(h: &mut Harness, model: &str) {
+    let cid = ensure_test_user_agent(h);
+    h.handle_ui_agent_model_select(
+        crate::harness::harness_connection_id(),
+        tau_proto::UiAgentModelSelect {
+            session_id: tau_proto::SessionId::parse("s1").expect("session"),
+            target_agent_id: Some(durable_agent_id_for_conversation(h, &cid)),
+            model: model.into(),
+        },
+    )
+    .expect("change active model");
+}

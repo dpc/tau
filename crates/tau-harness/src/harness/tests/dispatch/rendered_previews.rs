@@ -573,6 +573,7 @@ fn unprojected_web_search_external_is_an_ordinary_alias() {
         .register(&crate::test_connection_id("generic"), generic.clone());
     assert!(
         h.selected_backing_connections(std::slice::from_ref(&generic))
+            .0
             .is_empty()
     );
     let mut scoped = generic;

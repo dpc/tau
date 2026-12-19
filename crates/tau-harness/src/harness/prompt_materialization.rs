@@ -1806,7 +1806,23 @@ impl Harness {
             .tool_routing
             .direct_messages
             .insert(agent_prompt_id.clone(), direct_messages);
-        let backing_connections = self.selected_backing_connections(&tool_specs);
+        let (backing_connections, names) = self.selected_backing_connections(&tool_specs);
+        if !names.is_empty() {
+            let model_tags = self
+                .provider_runtime
+                .model_info
+                .get(&model)
+                .map(|info| info.tags.clone())
+                .unwrap_or_default();
+            self.prompt_coordination
+                .prompt_runtime
+                .tool_routing
+                .ordinary_scoped
+                .insert(
+                    agent_prompt_id.clone(),
+                    super::prompt_runtime_state::ScopedSelection { names, model_tags },
+                );
+        }
         if tool_specs
             .iter()
             .any(|spec| spec.name.as_str() == crate::codemode::NAME)
@@ -3860,6 +3876,20 @@ impl Harness {
         {
             return false;
         }
+        let model_tags = model
+            .and_then(|model| self.provider_runtime.model_info.get(model))
+            .map(|info| info.tags.as_slice())
+            .unwrap_or(&[]);
+        self.is_tool_enabled_for_role_with_model_tags(spec, group, role_name, model_tags)
+    }
+
+    pub(super) fn is_tool_enabled_for_role_with_model_tags(
+        &self,
+        spec: &tau_proto::ToolSpec,
+        group: Option<&tau_proto::ToolGroup>,
+        role_name: &str,
+        model_tags: &[tau_proto::ModelTag],
+    ) -> bool {
         // A new presentation of trace history must respect pre-existing role
         // restrictions on access to that history, as well as its own tool rule.
         if spec.name.as_str() == crate::trace_export::SUMMARY
@@ -3868,21 +3898,17 @@ impl Harness {
                 .registry
                 .resolve_provider(crate::trace_export::NAME)
                 .is_some_and(|p| {
-                    self.is_tool_enabled_for_role_model(
+                    self.is_tool_enabled_for_role_with_model_tags(
                         &p.tool,
                         p.tool_group.as_ref(),
                         role_name,
-                        model,
+                        model_tags,
                     )
                 })
         {
             return false;
         }
         let mut enabled = spec.enabled_by_default;
-        let model_tags = model
-            .and_then(|model| self.provider_runtime.model_info.get(model))
-            .map(|info| info.tags.as_slice())
-            .unwrap_or(&[]);
         match self.shell_tool_style_for_base_enablement(model_tags) {
             Some(ShellToolStyle::Codex)
                 if spec
@@ -4160,7 +4186,10 @@ impl Harness {
     pub(super) fn selected_backing_connections(
         &self,
         specs: &[tau_proto::ToolSpec],
-    ) -> HashMap<ToolName, tau_proto::ConnectionId> {
+    ) -> (
+        HashMap<ToolName, tau_proto::ConnectionId>,
+        HashSet<ToolName>,
+    ) {
         let scoped_aliases = self
             .tool_routing
             .registry
@@ -4181,17 +4210,29 @@ impl Harness {
             .filter_map(|spec| registry.resolve_provider(spec.name.as_str()))
             .map(|provider| &provider.connection_id)
             .collect::<HashSet<_>>();
-        specs
-            .iter()
-            .filter_map(|spec| {
-                let provider = registry.resolve_provider(spec.name.as_str())?;
-                (ordered.contains(&provider.connection_id)
-                    || scoped_aliases.contains(self.tool_model_visible_name(&provider.tool))
-                    || (self.tool_model_visible_name(spec).as_str() == "web_search_external"
-                        && self.tool_model_visible_name(&provider.tool).as_str() == "web_search"))
-                    .then(|| (spec.name.clone(), provider.connection_id.clone()))
-            })
-            .collect()
+        let mut connections = HashMap::new();
+        let mut ordinary = HashSet::new();
+        for spec in specs {
+            let Some(provider) = registry.resolve_provider(spec.name.as_str()) else {
+                continue;
+            };
+            let alias = self.tool_model_visible_name(&provider.tool);
+            let scoped = scoped_aliases.contains(alias);
+            // Check the declaration: projected web_search_external still
+            // needs live web policy, but a literal alias of that name is
+            // ordinary.
+            if scoped && !matches!(alias.as_str(), "web_search" | "web_fetch") {
+                ordinary.insert(spec.name.clone());
+            }
+            if scoped
+                || ordered.contains(&provider.connection_id)
+                || (self.tool_model_visible_name(spec).as_str() == "web_search_external"
+                    && alias.as_str() == "web_search")
+            {
+                connections.insert(spec.name.clone(), provider.connection_id.clone());
+            }
+        }
+        (connections, ordinary)
     }
 
     /// Resolves automatic backing selection using an agent's authoritative
@@ -4214,6 +4255,31 @@ impl Harness {
         requested_name: &ToolName,
         cid: &AgentId,
     ) -> Option<tau_proto::ToolSpec> {
+        self.find_selected_backing(cid, requested_name, |spec| {
+            self.tool_model_visible_name(spec) == requested_name
+        })
+    }
+
+    /// Peer requests name the internal tool, even when web projection renamed
+    /// it.
+    pub(super) fn callable_backing_selected(
+        &self,
+        cid: &AgentId,
+        alias: &ToolName,
+        internal: &ToolName,
+    ) -> bool {
+        self.find_selected_backing(cid, alias, |spec| {
+            !spec.is_route_backing_only() && &spec.name == internal
+        })
+        .is_some()
+    }
+
+    fn find_selected_backing(
+        &self,
+        cid: &AgentId,
+        requested_name: &ToolName,
+        matches: impl Fn(&tau_proto::ToolSpec) -> bool,
+    ) -> Option<tau_proto::ToolSpec> {
         let role_name = self.role_name_for_agent_id(cid);
         let model = self
             .agent_runtime
@@ -4225,6 +4291,7 @@ impl Harness {
             return self
                 .resolve_enabled_tool_spec_for_role(requested_name, &role_name)
                 .filter(|spec| self.tool_identity_is_authorized(&spec.name, Some(cid)))
+                .filter(|spec| matches(spec))
                 .cloned();
         };
         let surface = self
@@ -4242,7 +4309,7 @@ impl Harness {
             .tool_specs
             .into_iter()
             .chain(surface.route_backings)
-            .find(|spec| self.tool_model_visible_name(spec) == requested_name)
+            .find(matches)
     }
 
     /// Final harness-owned veto; in-flight main candidates confer no authority.

@@ -1851,3 +1851,150 @@ fn request_interception_replace_and_drop_control_downstream_work() {
         Some((Some(source), Event::ToolRequest(_))) if source == "requester"
     ));
 }
+
+fn assert_peer_selection(h: &mut Harness, call: &str, name: &str, owner: Option<&str>) {
+    let cid = ensure_test_user_agent(h);
+    let agent = durable_agent_id_for_conversation(h, &cid);
+    h.handle_extension_event(
+        "requester",
+        TestProtocolItem::Message(TestMessage::Emit(tau_proto::Emit {
+            event: Box::new(request(call, name, agent)),
+            persist: false,
+        })),
+    )
+    .expect("peer request");
+    let family = committed_request_family(h, call);
+    if owner.is_some() {
+        assert!(
+            matches!(family.as_slice(),[(_,Event::ToolRequest(_)),(_,Event::ToolStarted(started))]
+            if started.tool_name.as_str()==name && started.invocation_policy == Default::default()),
+            "{family:?}"
+        );
+    } else {
+        assert!(
+            matches!(
+                family.as_slice(),
+                [
+                    (_, Event::ToolRequest(_)),
+                    (_, Event::ToolRejected(_)),
+                    (_, Event::ProviderToolError(_)),
+                    (_, Event::ToolError(_))
+                ]
+            ),
+            "{family:?}"
+        );
+    }
+    assert_eq!(
+        h.tool_routing
+            .tool_runtime
+            .pending_tool_providers
+            .get(call)
+            .map(tau_proto::ConnectionId::as_str),
+        owner
+    );
+}
+
+#[test]
+fn scoped_peer_selection_tracks_current_route_and_owner() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    connect_ready_configured_extension(
+        &mut h,
+        "requester",
+        "requester",
+        tau_proto::ClientKind::Tool,
+    );
+    register_asset_routes(&mut h);
+    assert_peer_selection(&mut h, "shadowed", "generic_asset", None);
+    let model: tau_proto::ModelId = "test/model".into();
+    h.provider_runtime
+        .model_routes
+        .insert(model, crate::test_connection_id("requester"));
+    assert_peer_selection(&mut h, "wrong-owner", "scoped_asset", None);
+    select_asset_model(&mut h, "other/model");
+    assert_peer_selection(&mut h, "wrong-scope", "scoped_asset", None);
+    assert_peer_selection(&mut h, "fallback", "generic_asset", Some("assets"));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn scoped_peer_selection_recognizes_projected_external_search() {
+    for hosted in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        connect_ready_configured_extension(
+            &mut h,
+            "requester",
+            "requester",
+            tau_proto::ClientKind::Tool,
+        );
+        connect_ready_configured_extension(&mut h, "web", "web", tau_proto::ClientKind::Tool);
+        let model: tau_proto::ModelId = "test/model".into();
+        let info = h
+            .provider_runtime
+            .model_info
+            .get_mut(&model)
+            .expect("model");
+        if hosted {
+            info.hosted_tool_capabilities.push(
+                tau_proto::ProviderHostedToolCapability::WebSearch {
+                    access_modes: vec![tau_proto::ProviderWebSearchAccess::Live],
+                    supports_allowed_domains: true,
+                    supports_context_size: true,
+                },
+            );
+        } else {
+            info.tags.push(tau_proto::ModelTag::new(
+                tau_proto::StandaloneSearch::MODEL_TAG,
+            ));
+        }
+        let native = tau_proto::StandaloneSearch::tool_name(&model.provider);
+        for (name, owner, scope) in [
+            (
+                native.as_str(),
+                h.provider_runtime.model_routes[&model].clone(),
+                Some(model.provider.clone()),
+            ),
+            ("external_search", crate::test_connection_id("web"), None),
+        ] {
+            let mut tool = super::super::dispatch::shared_test_tool_spec(name);
+            tool.provider_scope = scope;
+            tool.model_visible_name = Some(ToolName::new("web_search"));
+            tool.tags.extend(
+                [
+                    tau_proto::WEB_SEARCH_TOOL_TAG,
+                    tau_proto::WEB_PROVIDER_FILTER_DOMAIN_ENFORCEMENT_TAG,
+                ]
+                .map(tau_proto::ToolTag::new),
+            );
+            h.tool_routing.registry.register(&owner, tool);
+        }
+        let cid = ensure_test_user_agent(&mut h);
+        let role = h.role_name_for_agent_id(&cid);
+        for enabled in [false, true] {
+            let config = h.config.available_roles.get_mut(&role).expect("role");
+            config.enable_tools.push(ToolName::new("web_search"));
+            config.web_tools = serde_json::from_value(serde_json::json!({
+                "search":{"candidates":{
+                    "native":{"kind":"model_provider","priority":10,"access":"live"},
+                    "standalone":{"kind":"tool","tool":"codex_search_PROVIDER"},
+                    "external":{"enable":enabled,"kind":"tool","tool":"external_search","priority":20}
+                }},
+                "fetch":{"candidates":{"off":{"enable":false}}}
+            })).expect("policy");
+            if enabled {
+                let projected = h
+                    .resolve_enabled_tool_spec_for_agent(
+                        &ToolName::new("web_search_external"),
+                        &cid,
+                    )
+                    .expect("projected search");
+                assert_eq!(projected.name.as_str(), "external_search");
+                assert_peer_selection(&mut h, "selected", "external_search", Some("web"));
+            } else {
+                assert_peer_selection(&mut h, "excluded", "external_search", None);
+            }
+        }
+        h.shutdown().expect("shutdown");
+    }
+}

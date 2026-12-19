@@ -691,12 +691,27 @@ impl Harness {
         {
             return Err("tool backing changed");
         }
-        if self
-            .resolve_enabled_tool_spec_for_agent(visible, cid)
-            .as_ref()
-            .map(|s| &s.name)
-            != Some(&spec.name)
-        {
+        // Recheck live role grants without reselecting an ordinary scoped
+        // alias against a different model or a replacement provider route.
+        let selection = self
+            .prompt_coordination
+            .prompt_runtime
+            .tool_routing
+            .ordinary_scoped
+            .get(prompt)
+            .filter(|selection| selection.names.contains(&spec.name));
+        let enabled = if let Some(selection) = selection {
+            self.is_tool_enabled_for_role_with_model_tags(
+                &provider.tool,
+                provider.tool_group.as_ref(),
+                &self.role_name_for_agent_id(cid),
+                &selection.model_tags,
+            )
+        } else {
+            self.resolve_enabled_tool_spec_for_agent(visible, cid)
+                .is_some_and(|current| current.name == spec.name)
+        };
+        if !enabled {
             return Err("current role does not enable this tool");
         }
         let policy = self

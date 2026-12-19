@@ -1355,8 +1355,10 @@ impl Harness {
                     .agent_registry
                     .agent_routes
                     .get(request.agent_id.as_str())
-                    .and_then(|cid| self.resolve_enabled_tool_spec_for_agent(&alias, cid));
-                if selected.as_ref().map(|spec| &spec.name) != Some(&request.tool_name) {
+                    .is_some_and(|cid| {
+                        self.callable_backing_selected(cid, &alias, &request.tool_name)
+                    });
+                if !selected {
                     self.reject_peer_tool_request(
                         request.clone(),
                         request.tool_name.clone(),

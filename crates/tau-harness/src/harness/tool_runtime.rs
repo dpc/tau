@@ -2737,8 +2737,9 @@ impl Harness {
                     .get(prompt_id)
                     .and_then(|connections| connections.get(&internal_tool_name))
             });
-            let changed = expected.is_some_and(|expected| {
-                !matches!(&route.target, ToolRouteTarget::Extension(actual) if actual == expected)
+            let changed = expected.is_some_and(|expected| match &route.target {
+                ToolRouteTarget::Internal => expected != crate::harness::harness_connection_id(),
+                ToolRouteTarget::Extension(actual) => actual != expected,
             });
             if changed {
                 return Err(ToolRouteError::NoProvider {

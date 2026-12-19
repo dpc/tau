@@ -4,6 +4,7 @@
 //! their dedicated runtime owners.
 
 use self::tool_routing::PromptToolRouting;
+pub(super) use self::tool_routing::ScopedSelection;
 use super::prompt_materialization_timing::PrecheckpointMaterializationTiming;
 use super::*;
 

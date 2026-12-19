@@ -175,13 +175,16 @@ fn provider_scoped_prompt_snapshot_never_rebinds_or_retries() {
             generic.clone(),
         );
         let chosen = if scoped_winner { scoped } else { generic };
-        let connections = h.selected_backing_connections(std::slice::from_ref(&chosen));
+        let connections = h
+            .selected_backing_connections(std::slice::from_ref(&chosen))
+            .0;
         assert_eq!(
             connections.get(&chosen.name),
             Some(&crate::test_connection_id("original-owner"))
         );
         assert!(
             h.selected_backing_connections(&[shared_test_tool_spec("unrelated")])
+                .0
                 .is_empty()
         );
         let cid = ensure_test_user_agent(&mut h);
@@ -209,7 +212,9 @@ fn provider_scoped_prompt_snapshot_never_rebinds_or_retries() {
                 .registry
                 .register(&crate::test_connection_id("new-owner"), chosen.clone());
             // A fresh prompt can select the new connection, never the old one.
-            let fresh = h.selected_backing_connections(std::slice::from_ref(&chosen));
+            let fresh = h
+                .selected_backing_connections(std::slice::from_ref(&chosen))
+                .0;
             assert_eq!(
                 fresh.get(&chosen.name),
                 Some(&crate::test_connection_id("new-owner"))
@@ -8458,4 +8463,53 @@ fn disconnect_settles_each_committed_agent_before_unrelated_retry() {
         assert_eq!(active_prompt_for(&h, &side_cid), continuation);
         assert_eq!(tool_invoke_call_ids(&queued), ["queued-sentinel"]);
     }
+}
+
+#[test]
+fn scoped_alias_keeps_internal_self_info_callable() {
+    let td = TempDir::new().expect("directory");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    h.config.accepted_harness_settings.startup.codemode =
+        tau_config::settings::Codemode::Disabled.into();
+    let mut off_route = shared_test_tool_spec("other_self_info");
+    off_route.model_visible_name = Some(ToolName::new("self_info"));
+    off_route.provider_scope = Some(tau_proto::ProviderName::new("other"));
+    h.tool_routing
+        .registry
+        .register(&crate::test_connection_id("other"), off_route);
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("identify".into()))
+        .expect("prompt");
+    let prompt = read_nth_prompt_created(&h, 0);
+    let connections = &h
+        .prompt_coordination
+        .prompt_runtime
+        .tool_routing
+        .backing_tool_connections[&prompt.agent_prompt_id];
+    assert_eq!(
+        connections.get(&ToolName::new("self_info")),
+        Some(crate::harness::harness_connection_id())
+    );
+    h.handle_provider_response_finished(provider_tool_response(
+        &prompt,
+        "identify",
+        "self_info",
+        CborValue::Map(vec![]),
+    ))
+    .expect("response");
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ToolStarted(s) if s.call_id.as_str()=="identify" && s.tool_name.as_str()=="self_info")
+    ));
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ProviderToolResult(s) if s.call_id.as_str()=="identify")
+    ));
+    assert!(
+        !h.tool_routing
+            .tool_runtime
+            .pending_tool_providers
+            .contains_key("identify")
+    );
+    h.shutdown().expect("shutdown");
 }
