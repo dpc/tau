@@ -43,6 +43,12 @@ pub(crate) enum PromptSubmissionOrder {
         /// Record direct visible-UI admission timing.
         trace_acceptance: bool,
     },
+    /// Accepted input resuming after its predecessors. Progress was already
+    /// recorded.
+    AfterSteer {
+        /// Preserve direct visible-UI admission timing.
+        trace_acceptance: bool,
+    },
     /// A scheduler-selected input already occupied a FIFO slot.
     Queued {
         /// Pull eligible successors only after this input commits.
@@ -176,13 +182,14 @@ impl Harness {
             .clone()
             .map(|correlation| AgentPublishCompletion::InitialPromptSubmission { correlation })
             .or_else(|| {
-                (prompt.ctx_id.is_some() || fold_queued_suffix).then(|| {
-                    AgentPublishCompletion::SubmittedPrompt {
+                (prompt.ctx_id.is_some() || fold_queued_suffix || prompt.is_loop_guard()).then(
+                    || AgentPublishCompletion::SubmittedPrompt {
+                        pivot: prompt.pivot().cloned(),
                         ctx_id: prompt.ctx_id.clone(),
                         response_schema: prompt.response_schema.take(),
                         fold_queued_suffix,
-                    }
-                })
+                    },
+                )
             });
         let start_operation_id = prompt.start_operation_id;
         let user_response_baseline = prompt.user_response_baseline;
@@ -303,9 +310,19 @@ impl Harness {
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(agent_id) {
             agent.turn.idle_compaction = None;
         }
+        if !prompt.is_internal() && !matches!(order, PromptSubmissionOrder::AfterSteer { .. }) {
+            // Remove stale pivots before a fresh arrival folds its
+            // predecessors.
+            self.reset_loop_guard_for_progress(agent_id);
+        }
         let (mut prompt_acceptance, fold_suffix) = match order {
-            PromptSubmissionOrder::Fresh { trace_acceptance } => {
-                if self.coalesce_before_ordinary_prompt(agent_id, &prompt, order) {
+            PromptSubmissionOrder::Fresh { trace_acceptance }
+            | PromptSubmissionOrder::AfterSteer { trace_acceptance } => {
+                if self.coalesce_before_ordinary_prompt(
+                    agent_id,
+                    &prompt,
+                    PromptSubmissionOrder::AfterSteer { trace_acceptance },
+                ) {
                     return Ok(());
                 }
                 (
@@ -361,7 +378,6 @@ impl Harness {
             agent.turn.lifecycle_notification_only_turn = false;
         }
         if !prompt.is_internal() {
-            self.reset_loop_guard_for_progress(agent_id);
             let mut passive_background_prompts =
                 self.take_passive_background_completion_prompts_for_user_prompt(agent_id);
             let restore_prompts = self.take_pending_restore_prompts_for_user_prompt(agent_id);
@@ -533,7 +549,7 @@ impl Harness {
                         prompt.source,
                         PendingPromptSource::PassiveBackgroundCompletion
                             | PendingPromptSource::PassiveRestoreNotice
-                            | PendingPromptSource::LoopGuard
+                            | PendingPromptSource::LoopGuard(_)
                     )
             })
         {
@@ -1035,12 +1051,12 @@ impl Harness {
                         .get(*agent_id)
                         .is_some_and(|agent| {
                             let kind = self.notification_deadline_kind_for(agent_id);
-                            agent.dispatch.pending_prompts.iter().any(|prompt| {
-                                !prompt.is_passive_background_completion()
-                                    && prompt.delivery_schedule.as_ref().is_none_or(|schedule| {
-                                        schedule.is_ready_at(kind, Instant::now())
-                                    })
-                            }) || agent.dispatch.pending_replay_activation
+                            agent
+                                .dispatch
+                                .pending_prompts
+                                .iter()
+                                .any(|prompt| prompt.is_runnable_at(kind, Instant::now()))
+                                || agent.dispatch.pending_replay_activation
                                 || self.has_ready_message_wake_on_selected_branch(agent_id)
                         })
             })
@@ -1065,13 +1081,9 @@ impl Harness {
                 .drain(..)
                 .collect::<Vec<_>>();
             let kind = self.notification_deadline_kind_for(&agent_id);
-            let (rejected, retained): (Vec<_>, Vec<_>) = pending.into_iter().partition(|prompt| {
-                !prompt.is_passive_background_completion()
-                    && prompt
-                        .delivery_schedule
-                        .as_ref()
-                        .is_none_or(|schedule| schedule.is_ready_at(kind, Instant::now()))
-            });
+            let (rejected, retained): (Vec<_>, Vec<_>) = pending
+                .into_iter()
+                .partition(|prompt| prompt.is_runnable_at(kind, Instant::now()));
             self.agent_runtime
                 .agent_registry
                 .agents
@@ -1226,10 +1238,7 @@ impl Harness {
                         if MEASURE {
                             work.prompt_visits += 1;
                         }
-                        !prompt.is_passive_background_completion()
-                            && prompt.delivery_schedule.as_ref().is_none_or(|schedule| {
-                                schedule.is_ready_at(deadline_kind, Instant::now())
-                            })
+                        prompt.is_runnable_at(deadline_kind, Instant::now())
                     });
             let prompt_index = non_passive.as_ref().map(|(index, _)| *index);
             let initial_prompt_correlation = non_passive

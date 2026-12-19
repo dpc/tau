@@ -10,7 +10,7 @@ fn progress_reset_preserves_in_flight_tool_signatures() {
         LoopTurnSignature::AssistantText("repeated text".to_owned()),
         8,
     );
-    guard.push_tool_call_signature("call-a".into(), "read:{path:a}".to_owned(), 8);
+    guard.push_tool_call_signature("call-a".into(), "read:{path:a}".to_owned());
 
     guard.reset_for_progress();
 
@@ -37,8 +37,8 @@ fn repeated_self_compaction_uses_existing_breaker_lifecycle() {
     guard.push_recent(signature.clone(), 8);
     assert!(guard.recent_repeats(&signature, 3));
 
-    guard.remember_cycle_pending("self-compaction".to_owned(), 8);
-    guard.mark_pending_breakers_dispatched();
+    let pivot = guard.remember_cycle_pending("self-compaction".to_owned(), 8);
+    guard.mark_breaker_dispatched(&pivot);
     guard.mark_cycle_blocked("self-compaction");
     assert_eq!(
         guard.cycle_state("self-compaction"),
@@ -52,7 +52,7 @@ fn repeated_self_compaction_uses_existing_breaker_lifecycle() {
 #[test]
 fn branch_invalidation_clears_in_flight_tool_signatures() {
     let mut guard = LoopGuardState::default();
-    guard.push_tool_call_signature("call-a".into(), "read:{path:a}".to_owned(), 8);
+    guard.push_tool_call_signature("call-a".into(), "read:{path:a}".to_owned());
 
     guard.invalidate_branch();
 
@@ -83,14 +83,14 @@ fn cycle_bookkeeping_is_bounded() {
 #[test]
 fn pending_breakers_advance_to_dispatched() {
     let mut guard = LoopGuardState::default();
-    guard.remember_cycle_pending("cycle".to_owned(), 4);
+    let pivot = guard.remember_cycle_pending("cycle".to_owned(), 4);
 
     assert_eq!(
         guard.cycle_state("cycle"),
         Some(LoopCycleState::BreakerPending)
     );
 
-    guard.mark_pending_breakers_dispatched();
+    guard.mark_breaker_dispatched(&pivot);
 
     assert_eq!(
         guard.cycle_state("cycle"),

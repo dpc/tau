@@ -465,7 +465,9 @@ pub(crate) enum PendingPromptSource {
     /// part of the watched agent's active turn.
     WatchNotifiedUser,
     /// Internal loop-guard pivot prompt.
-    LoopGuard,
+    LoopGuard(std::sync::Arc<tau_proto::ObservationId>),
+    /// Advice for the next request, never a reason to start one.
+    TurnAdvisory,
     /// Advisory prompt created by a named context-size alert.
     ContextSizeAlert,
     /// Internal prompt emitted by a configured timer extension.
@@ -655,6 +657,12 @@ impl PendingPrompt {
         }
     }
 
+    /// Keep an advisory on the queue until another input authorizes dispatch.
+    pub(crate) fn turn_advisory(mut self) -> Self {
+        self.source = PendingPromptSource::TurnAdvisory;
+        self
+    }
+
     /// Select semantic framing without changing this prompt's scheduling class.
     pub(crate) fn semantic(text: String, envelope: tau_proto::SemanticEnvelope) -> Self {
         let mut prompt = Self::internal(text);
@@ -697,9 +705,13 @@ impl PendingPrompt {
     }
 
     /// Create an internal loop-guard pivot prompt.
-    pub(crate) fn loop_guard(text: String) -> Self {
+    pub(crate) fn loop_guard(
+        text: String,
+        pivot: std::sync::Arc<tau_proto::ObservationId>,
+    ) -> Self {
         let mut prompt = Self::semantic(text, tau_proto::SemanticEnvelope::LoopGuard);
-        prompt.source = PendingPromptSource::LoopGuard;
+        prompt.activation_observation = Some(*pivot);
+        prompt.source = PendingPromptSource::LoopGuard(pivot);
         prompt
     }
 
@@ -778,7 +790,15 @@ impl PendingPrompt {
     /// Whether this queued prompt is a loop-guard pivot.
     #[must_use]
     pub(crate) fn is_loop_guard(&self) -> bool {
-        self.source == PendingPromptSource::LoopGuard
+        self.pivot().is_some()
+    }
+
+    /// Return the exact runtime owner of a loop-guard pivot, if any.
+    pub(crate) fn pivot(&self) -> Option<&std::sync::Arc<tau_proto::ObservationId>> {
+        match &self.source {
+            PendingPromptSource::LoopGuard(pivot) => Some(pivot),
+            _ => None,
+        }
     }
 
     /// Whether this queued prompt came from a named context-size alert.
@@ -815,7 +835,8 @@ impl PendingPrompt {
             }
             PendingPromptSource::General
             | PendingPromptSource::WatchNotifiedUser
-            | PendingPromptSource::LoopGuard
+            | PendingPromptSource::TurnAdvisory
+            | PendingPromptSource::LoopGuard(_)
             | PendingPromptSource::Timer
             | PendingPromptSource::ToolRuntimeReminder(_)
             | PendingPromptSource::ActivatingBackgroundCompletion
@@ -833,6 +854,20 @@ impl PendingPrompt {
     #[must_use]
     pub(crate) fn is_activating_background_completion(&self) -> bool {
         self.source == PendingPromptSource::ActivatingBackgroundCompletion
+    }
+
+    /// Check whether this entry alone can wake an idle agent.
+    pub(crate) fn is_runnable_at(
+        &self,
+        kind: DeliveryDeadlineKind,
+        now: std::time::Instant,
+    ) -> bool {
+        self.creates_inference_activation()
+            && self.source != PendingPromptSource::TurnAdvisory
+            && self
+                .delivery_schedule
+                .as_ref()
+                .is_none_or(|schedule| schedule.is_ready_at(kind, now))
     }
 
     /// Whether committing this prompt creates checkpoint-governed inference.
@@ -853,7 +888,7 @@ impl PendingPrompt {
     #[must_use]
     pub(crate) fn activation_kind(&self) -> tau_proto::ActivationKind {
         match self.source {
-            PendingPromptSource::LoopGuard => tau_proto::ActivationKind::LoopGuard,
+            PendingPromptSource::LoopGuard(_) => tau_proto::ActivationKind::LoopGuard,
             PendingPromptSource::Timer => tau_proto::ActivationKind::Timer,
             PendingPromptSource::ActivatingBackgroundCompletion => {
                 tau_proto::ActivationKind::BackgroundCompletion
@@ -866,6 +901,7 @@ impl PendingPrompt {
                 tau_proto::ActivationKind::VisibleUser
             }
             PendingPromptSource::General
+            | PendingPromptSource::TurnAdvisory
             | PendingPromptSource::ContextSizeAlert
             | PendingPromptSource::ToolRuntimeReminder(_) => {
                 tau_proto::ActivationKind::InternalPrompt

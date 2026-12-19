@@ -4781,6 +4781,7 @@ fn response_schema_requires_the_exact_activating_occurrence() {
     h.complete_agent_publish(
         &cid,
         AgentPublishCompletion::SubmittedPrompt {
+            pivot: None,
             ctx_id: Some("prior".into()),
             response_schema: Some(Box::new(serde_json::json!({"type":"integer"}))),
             fold_queued_suffix: false,

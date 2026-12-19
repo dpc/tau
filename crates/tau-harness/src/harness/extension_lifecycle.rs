@@ -1340,6 +1340,9 @@ impl Harness {
             })
             .cloned();
         if let Some(cid) = &owner {
+            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+                agent.execution.loop_guard.take_tool_call_signature(call_id);
+            }
             self.release_materialized_tool_output(cid);
         }
         self.remember_completed_tool_call(call_id, owner.as_ref());

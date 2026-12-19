@@ -1519,18 +1519,21 @@ impl Harness {
             }
             self.resolve_materialized_message_wakes(cid);
             let has_ready_message_wake = self.has_ready_message_wake_on_selected_branch(cid);
-            if self
-                .agent_runtime
-                .agent_registry
-                .agents
-                .get(cid)
-                .is_some_and(|conv| conv.execution.loop_guard.stop_automatic_continuation())
-                && let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+            if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+                && conv.execution.loop_guard.stop_automatic_continuation()
             {
                 conv.dispatch
                     .pending_prompts
                     .retain(|prompt| !prompt.is_loop_guard());
-                if conv.dispatch.pending_prompts.is_empty() && !has_ready_message_wake {
+                let kind = self.notification_deadline_kind_for(cid);
+                let now = Instant::now();
+                if !has_ready_message_wake
+                    && !self.agent_runtime.agent_registry.agents[cid]
+                        .dispatch
+                        .pending_prompts
+                        .iter()
+                        .any(|prompt| prompt.is_runnable_at(kind, now))
+                {
                     // The temporary Idle above only closes the tool batch.
                     // With no continuation left, publish outer-turn settlement.
                     self.set_agent_turn_state(cid, AgentTurnState::Idle);
@@ -1612,20 +1615,22 @@ impl Harness {
         let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
             return;
         };
-        if agent.turn.lifecycle_notification_only_turn {
+        if agent.turn.lifecycle_notification_only_turn
+            || agent.execution.loop_guard.stop_automatic_continuation()
+        {
             agent.turn.work_status.clear_working_reminder();
             return;
         }
         if !agent.turn.work_status.take_working_reminder() {
             return;
         }
-        agent
-            .dispatch
-            .pending_prompts
-            .push_back(PendingPrompt::semantic(
+        agent.dispatch.pending_prompts.push_back(
+            PendingPrompt::semantic(
                 STATUS_REMINDER.to_owned(),
                 tau_proto::SemanticEnvelope::StatusReminder,
-            ));
+            )
+            .turn_advisory(),
+        );
     }
 
     /// Count only routed extension tools, except housekeeping registrations.
@@ -2083,9 +2088,6 @@ impl Harness {
         if pending.is_empty() {
             return PromptFoldDisposition::Empty;
         }
-        if pending.iter().any(PendingPrompt::is_loop_guard) {
-            self.mark_loop_guard_breakers_dispatched(cid);
-        }
         // Successful entries still have queued projections until publication.
         // Rejections therefore skip those predecessors, but not other rejects.
         let mut retained_per_class = [0usize; 2];
@@ -2163,6 +2165,7 @@ impl Harness {
         complete_turn: bool,
         source: Option<&tau_proto::ConnectionId>,
     ) {
+        self.remember_tool_call_loop_signature(cid, call);
         let call_id: ToolCallId = call.id.clone();
         self.tool_routing
             .tool_runtime
@@ -2324,12 +2327,12 @@ impl Harness {
             return;
         }
 
-        conv.execution
+        let pivot = conv
+            .execution
             .loop_guard
             .remember_cycle_pending(cycle_key, LOOP_GUARD_CYCLE_LIMIT);
-        let activation = tau_proto::ObservationId::random();
-        let mut prompt = PendingPrompt::loop_guard(loop_guard_pivot_prompt(&reason));
-        prompt.activation_observation = Some(activation);
+        let activation = *pivot;
+        let prompt = PendingPrompt::loop_guard(loop_guard_pivot_prompt(&reason), pivot);
         conv.dispatch.pending_prompts.push_back(prompt);
         self.append_activation_queued(
             cid,
@@ -2341,11 +2344,21 @@ impl Harness {
         self.activate_waits_for(cid, activation);
     }
 
-    pub(super) fn mark_loop_guard_breakers_dispatched(&mut self, cid: &AgentId) {
-        let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
-            return;
-        };
-        conv.execution.loop_guard.mark_pending_breakers_dispatched();
+    #[cfg(test)]
+    pub(super) fn mark_queued_pivot_dispatched(&mut self, cid: &AgentId) {
+        let agent = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(cid)
+            .expect("agent");
+        let pivot = agent
+            .dispatch
+            .pending_prompts
+            .iter()
+            .find_map(PendingPrompt::pivot)
+            .expect("pivot");
+        agent.execution.loop_guard.mark_breaker_dispatched(pivot);
     }
 
     pub(super) fn remember_tool_call_loop_signature(
@@ -2357,11 +2370,9 @@ impl Harness {
             return;
         };
         let (signature, _) = tool_call_loop_signature(&call.name, &call.arguments);
-        conv.execution.loop_guard.push_tool_call_signature(
-            call.id.clone(),
-            signature,
-            LOOP_GUARD_RECENT_LIMIT,
-        );
+        conv.execution
+            .loop_guard
+            .push_tool_call_signature(call.id.clone(), signature);
     }
 
     pub(super) fn take_tool_call_loop_signature(
@@ -2397,9 +2408,21 @@ impl Harness {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn record_tool_failure_loop_signature(&mut self, cid: &AgentId, error: &ToolError) {
-        let call_signature = self
-            .take_tool_call_loop_signature(cid, &error.call_id)
+        self.record_settled_tool_failure(cid, error, None);
+    }
+
+    /// Consume the call signature before cleanup, or use the signature
+    /// captured at early teardown for runtime-only terminals.
+    pub(super) fn record_settled_tool_failure(
+        &mut self,
+        cid: &AgentId,
+        error: &ToolError,
+        early_signature: Option<String>,
+    ) {
+        let call_signature = early_signature
+            .or_else(|| self.take_tool_call_loop_signature(cid, &error.call_id))
             .unwrap_or_else(|| format!("{}:<arguments unavailable>", error.tool_name));
         let failure = format!(
             "{call_signature}:{}",
@@ -2437,7 +2460,6 @@ impl Harness {
         crate::tool_turn::record_pending_tool_execution(&call);
         let tool_name = call.name.clone();
         let role_name = self.role_name_for_agent_id(cid).to_owned();
-        self.remember_tool_call_loop_signature(cid, &call);
 
         let prompt_id = self
             .prompt_coordination
@@ -2475,6 +2497,7 @@ impl Harness {
                 };
                 unavailable_tool_error_message_with_suggestion(&tool_name, suggestion)
             };
+            self.remember_tool_call_loop_signature(cid, &call);
             let call_id: ToolCallId = call.id.clone();
             let owner_agent_id = self.tool_owner_agent_id(cid);
             let owner_originator = self.tool_owner_originator(cid);
@@ -2641,6 +2664,7 @@ impl Harness {
             );
             return Ok(());
         }
+        self.remember_tool_call_loop_signature(cid, &call);
         let arguments = repaired_arguments.unwrap_or(call.arguments);
         // Track conversation attribution before publishing the runtime
         // `ToolRequest`; terminal tool facts use this metadata to fold into the

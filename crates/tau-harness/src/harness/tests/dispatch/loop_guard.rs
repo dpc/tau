@@ -323,7 +323,7 @@ fn loop_guard_detects_repeated_assistant_text_once_then_blocks() {
     );
     assert!(!conv.execution.loop_guard.stop_automatic_continuation());
 
-    h.mark_loop_guard_breakers_dispatched(&cid);
+    h.mark_queued_pivot_dispatched(&cid);
     h.record_assistant_loop_signature(&cid, Some(text));
 
     let conv = h
@@ -348,7 +348,8 @@ fn loop_guard_progress_reset_preserves_in_flight_argument_signatures() {
     let mut h = echo_harness(&sp).expect("start");
     let cid = ensure_test_user_agent(&mut h);
 
-    for (idx, path) in ["a.txt", "b.txt", "c.txt"].into_iter().enumerate() {
+    for idx in 0..11 {
+        let path = format!("{idx}.txt");
         h.remember_tool_call_loop_signature(
             &cid,
             &crate::harness::AgentToolCall {
@@ -364,7 +365,19 @@ fn loop_guard_progress_reset_preserves_in_flight_argument_signatures() {
         );
     }
 
-    h.reset_loop_guard_for_progress(&cid);
+    // Eight later siblings fill the history window, then finish first.
+    for idx in 3..11 {
+        let call_id = format!("call-{idx}");
+        h.tool_routing
+            .tool_runtime
+            .tool_agents
+            .insert(call_id.clone().into(), cid.clone());
+        h.publish_terminal_tool_result(Some(&cid), None, final_tool_result(&call_id, "read", "ok"));
+        assert!(
+            h.take_tool_call_loop_signature(&cid, &call_id.into())
+                .is_none()
+        );
+    }
 
     for idx in 0..3 {
         h.record_tool_failure_loop_signature(
@@ -777,7 +790,7 @@ fn loop_guard_counts_repeated_self_compaction_as_no_progress() {
         .cycle_state("self-compaction")
         == Some(LoopCycleState::BreakerPending)
     {
-        h.mark_loop_guard_breakers_dispatched(&cid);
+        h.mark_queued_pivot_dispatched(&cid);
     }
     publish_self_compaction_result(&mut h, &cid, ToolCallId::from("self-compact-after-breaker"));
 
@@ -885,42 +898,56 @@ fn loop_guard_resets_when_user_prompt_is_published() {
 /// publication must not scan and retain the pending queue a second time.
 #[test]
 fn loop_guard_ordinary_dispatch_resets_once_before_publication() {
-    let td = TempDir::new().expect("tempdir");
-    let sp = td.path().join("state");
-    let mut h = echo_harness(&sp).expect("start");
-    let cid = ensure_test_user_agent(&mut h);
-    h.agent_runtime
-        .agent_registry
-        .agents
-        .get_mut(&cid)
-        .expect("agent")
-        .dispatch
-        .pending_prompts
-        .push_back(PendingPrompt::loop_guard("stale pivot".to_owned()));
+    for with_predecessor in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = echo_harness(td.path()).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        h.handle_loop_guard_trigger(&cid, "cycle".into(), "stale pivot".into());
+        if with_predecessor {
+            h.agent_runtime
+                .agent_registry
+                .agents
+                .get_mut(&cid)
+                .expect("agent")
+                .dispatch
+                .pending_prompts
+                .push_back(PendingPrompt::internal("earlier".into()));
+        }
+        h.reset_loop_guard_progress_reset_count_for_test();
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("new direction".to_owned()))
+            .expect("dispatch user prompt");
 
-    h.reset_loop_guard_progress_reset_count_for_test();
-    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("new direction".to_owned()))
-        .expect("dispatch user prompt");
-
-    assert_eq!(h.loop_guard_progress_reset_count_for_test(), 1);
-    let conv = h
-        .agent_runtime
-        .agent_registry
-        .agents
-        .get(&cid)
-        .expect("agent");
-    assert!(
-        !conv
-            .dispatch
-            .pending_prompts
-            .iter()
-            .any(PendingPrompt::is_loop_guard),
-        "the single reset must retain the old pivot-removal outcome"
-    );
-    assert!(event_log_contains_any_source(&h, |event| matches!(
-        event,
-        Event::AgentPromptSubmitted(submitted) if submitted.text == "new direction"
-    )));
+        assert_eq!(h.loop_guard_progress_reset_count_for_test(), 1);
+        let conv = h
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(&cid)
+            .expect("agent");
+        assert!(
+            !conv
+                .dispatch
+                .pending_prompts
+                .iter()
+                .any(PendingPrompt::is_loop_guard),
+            "the single reset must retain the old pivot-removal outcome"
+        );
+        assert!(event_log_contains_any_source(&h, |event| matches!(
+            event,
+            Event::AgentPromptSubmitted(submitted) if submitted.text == "new direction"
+        )));
+        assert!(!event_log_contains_any_source(
+            &h,
+            |event| matches!(event, Event::AgentPromptSteered(p) if p.text.contains("stale pivot"))
+        ));
+        assert_eq!(
+            event_log_contains_any_source(
+                &h,
+                |event| matches!(event, Event::AgentPromptSteered(p) if p.text == "earlier")
+            ),
+            with_predecessor
+        );
+    }
 }
 
 #[test]
@@ -1074,7 +1101,10 @@ fn loop_guard_passive_restore_extra_batch_resets_once() {
         .dispatch
         .pending_prompts
         .extend([
-            PendingPrompt::loop_guard("stale pivot".to_owned()),
+            PendingPrompt::loop_guard(
+                "stale pivot".to_owned(),
+                std::sync::Arc::new(tau_proto::ObservationId::random()),
+            ),
             PendingPrompt::passive_background_completion("passive completion".to_owned()),
         ]);
     h.prompt_coordination
@@ -1352,8 +1382,8 @@ fn loop_guard_preserves_blocked_breaker_after_background_cancellation() {
             .expect("agent")
             .execution
             .loop_guard;
-        guard.remember_cycle_pending("blocked-cycle".to_owned(), 8);
-        guard.mark_pending_breakers_dispatched();
+        let pivot = guard.remember_cycle_pending("blocked-cycle".to_owned(), 8);
+        guard.mark_breaker_dispatched(&pivot);
         guard.mark_cycle_blocked("blocked-cycle");
     }
 
@@ -1403,46 +1433,313 @@ fn loop_guard_preserves_blocked_breaker_after_background_cancellation() {
 /// for cold restore, even though the runtime guard itself is not persisted.
 #[test]
 fn loop_guard_tool_stop_settles_once_across_resume() {
-    let td = TempDir::new().expect("tempdir");
-    let mut h = echo_harness(td.path()).expect("start");
-    h.submit_user_prompt(test_session_id("s1"), "try a tool".to_owned())
-        .expect("submit");
+    for variant in ["plain", "passive", "reminder", "advisory", "wake"] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = echo_harness(td.path()).expect("start");
+        h.submit_user_prompt(test_session_id("s1"), "try a tool".to_owned())
+            .expect("submit");
 
-    // The third identical error triggers a pivot; the fourth exhausts it.
-    for idx in 0..4 {
-        let prompt = read_nth_prompt_created(&h, idx);
-        h.handle_provider_response_finished(provider_tool_response(
-            &prompt,
-            &format!("failure-{idx}"),
-            "missing_tool",
-            CborValue::Map(Vec::new()),
-        ))
-        .expect("tool response");
+        let cid = ensure_test_user_agent(&mut h);
+        // The third identical error triggers a pivot; the fourth exhausts it.
+        for idx in 0..4 {
+            if idx == 3 {
+                let agent = h
+                    .agent_runtime
+                    .agent_registry
+                    .agents
+                    .get_mut(&cid)
+                    .expect("agent");
+                match variant {
+                    "passive" => agent.dispatch.pending_prompts.push_back(
+                        PendingPrompt::passive_background_completion("passive".into()),
+                    ),
+                    "wake" => agent.dispatch.pending_prompts.push_back(
+                        PendingPrompt::activating_background_completion("wake".into()),
+                    ),
+                    "reminder" => {
+                        for _ in 0..2 {
+                            agent.turn.work_status.record_substantive_tool_admission();
+                            assert!(!agent.turn.work_status.take_working_reminder());
+                        }
+                        agent.turn.work_status.record_substantive_tool_admission();
+                    }
+                    "advisory" => agent
+                        .dispatch
+                        .pending_prompts
+                        .push_back(PendingPrompt::internal("advice".into()).turn_advisory()),
+                    _ => {}
+                }
+            }
+            let prompt = read_nth_prompt_created(&h, idx);
+            h.handle_provider_response_finished(provider_tool_response(
+                &prompt,
+                &format!("failure-{idx}"),
+                "missing_tool",
+                CborValue::Map(Vec::new()),
+            ))
+            .expect("tool response");
+        }
+        assert!(event_log_contains_any_source(&h, |event| matches!(
+            event, Event::HarnessNotice(notice)
+                if notice.message.contains("Loop guard stopped automatic continuation")
+        )));
+        if variant == "wake" {
+            assert_eq!(
+                agent_event_count(&h, |e| matches!(e, Event::AgentPromptStarted(_))),
+                5
+            );
+            assert!(event_log_contains_any_source(
+                &h,
+                |e| matches!(e, Event::AgentPromptSteered(p) if p.text == "wake")
+            ));
+            continue;
+        }
+        let assert_settled = |h: &Harness| {
+            assert_eq!(
+                agent_event_count(h, |e| matches!(e, Event::AgentPromptStarted(_))),
+                4
+            );
+            assert_eq!(
+                agent_event_count(h, |e| matches!(e, Event::ProviderToolError(_))),
+                4
+            );
+            assert_eq!(
+                agent_event_count(h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
+                1
+            );
+        };
+        h.try_advance_queue();
+        assert_settled(&h);
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .pending_prompts
+                .len(),
+            usize::from(matches!(variant, "passive" | "advisory")),
+            "{variant}"
+        );
+
+        h.shutdown().expect("shutdown");
+        drop(h);
+        let mut resumed =
+            echo_harness_with_start_reason("s1", td.path(), tau_proto::SessionStartReason::Resume)
+                .expect("resume");
+        resumed.try_advance_queue();
+        assert_settled(&resumed);
+        resumed.shutdown().expect("shutdown");
     }
-    assert!(event_log_contains_any_source(&h, |event| matches!(
-        event, Event::HarnessNotice(notice)
-            if notice.message.contains("Loop guard stopped automatic continuation")
-    )));
-    let assert_settled = |h: &Harness| {
+}
+
+#[test]
+fn loop_guard_empty_call_id_rejections_distinguish_arguments() {
+    for identical in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = echo_harness(td.path()).expect("start");
+        h.submit_user_prompt(test_session_id("s1"), "try".into())
+            .expect("submit");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let mut response = provider_tool_response(&prompt, "", "read", CborValue::Null);
+        response.output_items = (0..3)
+            .map(|idx| {
+                provider_tool_response(
+                    &prompt,
+                    "",
+                    "read",
+                    tau_proto::json_to_cbor(
+                        &serde_json::json!({"path": if identical { 0 } else { idx }}),
+                    ),
+                )
+                .output_items
+                .remove(0)
+            })
+            .collect();
+        h.handle_provider_response_finished(response)
+            .expect("tool response");
         assert_eq!(
-            agent_event_count(h, |e| matches!(e, Event::AgentPromptStarted(_))),
-            4
+            agent_event_count(
+                &h,
+                |e| matches!(e, Event::ProviderToolError(err) if err.message.contains("empty call_id"))
+            ),
+            3
         );
         assert_eq!(
-            agent_event_count(h, |e| matches!(e, Event::ProviderToolError(_))),
-            4
+            event_log_contains_any_source(
+                &h,
+                |event| matches!(event, Event::AgentPromptSteered(p) if p.text.contains("repeated identical failing tool call"))
+            ),
+            identical
         );
-        assert_eq!(
-            agent_event_count(h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
-            1
-        );
+    }
+}
+
+/// A failed submission is dropped. A failed steer, in contrast, retains its
+/// approved event for retry. Neither advances other cycles.
+#[test]
+fn loop_guard_accounts_only_for_the_committed_pivot() {
+    use LoopCycleState::{BreakerDispatched, BreakerPending};
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let state = |h: &Harness, key: &str| {
+        h.agent_runtime.agent_registry.agents[&cid]
+            .execution
+            .loop_guard
+            .cycle_state(key)
     };
-    assert_settled(&h);
-    h.shutdown().expect("shutdown");
-    drop(h);
-    let mut resumed =
-        echo_harness_with_start_reason("s1", td.path(), tau_proto::SessionStartReason::Resume)
-            .expect("resume");
-    assert_settled(&resumed);
-    resumed.shutdown().expect("shutdown");
+    let take = |h: &mut Harness| {
+        h.agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(&cid)
+            .expect("agent")
+            .dispatch
+            .pending_prompts
+            .pop_front()
+            .expect("pending pivot")
+    };
+
+    h.handle_loop_guard_trigger(&cid, "a".into(), "first".into());
+    let rejected = take(&mut h);
+    reject_next_semantic_admission(&h);
+    h.publish_pending_prompt_for_agent(&cid, rejected)
+        .expect("publish prompt");
+    assert_eq!(state(&h, "a"), None);
+
+    h.handle_loop_guard_trigger(&cid, "a".into(), "first".into());
+    h.handle_loop_guard_trigger(&cid, "b".into(), "second".into());
+    let submitted = take(&mut h);
+    h.publish_pending_prompt_for_agent(&cid, submitted)
+        .expect("publish prompt");
+    assert_eq!(state(&h, "a"), Some(BreakerDispatched));
+    assert_eq!(state(&h, "b"), Some(BreakerPending));
+
+    reject_next_semantic_admission(&h);
+    h.fold_pending_prompts_as_steered(&cid);
+    assert_eq!(state(&h, "b"), Some(BreakerPending));
+    h.handle_loop_guard_trigger(&cid, "b".into(), "second".into());
+    assert!(
+        !h.agent_runtime.agent_registry.agents[&cid]
+            .execution
+            .loop_guard
+            .stop_automatic_continuation()
+    );
+    h.retry_pending_agent_publish_completion(&cid);
+    assert_eq!(state(&h, "b"), Some(BreakerDispatched));
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentPromptSteered(p) if p.text.contains("second"))
+        ),
+        1
+    );
+    h.handle_loop_guard_trigger(&cid, "b".into(), "second".into());
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .execution
+            .loop_guard
+            .stop_automatic_continuation()
+    );
+}
+
+/// A reset after admission pressure cannot change the approved head, but
+/// retracts its unsent pivot tail without losing the submission behind it.
+#[test]
+fn loop_guard_retry_keeps_approved_head_and_successor_only() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    h.handle_loop_guard_trigger(&cid, "a".into(), "approved head".into());
+    h.handle_loop_guard_trigger(&cid, "b".into(), "stale tail".into());
+    reject_next_semantic_admission(&h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::internal("successor".into()))
+        .expect("publish prompt");
+    assert!(
+        h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .contains_key(&cid)
+    );
+    h.reset_loop_guard_for_progress(&cid);
+    h.handle_loop_guard_trigger(&cid, "a".into(), "new activation".into());
+    // Hold the new pivot outside this older successor's coalescing range.
+    let _new = h
+        .agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .dispatch
+        .pending_prompts
+        .pop_front()
+        .expect("pending pivot");
+    h.retry_pending_agent_publish_completion(&cid);
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentPromptSteered(p) if p.text.contains("approved head"))
+        ),
+        1
+    );
+    assert!(!event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::AgentPromptSteered(p) if p.text.contains("stale tail"))
+    ));
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentPromptSubmitted(p) if p.text == "successor")
+        ),
+        1
+    );
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .execution
+            .loop_guard
+            .cycle_state("a"),
+        Some(LoopCycleState::BreakerPending)
+    );
+}
+
+/// Side conversations can reject a call without a durable declaration. The
+/// transient error projection runs after its call tracking has been cleared.
+#[test]
+fn loop_guard_runtime_only_rejections_keep_arguments_through_teardown() {
+    for identical in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        for idx in 0..3 {
+            let call = AgentToolCall {
+                call_ref: None,
+                id: format!("side-{idx}").into(),
+                name: ToolName::new("read"),
+                tool_type: tau_proto::ToolType::Function,
+                arguments: tau_proto::json_to_cbor(
+                    &serde_json::json!({"path": if identical { 0 } else { idx }}),
+                ),
+            };
+            h.reject_agent_tool_call_before_dispatch_inner(
+                &cid,
+                &call,
+                call.name.clone(),
+                ("non-tool query".into(), None),
+                false,
+                None,
+            );
+            assert!(
+                !h.tool_routing
+                    .tool_runtime
+                    .tool_agents
+                    .contains_key(&call.id)
+            );
+        }
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .pending_prompts
+                .iter()
+                .any(PendingPrompt::is_loop_guard),
+            identical
+        );
+    }
 }

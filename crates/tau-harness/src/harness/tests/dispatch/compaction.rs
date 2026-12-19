@@ -3093,7 +3093,7 @@ fn repeated_self_compaction_blocks_post_commit_continuation() {
     for _ in 0..3 {
         h.record_self_compaction_loop_signature(&cid);
     }
-    h.mark_loop_guard_breakers_dispatched(&cid);
+    h.mark_queued_pivot_dispatched(&cid);
     h.agent_runtime
         .agent_registry
         .agents

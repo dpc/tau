@@ -787,6 +787,8 @@ pub(crate) enum AgentPublishCompletion {
     },
     /// Install correlation and continue a mixed FIFO cohort after submission.
     SubmittedPrompt {
+        /// Loop guard activation owned until admission or rejection.
+        pivot: Option<Arc<tau_proto::ObservationId>>,
         /// Correlation asserted by the submitter, if present.
         ctx_id: Option<String>,
         /// Decoding guidance to bind to the committed occurrence.
@@ -944,6 +946,16 @@ pub(crate) enum AgentPublishCompletion {
 }
 
 impl AgentPublishCompletion {
+    /// Identify only the prompt being published, never an unsent suffix.
+    pub(super) fn pivot(&self) -> Option<&Arc<tau_proto::ObservationId>> {
+        match self {
+            Self::SubmittedPrompt { pivot, .. } => pivot.as_ref(),
+            Self::OrdinarySteer { retry_prompts, .. }
+            | Self::StandaloneContinuation { retry_prompts, .. } => retry_prompts.first()?.pivot(),
+            _ => None,
+        }
+    }
+
     /// A modified correlation or a steer is no longer the requested inference.
     pub(super) fn retain_matching_response_schema(&mut self, event: &Event) {
         let (ctx_id, hint) = match self {

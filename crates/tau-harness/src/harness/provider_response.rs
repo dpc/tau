@@ -4197,12 +4197,10 @@ impl Harness {
                  If intentional, continue normally; otherwise change approach rather \
                  than repeating it. This advisory does not reject the tool call.",
             );
-            agent
-                .dispatch
-                .pending_prompts
-                .push_back(PendingPrompt::internal(
-                    notice.render(&[]).expect("fixed harness notice"),
-                ));
+            agent.dispatch.pending_prompts.push_back(
+                PendingPrompt::internal(notice.render(&[]).expect("fixed harness notice"))
+                    .turn_advisory(),
+            );
         }
         // Only change dispatch order. The published declarations, item indices
         // and remaining-call order still belong to the provider.

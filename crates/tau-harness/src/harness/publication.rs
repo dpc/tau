@@ -3196,6 +3196,15 @@ impl Harness {
         if let Some(sync) = sync_head_for.as_ref()
             && let Some(c) = self.agent_runtime.agent_registry.agents.get_mut(&sync.cid)
         {
+            if append_outcome.is_some()
+                && matches!(
+                    &event,
+                    Event::AgentPromptSubmitted(_) | Event::AgentPromptSteered(_)
+                )
+                && let Some(pivot) = sync.completion().and_then(AgentPublishCompletion::pivot)
+            {
+                c.execution.loop_guard.mark_breaker_dispatched(pivot);
+            }
             if matches!(sync.continuation, Some(PostCommitContinuation::ExecReset))
                 && append_outcome.is_some()
             {

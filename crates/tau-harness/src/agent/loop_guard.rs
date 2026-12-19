@@ -2,9 +2,10 @@
 //!
 //! Detection and breaker policy follow `SPEC-tau-harness-runtime-loop-guard`.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Weak};
 
-use tau_proto::ToolCallId;
+use tau_proto::{ObservationId, ToolCallId};
 
 /// Runtime-only conservative loop detector state for one loaded agent branch.
 #[derive(Debug, Default)]
@@ -18,9 +19,9 @@ pub(crate) struct LoopGuardState {
     consecutive_tool_failures: u8,
     /// Bounded FIFO of recent terminal tool-failure signatures.
     recent_tool_failures: VecDeque<String>,
-    /// Bounded FIFO mapping in-flight call ids to normalized tool+argument
-    /// signatures for repeated-failing-call detection.
-    tool_call_signatures: VecDeque<LoopToolCallSignature>,
+    /// One compact signature per unresolved call, independent of recent
+    /// history.
+    tool_call_signatures: HashMap<ToolCallId, String>,
     /// Set after a breaker was dispatched and the same cycle continued. The
     /// next automatic continuation is suppressed until clear user/tool
     /// progress.
@@ -28,12 +29,23 @@ pub(crate) struct LoopGuardState {
 }
 
 /// Bounded record of a detected loop cycle and breaker lifecycle state.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 struct LoopCycleRecord {
     /// Stable key for one detected cycle. Kept bounded by `LoopGuardState`.
     key: String,
     /// Where this cycle is in the breaker lifecycle.
     state: LoopCycleState,
+    /// The queue or publication owns the pivot until commit or definitive
+    /// rejection. A dropped owner must not wedge a cycle in BreakerPending.
+    pivot: Weak<ObservationId>,
+}
+
+impl LoopCycleRecord {
+    /// Match the live owner rather than the cycle key, which can recur after
+    /// reset.
+    fn pending_for(&self, pivot: &Arc<ObservationId>) -> bool {
+        self.state == LoopCycleState::BreakerPending && self.pivot.as_ptr() == Arc::as_ptr(pivot)
+    }
 }
 
 /// Breaker lifecycle for one loop cycle.
@@ -47,17 +59,6 @@ pub(crate) enum LoopCycleState {
     /// Same cycle continued after the breaker; automatic continuation is
     /// stopped.
     Blocked,
-}
-
-/// Compact signature for one in-flight tool call, used when a later error
-/// arrives so identical-failure detection can include normalized arguments.
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct LoopToolCallSignature {
-    /// Tool call id this signature belongs to.
-    call_id: ToolCallId,
-    /// Bounded `tool-name:normalized-arguments` signature captured at call
-    /// intake.
-    signature: String,
 }
 
 /// Detected loop guard trigger.
@@ -162,58 +163,62 @@ impl LoopGuardState {
     }
 
     /// Remember bounded normalized arguments for an in-flight tool call.
-    pub(crate) fn push_tool_call_signature(
-        &mut self,
-        call_id: ToolCallId,
-        signature: String,
-        limit: usize,
-    ) {
+    pub(crate) fn push_tool_call_signature(&mut self, call_id: ToolCallId, signature: String) {
         self.tool_call_signatures
-            .push_back(LoopToolCallSignature { call_id, signature });
-        while self.tool_call_signatures.len() > limit {
-            self.tool_call_signatures.pop_front();
-        }
+            .entry(call_id)
+            .or_insert(signature);
     }
 
-    /// Take and remove the remembered argument signature for a completed tool
-    /// call.
-    pub(crate) fn take_tool_call_signature(&mut self, call_id: &ToolCallId) -> Option<String> {
-        let pos = self
-            .tool_call_signatures
-            .iter()
-            .position(|known| &known.call_id == call_id)?;
-        self.tool_call_signatures
-            .remove(pos)
-            .map(|known| known.signature)
+    /// Release the argument signature on terminal settlement or abandonment.
+    pub(crate) fn take_tool_call_signature(&mut self, call_id: &str) -> Option<String> {
+        self.tool_call_signatures.remove(call_id)
     }
 
     /// Return the breaker lifecycle state for a detected cycle key.
     pub(crate) fn cycle_state(&self, key: &str) -> Option<LoopCycleState> {
         self.cycles
             .iter()
-            .find(|record| record.key == key)
+            .find(|record| {
+                record.key == key
+                    && (record.state != LoopCycleState::BreakerPending
+                        || record.pivot.upgrade().is_some())
+            })
             .map(|record| record.state)
     }
 
-    /// Mark a newly detected cycle as having a queued, not-yet-dispatched
-    /// breaker.
-    pub(crate) fn remember_cycle_pending(&mut self, key: String, limit: usize) {
+    /// Create the unique activation shared by the queued pivot and its
+    /// publication.
+    pub(crate) fn remember_cycle_pending(
+        &mut self,
+        key: String,
+        limit: usize,
+    ) -> Arc<ObservationId> {
+        let pivot = Arc::new(ObservationId::random());
+        self.cycles.retain(|record| record.key != key);
         self.cycles.push_back(LoopCycleRecord {
             key,
             state: LoopCycleState::BreakerPending,
+            pivot: Arc::downgrade(&pivot),
         });
         while self.cycles.len() > limit {
             self.cycles.pop_front();
         }
+        pivot
     }
 
-    /// Advance all queued breaker records after their prompt was
-    /// folded/dispatched.
-    pub(crate) fn mark_pending_breakers_dispatched(&mut self) {
-        for record in &mut self.cycles {
-            if record.state == LoopCycleState::BreakerPending {
-                record.state = LoopCycleState::BreakerDispatched;
-            }
+    /// Check an unsent retry member against this branch's live pivot identity.
+    pub(crate) fn owns_pivot(&self, pivot: &Arc<ObservationId>) -> bool {
+        self.cycles.iter().any(|record| record.pending_for(pivot))
+    }
+
+    /// Only the accepted prompt can advance its cycle, even after retry.
+    pub(crate) fn mark_breaker_dispatched(&mut self, pivot: &Arc<ObservationId>) {
+        if let Some(record) = self
+            .cycles
+            .iter_mut()
+            .find(|record| record.pending_for(pivot))
+        {
+            record.state = LoopCycleState::BreakerDispatched;
         }
     }
 

@@ -991,6 +991,7 @@ impl Harness {
             return;
         }
         if let AgentPublishCompletion::SubmittedPrompt {
+            pivot: _,
             ctx_id,
             response_schema,
             fold_queued_suffix,
@@ -1287,6 +1288,7 @@ impl Harness {
             }
             if retry_prompts.len() <= 1
                 && let Some(successor) = successor
+                && self.prompt_pivot_is_current(cid, &successor.prompt)
             {
                 let result =
                     self.dispatch_prompt_for_agent_inner(cid, successor.prompt, successor.order);
@@ -1603,6 +1605,17 @@ impl Harness {
         }
     }
 
+    /// Progress invalidates an unsent pivot, even if the same cycle recurs.
+    fn prompt_pivot_is_current(&self, cid: &AgentId, prompt: &PendingPrompt) -> bool {
+        prompt.pivot().is_none_or(|pivot| {
+            self.agent_runtime
+                .agent_registry
+                .agents
+                .get(cid)
+                .is_some_and(|agent| agent.execution.loop_guard.owns_pivot(pivot))
+        })
+    }
+
     /// Republish one retained completion envelope only on its owning branch.
     pub(super) fn retry_pending_agent_publish_completion(&mut self, cid: &AgentId) {
         self.retry_tool_outputs(cid);
@@ -1718,6 +1731,30 @@ impl Harness {
             }
         }
 
+        // An approved event is immutable. Progress or a head move can
+        // invalidate only the pivots that have not entered publication yet.
+        let approved = completion.owned_publication().is_some();
+        if let AgentPublishCompletion::OrdinarySteer { retry_prompts, .. }
+        | AgentPublishCompletion::StandaloneContinuation { retry_prompts, .. } = &mut completion
+        {
+            let mut keep_approved = approved;
+            retry_prompts.retain(|prompt| {
+                std::mem::take(&mut keep_approved) || self.prompt_pivot_is_current(cid, prompt)
+            });
+            if retry_prompts.is_empty() && !approved {
+                if let AgentPublishCompletion::StandaloneContinuation {
+                    complete_on_commit, ..
+                } = &mut completion
+                {
+                    *complete_on_commit = true;
+                }
+                let through = self
+                    .selected_head_for_agent(cid)
+                    .unwrap_or(tau_proto::AgentHead::Root);
+                self.complete_agent_publish(cid, completion, through);
+                return;
+            }
+        }
         let retry_prompts = match &completion {
             AgentPublishCompletion::OrdinarySteer { retry_prompts, .. }
             | AgentPublishCompletion::StandaloneContinuation { retry_prompts, .. } => {
@@ -2885,7 +2922,9 @@ impl Harness {
             .tool_runtime
             .exec_inner_calls
             .contains_key(call_id);
-        let runtime_only_cid = self.take_post_commit_runtime_only_tool_cid(call_id);
+        // Runtime-only rejection clears tracking before publishing projections.
+        let (runtime_only_cid, early_signature) =
+            self.take_post_commit_runtime_only_tool_cid(call_id).unzip();
         self.retire_skill_tool(call_id);
         if append_outcome.is_some() {
             self.retire_native_tool_output_wakes(call_id);
@@ -3053,7 +3092,7 @@ impl Harness {
                             })
                             .cloned()
                     }) {
-                        self.record_tool_failure_loop_signature(&cid, error);
+                        self.record_settled_tool_failure(&cid, error, early_signature.flatten());
                     }
                     self.record_wait_tool_error(error, None);
                     if runtime_only_cid.is_none() {
@@ -3240,7 +3279,7 @@ impl Harness {
                 self.record_wait_tool_result(result, Some(append_outcome.observation_id));
             }
             Event::ProviderToolError(error) => {
-                self.record_tool_failure_loop_signature(&cid, error);
+                self.record_settled_tool_failure(&cid, error, early_signature.flatten());
                 self.record_wait_tool_error(error, Some(append_outcome.observation_id));
             }
             Event::ToolCancelled(_) => {
@@ -3407,7 +3446,7 @@ impl Harness {
     pub(super) fn take_post_commit_runtime_only_tool_cid(
         &mut self,
         call_id: &ToolCallId,
-    ) -> Option<AgentId> {
+    ) -> Option<(AgentId, Option<String>)> {
         if !self
             .tool_routing
             .tool_runtime
@@ -3428,9 +3467,10 @@ impl Harness {
                     .get(call_id)
             })
             .cloned()?;
+        let signature = self.take_tool_call_loop_signature(&cid, call_id);
         self.finish_tool_call_runtime_state(call_id.as_str());
         self.clear_tool_call_tracking(call_id.as_str());
-        Some(cid)
+        Some((cid, signature))
     }
 
     /// Settle one non-journal terminal after its canonical event commits.
