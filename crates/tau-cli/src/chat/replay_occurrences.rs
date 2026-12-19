@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use tau_proto::{Event, EventDelivery, ObservationId, ToolCallId};
+use tau_proto::{Event, EventDelivery, ObservationId};
 
 /// One socket attachment, including agents no longer in the live roster.
 #[derive(Default)]
@@ -12,16 +12,12 @@ pub(crate) struct ReplayOccurrences {
     live: HashSet<tau_proto::AgentId>,
     /// Durable facts already delivered, independent of their projected payload.
     seen: HashSet<ObservationId>,
-    /// Live tool displays are separate transient publications. The call ID
-    /// stays reserved across retirement, with one terminal per phase.
-    foreground: HashSet<ToolCallId>,
-    /// A background terminal is distinct from its foreground placeholder.
-    background: HashSet<ToolCallId>,
 }
 
 impl ReplayOccurrences {
-    /// Always deliver live events and synthetic snapshots. During replay,
-    /// admit only previously missing journal occurrences.
+    /// Reconcile durable rows while preserving synthetic snapshots and live
+    /// state changes. A transient tool display may follow its own replay if
+    /// interception held it after the canonical terminal was appended.
     pub(crate) fn admit(&mut self, delivery: &EventDelivery) -> bool {
         let fresh = match delivery.event.as_ref() {
             // Creation reinstates live navigation after unload. Fold subsequent
@@ -48,18 +44,18 @@ impl ReplayOccurrences {
             {
                 return true;
             }
-            Event::ToolError(error) | Event::ProviderToolError(error) => {
-                self.foreground.insert(error.call_id.clone())
-            }
-            Event::ToolResultDisplay(result) => self.foreground.insert(result.call_id.clone()),
-            Event::ToolBackgroundResultDisplay(result) => {
-                self.background.insert(result.call_id.clone())
-            }
             _ => delivery
                 .agent_observation
                 .is_none_or(|id| self.seen.insert(id)),
         };
-        !delivery.replay || fresh
+        fresh
+            || (!delivery.replay
+                && !matches!(
+                    delivery.event.as_ref(),
+                    Event::ToolError(_)
+                        | Event::ToolResultDisplay(_)
+                        | Event::ToolBackgroundResultDisplay(_)
+                ))
     }
 }
 

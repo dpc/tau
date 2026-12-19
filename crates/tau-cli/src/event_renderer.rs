@@ -1622,24 +1622,31 @@ impl EventRenderer {
                     .insert(agent_id, events);
                 continue;
             }
-            self.with_hidden_agent(agent_id, |this| {
-                for deferred in events {
-                    deferred.with_prepared(|prepared, recorded_at| {
-                        if let Event::HarnessAgentContextInitialized(initialized) = prepared.event()
-                        {
-                            this.print_agent_context_initialized(initialized);
-                            return;
-                        }
-                        if this.skip_provider_event(prepared.event()) {
-                            return;
-                        }
-                        this.learn_agent_metadata(&prepared);
-                        this.handle_recorded_at_for_visible_agent(&prepared, recorded_at);
-                    });
-                }
-            });
+            self.drain_deferred_agent(agent_id, events);
         }
         self.update_agent_in_progress();
+    }
+
+    fn drain_deferred_agent(
+        &mut self,
+        agent_id: tau_proto::AgentId,
+        events: Vec<DeferredRendererEvent>,
+    ) {
+        self.with_hidden_agent(agent_id, |this| {
+            for deferred in events {
+                deferred.with_prepared(|prepared, recorded_at| {
+                    if let Event::HarnessAgentContextInitialized(initialized) = prepared.event() {
+                        this.print_agent_context_initialized(initialized);
+                        return;
+                    }
+                    if this.skip_provider_event(prepared.event()) {
+                        return;
+                    }
+                    this.learn_agent_metadata(&prepared);
+                    this.handle_recorded_at_for_visible_agent(&prepared, recorded_at);
+                });
+            }
+        });
     }
 
     /// Render initialization summaries deferred while no first agent was
@@ -4327,7 +4334,8 @@ impl EventRenderer {
         self.replaying_prompt_start = false;
     }
 
-    /// Handles a reconstructed replay event using cold-attach presentation.
+    /// Handles a replay event using cold-attach presentation.
+    #[cfg(test)]
     pub(crate) fn handle_cold_attach_replay_socket_delivery(
         &mut self,
         event: &Event,
@@ -4781,6 +4789,17 @@ impl EventRenderer {
                 | DeliveryPresentation::OwnerCatchUp { replay: true }
                 | DeliveryPresentation::ColdAttach { replay: true }
         );
+        self.observe_tool_routing(&prepared, replay, presentation.awaiting_attach_target());
+        // Cold attach releases buffered output alongside its reconstructed
+        // start, outside the original journal's contiguous delivery scope.
+        let in_journal = replay
+            && !matches!(
+                (presentation, event),
+                (
+                    DeliveryPresentation::ColdAttach { .. },
+                    Event::ToolOutputUpdated(_)
+                )
+            );
         self.observe_pane_event(event, replay);
         if self.replaying_prompt_start
             && let Event::AgentPromptStarted(prompt) = event
@@ -4816,7 +4835,7 @@ impl EventRenderer {
             self.recover_recalled_prompt(recalled);
         }
         let deferred_metadata_target = (!matches!(event, Event::HarnessAgentContextInitialized(_)))
-            .then(|| self.agent_id_for_event(event))
+            .then(|| self.delivery_agent_id(event, in_journal))
             .flatten()
             .filter(|target_agent_id| self.defers_initial_discovery(target_agent_id));
         if deferred_metadata_target.is_none() {
@@ -4868,7 +4887,7 @@ impl EventRenderer {
             self.update_agent_in_progress();
             return;
         }
-        let target_agent_id = self.agent_id_for_event(event);
+        let target_agent_id = self.delivery_agent_id(event, in_journal);
         if let Some(target_agent_id) = target_agent_id.as_ref() {
             tracing::trace!(
                 target: "tau_cli::frontend_progress",
@@ -5377,14 +5396,6 @@ impl EventRenderer {
                 self.event_owners
                     .prompt_agents
                     .insert(finished.agent_prompt_id.clone(), finished.agent_id.clone());
-                let (_, calls) = prepared
-                    .finished()
-                    .expect("provider terminal preserves projection");
-                for call in calls.iter() {
-                    self.event_owners
-                        .tool_agents
-                        .insert(call.call_id.clone(), finished.agent_id.clone());
-                }
             }
             Event::AgentPromptCreated(prompt) => {
                 self.event_owners
@@ -5395,11 +5406,6 @@ impl EventRenderer {
                 self.event_owners
                     .prompt_agents
                     .insert(prompt.agent_prompt_id.clone(), prompt.agent_id.clone());
-            }
-            Event::ToolStarted(started) => {
-                self.event_owners
-                    .tool_agents
-                    .insert(started.call_id.clone(), started.agent_id.clone());
             }
             _ => {}
         }
@@ -5480,6 +5486,11 @@ impl EventRenderer {
     /// Removes live navigation/status without discarding retained transcript
     /// identity or taking over this attachment's explicit selection.
     fn forget_agent_runtime(&mut self, agent_id: &tau_proto::AgentId) {
+        // Admission has already counted these durable rows. Commit them to the
+        // hidden transcript before unloading so they cannot revive navigation.
+        if let Some(events) = self.discovery.pending_initial_discovery.remove(agent_id) {
+            self.drain_deferred_agent(agent_id.clone(), events);
+        }
         self.forget_pane_agent(agent_id);
         if let Some(stats) = self.watches.agent_stats.get_mut(agent_id) {
             stats.queued_context_items = None;
@@ -5625,28 +5636,16 @@ impl EventRenderer {
         let event = prepared.event();
         match event {
             Event::ProviderResponseFinished(finished) => {
-                let (_, calls) = prepared
-                    .finished()
-                    .expect("provider terminal preserves projection");
                 self.mark_agent_prompt_inactive(&finished.agent_prompt_id);
                 self.mark_agent_live(finished.agent_id.clone());
                 self.event_owners
                     .prompt_agents
                     .insert(finished.agent_prompt_id.clone(), finished.agent_id.clone());
-                for call in calls.iter() {
-                    self.event_owners
-                        .tool_agents
-                        .insert(call.call_id.clone(), finished.agent_id.clone());
-                }
                 true
             }
             Event::ToolStarted(started) => {
                 let agent_id = started.agent_id.clone();
                 self.remember_agent(agent_id.clone());
-                self.event_owners
-                    .tool_agents
-                    .entry(started.call_id.clone())
-                    .or_insert_with(|| started.agent_id.clone());
                 true
             }
             _ => false,
@@ -5737,8 +5736,78 @@ impl EventRenderer {
         }
     }
 
+    /// Learn tool ownership exactly once at delivery, never when draining
+    /// deferred rows. A reload may reuse a live display ID in another journal.
+    fn observe_tool_routing(
+        &mut self,
+        prepared: &PreparedRendererEvent<'_>,
+        replay: bool,
+        attaching: bool,
+    ) {
+        use crate::chat::cold_attach_stager::{replay_tool_agent, tool_terminal_id};
+        let event = prepared.event();
+        let owners = &mut self.event_owners;
+        if matches!(event, Event::SessionReplayComplete(_)) {
+            owners.replay_agent = None;
+        }
+        if replay {
+            if let Some(agent) = replay_tool_agent(event) {
+                owners.replay_agent = Some(agent.clone());
+            }
+            if !attaching {
+                return;
+            }
+            // A live result may arrive before any start (or after a background
+            // placeholder). Carry only unresolved declarations out of attach.
+            if let Some(id) = tool_terminal_id(event)
+                && owners.tool_agents.get(id) == owners.replay_agent.as_ref()
+            {
+                owners.tool_agents.remove(id);
+            }
+        }
+        if let Some((finished, calls)) = prepared.finished() {
+            for call in calls.iter() {
+                if replay {
+                    owners
+                        .tool_agents
+                        .entry(call.call_id.clone())
+                        .or_insert_with(|| finished.agent_id.clone());
+                } else {
+                    owners
+                        .tool_agents
+                        .insert(call.call_id.clone(), finished.agent_id.clone());
+                }
+            }
+        } else if !replay && let Event::ToolStarted(start) = event {
+            owners
+                .tool_agents
+                .entry(start.call_id.clone())
+                .or_insert_with(|| start.agent_id.clone());
+        }
+    }
+
+    fn delivery_agent_id(&self, event: &Event, in_journal: bool) -> Option<tau_proto::AgentId> {
+        if in_journal
+            && let Some(agent) = &self.event_owners.replay_agent
+            && !matches!(
+                self.tool_event_agent_id(event),
+                EventAgentIdResolution::Unhandled
+            )
+        {
+            return Some(agent.clone());
+        }
+        self.agent_id_for_event(event)
+    }
+
     fn tool_event_agent_id(&self, event: &Event) -> EventAgentIdResolution {
         match event {
+            Event::ToolRejected(rejected) => EventAgentIdResolution::from_agent_id(
+                self.event_owners
+                    .tool_agents
+                    .get(&rejected.call_id)
+                    .cloned()
+                    .or_else(|| self.agent_id_for_originator(&rejected.originator)),
+            ),
             Event::ToolRequest(request) => EventAgentIdResolution::from_agent_id(
                 self.event_owners.tool_agents.get(&request.call_id).cloned(),
             ),
@@ -7934,10 +8003,6 @@ impl EventRenderer {
 
     fn handle_tool_started(&mut self, started: &tau_proto::ToolStarted, recorded_at: UnixMicros) {
         let call_id = started.call_id.clone();
-        self.event_owners
-            .tool_agents
-            .entry(started.call_id.clone())
-            .or_insert_with(|| started.agent_id.clone());
         if self
             .transcript
             .runtime

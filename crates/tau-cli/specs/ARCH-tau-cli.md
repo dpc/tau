@@ -501,8 +501,9 @@ diagnostic projection estimate rather than allocator or RSS truth. See
 
 An attachment retains journal occurrence IDs across unload. Agent replay
 adds missing occurrences without recreating prior rows or replacing local
-history. Tool display projections correlate by reserved call ID and phase.
-Current snapshots always pass through.
+history. Live tool displays carry the observation ID of their durable terminal
+when one exists. The UI routes historical tools within each contiguous agent
+journal, separately from live ownership. Current snapshots always pass through.
 
 During initial cold attach, the UI retains the replay marker through socket
 decoding and stages visible replayed prompt/response transcript rows until the
@@ -523,15 +524,18 @@ pending tool starts, buffered live tool frames, session/membership/ownership
 indexes, settled tool-call ids, successful per-agent replay terminals, and
 current runtime-agent snapshots. Replayed provider-declared
 tool calls authorize only matching durable starts owned by agents currently
-loaded in this session; canonical terminals close those starts, including
-provider-projected errors. A buffered pre-terminal progress frame retains its
-authorized replay start as a temporary renderer owner, so the terminal removes
+loaded in this session. Reconstruction matches declarations, starts and
+terminals (including provider-projected errors) by agent and call ID.
+Reconstructed starts establish live ownership. A buffered pre-terminal progress
+frame retains its authorized replay start as a temporary renderer owner, so the terminal removes
 the live row rather than leaving ownerless multiline output. The UI publishes
 that baseline, then starts and progress frames only with an owner through their
 first terminal. The first terminal remains visible even without a materialized
 start, while later starts or progress frames are suppressed. The fold disables
 unconditionally. Encountering tool-bearing history flushes retained plain
 history because tool reconstruction has cross-event ordering dependencies.
+The UI also flushes history before applying an unavailable-runtime or unload
+notification so older rows cannot restore live navigation.
 If live retention reaches the aggregate bound, the UI flushes the reconstructed
 baseline and buffered live frames deterministically. Historical overflow or any
 scope-index update that cannot fit instead clears the incomplete baseline and

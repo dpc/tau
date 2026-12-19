@@ -3143,12 +3143,12 @@ impl Harness {
                     })
                     .cloned()
             });
-            match projection_cid.as_ref() {
-                Some(cid) => {
-                    self.publish_for_agent_from(cid, source, Event::ToolError(error.clone()));
-                }
-                None => self.publish_event(source, Event::ToolError(error.clone())),
-            }
+            self.publish_tool_display(
+                projection_cid.as_ref(),
+                source,
+                Event::ToolError(error.clone()),
+                append_outcome.map(|o| o.observation_id),
+            );
         }
         if let Event::ProviderToolResult(result) = event {
             let projection_cid = self
@@ -3163,7 +3163,12 @@ impl Harness {
                         .get(call_id)
                 })
                 .cloned();
-            self.publish_tool_result_projections(projection_cid.as_ref(), source, result);
+            self.publish_tool_result_projections(
+                projection_cid.as_ref(),
+                source,
+                result,
+                append_outcome.map(|o| o.observation_id),
+            );
         }
         match event {
             Event::ProviderToolResult(result)
@@ -3355,12 +3360,13 @@ impl Harness {
                 .pending_background_completions
                 .remove(call_id);
             self.finish_tool_call_runtime_state(call_id.as_str());
-            self.publish_for_agent_from(
-                &cid,
+            self.publish_tool_display(
+                Some(&cid),
                 source,
                 Event::ToolBackgroundResultDisplay(tau_proto::ToolBackgroundResultDisplay::from(
                     result,
                 )),
+                Some(append_outcome.observation_id),
             );
             self.record_wait_background_result(&cid, result, Some(append_outcome.observation_id));
             let self_compaction_without_progress = self
@@ -3690,6 +3696,7 @@ impl Harness {
         cid: Option<&AgentId>,
         source: Option<&tau_proto::ConnectionId>,
         result: &ToolResult,
+        observation: Option<tau_proto::ObservationId>,
     ) {
         let generic = Event::ToolResult(ToolResult {
             captured_output: result.captured_output.clone(),
@@ -3705,15 +3712,10 @@ impl Harness {
         });
         let display = Event::ToolResultDisplay(tau_proto::ToolResultDisplay::from(result));
         match cid {
-            Some(cid) => {
-                self.publish_for_agent_from(cid, source, generic);
-                self.publish_for_agent_from(cid, source, display);
-            }
-            None => {
-                self.publish_event(source, generic);
-                self.publish_event(source, display);
-            }
+            Some(cid) => self.publish_for_agent_from(cid, source, generic),
+            None => self.publish_event(source, generic),
         }
+        self.publish_tool_display(cid, source, display, observation);
     }
 
     /// The durable start takes over covered activations even if cancellation

@@ -132,7 +132,9 @@ pub(super) struct EventOwnershipState {
     pub(super) query_agents: HashMap<String, tau_proto::AgentId>,
     /// Provider-prompt owners.
     pub(super) prompt_agents: HashMap<tau_proto::AgentPromptId, tau_proto::AgentId>,
-    /// Tool-call owners.
+    /// Current journal for historical tool frames without an explicit agent.
+    pub(super) replay_agent: Option<tau_proto::AgentId>,
+    /// Live tool-call owners.
     pub(super) tool_agents: HashMap<tau_proto::ToolCallId, tau_proto::AgentId>,
     /// User-shell owners.
     pub(super) shell_agents: HashMap<tau_proto::ShellCommandId, tau_proto::AgentId>,

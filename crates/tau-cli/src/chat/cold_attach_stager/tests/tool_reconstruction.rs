@@ -722,13 +722,6 @@ fn canonical_tool_terminal_matrix_excludes_background_placeholder() {
         })
     };
     let terminals = [
-        Event::ToolRejected(tau_proto::ToolRejected {
-            call_id: "call".into(),
-            tool_name: tau_proto::ToolName::new("fixture"),
-            tool_type: tau_proto::ToolType::Function,
-            message: "rejected".to_owned(),
-            originator: tau_proto::PromptOriginator::User,
-        }),
         base_result(tau_proto::ToolResultKind::Final),
         tool_error("call"),
         Event::ToolCancelled(tau_proto::ToolCancelled {
@@ -1110,4 +1103,213 @@ fn live_scope_metadata_overflow_discards_stale_pending_baseline() {
     let boundary = stager.admit(live(replay_complete(), 6));
     assert!(matches!(boundary.as_slice(), [delivery]
         if matches!(delivery.event.as_ref(), Event::SessionReplayComplete(_))));
+}
+
+fn journal(owner: &str, completed: bool) -> Vec<Event> {
+    let mut declaration = tool_call_response_for("shared", owner);
+    let Event::ProviderResponseFinished(response) = &mut declaration else {
+        unreachable!()
+    };
+    response.agent_prompt_id = format!("prompt-{owner}").parse().expect("prompt");
+    let mut events = vec![agent_started(owner), declaration];
+    if completed {
+        let Event::ToolError(mut error) = tool_error("shared") else {
+            unreachable!()
+        };
+        error.message = format!("failed-{owner}");
+        events.push(tool_output("shared"));
+        events.push(Event::ProviderToolError(error));
+    }
+    events
+}
+
+#[test]
+fn reload_during_live_tool_preserves_running_owner() {
+    check_running_owner(None);
+}
+
+#[test]
+fn reload_cold_attach_reconstructs_running_owner_in_either_order() {
+    for main_first in [true, false] {
+        check_running_owner(Some(main_first));
+    }
+}
+
+fn check_running_owner(cold_main_first: Option<bool>) {
+    let (_term, handle, vt) = crate::tests::setup(120, 32);
+    let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+    let main = tau_proto::AgentId::parse("main").expect("agent");
+    let worker = tau_proto::AgentId::parse("worker").expect("agent");
+    let mut stager = ColdAttachStager::staging();
+    let mut events = vec![replay(session_started(), 1, 0)];
+    for owner in ["main", "worker"] {
+        events.push(replay(
+            agent_loaded_for("session-1", owner),
+            1,
+            events.len() as u64,
+        ));
+    }
+    if cold_main_first.is_none() {
+        events.push(live(replay_complete(), 3));
+    }
+    // Starts live in the session restore prelude, not the agent journals.
+    let start_for = |owner: &str| {
+        let Event::ToolStarted(mut start) = tool_started("shared") else {
+            unreachable!()
+        };
+        start.agent_id = owner.parse().expect("agent");
+        Event::ToolStarted(start)
+    };
+    if cold_main_first.is_some() {
+        events.push(replay(start_for("worker"), 1, 3));
+        events.push(replay(start_for("main"), 1, 4));
+    }
+    let mut owners = ["main", "worker"];
+    if cold_main_first == Some(false) {
+        owners.reverse();
+    }
+    for owner in owners {
+        for event in journal(owner, owner == "worker") {
+            let id = events.len() as u64;
+            let mut delivery = replay(event, 1, id);
+            if cold_main_first.is_none() {
+                if owner == "main" {
+                    delivery.replay = false;
+                } else {
+                    delivery.presentation = RendererPresentation::Replay;
+                }
+            }
+            events.push(delivery);
+        }
+        if owner == "main" && cold_main_first.is_none() {
+            events.push(live(start_for(owner), events.len() as u64));
+        }
+    }
+    if cold_main_first.is_some() {
+        events.push(live(replay_complete(), 20));
+    }
+    let mut reconstructed = Vec::new();
+    for delivery in events
+        .into_iter()
+        .flat_map(|delivery| stager.admit(delivery))
+    {
+        if let RendererPresentation::ReconstructedToolStart { owner } = &delivery.presentation {
+            reconstructed.push(owner.clone());
+        }
+        if cold_main_first.is_some() {
+            assert!(
+                !matches!(*delivery.event, Event::ToolOutputUpdated(_)),
+                "closed journal output must not attach to main"
+            );
+        }
+        render_delivery(&mut renderer, delivery);
+    }
+    if cold_main_first.is_some() {
+        assert_eq!(reconstructed, std::slice::from_ref(&main));
+    }
+    renderer.switch_agent(worker.clone());
+    assert_eq!(renderer.test_active_tool_count(), 0);
+    let progress = tool_progress("shared");
+    assert_eq!(
+        renderer.agent_id_for_event_for_test(&progress),
+        Some(main.clone())
+    );
+    renderer.handle(&progress);
+    renderer.switch_agent(main.clone());
+    assert_eq!(renderer.test_active_tool_count(), 1);
+    renderer.switch_agent(worker);
+    renderer.handle(&tool_error("shared"));
+    crate::tests::sync(&handle);
+    let text = vt.screen_text(120).join("\n");
+    assert_eq!(text.matches("failed-worker").count(), 1, "{text}");
+    renderer.switch_agent(main);
+    assert_eq!(renderer.test_active_tool_count(), 0);
+    crate::tests::sync(&handle);
+    let text = vt.screen_text(120).join("\n");
+    assert!(
+        text.contains("failed") && !text.contains("failed-worker"),
+        "{text}"
+    );
+}
+
+#[test]
+fn reload_completed_journals_retain_one_terminal_each_in_either_order() {
+    use crate::chat::replay_occurrences::ReplayOccurrences;
+    for order in [["main", "worker"], ["worker", "main"]] {
+        let (_term, handle, vt) = crate::tests::setup(120, 32);
+        let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+        let mut occurrences = ReplayOccurrences::default();
+        let mut stager = ColdAttachStager::pass_through();
+        for delivery in stager.admit(live(replay_complete(), 0)) {
+            render_delivery(&mut renderer, delivery);
+        }
+        for owner in order.into_iter().chain(order) {
+            for (index, event) in journal(owner, true).into_iter().enumerate() {
+                let mut wire = tau_proto::EventDelivery::replay(UnixMicros::new(1), event);
+                let id = if owner == "main" { 1 } else { 10 } + index as u8;
+                wire.agent_observation = Some(tau_proto::ObservationId::from_bytes([id; 16]));
+                if occurrences.admit(&wire) {
+                    let delivery =
+                        renderer_event_from_delivery(wire, 1, RendererDeliveryId::new(id.into()))
+                            .expect("renderer event");
+                    for ready in stager.admit(delivery) {
+                        render_delivery(&mut renderer, ready);
+                    }
+                }
+            }
+        }
+        for owner in order {
+            renderer.switch_agent(owner.parse().expect("agent"));
+            crate::tests::sync(&handle);
+            let text = vt.screen_text(120).join("\n");
+            assert_eq!(text.matches("failed-").count(), 1, "{text}");
+            assert!(text.contains(&format!("failed-{owner}")), "{text}");
+        }
+    }
+}
+
+#[test]
+fn reload_rejection_retains_owner_until_error_across_replay_cut() {
+    for replay_rejection in [true, false] {
+        let (_term, handle, vt) = crate::tests::setup(120, 32);
+        let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+        renderer.switch_agent("main".parse().expect("agent"));
+        let mut stager = ColdAttachStager::staging();
+        let rejection = Event::ToolRejected(tau_proto::ToolRejected {
+            call_id: "shared".into(),
+            tool_name: tau_proto::ToolName::new("fixture"),
+            tool_type: tau_proto::ToolType::Function,
+            message: "rejected".to_owned(),
+            originator: tau_proto::PromptOriginator::User,
+        });
+        let (first, second, third) = if replay_rejection {
+            (
+                replay(rejection, 1, 3),
+                live(replay_complete(), 4),
+                live(tool_error("shared"), 5),
+            )
+        } else {
+            (
+                live(rejection, 3),
+                live(tool_error("shared"), 4),
+                live(replay_complete(), 5),
+            )
+        };
+        for delivery in [
+            replay(agent_started("worker"), 1, 1),
+            replay(tool_call_response_for("shared", "worker"), 1, 2),
+            first,
+            second,
+            third,
+        ] {
+            for ready in stager.admit(delivery) {
+                render_delivery(&mut renderer, ready);
+            }
+        }
+        crate::tests::sync(&handle);
+        assert!(!vt.screen_contains(120, "failed"));
+        renderer.switch_agent("worker".parse().expect("worker"));
+        crate::tests::sync(&handle);
+        assert_eq!(vt.screen_text(120).join("\n").matches("failed").count(), 1);
+    }
 }

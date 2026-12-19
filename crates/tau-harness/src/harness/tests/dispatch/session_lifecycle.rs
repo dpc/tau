@@ -2087,6 +2087,10 @@ fn completed_delegate(h: &mut Harness) -> AgentId {
 }
 
 fn finish_delegate(h: &mut Harness, steered: bool) -> AgentId {
+    finish_delegate_with_tool(h, steered, None)
+}
+
+fn finish_delegate_with_tool(h: &mut Harness, steered: bool, call: Option<&str>) -> AgentId {
     h.config.selected_model = Some("test/model".into());
     let _delegate_events = connect_test_tool(h, "conn-cold-delegate");
     let parent_cid = ensure_test_user_agent(h);
@@ -2127,6 +2131,21 @@ fn finish_delegate(h: &mut Harness, steered: bool) -> AgentId {
             }),
         );
     }
+    let worker_prompt_id = if let Some(call) = call {
+        let prompt = read_nth_prompt_created(h, 0);
+        assert_eq!(prompt.agent_prompt_id, worker_prompt_id);
+        let mut response =
+            provider_tool_response(&prompt, call, "wait", CborValue::Map(Vec::new()));
+        response.originator = h.agent_runtime.agent_registry.agents[&worker_cid]
+            .identity
+            .originator
+            .clone();
+        h.handle_provider_response_finished(response)
+            .expect("worker tool");
+        read_nth_prompt_created(h, 1).agent_prompt_id
+    } else {
+        worker_prompt_id
+    };
     let mut completed = provider_text_response(
         &worker_prompt_id,
         worker_agent_id.clone(),
@@ -2833,5 +2852,77 @@ fn idle_delegate_human_steering_before_detachment_protects_across_restart() {
             .contains_key(&id)
     );
     assert!(h.runtime_io.delegates.next().is_none());
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn reload_delegate_after_restart_distinguishes_reused_call_id() {
+    let td = TempDir::new().expect("tempdir");
+    let sp = td.path().join("state");
+    let mut h = echo_harness(&sp).expect("start");
+    let worker = finish_delegate_with_tool(&mut h, false, Some("shared"));
+    connect_operator(&mut h);
+    request_unload(&mut h, &request(worker.clone()));
+    await_cold_storage(&mut h, &worker);
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut h = echo_harness_with_start_reason("s1", &sp, tau_proto::SessionStartReason::Resume)
+        .expect("resume");
+    let frames = connect_operator(&mut h);
+    let selectors = vec![
+        EventSelector::Exact(tau_proto::EventName::PROVIDER_TOOL_ERROR),
+        EventSelector::Exact(tau_proto::EventName::TOOL_ERROR),
+    ];
+    let subscribe = |h: &mut Harness| {
+        h.complete_subscription(
+            &crate::test_connection_id("operator"),
+            selectors.clone(),
+            selectors.clone(),
+        )
+        .expect("subscribe");
+        drive_harness_until_history_complete(h);
+    };
+    subscribe(&mut h);
+    h.submit_user_prompt(test_session_id("s1"), "reuse".to_owned())
+        .expect("main prompt");
+    let prompt = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_tool_response(
+        &prompt,
+        "shared",
+        "wait",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("main tool");
+    subscribe(&mut h);
+    request_load(&mut h, &worker, "load");
+    drive_storage_until(&mut h, |_| load_result(&frames, "load").is_some());
+    assert_eq!(load_result(&frames, "load"), Some(Loaded::Loaded));
+    let seen = frames
+        .lock()
+        .expect("frames")
+        .iter()
+        .filter_map(|frame| {
+            let HarnessOutputMessage::Deliver(delivery) = &frame.frame else {
+                return None;
+            };
+            match delivery.event.as_ref() {
+                Event::ToolError(error)
+                    if !delivery.replay && error.call_id.as_str() == "shared" =>
+                {
+                    Some(delivery.agent_observation)
+                }
+                Event::ProviderToolError(error)
+                    if delivery.replay && error.call_id.as_str() == "shared" =>
+                {
+                    Some(delivery.agent_observation)
+                }
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(seen.as_slice(),[Some(live),Some(replayed),Some(other)] if live==replayed && live!=other),
+        "{seen:?}"
+    );
     h.shutdown().expect("shutdown");
 }

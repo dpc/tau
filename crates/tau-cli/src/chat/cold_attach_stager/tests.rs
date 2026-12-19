@@ -1,7 +1,6 @@
 //! Focused cold-attach staging tests.
 
 mod tool_reconstruction;
-
 use tau_cli_term::RendererDeliveryId;
 use tau_proto::{Event, UnixMicros};
 
@@ -10,7 +9,9 @@ use super::{
     RendererPresentation, RetainedUsage, ShellStartPresentation, ToolReconciliation,
     renderer_event_from_delivery, tool_terminal_id,
 };
+use crate::chat::InputRoutingState;
 use crate::event_renderer::selection_intent::{InitialAttachTarget, UiTarget};
+use crate::ui_prompt::PromptCommandHandling;
 
 /// Builds one plain replayable transcript prompt.
 fn historical_prompt(text: &str) -> Event {
@@ -64,10 +65,11 @@ fn render_delivery(
             );
         }
         RendererPresentation::ReconstructedToolStart { .. } => {
-            renderer.handle_cold_attach_replay_socket_delivery(
+            renderer.handle_cold_attach_socket_delivery(
                 &delivery.event,
                 delivery.recorded_at,
                 delivery.delivery_id,
+                false,
             );
         }
         RendererPresentation::FinishAttach { target } => {
@@ -359,7 +361,7 @@ fn main_default_selection_requires_its_successful_runtime_join() {
             let mut stager = mode();
             let (_term, handle, vt) = crate::tests::setup(100, 24);
             let mut renderer = crate::tests::marker_test_renderer(handle.clone());
-            let routing = crate::chat::InputRoutingState::new(
+            let routing = InputRoutingState::new(
                 renderer.current_agent_state(),
                 renderer.known_agents(),
                 renderer.agent_navigation(),
@@ -409,7 +411,7 @@ fn main_default_selection_requires_its_successful_runtime_join() {
                 &handle,
                 &"session-1".parse().expect("session"),
                 "next prompt",
-                crate::ui_prompt::PromptCommandHandling::Interpret,
+                PromptCommandHandling::Interpret,
                 tau_cli_term::PromptSubmission::Submit,
             );
             if let UiTarget::Viewing(id) = &expected {
@@ -1183,4 +1185,80 @@ fn exec_final_follows_the_owning_transcript_live_and_on_attach() {
             Some("**checked**")
         );
     }
+}
+
+#[test]
+fn reload_unavailable_snapshot_follows_staged_history() {
+    let (_term, handle, vt) = crate::tests::setup(120, 32);
+    let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+    let worker = tau_proto::AgentId::parse("worker").expect("agent");
+    let mut stager = ColdAttachStager::staging();
+    let mut ready = Vec::new();
+    for (id, event) in worker_history()
+        .into_iter()
+        .chain([agent_replay_complete("worker", None), agent_stats("worker")])
+        .enumerate()
+    {
+        ready.extend(stager.admit(replay(event, 1, id as u64)));
+    }
+    ready.extend(stager.admit(live(
+        Event::AgentRuntimeUnavailable(tau_proto::AgentRuntimeUnavailable {
+            agent_id: worker.clone(),
+            session_id: "session-1".parse().expect("session"),
+        }),
+        7,
+    )));
+    let Event::SessionReplayComplete(mut boundary) = replay_complete() else {
+        unreachable!()
+    };
+    boundary.main_agent_id = Some(worker.clone());
+    ready.extend(stager.admit(live(Event::SessionReplayComplete(boundary), 8)));
+    assert!(matches!(
+        ready.last().expect("boundary").presentation,
+        RendererPresentation::FinishAttach {
+            target: InitialAttachTarget::Overview
+        }
+    ));
+    let order = ready
+        .iter()
+        .filter_map(|d| match d.event.as_ref() {
+            Event::AgentPromptStarted(_) => Some("prompt"),
+            Event::ProviderResponseFinished(_) => Some("final"),
+            Event::AgentRuntimeUnavailable(_) => Some("unavailable"),
+            Event::SessionReplayComplete(_) => Some("boundary"),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(order, ["prompt", "final", "unavailable", "boundary"]);
+    for delivery in ready {
+        render_delivery(&mut renderer, delivery);
+    }
+    assert!(
+        !renderer
+            .agent_navigation()
+            .lock()
+            .expect("navigation")
+            .is_live(&worker)
+    );
+
+    let fact = Event::MessageDelivered(tau_proto::MessageDelivered::new(
+        tau_proto::MessagePublisherId::parse("bridge").expect("publisher"),
+        tau_proto::MessageAgentTarget::new("worker"),
+        tau_proto::MessageFactId::new("late"),
+        tau_proto::MessageParty {
+            stable_id: "sender".to_owned(),
+            display_name: None,
+            sender_auth: None,
+            sender_trust: None,
+        },
+        None,
+        "late fact",
+    ));
+    renderer.handle(&fact);
+    crate::tests::sync(&handle);
+    assert!(vt.screen_contains(120, "late fact"));
+    renderer.switch_agent(worker);
+    crate::tests::sync(&handle);
+    assert!(vt.screen_contains(120, "worker answer"));
+    assert!(!vt.screen_contains(120, "late fact"));
 }

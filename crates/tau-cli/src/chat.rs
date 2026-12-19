@@ -1964,10 +1964,11 @@ fn spawn_renderer_thread(
                                         matches!(&*event, Event::ToolStarted(started) if started.agent_id == owner),
                                         "reconstructed start presentation requires its validated owner"
                                     );
-                                    renderer.handle_cold_attach_replay_socket_delivery(
+                                    renderer.handle_cold_attach_socket_delivery(
                                         &event,
                                         recorded_at,
                                         delivery_id,
+                                        false,
                                     );
                                 }
                                 cold_attach_stager::RendererPresentation::FinishAttach {

@@ -4653,6 +4653,19 @@ fn background_completion_from_preserved_delegate_queues_on_delegate() {
     let mut h = echo_harness(&sp).expect("start");
     h.config.selected_model = Some("test/model".into());
 
+    use super::super::agent_unload_storage::connect_operator;
+    let frames = connect_operator(&mut h);
+    let selectors = vec![
+        EventSelector::Exact(tau_proto::EventName::TOOL_RESULT_DISPLAY),
+        EventSelector::Exact(tau_proto::EventName::TOOL_BACKGROUND_RESULT_DISPLAY),
+    ];
+    h.complete_subscription(
+        &crate::test_connection_id("operator"),
+        selectors.clone(),
+        selectors,
+    )
+    .expect("subscribe");
+    drive_harness_until_history_complete(&mut h);
     let delegate_events = connect_test_tool(&mut h, "conn-delegate");
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
@@ -4957,6 +4970,45 @@ fn background_completion_from_preserved_delegate_queues_on_delegate() {
     })
     .expect("background display projection");
     assert!(canonical_position < display_position);
+    let displayed = frames
+        .lock()
+        .expect("operator frames")
+        .iter()
+        .filter_map(|frame| {
+            let HarnessOutputMessage::Deliver(delivery) = &frame.frame else {
+                return None;
+            };
+            match delivery.event.as_ref() {
+                Event::ToolResultDisplay(result) if result.call_id.as_str() == "slow-call" => {
+                    delivery.agent_observation
+                }
+                Event::ToolBackgroundResultDisplay(result)
+                    if result.call_id.as_str() == "slow-call" =>
+                {
+                    delivery.agent_observation
+                }
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    let durable = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(side_agent_id.as_str())
+        .expect("delegate journal")
+        .into_iter()
+        .filter_map(|entry| match entry.event {
+            Event::ProviderToolResult(result) if result.call_id.as_str() == "slow-call" => {
+                Some(entry.observation_id)
+            }
+            Event::ToolBackgroundResult(result) if result.call_id.as_str() == "slow-call" => {
+                Some(entry.observation_id)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(durable.len(), 2);
+    assert_eq!(displayed, durable);
     let parent = h
         .agent_runtime
         .agent_registry

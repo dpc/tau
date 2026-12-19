@@ -3578,7 +3578,10 @@ impl Harness {
             let mut observer_frame =
                 peer_context.live_delivery(recorded_at, event_without_provider_image_bytes(&event));
             if let HarnessOutputMessage::Deliver(delivery) = &mut observer_frame {
-                delivery.agent_observation = append_outcome.as_ref().map(|o| o.observation_id);
+                delivery.agent_observation = append_outcome
+                    .as_ref()
+                    .map(|o| o.observation_id)
+                    .or(peer_context.derived_agent_observation);
             }
             if let Event::AgentPromptStarted(started) = &event
                 && let Some(sync) = sync_head_for.as_ref()

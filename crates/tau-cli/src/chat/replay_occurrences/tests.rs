@@ -36,12 +36,60 @@ fn reload_correlates_live_tool_error_with_canonical_failure() {
         display: None,
     };
     let mut attachment = ReplayOccurrences::default();
-    assert!(attachment.admit(&EventDelivery::direct(Event::ToolError(error.clone()))));
+    let mut live = EventDelivery::direct(Event::ToolError(error.clone()));
+    assert!(attachment.admit(&live));
     let mut replay = EventDelivery::replay(
         tau_proto::UnixMicros::new(2),
         Event::ProviderToolError(error),
     );
     replay.agent_observation = Some(ObservationId::from_bytes([3; 16]));
+    assert!(
+        attachment.admit(&replay),
+        "runtime-only errors have no replay partner"
+    );
+    let mut attachment = ReplayOccurrences::default();
+    live.agent_observation = replay.agent_observation;
+    assert!(attachment.admit(&live));
     assert!(!attachment.admit(&replay));
+    replay.agent_observation = Some(ObservationId::from_bytes([4; 16]));
+    assert!(attachment.admit(&replay), "same call ID, different journal");
+    live.agent_observation = replay.agent_observation;
+    assert!(!attachment.admit(&live), "delayed live error after replay");
     assert!(ReplayOccurrences::default().admit(&replay));
+}
+
+#[test]
+fn reload_keeps_distinct_background_phases_across_journals() {
+    let mut attachment = ReplayOccurrences::default();
+    for id in [1, 3] {
+        for (offset, event) in [
+            Event::ToolResultDisplay(tau_proto::ToolResultDisplay {
+                call_id: "shared".into(),
+                tool_name: tau_proto::ToolName::new("fixture"),
+                tool_type: tau_proto::ToolType::Function,
+                originator: Default::default(),
+                display: None,
+                kind: tau_proto::ToolResultKind::BackgroundPlaceholder,
+            }),
+            Event::ToolBackgroundResultDisplay(tau_proto::ToolBackgroundResultDisplay {
+                call_id: "shared".into(),
+                tool_name: tau_proto::ToolName::new("fixture"),
+                tool_type: tau_proto::ToolType::Function,
+                originator: Default::default(),
+                display: None,
+            }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut delivery = EventDelivery::direct(event);
+            delivery.replay = id == 3;
+            delivery.agent_observation = Some(ObservationId::from_bytes([id + offset as u8; 16]));
+            assert!(attachment.admit(&delivery));
+            delivery.replay = true;
+            assert!(!attachment.admit(&delivery));
+            delivery.replay = false;
+            assert!(!attachment.admit(&delivery), "late display after replay");
+        }
+    }
 }

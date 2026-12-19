@@ -349,6 +349,8 @@ pub(super) enum StartGuard {
 /// Source and timing metadata carried beside one generic peer publish.
 #[derive(Clone, Default)]
 pub(crate) struct PeerPublicationContext {
+    /// Journal occurrence represented by this transient terminal display.
+    pub(super) derived_agent_observation: Option<tau_proto::ObservationId>,
     /// Original report selection, never inherited by derived events.
     pub(super) report_route: Option<Arc<super::message_routing::ReportRoute>>,
     /// Preserve direct native intent across delayed interception.
@@ -401,6 +403,8 @@ impl PeerPublicationContext {
 /// Inputs that survive setup until the generic publish dispatcher takes
 /// ownership.
 struct EnqueuePublishOptions {
+    /// Canonical terminal identity captured before queueing its projection.
+    derived_agent_observation: Option<tau_proto::ObservationId>,
     /// Original report selection, never inherited by derived events.
     pub(super) report_route: Option<Arc<super::message_routing::ReportRoute>>,
     /// Original VM callback; never derived from event payload fields.
@@ -436,6 +440,7 @@ impl EnqueuePublishOptions {
         Self {
             persist,
             must_pass,
+            derived_agent_observation: None,
             report_route: None,
             exec: None,
             reload: None,
@@ -3623,6 +3628,37 @@ impl Harness {
         );
     }
 
+    /// Retain the canonical occurrence and conversation owner through
+    /// interception. Runtime-only terminals have no occurrence.
+    pub(super) fn publish_tool_display(
+        &mut self,
+        cid: Option<&AgentId>,
+        source: Option<&tau_proto::ConnectionId>,
+        mut event: Event,
+        derived_agent_observation: Option<tau_proto::ObservationId>,
+    ) {
+        let source = self.resolved_publish_source(source);
+        let mut options = EnqueuePublishOptions::new(false, false);
+        options.derived_agent_observation = derived_agent_observation;
+        if let Some(cid) = cid
+            && let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid)
+        {
+            event = super::stamp_tool_event_originator(event, agent.identity.originator.clone());
+            options.sync_head_for = Some(ConversationHeadSync {
+                tool_runtime_reminder: None,
+                user_response_baseline: None,
+                cid: cid.clone(),
+                agent_id: agent.identity.agent_id.clone(),
+                session_generation: self.session_runtime.current_session_generation,
+                fold_parent: None,
+                suppress_activation_dispatch: false,
+                continuation: None,
+                notify_watchers: false,
+            });
+        }
+        self.enqueue_publish_inner(source.as_ref(), event, options);
+    }
+
     /// Enqueue one event with exact harness-owned diagnostic sensitivity.
     pub(super) fn enqueue_publish_with_debug_sensitivity(
         &mut self,
@@ -3824,6 +3860,7 @@ impl Harness {
         }
         self.stamp_exec_terminal_parent(&mut event);
         let EnqueuePublishOptions {
+            derived_agent_observation,
             report_route,
             exec,
             reload,
@@ -3898,6 +3935,7 @@ impl Harness {
             PublicationReceipt::Recovered => None,
         };
         let peer_context = PeerPublicationContext {
+            derived_agent_observation,
             report_route,
             start_guard: match &event {
                 Event::ToolStarted(start)

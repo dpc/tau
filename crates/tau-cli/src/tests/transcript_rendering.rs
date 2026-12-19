@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::super::markdown_render::markdown_block;
 use super::*;
-use crate::event_renderer::selection_intent::UiTarget;
+use crate::event_renderer::selection_intent::{InitialAttachTarget, UiTarget};
 
 /// Scheduler snapshots annotate incoming headers, not bodies, and retire
 /// markers in hidden transcripts without changing canonical input or compact
@@ -6088,4 +6088,76 @@ fn canceled_prompt_keeps_activity_until_other_prompt_terminates() {
     sync(&handle);
     assert!(vt.screen_contains(100, "💤 @main"));
     assert!(!vt.screen_contains(100, "✨ @main"));
+}
+
+#[test]
+fn reload_after_deferred_worker_retirement_preserves_only_owned_rows() {
+    let (_term, handle, vt) = setup(120, 32);
+    let mut renderer = marker_test_renderer(handle.clone());
+    renderer.handle_attach_replay_complete_socket_delivery(
+        &Event::SessionReplayComplete(tau_proto::SessionReplayComplete {
+            session_id: test_session_id("s1"),
+            main_agent_id: None,
+            error: None,
+        }),
+        InitialAttachTarget::FreshSession,
+        tau_proto::UnixMicros::new(1),
+        tau_cli_term::RendererDeliveryId::new(1),
+    );
+    defer_worker_turn(&mut renderer);
+    renderer.handle(&worker_final("p1", "worker settled"));
+    renderer.handle(&Event::SessionAgentUnloaded(
+        tau_proto::SessionAgentUnloaded {
+            agent_id: agent_id("worker"),
+            session_id: test_session_id("s1"),
+        },
+    ));
+    renderer.switch_agent(agent_id("main"));
+    assert!(
+        !renderer
+            .agent_navigation()
+            .lock()
+            .expect("navigation")
+            .is_live(&agent_id("worker"))
+    );
+
+    let fact = Event::MessageDelivered(tau_proto::MessageDelivered::new(
+        tau_proto::MessagePublisherId::parse("bridge").expect("publisher"),
+        tau_proto::MessageAgentTarget::new("worker"),
+        tau_proto::MessageFactId::new("late"),
+        tau_proto::MessageParty {
+            stable_id: "sender".to_owned(),
+            display_name: None,
+            sender_auth: None,
+            sender_trust: None,
+        },
+        None,
+        "late fact",
+    ));
+    renderer.handle(&fact);
+    renderer.clear_selected_agent();
+    sync(&handle);
+    assert_eq!(
+        vt.screen_text(120).join("\n").matches("late fact").count(),
+        1
+    );
+    renderer.handle(&Event::AgentStarted(tau_proto::AgentStarted {
+        creator: Some(Default::default()),
+        agent_id: agent_id("worker"),
+        parent_agent: None,
+        role: "engineer".into(),
+        display_name: None,
+        metadata: vec![],
+        ephemeral: false,
+    }));
+    renderer.handle_replay_socket_delivery(
+        &fact,
+        tau_proto::UnixMicros::new(2),
+        tau_cli_term::RendererDeliveryId::new(2),
+    );
+    renderer.switch_agent(agent_id("worker"));
+    sync(&handle);
+    let text = vt.screen_text(120).join("\n");
+    assert_eq!(text.matches("worker settled").count(), 1, "{text}");
+    assert_eq!(text.matches("late fact").count(), 1, "{text}");
 }

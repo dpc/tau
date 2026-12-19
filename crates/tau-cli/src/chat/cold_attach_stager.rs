@@ -126,27 +126,44 @@ struct RetainedUsage {
     bytes: usize,
 }
 
+/// Display call IDs are only unique within one replayed journal.
+type ReplayCall = (tau_proto::AgentId, tau_proto::ToolCallId);
+
+/// Each replay stream delivers contiguous journals. Explicit owners also
+/// establish the scope for selectors that omit the creation record.
+pub(crate) fn replay_tool_agent(event: &Event) -> Option<&tau_proto::AgentId> {
+    match event {
+        Event::AgentStarted(started) => Some(&started.agent_id),
+        Event::ProviderResponseFinished(response) => Some(&response.agent_id),
+        Event::ToolStarted(started) => Some(&started.agent_id),
+        _ => None,
+    }
+}
+
 /// Bounded state consumed atomically when tool reconstruction ends.
 struct ToolReconstructionState {
+    /// Current contiguous journal for terminals without explicit ownership.
+    replay_agent: Option<tau_proto::AgentId>,
     /// Durable dispatched starts not yet closed by a canonical terminal.
-    pending_starts: HashMap<tau_proto::ToolCallId, RendererDelivery>,
+    pending_starts: HashMap<ReplayCall, RendererDelivery>,
     /// Canonical terminals already observed, including before a duplicate
     /// replay start or current-state reconstruction row.
-    settled_calls: HashMap<tau_proto::ToolCallId, usize>,
+    settled_calls: HashMap<ReplayCall, usize>,
     /// Live tool frames held until the historical lifecycle fold is complete.
-    buffered_live: Vec<RendererDelivery>,
+    buffered_live: Vec<(Option<tau_proto::AgentId>, RendererDelivery)>,
     /// Current replayed session identity used to scope loaded-agent facts.
     current_session_id: Option<Charged<tau_proto::SessionId>>,
     /// Current loaded-agent session membership observed during catch-up.
     loaded_agents: HashMap<tau_proto::AgentId, Charged<tau_proto::SessionId>>,
     /// Transcript tool-call ownership declared by replayed provider responses.
-    transcript_tool_owners: HashMap<tau_proto::ToolCallId, Charged<tau_proto::AgentId>>,
+    transcript_tool_owners: HashMap<ReplayCall, usize>,
 }
 
 impl ToolReconstructionState {
     /// Creates empty, active reconstruction state.
     fn new() -> Self {
         Self {
+            replay_agent: None,
             pending_starts: HashMap::new(),
             settled_calls: HashMap::new(),
             buffered_live: Vec::new(),
@@ -229,7 +246,7 @@ impl ColdAttachStager {
                     if state
                         .pending_starts
                         .values()
-                        .chain(state.buffered_live.iter())
+                        .chain(state.buffered_live.iter().map(|(_,d)|d))
                         .any(|delivery| delivery.delivery_id == delivery_id)
             )
     }
@@ -250,7 +267,7 @@ impl ColdAttachStager {
                 state
                     .pending_starts
                     .values()
-                    .chain(state.buffered_live.iter())
+                    .chain(state.buffered_live.iter().map(|(_, d)| d))
                     .map(|delivery| delivery.delivery_id),
             );
         }
@@ -411,6 +428,13 @@ impl ColdAttachStager {
         if matches!(self.phase, StagingPhase::PassThrough) {
             return vec![delivery];
         }
+        if matches!(
+            delivery.event.as_ref(),
+            Event::AgentRuntimeUnavailable(_) | Event::SessionAgentUnloaded(_)
+        ) {
+            // Earlier history may mark this agent live. Retire it last.
+            return self.finish_staging(delivery);
+        }
         if delivery.replay && is_tool_transcript_event(delivery.event.as_ref()) {
             // Tool transcript reconstruction has cross-event ordering
             // dependencies. Keep its established protocol order; cold-attach
@@ -539,6 +563,23 @@ impl ColdAttachStager {
         if !matches!(self.tool_reconciliation, ToolReconciliation::Active(_)) {
             return true;
         }
+        if delivery.replay
+            && let Some(owner) = replay_tool_agent(&delivery.event)
+            && let ToolReconciliation::Active(state) = &self.tool_reconciliation
+            && state.replay_agent.as_ref() != Some(owner)
+        {
+            if !self.can_replace_metadata(
+                state.replay_agent.is_none(),
+                state.replay_agent.as_ref().map_or(0, |a| a.as_str().len()),
+                owner.as_str().len(),
+            ) {
+                return false;
+            }
+            let ToolReconciliation::Active(state) = &mut self.tool_reconciliation else {
+                unreachable!()
+            };
+            state.replay_agent = Some(owner.clone());
+        }
         let charge = delivery.queue_bytes.max(1);
         match delivery.event.as_ref() {
             Event::SessionStarted(started) => {
@@ -634,29 +675,23 @@ impl ColdAttachStager {
             Event::ProviderResponseFinished(finished) if delivery.replay => {
                 for item in &finished.output_items {
                     if let tau_proto::ContextItem::ToolCall(call) = item {
-                        let (adds_item, old_charge) = match &self.tool_reconciliation {
-                            ToolReconciliation::Active(state) => (
-                                !state.transcript_tool_owners.contains_key(&call.call_id),
-                                state
-                                    .transcript_tool_owners
-                                    .get(&call.call_id)
-                                    .map_or(0, |entry| entry.bytes),
-                            ),
-                            ToolReconciliation::FailedClosed | ToolReconciliation::Disabled => {
-                                unreachable!("checked active state")
-                            }
+                        let key = (finished.agent_id.clone(), call.call_id.clone());
+                        let ToolReconciliation::Active(state) = &self.tool_reconciliation else {
+                            unreachable!()
                         };
-                        if !self.can_replace_metadata(adds_item, old_charge, charge) {
+                        let old = state.transcript_tool_owners.get(&key);
+                        if !self.can_replace_metadata(
+                            old.is_none(),
+                            old.copied().unwrap_or(0),
+                            charge,
+                        ) {
                             return false;
                         }
                         let ToolReconciliation::Active(state) = &mut self.tool_reconciliation
                         else {
-                            unreachable!("checked active state");
+                            unreachable!()
                         };
-                        state.transcript_tool_owners.insert(
-                            call.call_id.clone(),
-                            Charged::new(finished.agent_id.clone(), charge),
-                        );
+                        state.transcript_tool_owners.insert(key, charge);
                     }
                 }
             }
@@ -689,13 +724,24 @@ impl ColdAttachStager {
         if (!delivery.replay && is_tool_lifecycle_event(delivery.event.as_ref()))
             || matches!(delivery.event.as_ref(), Event::ToolOutputUpdated(_))
         {
-            if !self.can_retain(&delivery) {
+            let ToolReconciliation::Active(state) = &self.tool_reconciliation else {
+                unreachable!()
+            };
+            let owner = if delivery.replay {
+                state.replay_agent.clone()
+            } else {
+                None
+            };
+            let charge = delivery
+                .queue_bytes
+                .saturating_add(owner.as_ref().map_or(0, |a| a.as_str().len()));
+            if !self.can_replace_metadata(true, 0, charge) {
                 return ToolFold::Overflow(delivery);
             }
             let ToolReconciliation::Active(state) = &mut self.tool_reconciliation else {
                 unreachable!("checked active state");
             };
-            state.buffered_live.push(delivery);
+            state.buffered_live.push((owner, delivery));
             return ToolFold::Consumed;
         }
         if !delivery.replay {
@@ -703,10 +749,11 @@ impl ColdAttachStager {
         }
         match delivery.event.as_ref() {
             Event::ToolStarted(started) => {
+                let key = (started.agent_id.clone(), started.call_id.clone());
                 let duplicate = match &self.tool_reconciliation {
                     ToolReconciliation::Active(state) => {
-                        state.pending_starts.contains_key(&started.call_id)
-                            || state.settled_calls.contains_key(&started.call_id)
+                        state.pending_starts.contains_key(&key)
+                            || state.settled_calls.contains_key(&key)
                     }
                     ToolReconciliation::FailedClosed | ToolReconciliation::Disabled => {
                         unreachable!("checked active state")
@@ -721,32 +768,28 @@ impl ColdAttachStager {
                 let ToolReconciliation::Active(state) = &mut self.tool_reconciliation else {
                     unreachable!("checked active state");
                 };
-                state
-                    .pending_starts
-                    .insert(started.call_id.clone(), delivery);
+                state.pending_starts.insert(key, delivery);
                 ToolFold::Consumed
             }
             event if tool_terminal_id(event).is_some() => {
                 let call_id = tool_terminal_id(event).expect("matched terminal");
-                let (adds_item, old_charge) = match &self.tool_reconciliation {
-                    ToolReconciliation::Active(state) => (
-                        !state.settled_calls.contains_key(call_id),
-                        state.settled_calls.get(call_id).copied().unwrap_or(0),
-                    ),
-                    ToolReconciliation::FailedClosed | ToolReconciliation::Disabled => {
-                        unreachable!("checked active state")
-                    }
+                let ToolReconciliation::Active(state) = &self.tool_reconciliation else {
+                    unreachable!()
                 };
-                if !self.can_replace_metadata(adds_item, old_charge, delivery.queue_bytes) {
+                let Some(owner) = &state.replay_agent else {
+                    return ToolFold::Forward(delivery);
+                };
+                let key = (owner.clone(), call_id.clone());
+                let charge = delivery.queue_bytes.saturating_add(owner.as_str().len());
+                let old = state.settled_calls.get(&key);
+                if !self.can_replace_metadata(old.is_none(), old.copied().unwrap_or(0), charge) {
                     return ToolFold::Overflow(delivery);
                 }
                 let ToolReconciliation::Active(state) = &mut self.tool_reconciliation else {
-                    unreachable!("checked active state");
+                    unreachable!()
                 };
-                state.pending_starts.remove(call_id);
-                state
-                    .settled_calls
-                    .insert(call_id.clone(), delivery.queue_bytes);
+                state.pending_starts.remove(&key);
+                state.settled_calls.insert(key, charge);
                 ToolFold::Forward(delivery)
             }
             _ => ToolFold::Forward(delivery),
@@ -797,6 +840,7 @@ impl ColdAttachStager {
             };
         };
         let metadata_items = usize::from(state.current_session_id.is_some())
+            .saturating_add(usize::from(state.replay_agent.is_some()))
             .saturating_add(state.loaded_agents.len())
             .saturating_add(state.transcript_tool_owners.len())
             .saturating_add(state.settled_calls.len());
@@ -812,13 +856,8 @@ impl ColdAttachStager {
             .as_ref()
             .map_or(0, |entry| entry.bytes)
             .saturating_add(state.loaded_agents.values().map(|entry| entry.bytes).sum())
-            .saturating_add(
-                state
-                    .transcript_tool_owners
-                    .values()
-                    .map(|entry| entry.bytes)
-                    .sum(),
-            )
+            .saturating_add(state.replay_agent.as_ref().map_or(0, |a| a.as_str().len()))
+            .saturating_add(state.transcript_tool_owners.values().copied().sum())
             .saturating_add(state.settled_calls.values().copied().sum());
         let retained_bytes = self
             .transcript_bytes
@@ -833,7 +872,11 @@ impl ColdAttachStager {
                 state
                     .buffered_live
                     .iter()
-                    .map(|delivery| delivery.queue_bytes)
+                    .map(|(owner, delivery)| {
+                        delivery
+                            .queue_bytes
+                            .saturating_add(owner.as_ref().map_or(0, |a| a.as_str().len()))
+                    })
                     .sum(),
             )
             .saturating_add(metadata_bytes)
@@ -875,11 +918,28 @@ impl ColdAttachStager {
         if discard_baseline {
             self.tool_reconciliation = ToolReconciliation::FailedClosed;
         }
+        // Historical output belongs only to its own still-open start.
+        state
+            .buffered_live
+            .retain(|(owner, delivery)| match (owner, delivery.event.as_ref()) {
+                (Some(owner), Event::ToolOutputUpdated(update)) => {
+                    !discard_baseline
+                        && state
+                            .pending_starts
+                            .contains_key(&(owner.clone(), update.output.call_id.clone()))
+                }
+                _ => true,
+            });
         let mut buffered_live_starts = HashSet::new();
         let mut buffered_terminals = HashSet::new();
         let mut progress_before_terminal = HashSet::new();
         let mut first_pass_settled_calls = HashSet::new();
-        for buffered in state.buffered_live.iter().chain(overflow.iter()) {
+        for buffered in state
+            .buffered_live
+            .iter()
+            .map(|(_, d)| d)
+            .chain(overflow.iter())
+        {
             match tool_lifecycle_frame(&buffered.event) {
                 Some(ToolLifecycleFrame::Started(call_id))
                     if !first_pass_settled_calls.contains(call_id) =>
@@ -902,27 +962,24 @@ impl ColdAttachStager {
         let mut starts = state
             .pending_starts
             .drain()
-            .filter(|(call_id, _)| {
+            .filter(|((_, call_id), _)| {
                 !discard_baseline
                     && !buffered_live_starts.contains(call_id)
                     && (!buffered_terminals.contains(call_id)
                         || progress_before_terminal.contains(call_id))
             })
-            .filter_map(|(call_id, mut delivery)| {
+            .filter_map(|(key, mut delivery)| {
                 let Event::ToolStarted(started) = delivery.event.as_ref() else {
                     return None;
                 };
-                let transcript_owned = state
-                    .transcript_tool_owners
-                    .get(&call_id)
-                    .map(|entry| &entry.value);
+                let transcript_owned = state.transcript_tool_owners.contains_key(&key);
                 let loaded_session = state
                     .loaded_agents
                     .get(&started.agent_id)
                     .map(|entry| &entry.value);
                 let current_session_id =
                     state.current_session_id.as_ref().map(|entry| &entry.value);
-                let authorized = transcript_owned == Some(&started.agent_id)
+                let authorized = transcript_owned
                     && matches!(
                         (loaded_session, current_session_id),
                         (Some(loaded), Some(current)) if loaded == current
@@ -931,7 +988,7 @@ impl ColdAttachStager {
                     delivery.presentation = RendererPresentation::ReconstructedToolStart {
                         owner: started.agent_id.clone(),
                     };
-                    Some((call_id, delivery))
+                    Some((key.1, delivery))
                 } else {
                     None
                 }
@@ -944,13 +1001,19 @@ impl ColdAttachStager {
             .collect::<HashSet<_>>();
         let mut settled_tool_calls = HashSet::new();
         ready.extend(starts.into_iter().map(|(_, delivery)| delivery));
-        ready.extend(state.buffered_live.drain(..).filter(|delivery| {
-            preserve_buffered_tool_lifecycle(
-                delivery.event.as_ref(),
-                &mut active_tool_calls,
-                &mut settled_tool_calls,
-            )
-        }));
+        ready.extend(
+            state
+                .buffered_live
+                .drain(..)
+                .map(|(_, d)| d)
+                .filter(|delivery| {
+                    preserve_buffered_tool_lifecycle(
+                        delivery.event.as_ref(),
+                        &mut active_tool_calls,
+                        &mut settled_tool_calls,
+                    )
+                }),
+        );
         ready.extend(overflow.into_iter().filter(|delivery| {
             (!discard_baseline
                 || !delivery.replay
@@ -1060,9 +1123,10 @@ fn is_tool_lifecycle_event(event: &Event) -> bool {
 }
 
 /// Returns the call id for canonical UI lifecycle terminals.
-fn tool_terminal_id(event: &Event) -> Option<&tau_proto::ToolCallId> {
+pub(crate) fn tool_terminal_id(event: &Event) -> Option<&tau_proto::ToolCallId> {
     match event {
-        Event::ToolRejected(event) => Some(&event.call_id),
+        // ToolRejected means routing failed before dispatch. Its separate
+        // canonical error still owns the terminal display.
         Event::ToolResultDisplay(event) if event.kind == tau_proto::ToolResultKind::Final => {
             Some(&event.call_id)
         }
