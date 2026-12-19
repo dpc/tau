@@ -2,6 +2,8 @@
 //! validation and correction limits. Exec validates a settled answer in the
 //! CLI; only the receiving harness can reject a message tool reply in place.
 
+#[cfg(test)]
+mod tests;
 mod unique_json;
 
 /// Number of further submissions allowed after the first invalid answer.

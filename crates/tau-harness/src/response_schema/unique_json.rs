@@ -48,6 +48,9 @@ impl<'de> Visitor<'de> for UniqueVisitor {
             }
             object.insert(key, input.next_value::<Unique>()?.0);
         }
+        // jsonschema-value 0.59 compares objects in iteration order, and
+        // serde_toon_format enables serde_json's preserve_order feature.
+        object.sort_keys();
         Ok(Value::Object(object))
     }
 
