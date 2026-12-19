@@ -64,6 +64,7 @@ fn resumed_session_init_does_not_reinject_agents_context() {
         .pending_notices
         .restore_sessions
         .insert(test_session_id("s1"), None);
+    h.session_runtime.session_started_delivered = Some(Default::default());
     h.session_runtime.turn_state = TurnState::InitializingSession {
         session_id: test_session_id("s1"),
         reason: tau_proto::SessionStartReason::Resume,

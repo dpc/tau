@@ -121,9 +121,14 @@ impl Harness {
     ) -> Result<(), HarnessError> {
         self.take_pending_publish_error()?;
         while !self.session_runtime.turn_state.is_idle() {
-            let harness_evt = self
-                .recv_session_init_event_until(deadline.next_deadline())
-                .map_err(|error| error.or_timeout(HarnessError::SessionInitTimeout))?;
+            self.process_runtime_deadlines();
+            self.check_session_init_progress()?;
+            if self.session_runtime.turn_state.is_idle() {
+                return Ok(());
+            }
+            let Some(harness_evt) = self.recv_session_init_event(&deadline)? else {
+                continue;
+            };
             self.log_event(&harness_evt);
             match harness_evt {
                 HarnessEvent::FromConnection {
@@ -158,41 +163,70 @@ impl Harness {
                 HarnessEvent::ComponentIngressReady => {
                     unreachable!("component ingress wakes expand before dispatch")
                 }
+                HarnessEvent::Command(HarnessCommand::Shutdown(cause)) => {
+                    self.ui_runtime.shutdown_cause = Some(cause);
+                    return Err(HarnessError::Participant(
+                        "shutdown during session initialization".into(),
+                    ));
+                }
                 HarnessEvent::Command(command) => self.handle_harness_command(command)?,
             }
             // A disconnect can pass an intercepted final acknowledgement
             // and fail synchronous role validation inside publication.
-            self.take_pending_publish_error()?;
-            let providers_outstanding = !self.session_runtime.turn_state.is_idle();
-            if !providers_outstanding {
-                return Ok(());
-            }
-            if deadline.expired(Instant::now()) {
+            self.check_session_init_progress()?;
+            if self.has_outstanding_session_init_providers() && deadline.expired(Instant::now()) {
                 return Err(HarnessError::SessionInitTimeout);
             }
         }
         Ok(())
     }
 
-    /// Receives queued provider readiness before classifying a reached
-    /// deadline.
-    ///
-    /// Runtime deadlines run first. The subsequent non-blocking cut gives a
-    /// final waiter already admitted to the central FIFO precedence at the
-    /// exact session deadline. When the FIFO is empty, ordinary
-    /// deadline-aware receive behavior remains unchanged.
-    pub(super) fn recv_session_init_event_until(
+    /// Interceptors hold the startup barrier, but only outstanding providers
+    /// own the absolute readiness deadline. A zero-duration receive still
+    /// gives one already queued final settlement priority.
+    fn recv_session_init_event(
         &mut self,
-        deadline: Instant,
-    ) -> Result<HarnessEvent, StartupRecvError> {
-        self.process_runtime_deadlines();
-        self.take_pending_publish_error()
-            .map_err(StartupRecvError::Fatal)?;
-        match self.runtime_io.rx.try_recv() {
-            Ok(event) => Ok(self.expand_component_ingress_wake(event)),
-            Err(mpsc::TryRecvError::Empty) => self.recv_event_until(deadline),
-            Err(mpsc::TryRecvError::Disconnected) => Err(StartupRecvError::Disconnected),
+        deadline: &SessionInitDeadline,
+    ) -> Result<Option<HarnessEvent>, HarnessError> {
+        let provider_deadline = self
+            .has_outstanding_session_init_providers()
+            .then(|| deadline.next_deadline());
+        let next = self
+            .next_runtime_deadline()
+            .into_iter()
+            .chain(provider_deadline)
+            .min();
+        let rx = &self.runtime_io.rx;
+        let received = match next {
+            Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => rx.recv().map_err(mpsc::RecvTimeoutError::from),
+        };
+        match received {
+            Ok(event) => Ok(Some(self.expand_component_ingress_wake(event))),
+            Err(mpsc::RecvTimeoutError::Timeout)
+                if provider_deadline.is_some() && deadline.expired(Instant::now()) =>
+            {
+                Err(HarnessError::SessionInitTimeout)
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(HarnessError::Participant(
+                "runtime disconnected during session initialization".into(),
+            )),
         }
+    }
+
+    fn has_outstanding_session_init_providers(&self) -> bool {
+        matches!(&self.session_runtime.turn_state, TurnState::InitializingSession { waiting_on, .. } if !waiting_on.is_empty())
+    }
+
+    fn check_session_init_progress(&mut self) -> Result<(), HarnessError> {
+        self.take_pending_publish_error()?;
+        if self.ui_runtime.shutdown_requested || self.session_runtime.shutdown_published {
+            return Err(HarnessError::Participant(
+                "shutdown during session initialization".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn ensure_selected_role_available_after_required_skill_validation(

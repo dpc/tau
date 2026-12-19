@@ -84,13 +84,10 @@ impl Harness {
     /// catches the subscriber up to current state.
     ///
     /// UI clients and extensions share this path on purpose — subscribe
-    /// semantics must not drift between peer kinds. Catch-up is skipped while
-    /// the current session is still initializing: a subscriber connecting
-    /// during startup observes the session lifecycle live, so replaying it
-    /// here would deliver duplicate `SessionStarted` announcements. Durable
-    /// history a resumed session carries is delivered to those early
-    /// subscribers by [`Self::catch_up_subscribers_after_session_init`] once
-    /// init completes.
+    /// semantics must not drift between peer kinds. During initialization
+    /// the selected session binding arrives at commit or subscription,
+    /// whichever is later. [`Self::catch_up_subscribers_after_session_init`]
+    /// delivers history and the replay boundary once init completes.
     pub(crate) fn complete_subscription(
         &mut self,
         connection_id: &tau_proto::ConnectionId,
@@ -157,6 +154,9 @@ impl Harness {
             historical_selectors.clone(),
             live_selectors,
         )?;
+        // A held UI already has live routes, even though its history and
+        // replay boundary wait for main membership.
+        self.bind_startup_subscriber(connection_id);
         if let Some(held) = self.ui_runtime.main_demand_clients.get_mut(connection_id) {
             *held = true;
             return Ok(None);
@@ -175,15 +175,71 @@ impl Harness {
         Ok(None)
     }
 
+    /// Complete the live fanout with historical-only bindings before
+    /// startup can publish membership or directly replay a resumed roster.
+    pub(super) fn bind_startup_subscribers(
+        &mut self,
+        started: &tau_proto::SessionStarted,
+        live: Vec<tau_proto::ConnectionId>,
+    ) {
+        let super::TurnState::InitializingSession {
+            session_id, reason, ..
+        } = &self.session_runtime.turn_state
+        else {
+            return;
+        };
+        if session_id != &started.session_id
+            || reason != &started.reason
+            || self.session_runtime.session_started_delivered.is_some()
+            || self.session_initialized(session_id)
+        {
+            return;
+        }
+        self.session_runtime.session_started_delivered = Some(live.into_iter().collect());
+        for peer in self.runtime_io.bus.connections() {
+            self.bind_startup_subscriber(&peer.id);
+        }
+        self.finish_committed_session_start();
+    }
+
+    fn bind_startup_subscriber(&mut self, id: &tau_proto::ConnectionId) {
+        let Some(delivered) = &self.session_runtime.session_started_delivered else {
+            return;
+        };
+        if delivered.contains(id) {
+            return;
+        }
+        let event = self.session_start_snapshot();
+        if self
+            .runtime_io
+            .bus
+            .historical_subscriptions(id)
+            .is_some_and(|selectors| selector_matches_event(selectors, &event))
+            && let Ok(report) = self.runtime_io.bus.send_to(
+                id,
+                None,
+                HarnessOutputMessage::deliver_replay(tau_proto::UnixMicros::now(), event),
+            )
+            && let Some(delivered) = &mut self.session_runtime.session_started_delivered
+        {
+            delivered.extend(report.delivered_to);
+        }
+    }
+
+    /// Reconstruct the immutable daemon binding for selector checks and replay.
+    pub(super) fn session_start_snapshot(&self) -> Event {
+        Event::SessionStarted(tau_proto::SessionStarted {
+            session_id: self.session_runtime.current_session_id.clone(),
+            reason: self.session_runtime.current_session_start_reason,
+        })
+    }
+
     fn replay_session_events(
         &mut self,
         client_id: &tau_proto::ConnectionId,
         selectors: &[EventSelector],
     ) -> ReplayOutcome {
-        let session_started = Event::SessionStarted(tau_proto::SessionStarted {
-            session_id: self.session_runtime.current_session_id.clone(),
-            reason: self.session_runtime.current_session_start_reason,
-        });
+        let session_started = self.session_start_snapshot();
         if selector_matches_event(selectors, &session_started) {
             self.runtime_io
                 .send_catch_up_event(client_id, None, session_started);
@@ -197,7 +253,7 @@ impl Harness {
     ///
     /// Called from two places: subscribe-time catch-up (after the
     /// `SessionStarted` snapshot above) and session-init completion, where
-    /// peers that subscribed before init already saw `SessionStarted` live
+    /// peers already received any selected `SessionStarted` binding
     /// and only need the history.
     fn replay_session_history(
         &mut self,
@@ -421,7 +477,7 @@ impl Harness {
     /// the process and is never published live, so it is replayed here;
     /// otherwise a peer's view would depend on whether it subscribed before
     /// or after init. The `SessionStarted` snapshot is not resent: these
-    /// peers just saw it live from `start_session_init`. Current harness
+    /// peers were bound at commit or subscription time. Current harness
     /// snapshots such as `harness.session_dir` are also replayed here because
     /// configured extensions can subscribe after the live startup notice but
     /// before the session is marked initialized. For fresh sessions the durable

@@ -91,6 +91,9 @@ impl Harness {
         connection_id: &tau_proto::ConnectionId,
         now: Instant,
     ) {
+        if let Some(delivered) = &mut self.session_runtime.session_started_delivered {
+            delivered.remove(connection_id);
+        }
         self.runtime_io.sockets.disconnect(connection_id);
         self.cancel_connection_history(connection_id);
         self.ui_runtime.main_demand_clients.remove(connection_id);
@@ -2087,11 +2090,7 @@ impl Harness {
     pub(super) fn session_init_provider_ids(
         &self,
     ) -> std::collections::HashSet<tau_proto::ConnectionId> {
-        let event = Event::SessionStarted(tau_proto::SessionStarted {
-            session_id: self.session_runtime.current_session_id.clone(),
-            reason: self.session_runtime.current_session_start_reason,
-        });
-        self.tool_connections_subscribed_to(&event)
+        self.tool_connections_subscribed_to(&self.session_start_snapshot())
             .into_iter()
             .filter(|connection_id| {
                 self.prompt_coordination

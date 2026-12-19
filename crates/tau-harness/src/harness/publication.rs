@@ -3593,7 +3593,10 @@ impl Harness {
                         == Some(&started.agent_prompt_id),
                 );
             }
-            if prompt_acceptance.is_some() {
+            if let Event::SessionStarted(started) = &event {
+                let report = self.runtime_io.bus.publish_from(source, observer_frame);
+                self.bind_startup_subscribers(started, report.delivered_to);
+            } else if prompt_acceptance.is_some() {
                 let delivery_count = self
                     .runtime_io
                     .bus

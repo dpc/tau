@@ -1437,27 +1437,42 @@ impl Harness {
         if matches!(reason, tau_proto::SessionStartReason::Resume) {
             self.queue_restore_notice_for_resumed_session(&session_id);
         }
-        let waiting_on = self.session_init_provider_ids();
+        // Even a zero-provider start can park in interception. Install both
+        // gates before publication, which may instead commit synchronously.
+        self.session_runtime.session_started_delivered = None;
+        self.session_runtime.turn_state = TurnState::InitializingSession {
+            session_id: session_id.clone(),
+            reason,
+            waiting_on: self.session_init_provider_ids(),
+        };
         self.publish_event(
             None,
-            Event::SessionStarted(tau_proto::SessionStarted {
-                session_id: session_id.clone(),
-                reason,
-            }),
+            Event::SessionStarted(tau_proto::SessionStarted { session_id, reason }),
         );
-        if waiting_on.is_empty() {
-            if let Err(error) = self.complete_session_init(session_id, reason) {
-                self.emit_harness_failure(&format!("failed to initialize session: {error}"));
-                self.session_runtime.turn_state = TurnState::Idle;
-            }
-            return;
-        }
+    }
 
-        self.session_runtime.turn_state = TurnState::InitializingSession {
+    /// Finish after both the binding commit and the last provider. A
+    /// disconnect during synchronous finalization cannot remove a second
+    /// time, and commit is witnessed only once.
+    pub(super) fn finish_committed_session_start(&mut self) {
+        if let Err(error) = self.try_finish_session_init() {
+            self.emit_harness_failure(&format!("failed to initialize session: {error}"));
+            self.session_runtime.turn_state = TurnState::Idle;
+        }
+    }
+
+    fn try_finish_session_init(&mut self) -> Result<(), HarnessError> {
+        if let TurnState::InitializingSession {
             session_id,
             reason,
             waiting_on,
-        };
+        } = &self.session_runtime.turn_state
+            && waiting_on.is_empty()
+            && self.session_runtime.session_started_delivered.is_some()
+        {
+            self.complete_session_init(session_id.clone(), *reason)?;
+        }
+        Ok(())
     }
 
     pub(super) fn handle_extension_context_ready(
@@ -1490,53 +1505,27 @@ impl Harness {
         if ready.session_id != self.session_runtime.current_session_id {
             return Ok(());
         }
-        let source_id = source_id.clone();
-        let completed_session = match &mut self.session_runtime.turn_state {
-            TurnState::InitializingSession {
-                session_id,
-                reason,
-                waiting_on,
-            } => {
-                let removed = waiting_on.remove(&source_id);
-                if removed && waiting_on.is_empty() {
-                    Some((session_id.clone(), *reason))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        if let Some((session_id, reason)) = completed_session {
-            self.complete_session_init(session_id, reason)?;
+        if self.remove_session_provider(source_id) {
+            self.try_finish_session_init()?;
         }
         Ok(())
+    }
+
+    fn remove_session_provider(&mut self, connection_id: &tau_proto::ConnectionId) -> bool {
+        let TurnState::InitializingSession { waiting_on, .. } =
+            &mut self.session_runtime.turn_state
+        else {
+            return false;
+        };
+        waiting_on.remove(connection_id)
     }
 
     pub(super) fn maybe_complete_session_init_for_disconnect(
         &mut self,
         connection_id: &tau_proto::ConnectionId,
     ) {
-        let completed_session = match &mut self.session_runtime.turn_state {
-            TurnState::InitializingSession {
-                session_id,
-                reason,
-                waiting_on,
-            } => {
-                let removed = waiting_on.remove(connection_id);
-                if removed && waiting_on.is_empty() {
-                    Some((session_id.clone(), *reason))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-
-        if let Some((session_id, reason)) = completed_session
-            && let Err(error) = self.complete_session_init(session_id, reason)
-        {
-            self.emit_harness_failure(&format!("failed to initialize session: {error}"));
-            self.session_runtime.turn_state = TurnState::Idle;
+        if self.remove_session_provider(connection_id) {
+            self.finish_committed_session_start();
         }
     }
 
@@ -1688,7 +1677,7 @@ impl Harness {
     ) -> Result<(), HarnessError> {
         // Synchronous per-agent finalization below can reenter dispatch. Keep
         // the global barrier held until all session repair and setup is done,
-        // including the no-provider fast path which started from Idle.
+        // including the no-provider fast path.
         self.session_runtime.turn_state = TurnState::InitializingSession {
             session_id: session_id.clone(),
             reason,
@@ -1730,6 +1719,7 @@ impl Harness {
             .context_discovery
             .initialized_sessions
             .insert(session_id.clone());
+        self.session_runtime.session_started_delivered = None;
         // Catch up before repair: repair appends its synthetic tool errors to
         // the durable log as it publishes them live, so running it first
         // would deliver each error twice (live, then replay-marked) to peers

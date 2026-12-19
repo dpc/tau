@@ -1,5 +1,7 @@
 //! Production-wiring tests for bounded session-context provider initialization.
 
+mod binding;
+
 use std::collections::HashSet;
 use std::sync::mpsc;
 
@@ -34,6 +36,7 @@ fn waiter_classifies_absolute_expiry() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     while h.runtime_io.rx.try_recv().is_ok() {}
+    h.session_runtime.session_started_delivered = Some(Default::default());
     h.session_runtime.turn_state = TurnState::InitializingSession {
         session_id: h.session_runtime.current_session_id.clone(),
         reason: tau_proto::SessionStartReason::Initial,
@@ -72,6 +75,7 @@ fn waiter_keeps_live_provider_owned_until_readiness_after_old_idle_cut() {
     .expect("register provider");
     while h.runtime_io.rx.try_recv().is_ok() {}
     let provider = crate::test_connection_id(provider);
+    h.session_runtime.session_started_delivered = Some(Default::default());
     h.session_runtime.turn_state = TurnState::InitializingSession {
         session_id: h.session_runtime.current_session_id.clone(),
         reason: tau_proto::SessionStartReason::Initial,
@@ -135,6 +139,7 @@ fn waiter_prioritizes_final_readiness_and_runs_finalization() {
         .context_discovery
         .initialized_sessions
         .remove(&h.session_runtime.current_session_id);
+    h.session_runtime.session_started_delivered = Some(Default::default());
     h.session_runtime.turn_state = TurnState::InitializingSession {
         session_id: h.session_runtime.current_session_id.clone(),
         reason: tau_proto::SessionStartReason::Initial,
@@ -298,10 +303,7 @@ fn startup_receives_preserve_publication_failure_over_expiry() {
     use crate::harness::connection_startup::StartupRecvError;
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
-    for receive in [
-        Harness::recv_event_until,
-        Harness::recv_session_init_event_until,
-    ] {
+    for session in [false, true] {
         let (tx, rx) = mpsc::channel();
         h.runtime_io.rx = rx;
         tx.send(HarnessEvent::SupervisedWriterCleanupComplete {
@@ -310,8 +312,14 @@ fn startup_receives_preserve_publication_failure_over_expiry() {
         .expect("queue cleanup");
         h.runtime_io.publication.pending_error =
             Some(HarnessError::Participant("deadline failure".into()));
+        let result = if session {
+            h.wait_for_session_init_with_deadline(SessionInitDeadline::for_test(Instant::now()))
+                .map_err(StartupRecvError::Fatal)
+        } else {
+            h.recv_event_until(Instant::now()).map(|_| ())
+        };
         assert!(
-            matches!(receive(&mut h, Instant::now()), Err(StartupRecvError::Fatal(HarnessError::Participant(reason))) if reason == "deadline failure")
+            matches!(result, Err(StartupRecvError::Fatal(HarnessError::Participant(reason))) if reason == "deadline failure")
         );
         h.take_pending_publish_error().expect("consumed once");
         assert!(matches!(

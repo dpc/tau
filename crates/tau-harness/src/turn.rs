@@ -11,9 +11,9 @@ pub(crate) enum TurnState {
     /// Normal operation: agents may dispatch their next prompt
     /// as soon as the model is selected and extensions are ready.
     Idle,
-    /// Waiting for tool extensions to finish per-session setup
-    /// (announce skills + AGENTS.md) after a `SessionStarted` broadcast,
-    /// before any prompt for that session can be dispatched.
+    /// Hold prompt dispatch through `SessionStarted` commit (which can
+    /// park in interception), context-provider settlement and synchronous
+    /// session finalization.
     InitializingSession {
         session_id: SessionId,
         reason: SessionStartReason,

@@ -64,6 +64,9 @@ pub(crate) struct SessionRuntimeState {
     pub(crate) current_session_generation: SessionGeneration,
     /// Reason associated with the active session binding.
     pub(crate) current_session_start_reason: tau_proto::SessionStartReason,
+    /// Actual live or snapshot recipients while initializing. `Some`, even
+    /// empty, witnesses bus commit; `None` before commit and after startup.
+    pub(super) session_started_delivered: Option<HashSet<tau_proto::ConnectionId>>,
     /// Original start clock for the immutable binding, even when main loads
     /// later.
     pub(crate) binding_started_at: Option<tau_proto::UnixMicros>,

@@ -2850,6 +2850,7 @@ fn disconnect_session_init_completion_waits_until_tool_cleanup() {
             examples: Vec::new(),
         },
     );
+    h.session_runtime.session_started_delivered = Some(Default::default());
     h.session_runtime.turn_state = TurnState::InitializingSession {
         session_id: h.session_runtime.current_session_id.clone(),
         reason: tau_proto::SessionStartReason::Initial,
@@ -4707,6 +4708,7 @@ fn optional_replacement_loss_during_session_init_keeps_restart_eligible() {
 
     connect_test_tool(&mut h, "session-source");
     let source = crate::test_connection_id("session-source");
+    h.session_runtime.session_started_delivered = Some(Default::default());
     h.session_runtime.turn_state = TurnState::InitializingSession {
         session_id: h.session_runtime.current_session_id.clone(),
         reason: tau_proto::SessionStartReason::Initial,
