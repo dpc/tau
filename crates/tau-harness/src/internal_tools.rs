@@ -809,13 +809,17 @@ impl<'a> InternalToolHost<'a> {
         limit: usize,
     ) {
         self.ensure_internal_tool_tracking(conversation_id, call, &visible_tool_name);
-        let filter = match query.as_deref().filter(|query| !query.is_empty()) {
-            Some(query) => format!(
-                "query: {} · limit: {limit}",
-                crate::harness::bounded_prompt_feedback_label(query, 72)
-            ),
-            None => format!("limit: {limit}"),
-        };
+        let mut filter = query
+            .as_deref()
+            .map(|query| crate::harness::bounded_prompt_feedback_label(query, 72))
+            .unwrap_or_default();
+        if limit < crate::runtime_dir::SESSION_DISCOVERY_MAX_RESULTS {
+            if !filter.is_empty() {
+                filter.push(' ');
+            }
+            filter.push('≤');
+            filter.push_str(&limit.to_string());
+        }
         let Some(permit) = path_crate_runtime_dir::DiscoveryCallPermit::try_acquire() else {
             self.harness.finish_harness_owned_tool_with_display_error(
                 conversation_id,

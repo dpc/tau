@@ -27,6 +27,7 @@ fn exec_only_control_and_session_discovery_rows_keep_their_identity() {
 fn assert_control_and_session_discovery_rows(mode: Codemode) {
     use serde_json::json;
 
+    let bounded_query = format!("{}…", "界".repeat(23));
     for (tool, args, verb, subject, failed) in [
         (
             "route",
@@ -67,7 +68,23 @@ fn assert_control_and_session_discovery_rows(mode: Codemode) {
             "session_list",
             json!({"query":"café\u{202e}fixture","limit":1}),
             "",
-            "query: café�fixture · limit: 1",
+            "café�fixture ≤1",
+            false,
+        ),
+        ("session_list", json!({}), "", "", false),
+        ("session_list", json!({"query":"nix"}), "", "nix", false),
+        (
+            "session_list",
+            json!({"query":"","limit":2}),
+            "",
+            "≤2",
+            false,
+        ),
+        (
+            "session_list",
+            json!({"query":"界".repeat(30),"limit":50}),
+            "",
+            bounded_query.as_str(),
             false,
         ),
         (

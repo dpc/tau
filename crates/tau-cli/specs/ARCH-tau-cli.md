@@ -235,6 +235,11 @@ Authoritative `session.started` events reconcile the displayed context and the
 input loop's routing session with the exact admitted identity; another attached
 UI cannot switch this daemon to a different session.
 
+Keep tool-call headers informative and dense. Show values without field
+labels or decorative separators. Follow established conventions
+from other tools to convey meaning, omit implied defaults, and retain details
+needed to distinguish calls and understand their outcomes.
+
 Tool-call headers use the same adaptive single-row layout and preserve their
 existing visual field order. Their importance bands are tool identity `0`,
 exact result/lifecycle status `10`, error details `20`, arguments `30`, agent id
