@@ -119,7 +119,7 @@ fn trace_export_case(local: bool, success: bool, policy: impl FnOnce(&Path) -> s
         &call_id,
         crate::trace_export::NAME,
         CborValue::Map(vec![
-            ("agent_id".into(), target.as_str().into()),
+            ("agent_id".into(), format!("@{target}").into()),
             ("format".into(), "agent-tools-jsonl".into()),
         ]),
     ))
@@ -196,7 +196,7 @@ fn trace_export_case(local: bool, success: bool, policy: impl FnOnce(&Path) -> s
                 &p,
                 "remote-summary",
                 crate::trace_export::SUMMARY,
-                CborValue::Map(vec![("agent_id".into(), qualified.as_str().into())]),
+                CborValue::Map(vec![("agent_id".into(), format!("other/@{target}").into())]),
             ))
             .expect("request an authorized summary from another session");
             let (log, display) = await_trace_summary(&mut h, "remote-summary");
@@ -325,7 +325,7 @@ fn trace_summary_returns_outer_turns_directly() {
         crate::trace_export::SUMMARY,
         CborValue::Map(vec![(
             "agent_id".into(),
-            format!("{}/{}", p.session_id, p.agent_id).into(),
+            format!("{}/@{}", p.session_id, p.agent_id).into(),
         )]),
     ))
     .expect("summary request");

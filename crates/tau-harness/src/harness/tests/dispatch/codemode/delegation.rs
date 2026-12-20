@@ -89,7 +89,7 @@ cid = child["sub_agent_id"]
 listing = await tools.agent_list(query=cid)
 assert listing["agents"][0]["agent_id"] == cid and not listing["truncated"], listing
 assert await tools.agent_watch(agent_id=cid, enable=False) == {}
-assert isinstance(await tools.agent_watch(agent_id=cid, enable=True), dict)
+assert isinstance(await tools.agent_watch(agent_id="@" + cid, enable=True), dict)
 receipt = await tools.message(recipient_id="@"+cid, message="follow-up")
 assert isinstance(receipt, dict), receipt
 signature(start)

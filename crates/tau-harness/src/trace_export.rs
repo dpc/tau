@@ -24,7 +24,7 @@ pub(crate) const NAME: &str = "agent_trace_export";
 #[serde(deny_unknown_fields)]
 struct ExportArguments {
     /// Exact target journal, never an arbitrary filesystem path.
-    agent_id: AgentId,
+    agent_id: String,
     /// A content-free projection unless the caller explicitly requests tools.
     #[serde(default)]
     format: ScopedTraceFormat,
@@ -71,13 +71,16 @@ impl Arguments {
             let descendants = args.include_descendants.unwrap_or(true)
                 && qualifier.as_ref().is_none_or(|q| q == session);
             Some(Self::Summary {
-                agent_id: agent.parse().ok()?,
+                agent_id: AgentId::parse_reference(agent).ok()?,
                 qualifier,
                 descendants,
             })
         } else {
             let ExportArguments { agent_id, format } = call.call().arguments.deserialized().ok()?;
-            Some(Self::Export { agent_id, format })
+            Some(Self::Export {
+                agent_id: AgentId::parse_reference(agent_id).ok()?,
+                format,
+            })
         }
     }
 
@@ -241,7 +244,7 @@ impl InternalToolHandler for Handler {
             exec_signature: Some(concat!(
                 "(*, agent_id: str, format: 'agent-performance-jsonl' | 'agent-tools-jsonl' = ...) -> ",
                 "{blob: str, bytes: int, selected_records: int, first_selected_seq: int, last_selected_seq: int, truncated: bool}; ",
-                "defaults to content-free performance; tools JSONL includes text, arguments and output that may contain secrets"
+                "use a bare agent ID or @agent; defaults to content-free performance; tools JSONL includes text, arguments and output that may contain secrets"
             ).into()),
             name: ToolName::new(NAME),
             model_visible_name: None,
@@ -250,7 +253,7 @@ impl InternalToolHandler for Handler {
             parameters: Some(serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "agent_id": {"type":"string"},
+                    "agent_id": {"type":"string", "description":"Bare agent ID or @agent."},
                     "format": {"type":"string", "enum":["agent-performance-jsonl","agent-tools-jsonl"]}
                 },
                 "required": ["agent_id"],
@@ -265,9 +268,9 @@ impl InternalToolHandler for Handler {
             examples: vec![],
         };
         let summary = ToolSpec {
-            exec_signature: Some("(*, agent_id: str = ..., include_descendants: bool = ...) -> str; bounded outer-turn log for agent or session/agent; defaults to self and local descendants".into()),
+            exec_signature: Some("(*, agent_id: str = ..., include_descendants: bool = ...) -> str; bounded outer-turn log for @agent or session/@agent (the @ is optional); defaults to self and local descendants".into()),
             name: ToolName::new(SUMMARY),
-            description: Some("Read a bounded outer-turn log for an agent and its local descendants. Defaults to yourself. Use agent_id for an agent or session/agent; include_descendants=false for the named agent alone. Uses agent_trace_export permissions.".into()),
+            description: Some("Read a bounded outer-turn log for an agent and its local descendants. Defaults to yourself. Use @agent or session/@agent (the @ is optional); include_descendants=false for the named agent alone. Uses agent_trace_export permissions.".into()),
             parameters: Some(serde_json::json!({
                 "type": "object",
                 "properties": {"agent_id":{"type":"string"}, "include_descendants":{"type":"boolean"}},

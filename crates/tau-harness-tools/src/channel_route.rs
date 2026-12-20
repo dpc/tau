@@ -4,11 +4,12 @@ use tau_proto::{BackgroundSupport, ToolName, ToolSpec, ToolType};
 pub(super) fn session_connect_spec() -> ToolSpec {
     let mut spec = tool_spec();
     spec.name = ToolName::new("session_connect");
-    spec.exec_signature = Some("(*, operation: 'offer' | 'accept' | 'inspect' | 'list' | 'revoke', peer: str = ..., generation: str = ...) -> list | dict; main manages peer consent".into());
-    spec.description = Some("Manage local consent to a peer session. Offer a connection, accept a peer's offer, inspect both live decisions, list local decisions, or revoke one local generation.".into());
+    spec.exec_signature = Some("(*, operation: 'offer' | 'accept' | 'inspect' | 'list' | 'revoke', peer: str = ..., generation: str = ...) -> list | dict; list takes neither field; offer, accept and inspect require only peer; revoke requires peer and the local.generation from list".into());
+    spec.description = Some("Manage local consent to a peer session. Use list with neither peer nor generation. Offer a connection, accept a peer's offer, or inspect both live decisions with peer only. Revoke with peer and the local.generation from list; the peer may be offline.".into());
     spec.parameters = Some(serde_json::json!({"type":"object", "properties":{
         "operation":{"type":"string","enum":["offer","accept","inspect","list","revoke"]},
-        "peer":{"type":"string"},"generation":{"type":"string"}
+        "peer":{"type":"string","description":"Bare session ID or &session. Omit for list."},
+        "generation":{"type":"string","description":"Required for revoke only. Use local.generation from list."}
     },"required":["operation"],"additionalProperties":false}));
     spec
 }

@@ -175,11 +175,18 @@ impl Harness {
                     self.peer_intents()
                 ))));
             }
+            ("list", _, _) => return Err("list takes neither peer nor generation"),
             ("inspect", Some(_), None) => Some(Operation::Inspect),
             ("offer", Some(_), None) => Some(Operation::Offer),
             ("accept", Some(_), None) => Some(Operation::Accept),
+            ("inspect" | "offer" | "accept", _, _) => {
+                return Err("offer, accept and inspect require peer and take no generation");
+            }
             ("revoke", Some(_), Some(_)) => None,
-            _ => return Err("invalid peer consent operation"),
+            ("revoke", _, _) => {
+                return Err("revoke requires peer and its local.generation from list");
+            }
+            _ => return Err("operation must be list, offer, accept, inspect or revoke"),
         };
         let peer = peer.ok_or("peer required")?;
         let peer: tau_proto::SessionId = peer
@@ -210,7 +217,7 @@ impl Harness {
                     c.local.peer.session == peer
                         && Some(c.local.generation.to_string()) == generation
                 })
-                .ok_or("unknown local offer generation")?
+                .ok_or("unknown local offer generation for peer; use local.generation from list")?
                 .local
                 .clone();
             self.publish_peer_consent(

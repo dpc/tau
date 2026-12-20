@@ -2026,8 +2026,8 @@ fn parse_agent_watch_args(arguments: &CborValue) -> Result<AgentWatchArgs, Strin
     if agent_id.trim().is_empty() {
         return Err("`agent_id` must not be empty".to_owned());
     }
-    let agent_id =
-        tau_proto::AgentId::parse(&agent_id).map_err(|err| format!("invalid `agent_id`: {err}"))?;
+    let agent_id = tau_proto::AgentId::parse_reference(&agent_id)
+        .map_err(|err| format!("invalid `agent_id`: {err}"))?;
     let enable = enable.ok_or_else(|| "`enable` is required".to_owned())?;
     Ok(AgentWatchArgs { agent_id, enable })
 }
@@ -2274,7 +2274,7 @@ fn message_tool_spec() -> ToolSpec {
 
 fn agent_watch_tool_spec() -> ToolSpec {
     ToolSpec {
-        exec_signature: Some("(*, agent_id: str, enable: bool) -> {provider_status?: str}; toggle response and event notifications".into()),
+        exec_signature: Some("(*, agent_id: str, enable: bool) -> {provider_status?: str}; toggle response and event notifications for a bare agent ID or @agent".into()),
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(AGENT_WATCH_TOOL_NAME),
@@ -2285,7 +2285,7 @@ fn agent_watch_tool_spec() -> ToolSpec {
         ),
         tool_type: ToolType::Function,
         parameters: Some(
-            serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string","maxLength": tau_proto::AGENT_ID_MAX_LEN, "pattern": "^[A-Za-z0-9_-]{1,64}$", "description":"Agent id to watch or stop watching. Must contain only ASCII letters, digits, `_`, or `-`."},"enable":{"type":"boolean","description":"True to enable watching, false to disable it."}},"required":["agent_id","enable"],"additionalProperties":false}),
+            serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string","maxLength": tau_proto::AGENT_ID_MAX_LEN + 1, "pattern": "^@?[A-Za-z0-9_-]{1,64}$", "description":"Bare agent ID or @agent to watch or stop watching. The ID itself must contain only ASCII letters, digits, `_`, or `-`."},"enable":{"type":"boolean","description":"True to enable watching, false to disable it."}},"required":["agent_id","enable"],"additionalProperties":false}),
         ),
         format: None,
         tags: Vec::new(),

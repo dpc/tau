@@ -73,6 +73,55 @@ profiles:
     h.shutdown().expect("shutdown");
 }
 
+/// Route and peer consent already reject non-main callers in their handlers.
+/// Neither a role grant nor a frozen tool list should offer that call path.
+#[test]
+#[cfg(feature = "codemode-integration-tests")]
+fn routing_controls_are_only_callable_by_canonical_main() {
+    let td = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    h.install_internal_tool_handlers(crate::worker_builtins::builtin_handlers());
+    let control_names = ["route", "session_connect"];
+    let role = h.config.selected_role.clone();
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("role")
+        .enable_tools
+        .extend(control_names.map(ToolName::new));
+    let model = h.config.selected_model.clone().expect("model");
+    let session = h.session_runtime.current_session_id.clone();
+    let worker = h.create_durable_user_agent(session, &role);
+    assert!(h.main_agent_id().is_none());
+    let (rendered_tools, _) = h
+        .prepare_prompt_surface_for_preview(&role, &worker, &model)
+        .expect("ordinary preview")
+        .into_tool_surface();
+    assert!(
+        rendered_tools
+            .iter()
+            .all(|tool| !control_names.contains(&tool.name.as_str()))
+    );
+
+    configure_main_role(&mut h, &role);
+    let main = h.ensure_main_agent().expect("ensure").expect("main");
+    let (tools, _) = h
+        .prepare_tool_surface_for_dispatch(&role, &main, &model)
+        .expect("main surface");
+    for name in control_names {
+        assert!(tools.iter().any(|tool| tool.name == name), "missing {name}");
+        let spec = h
+            .tool_routing
+            .registry
+            .resolve_provider(name)
+            .expect("control registered")
+            .tool
+            .clone();
+        assert_tool_access_for_role(&mut h, &role, &spec, &worker, false);
+    }
+    h.shutdown().expect("shutdown");
+}
+
 /// The coordinator gets both trace tools through one group, while an
 /// export-only identity restriction still blocks both tools for ordinary
 /// agents.

@@ -57,6 +57,13 @@ fn assert_control_and_session_discovery_rows(mode: Codemode) {
             true,
         ),
         (
+            "session_connect",
+            json!({"operation":"revoke","peer":"&offline-peer"}),
+            "revoke",
+            "&offline-peer",
+            true,
+        ),
+        (
             "session_list",
             json!({"query":"café\u{202e}fixture","limit":1}),
             "",
@@ -226,6 +233,9 @@ fn assert_control_and_session_discovery_rows(mode: Codemode) {
                 }
             }
             (true, Event::ProviderToolError(error)) => {
+                if verb == "revoke" {
+                    assert!(error.message.contains("local.generation from list"));
+                }
                 let display = error.display.expect("failure row");
                 assert_display(&display);
                 assert_eq!(display.status, tau_proto::ToolUseStatus::Error);
@@ -368,6 +378,36 @@ fn cli_reply_consumes_one_address_once() {
     let td = TempDir::new().expect("state");
     let mut h = messaging(&td);
     let prompt = start_exec_prompt(&mut h, true);
+    assert_ne!(h.main_agent_id(), Some(&prompt.agent_id));
+    let outer = ToolCallId::new("stale-control-list");
+    h.prompt_coordination
+        .prompt_runtime
+        .record_tool_call_prompt(outer.clone(), prompt.agent_prompt_id.clone());
+    for name in ["route", "session_connect"] {
+        assert!(
+            !prompt
+                .system_prompt
+                .lines()
+                .any(|line| line.starts_with(&format!("{name}(")))
+        );
+        let spec = h
+            .tool_routing
+            .registry
+            .resolve_provider(name)
+            .expect("control registered")
+            .tool
+            .clone();
+        h.prompt_coordination
+            .prompt_runtime
+            .tool_specs
+            .get_mut(&prompt.agent_prompt_id)
+            .expect("frozen tools")
+            .push(spec);
+        assert!(matches!(
+            h.exec_target(&prompt.agent_id, &outer, &ToolName::new(name)),
+            Err("tool unavailable inside exec")
+        ));
+    }
     let (connection, mut reader) = cli::caller(&mut h);
     cli::deliver(&mut h, &connection, prompt.agent_id.clone(), true);
     let address = h
@@ -382,8 +422,6 @@ fn cli_reply_consumes_one_address_once() {
         &prompt,
         &format!(
             r#"
-assert isinstance(await tools.session_connect(operation="list"), ToolError)
-assert isinstance(await tools.route(), ToolError)
 reply = tools.message
 address = {address:?}
 assert isinstance(await reply(recipient_id=address, message="  "), ToolError)

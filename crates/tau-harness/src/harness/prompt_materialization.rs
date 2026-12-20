@@ -4330,16 +4330,17 @@ impl Harness {
                         .is_some_and(tau_core::AgentTree::has_legacy_peer_reviews)
             });
         }
-        let restricted = self
-            .config
-            .tool_policy
-            .canonical_main_only
-            .iter()
-            .any(|tool| {
-                tool == name
-                    || (name.as_str() == crate::trace_export::SUMMARY
-                        && tool.as_str() == crate::trace_export::NAME)
-            });
+        let restricted = matches!(name.as_str(), "route" | "session_connect")
+            || self
+                .config
+                .tool_policy
+                .canonical_main_only
+                .iter()
+                .any(|tool| {
+                    tool == name
+                        || (name.as_str() == crate::trace_export::SUMMARY
+                            && tool.as_str() == crate::trace_export::NAME)
+                });
         !restricted || agent_id.is_some_and(|id| self.has_canonical_main_authority(id))
     }
 
