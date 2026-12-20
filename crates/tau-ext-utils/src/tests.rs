@@ -1082,20 +1082,38 @@ fn weekly_timer_tool_displays_validated_weekday_and_rejects_invalid_modes() {
     assert!(parse_action(&args("friday".to_owned(), false), "bad").is_err());
 }
 
-/// An interval-only schedule has no defined first firing, so it must retain the
-/// explicit initial-delay rejection rather than silently acquiring a default.
 #[test]
-fn interval_schedule_requires_an_initial_delay() {
-    let interval_only = cbor_map(vec![
-        ("action", CborValue::Text("schedule".to_owned())),
-        ("interval_seconds", CborValue::Integer(60.into())),
-        ("message", CborValue::Text("wake".to_owned())),
-    ]);
-
-    assert_eq!(
-        parse_action(&interval_only, "call-interval"),
-        Err("delay_seconds is required with interval_seconds to set the initial delay".to_owned())
-    );
+fn relative_timer_rejects_missing_or_invalid_timing() {
+    for (timing, expected) in [
+        (vec![], "delay_seconds is required"),
+        (
+            vec![("interval_seconds", CborValue::Integer(59.into()))],
+            "interval_seconds must be between",
+        ),
+        (
+            vec![("interval_seconds", CborValue::Text("60".to_owned()))],
+            "interval_seconds must be a positive integer",
+        ),
+        (
+            vec![
+                ("delay_seconds", CborValue::Null),
+                ("interval_seconds", CborValue::Integer(60.into())),
+            ],
+            "delay_seconds is required",
+        ),
+    ] {
+        let args = cbor_map(
+            [
+                ("action", CborValue::Text("schedule".to_owned())),
+                ("message", CborValue::Text("wake".to_owned())),
+            ]
+            .into_iter()
+            .chain(timing)
+            .collect(),
+        );
+        let error = parse_action(&args, "invalid").expect_err("invalid relative schedule");
+        assert!(error.starts_with(expected), "{error}");
+    }
 }
 
 /// One cadence-bounded timezone snapshot preserves an already-due occurrence

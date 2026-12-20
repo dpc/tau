@@ -15,8 +15,9 @@ not call it merely to state that no problem occurred, and do not retry.”
 
 ## Wall-clock timers
 
-Relative timers continue to use `delay_seconds` and optional
-`interval_seconds`. A daily timer uses an exact wall-clock time instead:
+Use `delay_seconds` for a one-shot tool timer. For fixed recurrence,
+`interval_seconds` also sets the first delay unless you supply `delay_seconds`.
+A daily timer uses an exact wall-clock time instead:
 
 ```json
 {"action":"schedule","timer_id":"agenda","daily_time":"08:00","message":"prepare today's agenda"}

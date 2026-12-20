@@ -2380,15 +2380,15 @@ fn timer_tool_spec() -> ToolSpec {
         provider_scope: None,
         name: tau_proto::ToolName::new(TIMER_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Manage timer reminders. Choose a relative delay_seconds (optionally with interval_seconds), daily_time for a daily or weekly wall-clock schedule, or cron for a five-field crontab schedule. Timers wake the agent with internal prompts.".to_owned()),
+        description: Some("Manage timer reminders. Choose delay_seconds for a one-shot, interval_seconds for fixed recurrence, daily_time for a daily or weekly wall-clock schedule, or cron for a five-field crontab schedule. Timers wake the agent with internal prompts.".to_owned()),
         tool_type: ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["schedule", "cancel", "list"]},
                 "timer_id": {"type": "string", "maxLength": MAX_TIMER_ID_BYTES, "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Path-safe id. Required for cancel; optional for schedule."},
-                "delay_seconds": {"type": "integer", "minimum": MIN_DELAY_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Initial delay before the first relative firing. Required for every relative schedule, including one with interval_seconds."},
-                "interval_seconds": {"type": "integer", "minimum": MIN_INTERVAL_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Optional fixed recurrence after the first firing. Requires delay_seconds to set that initial firing."},
+                "delay_seconds": {"type": "integer", "minimum": MIN_DELAY_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Initial delay before the first relative firing. Required for a one-shot; defaults to interval_seconds for fixed recurrence."},
+                "interval_seconds": {"type": "integer", "minimum": MIN_INTERVAL_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Fixed recurrence, also used as the initial delay unless delay_seconds is provided."},
                 "daily_time": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "Daily wall-clock time in exact HH:MM format. Mutually exclusive with delay_seconds and interval_seconds."},
                 "cron": {"type": "string", "description": "Five crontab fields: minute hour day-of-month month day-of-week. Supports stars, lists, ascending ranges, and steps on stars and ranges. Example: '0 9,17 * * mon-fri'. Mutually exclusive with daily_time, weekday, and relative schedules."},
                 "weekday": {"type": "string", "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"], "description": "With daily_time, fire weekly on this weekday instead of every day."},
@@ -2578,25 +2578,33 @@ fn parse_action(value: &CborValue, call_id: &str) -> Result<TimerAction, String>
             let timing = if let Some(schedule) = parse_clock_schedule(value)? {
                 ScheduleTiming::WallClock(schedule)
             } else {
-                if tau_proto::cbor_field(value, "delay_seconds").is_none()
-                    && tau_proto::cbor_field(value, "interval_seconds").is_some()
-                {
-                    return Err(
-                        "delay_seconds is required with interval_seconds to set the initial delay"
-                            .to_owned(),
-                    );
-                }
-                let delay_seconds =
-                    bounded_seconds(value, "delay_seconds", MIN_DELAY_SECONDS, MAX_DELAY_SECONDS)?;
-                let interval_seconds = match tau_proto::cbor_int_field(value, "interval_seconds") {
-                    Some(_) => Some(bounded_seconds(
+                let delay_seconds = tau_proto::cbor_field(value, "delay_seconds")
+                    .map(|_| {
+                        bounded_seconds(
+                            value,
+                            "delay_seconds",
+                            MIN_DELAY_SECONDS,
+                            MAX_DELAY_SECONDS,
+                        )
+                    })
+                    .transpose()?;
+                let interval_seconds = match tau_proto::cbor_field(value, "interval_seconds") {
+                    Some(CborValue::Integer(_)) => Some(bounded_seconds(
                         value,
                         "interval_seconds",
                         MIN_INTERVAL_SECONDS,
                         MAX_DELAY_SECONDS,
                     )?),
-                    None => None,
+                    Some(_) if delay_seconds.is_none() => {
+                        return Err("interval_seconds must be a positive integer".to_owned());
+                    }
+                    // Preserve replay of prior explicit-delay calls with an
+                    // ignored interval.
+                    _ => None,
                 };
+                let delay_seconds = delay_seconds
+                    .or(interval_seconds)
+                    .ok_or_else(|| "delay_seconds is required".to_owned())?;
                 ScheduleTiming::Relative {
                     delay_seconds,
                     interval_seconds,

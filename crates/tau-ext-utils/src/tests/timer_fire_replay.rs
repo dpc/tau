@@ -147,6 +147,37 @@ impl Replay {
 }
 
 #[test]
+fn recurring_timer_initial_delay_matches_live_and_replay() {
+    for (delay, first) in [(None, 97), (Some(13), 23)] {
+        let mut args = vec![
+            ("action", text_result("schedule".into())),
+            ("timer_id", text_result("wake".into())),
+            ("message", text_result("wake".into())),
+            ("interval_seconds", CborValue::Integer(87.into())),
+        ];
+        if let Some(delay) = delay {
+            args.push(("delay_seconds", CborValue::Integer(delay.into())));
+        }
+        let call = started("schedule", "agent-one", cbor_map(args));
+        let mut live = configured("std-utils", Some(tau_proto::PROTOCOL_VERSION));
+        live.handle_live_tool(&call, at(10)).expect("live schedule");
+        assert!(live.collect_due(at(first - 1)).is_empty());
+        let fired = fire(&mut live, first);
+
+        let mut replay = Replay::new("std-utils", Some(tau_proto::PROTOCOL_VERSION));
+        replay.success(10, call);
+        assert_eq!(replay.progress(), Some((at(first), 0)));
+        assert!(replay.0.state_mut().collect_due(at(first)).is_empty());
+
+        let replay = replay.resume();
+        assert!(replay.collect_due(at(first - 1)).is_empty());
+        assert_eq!(fire(replay, first), fired);
+        assert!(replay.collect_due(at(first + 86)).is_empty());
+        assert_eq!(fire(replay, first + 87), fire(&mut live, first + 87));
+    }
+}
+
+#[test]
 fn numeric_prompt_sources_and_same_id_reuse() {
     for (source, applies) in [
         (PromptSubmissionSource::HumanUi, false),

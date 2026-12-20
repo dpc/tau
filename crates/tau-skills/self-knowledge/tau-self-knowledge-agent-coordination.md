@@ -133,9 +133,10 @@ them by IDs and explicit responses.
 
 For an actual future reminder rather than waiting on a tool, schedule
 `timer({"action":"schedule","timer_id":"follow-up","delay_seconds":600,
-"message":"Check the external result"})`. Relative schedules require an initial
-delay. Schedules using `daily_time` or five-field `cron` use the host's local
-timezone unless you set `"utc": true`.
+"message":"Check the external result"})`. For fixed recurrence, set
+`interval_seconds`; the first wake uses that interval unless you also set
+`delay_seconds`. Schedules using `daily_time` or five-field `cron` use the
+host's local timezone unless you set `"utc": true`.
 Timers wake the owning agent with internal prompts, but scheduled timers alone
 do not keep a session running. Cancel an unwanted timer by its ID. Do not use
 timers to poll pending tool calls.
