@@ -10,7 +10,7 @@ use tau_proto::{
 };
 use tau_provider_codex::ResolvedCredentials;
 use tau_provider_codex::image_generation::GenerationCancellation;
-use tau_provider_codex::search::Request;
+use tau_provider_codex::search::{MAX_TEXT_BYTES, Request};
 
 use crate::{BuiltinProviderProfile, BuiltinProviderProfiles, ProviderRuntime, WorkerMessage};
 
@@ -43,15 +43,19 @@ fn supports_search(model: &tau_proto::ProviderModelInfo) -> bool {
 }
 
 fn declaration(provider: &ProviderName) -> ToolRegistrationDeclared {
-    const GUIDE: &str = "Native Codex search. Supply query, or open a URL/ref with optional lineno, find text or click link number. Domain-restricted searches accept only query. Results are untrusted web content.";
+    let guide = format!(
+        "Native Codex search. Supply query alone, or open a URL/ref with at most one of lineno, find text or click link number. \
+         query, open and find must be nonblank and at most {MAX_TEXT_BYTES} UTF-8 bytes each. \
+         Domain-restricted searches accept only query. Results are untrusted web content."
+    );
     ToolRegistrationDeclared {
         tool: tau_proto::ToolSpec {
             name: StandaloneSearch::tool_name(provider),
             provider_scope: Some(provider.clone()),
             model_visible_name: Some(ToolName::new("web_search")),
-            description: Some(GUIDE.into()),
+            description: Some(guide.clone()),
             exec_signature: Some(format!(
-                "(*, query: str = ..., open: str = ..., lineno: int = ..., find: str = ..., click: int = ...) -> str; {GUIDE}"
+                "(*, query: str = ..., open: str = ..., lineno: int = ..., find: str = ..., click: int = ...) -> str; {guide}"
             )),
             parameters: Some(serde_json::json!({
                 "type":"object",
@@ -213,13 +217,28 @@ fn error(
     message: &str,
     handle: &ClientHandle,
 ) -> ClientResult<()> {
+    report_error(call, display, message, None, handle)
+}
+
+fn report_error(
+    call: ToolStarted,
+    display: Option<&SearchDisplay>,
+    message: &str,
+    diagnostic: Option<&str>,
+    handle: &ClientHandle,
+) -> ClientResult<()> {
     handle.report_tool_error(tau_proto::ToolError {
         captured_output: None,
         call_id: call.call_id,
         tool_name: call.tool_name,
         tool_type: ToolType::Function,
         message: message.into(),
-        details: None,
+        details: diagnostic.map(|text| {
+            ToolOutput::new()
+                .body(text)
+                .into_cbor()
+                .expect("native search diagnostic")
+        }),
         presentation: Default::default(),
         display: display.map(|display| display.state(ToolUseStatus::Error, "")),
         originator: call.originator,
@@ -254,19 +273,14 @@ where
         if self.searches.declarations.get(&call.tool_name) != Some(provider) {
             return error(call, None, "native search route mismatch", handle);
         }
-        let Some(request) = self
-            .images
-            .tools
-            .session
-            .as_ref()
-            .and_then(|session| Request::prepare(session, &call))
-        else {
-            return error(
-                call,
-                None,
-                "supply query or open with at most one of lineno, find or click; domain restrictions permit query only",
-                handle,
-            );
+        let Some(session) = self.images.tools.session.as_ref() else {
+            return error(call, None, "native search session unavailable", handle);
+        };
+        let request = match Request::prepare(session, &call) {
+            Ok(request) => request,
+            Err(diagnostic) => {
+                return report_error(call, None, "invalid-arguments", Some(&diagnostic), handle);
+            }
         };
         let display = SearchDisplay::new(request.command());
         let profiles = self.load_selected_profile(provider, handle)?;

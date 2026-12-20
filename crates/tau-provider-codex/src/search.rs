@@ -1,5 +1,6 @@
 //! Single-attempt command-only client for private Codex standalone search.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -12,6 +13,9 @@ use crate::image_generation::GenerationCancellation;
 
 #[cfg(test)]
 mod tests;
+
+/// Maximum UTF-8 byte length of each standalone search text argument.
+pub const MAX_TEXT_BYTES: usize = 4096;
 
 /// Tool arguments for one command. No raw provider settings or history.
 #[derive(Deserialize)]
@@ -30,21 +34,34 @@ struct Arguments {
 }
 
 impl Arguments {
-    fn command(self, restricted: bool) -> Option<Command> {
-        for text in [&self.query, &self.open, &self.find].into_iter().flatten() {
-            if text.trim().is_empty() || text.len() > 4096 {
-                return None;
+    fn command(self, restricted: bool) -> Result<Command, Cow<'static, str>> {
+        for (field, text) in [
+            ("query", self.query.as_deref()),
+            ("open", self.open.as_deref()),
+            ("find", self.find.as_deref()),
+        ] {
+            if let Some(text) = text {
+                if text.len() > MAX_TEXT_BYTES {
+                    return Err(
+                        format!("{field} must be at most {MAX_TEXT_BYTES} UTF-8 bytes").into(),
+                    );
+                }
+                if text.trim().is_empty() {
+                    return Err(format!("{field} must not be empty or whitespace-only").into());
+                }
             }
         }
         // Filters constrain search results. Do not assume they also
         // constrain opaque references or page navigation.
         match (self.query, self.open, self.lineno, self.find, self.click) {
-            (Some(query), None, None, None, None) => Some(Command::Query(query)),
-            _ if restricted => None,
-            (None, Some(page), None, Some(pattern), None) => Some(Command::Find { page, pattern }),
-            (None, Some(page), None, None, Some(link)) => Some(Command::Click { page, link }),
-            (None, Some(page), line, None, None) => Some(Command::Open { page, line }),
-            _ => None,
+            (Some(query), None, None, None, None) => Ok(Command::Query(query)),
+            _ if restricted => Err("domain-restricted searches accept only query".into()),
+            (None, Some(page), None, Some(pattern), None) => Ok(Command::Find { page, pattern }),
+            (None, Some(page), None, None, Some(link)) => Ok(Command::Click { page, link }),
+            (None, Some(page), line, None, None) => Ok(Command::Open { page, line }),
+            _ => {
+                Err("supply query alone, or open with at most one of lineno, find or click".into())
+            }
         }
     }
 }
@@ -107,15 +124,21 @@ impl Request {
         &self.command
     }
 
-    /// Bind settings and a stable per-agent thread id, hiding local session
-    /// names.
-    pub fn prepare(session: &tau_proto::SessionId, call: &ToolStarted) -> Option<Self> {
+    /// Bind settings and a stable per-agent thread id, or explain why the call
+    /// was rejected without echoing its arguments or local session name.
+    pub fn prepare(
+        session: &tau_proto::SessionId,
+        call: &ToolStarted,
+    ) -> Result<Self, Cow<'static, str>> {
         let policy = &call.invocation_policy;
-        let binding = policy.standalone_search.as_ref()?;
+        let binding = policy
+            .standalone_search
+            .as_ref()
+            .ok_or("native search requires a selected prompt route")?;
         let command = call
             .arguments
             .deserialized::<Arguments>()
-            .ok()?
+            .map_err(|_| "expected query, open and find as text; lineno and click as nonnegative integers; no other fields")?
             .command(policy.allowed_web_domains.is_some())?;
         let mut settings =
             json!({"external_web_access":binding.access == ProviderWebSearchAccess::Live});
@@ -124,13 +147,16 @@ impl Request {
         }
         if let Some(domains) = &policy.allowed_web_domains {
             if domains.is_empty() {
-                return None;
+                return Err(
+                    "domain-restricted searches require a nonempty domain allowlist".into(),
+                );
             }
             settings["filters"] = json!({"allowed_domains":domains});
         }
-        let thread = serde_json::to_vec(&(session, &call.agent_id)).ok()?;
+        let thread = serde_json::to_vec(&(session, &call.agent_id))
+            .map_err(|_| "could not encode the native search thread id")?;
         let id = blake3::hash(&thread).to_hex();
-        Some(Self {
+        Ok(Self {
             envelope: json!({"id": &id[..32],"model":binding.model.model,"settings":settings,"max_output_tokens":8192}),
             command,
         })

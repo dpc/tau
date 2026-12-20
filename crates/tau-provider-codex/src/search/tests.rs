@@ -134,7 +134,7 @@ fn standalone_search_denies_navigation_overrides_and_pre_cancelled_requests() {
     ] {
         let mut call = call(args);
         call.invocation_policy.allowed_web_domains = Some(vec!["example.org".into()]);
-        assert!(Request::prepare(&session, &call).is_none());
+        assert!(Request::prepare(&session, &call).is_err());
     }
     let listener = TcpListener::bind("127.0.0.1:0").expect("fake server");
     listener.set_nonblocking(true).expect("nonblocking");
@@ -150,4 +150,33 @@ fn standalone_search_denies_navigation_overrides_and_pre_cancelled_requests() {
         );
     assert_eq!(response, Err("native search cancelled"));
     assert!(listener.accept().is_err());
+}
+
+#[test]
+fn standalone_search_checks_each_text_field_at_the_utf8_byte_boundary() {
+    let session = "session".parse().expect("session");
+    let boundary = "é".repeat(2048);
+    assert_eq!(boundary.len(), 4096);
+    for field in ["query", "open", "find"] {
+        let prepare = |text: &str| {
+            let mut args = if field == "find" {
+                json!({"open":"turn0search0"})
+            } else {
+                json!({})
+            };
+            args[field] = json!(text);
+            Request::prepare(&session, &call(args))
+        };
+        assert!(prepare(&boundary).is_ok(), "{field}");
+        assert_eq!(
+            prepare(&format!("{boundary}x")).err().as_deref(),
+            Some(format!("{field} must be at most 4096 UTF-8 bytes").as_str())
+        );
+        for blank in ["", " \t\n\u{2003}"] {
+            assert_eq!(
+                prepare(blank).err().as_deref(),
+                Some(format!("{field} must not be empty or whitespace-only").as_str())
+            );
+        }
+    }
 }

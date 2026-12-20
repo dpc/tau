@@ -580,7 +580,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         tools.push(echo_tool);
     }
     let read_tool = ToolSpec {
-        exec_signature: Some("(*, path: str, start_line: int = 1, end_line: int = ..., ranges: list[{start_line: int, end_line: int}] = ...) -> str".into()),
+        exec_signature: Some("(*, path: str, start_line: int = 1, end_line: int = ..., ranges: list[{start_line: int, end_line: int}] = ...) -> str; Pass path alone for a full read. Use either ranges or top-level start_line/end_line; all line bounds are 1-based and inclusive. Output lines carry numbers and may carry flags.".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(READ_TOOL_NAME),
@@ -724,7 +724,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         examples: Vec::new(),
     };
     let edit_tool = ToolSpec {
-        exec_signature: Some("(*, path: str, edits: list[{start_line: int, end_line_exclusive: int, newText: str, context_line: str}]) -> {edits: int, changed: bool, new_max_valid_start_line: int, total_bytes: int, lock_wait_duration_seconds?: int}; update: {call_id: str, tool_name: str, message: str}".into()),
+        exec_signature: Some("(*, path: str, edits: list[{start_line: int, end_line_exclusive: int, newText: str, context_line: str}]) -> {edits: int, changed: bool, new_max_valid_start_line: int, total_bytes: int, lock_wait_duration_seconds?: int}; update: {call_id: str, tool_name: str, message: str}. Use 1-based half-open ranges in the original file; equal bounds insert. Set context_line to the exact original start line, including indentation, without read decorations or a line ending; use an empty string for the append slot past EOF.".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(EDIT_TOOL_NAME),
@@ -843,7 +843,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         examples: Vec::new(),
     };
     let replace_tool = ToolSpec {
-        exec_signature: Some("(*, path: str, edits: list[{oldText: str, newText: str}]) -> {edits: int, changed: bool, total_bytes: int, lock_wait_duration_seconds?: int}; update: {call_id: str, tool_name: str, message: str}".into()),
+        exec_signature: Some("(*, path: str, edits: list[{oldText: str, newText: str}]) -> {edits: int, changed: bool, total_bytes: int, lock_wait_duration_seconds?: int}; update: {call_id: str, tool_name: str, message: str}. Each oldText must match exactly once in the original file; omit read line numbers and flags, and preserve indentation.".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(REPLACE_TOOL_NAME),

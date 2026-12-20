@@ -39,6 +39,14 @@ legacy line-coordinate implementation as `edit`; ChatGPT/Codex uses
 tool-specific checks that cannot be run because the corresponding tool is not
 available.
 Check example names and arguments against the registered tool schema; a shared execution grant/tag doesn’t imply a shared argument name.
+In the rendered Python catalog, verify that `read` separates inclusive
+`ranges` from the top-level slice. Check that exact-text `edit` asks for a
+unique `oldText` from the original file without read decorations, and that
+line-coordinate `edit` explains half-open ranges and undecorated `context_line`.
+
+For standalone Codex search, check that the catalog advertises the 4096 UTF-8
+byte limit and query-only domain restrictions. Use a mock transport to verify
+that overlong and blank text get field-specific diagnostics before dispatch.
 
 When `export` and `import` are exposed, verify a small original round trip:
 export a local regular file and confirm only `kind` and `blob` output headers,

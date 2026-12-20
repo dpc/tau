@@ -8,6 +8,85 @@ use tau_proto::{Event, HarnessInputMessage};
 use super::*;
 use crate::image_tools::tests::{started, with_transport};
 
+#[test]
+fn standalone_search_rejections_explain_the_constraint_before_loading_credentials() {
+    let cases = [
+        (
+            serde_json::json!({"query": "é".repeat(2049)}),
+            None,
+            "query must be at most 4096 UTF-8 bytes",
+        ),
+        (
+            serde_json::json!({"open": "expected-ref", "find": "   "}),
+            None,
+            "find must not be empty or whitespace-only",
+        ),
+        (
+            serde_json::json!({"open": "sensitive-ref", "click": 2}),
+            Some(vec!["example.org".into()]),
+            "domain-restricted searches accept only query",
+        ),
+        (
+            serde_json::json!({"query": "valid"}),
+            Some(vec![]),
+            "domain-restricted searches require a nonempty domain allowlist",
+        ),
+    ];
+    let frames = with_transport(|handle, waker| {
+        let mut runtime = crate::tests::observation_test_runtime();
+        runtime.worker_waker = Some(waker);
+        runtime.images.tools.session = Some("session".parse().expect("session"));
+        runtime.load_prompt_profiles = |_| panic!("rejected calls must never load credentials");
+        runtime.searches.executor =
+            Some(|_, _| panic!("rejected calls must never reach transport"));
+        let provider = ProviderName::new("personal");
+        let mut call = started();
+        call.tool_name = StandaloneSearch::tool_name(&provider);
+        runtime
+            .searches
+            .declarations
+            .insert(call.tool_name.clone(), provider);
+        call.invocation_policy.standalone_search = Some(Box::new(StandaloneSearch {
+            model: "personal/gpt-6-sol".into(),
+            access: tau_proto::ProviderWebSearchAccess::Cached,
+            context_size: None,
+        }));
+        for (i, (args, domains, _)) in cases.iter().enumerate() {
+            call.call_id = format!("invalid-{i}").into();
+            call.arguments = tau_proto::json_to_cbor(args);
+            call.invocation_policy
+                .allowed_web_domains
+                .clone_from(domains);
+            runtime
+                .handle_event(Event::ToolStarted(call.clone()), handle)
+                .expect("rejected call");
+        }
+        assert!(runtime.searches.calls.is_empty());
+        assert!(runtime.worker_rx.try_recv().is_err());
+    });
+    let events = frames.iter().filter_map(|frame| match frame {
+        HarnessInputMessage::Emit(emit) => Some(emit.event.as_ref()),
+        _ => None,
+    });
+    assert_eq!(events.clone().count(), cases.len());
+    for (event, (_, _, diagnostic)) in events.zip(cases) {
+        let Event::ToolErrorReported(error) = event else {
+            panic!("unexpected event {event:?}");
+        };
+        assert_eq!(error.message, "invalid-arguments");
+        let mut text = String::new();
+        tau_proto::write_provider_tool_result_text(
+            error.details.as_ref().expect("diagnostic"),
+            tau_proto::ProviderToolResultStatus::Error {
+                message: &error.message,
+            },
+            &mut text,
+        )
+        .expect("render");
+        assert_eq!(text, format!("error: invalid-arguments\n\n{diagnostic}"));
+    }
+}
+
 fn profiles() -> BuiltinProviderProfiles {
     let mut profiles = BuiltinProviderProfiles::default();
     let mut profile = crate::ChatGptProfile::default();
