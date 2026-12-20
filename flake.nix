@@ -13,7 +13,7 @@
       url = "git+https://radicle.dpc.pw/z2HR882B4c4mTdAgdt4SozpdeTuMf.git";
       flake = false;
     };
-    tau-ext-acp.url = "git+https://radicle.dpc.pw/zLDqgMNJNvBEGoQmABDxBSqjQ6h5.git?ref=master&rev=439350c3f7cdc12acbd122569c5a481d5f072847";
+    tau-ext-acp.url = "git+https://radicle.dpc.pw/zLDqgMNJNvBEGoQmABDxBSqjQ6h5.git?ref=master&rev=86a07f5edf4eca4e026553c59d987a19eb866177";
     tau-ext-avatar.url = "git+https://radicle.dpc.pw/z4Mnx3hDDiEui2NQSqPAMMeuGoYqU.git?ref=master&rev=21f3611ce2241ea7f5699e8653f566403a71ad87";
     tau-ext-discord.url = "git+https://radicle.dpc.pw/z3xEMWxFEWv7fKYLRhYVCpytsrcSd.git?rev=a660c3077a1c45a79243b1e49f7a065ac81d6543";
     tau-ext-gccp.url = "git+https://radicle.dpc.pw/zwf4UgifFChk7DEJ1s8m6ZVKcZKK.git?ref=master&rev=6c12998d02b15870db191f08d3d7cc641e50901d";
