@@ -3269,8 +3269,15 @@ impl Term {
                     });
                 }
                 RawEvent::FocusChanged { focused } => {
-                    // Window focus does not transfer ownership of this PTY or
-                    // cancel an explicit copy/paste operation.
+                    if focused {
+                        let effects = self
+                            .handle
+                            .lock()
+                            .editor
+                            .clipboard
+                            .focus_gained(path_std_time::Instant::now());
+                        self.apply_clipboard_effects(effects)?;
+                    }
                     return Ok(Event::FocusChanged { focused });
                 }
                 RawEvent::Paste(text) => {
@@ -3930,13 +3937,7 @@ impl Term {
         deadline: path_std_time::Instant,
         write: impl FnOnce(&[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut fence = {
-            let mut st = self.handle.lock();
-            st.editor
-                .clipboard
-                .needs_fence()
-                .then(|| st.editor.clipboard.begin_handoff())
-        };
+        let fence = self.handle.lock().editor.clipboard.begin_handoff();
         // Do not admit a new helper until the existing one has returned and
         // terminated. A timeout leaves its handle and admission marker intact.
         // The handle can outlive its consumed result, or be joined while
@@ -3946,24 +3947,24 @@ impl Term {
                 .load(path_std_sync_atomic::Ordering::Acquire),
         );
         self.drain_reader_until(deadline, None)?;
-        let Some(fence) = fence.as_mut() else {
-            return Ok(());
-        };
-        write(&fence.request())?;
-        loop {
-            if path_std_time::Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "clipboard fence timed out",
-                ));
-            }
-            self.start_real_reader();
-            self.real_reader_handoff.set(true);
-            if self.drain_reader_until(deadline, Some(fence))? {
-                self.handle.lock().editor.clipboard.finish_handoff();
-                return Ok(());
+        if let Some(mut fence) = fence {
+            write(&fence.request())?;
+            loop {
+                if path_std_time::Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "clipboard fence timed out",
+                    ));
+                }
+                self.start_real_reader();
+                self.real_reader_handoff.set(true);
+                if self.drain_reader_until(deadline, Some(&mut fence))? {
+                    break;
+                }
             }
         }
+        self.handle.lock().editor.clipboard.finish_handoff();
+        Ok(())
     }
 
     /// Consumes a helper's result and proves its termination without an

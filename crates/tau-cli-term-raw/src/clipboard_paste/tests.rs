@@ -3,6 +3,24 @@ use std::sync::mpsc::Sender;
 
 use super::*;
 
+/// Repeated focus events cannot extend an unanswered probe's deadline.
+#[test]
+fn focus_retries_only_after_probe_timeout() {
+    let now = Instant::now();
+    let mut owner = ClipboardPaste::default();
+    owner.probe(now);
+    assert!(
+        owner
+            .focus_gained(now + Duration::from_millis(500))
+            .output
+            .is_empty()
+    );
+    assert_eq!(
+        owner.focus_gained(now + Duration::from_secs(1)).output,
+        b"\x1b[?5522$p"
+    );
+}
+
 /// Native non-text media become opaque originals without UTF-8 conversion;
 /// MIME parameters affect wire correlation, not textual hint authority.
 #[test]

@@ -741,8 +741,13 @@ source enters the upload retry flow above; Enter never rereads the clipboard.
 
 The probe, MIME offer, and requested read have fixed total deadlines of 1, 10,
 and 15 seconds, respectively. Traffic does not extend them, so a slow SSH transfer
-can fail even while receiving data. Window focus changes leave the probe and any
-authorized paste intact. Actual terminal release disables clipboard mode, and
+can fail even while receiving data. Window focus changes leave enabled native mode,
+live probes, and authorized paste intact. If a probe finds no support or times
+out, the raw TUI retries when it gains focus, provided native mode is disabled
+and no probe, clipboard acquisition, or blocked handoff is pending. This lets
+Tau discover native paste in a detached tmux session when a client attaches
+and the pane gains focus.
+Actual terminal release disables clipboard mode, and
 successful terminal resume reprobes. Cancellation does not erase the obligation
 to drain already admitted native replies.
 

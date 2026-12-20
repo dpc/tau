@@ -7523,10 +7523,11 @@ fn clipboard_handoff_obligation_survives_all_local_resets() {
     assert!(clipboard.needs_fence());
     clipboard.expire(now + Duration::from_secs(2));
     assert!(clipboard.needs_fence());
-    let first = clipboard.begin_handoff().request();
+    let first = clipboard.begin_handoff().expect("required fence").request();
+    assert!(clipboard.focus_gained(now).output.is_empty());
     clipboard.probe(now);
     assert!(clipboard.mode_report(true, now).output.is_empty());
-    let second = clipboard.begin_handoff().request();
+    let second = clipboard.begin_handoff().expect("required fence").request();
     assert_ne!(first, second);
     clipboard.finish_handoff();
     assert!(!clipboard.needs_fence());
@@ -7628,6 +7629,16 @@ fn clipboard_handoff_unacknowledged_reader_retains_ownership_until_explicit_retr
         .expect_err("live helper must prevent handoff");
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert!(!write_called.get());
+    assert!(
+        handle
+            .lock()
+            .editor
+            .clipboard
+            .focus_gained(path_std_time::Instant::now())
+            .output
+            .is_empty(),
+        "failed reader retirement blocks focus reprobe even without a fence"
+    );
     term.start_real_reader();
     assert_eq!(
         term.real_reader
@@ -7675,6 +7686,15 @@ fn clipboard_handoff_unacknowledged_reader_retains_ownership_until_explicit_retr
     )
     .expect("explicit retry retires completed helper");
     assert!(term.real_reader.borrow().is_none());
+    assert_eq!(
+        handle
+            .lock()
+            .editor
+            .clipboard
+            .focus_gained(path_std_time::Instant::now())
+            .output,
+        b"\x1b[?5522$p"
+    );
 }
 
 /// Ordinary keys and completed bracketed pastes remain FIFO without reinjection

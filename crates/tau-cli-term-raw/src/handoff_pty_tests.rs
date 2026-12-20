@@ -387,6 +387,48 @@ fn multiline_native_paste_redraws_without_followup_key() {
     }
 }
 
+/// An initially detached tmux pane can fall back to text, then recover native
+/// image paste once an attached terminal client supplies a focus event.
+#[test]
+fn native_paste_recovers_on_focus_after_unsupported_startup() {
+    let mut peer = PtyPeer::new("paste-after-focus");
+    peer.wait_for(b"CHILD_READY");
+    assert!(
+        peer.output
+            .windows(b"\x1b[?5522$p".len())
+            .any(|bytes| bytes == b"\x1b[?5522$p")
+    );
+    peer.output.clear();
+    peer.send(b"\x1b[?5522;0$y\x1b[200~draft\x1b[201~\x1b[O\x1b[I\x1b[I");
+    peer.wait_for(b"\x1b[?5522$p");
+    peer.send(
+        b"\x1b[?5522;2$y\
+          \x1b]5522;type=read:status=OK\x1b\\\
+          \x1b]5522;type=read:status=DATA:mime=Lg==;aW1hZ2UvcG5n\x1b\\\
+          \x1b]5522;type=read:status=DONE\x1b\\",
+    );
+    peer.wait_for(b";aW1hZ2UvcG5n\x1b\\");
+    let output = String::from_utf8_lossy(&peer.output);
+    assert_eq!(output.matches("\x1b[?5522$p").count(), 1);
+    assert!(output.contains("\x1b[?5522h"));
+    let id = output
+        .split_once("type=read:id=")
+        .expect("image read request")
+        .1
+        .split(';')
+        .next()
+        .expect("request ID");
+    peer.send(
+        format!(
+            "\x1b]5522;type=read:id={id}:status=OK\x1b\\\
+             \x1b]5522;type=read:id={id}:status=DATA:mime=aW1hZ2UvcG5n;iVBORw==\x1b\\\
+             \x1b]5522;type=read:id={id}:status=DONE\x1b\\"
+        )
+        .as_bytes(),
+    );
+    peer.finish();
+}
+
 /// Native payloads spanning the parser's read buffer must finish without a
 /// later key waking a stranded final response.
 #[test]
@@ -487,6 +529,28 @@ fn clipboard_handoff_pty_child() {
             "first paste line\nsecond paste line\nfinal paste line"
         );
         term.get_next_event().expect("finish key");
+        return;
+    }
+    if case == "paste-after-focus" {
+        println!("CHILD_READY");
+        io::stdout().flush().expect("publish ready marker");
+        assert!(matches!(
+            term.get_next_event().expect("fallback text paste"),
+            Event::BufferChanged
+        ));
+        for focused in [false, true, true] {
+            assert!(matches!(
+                term.get_next_event().expect("focus event"),
+                Event::FocusChanged { focused: actual } if actual == focused
+            ));
+        }
+        let Event::PastePngUpload { bytes, .. } =
+            term.get_next_event().expect("native image paste")
+        else {
+            panic!("expected an image upload after focus gain");
+        };
+        assert_eq!(&*bytes, b"\x89PNG");
+        assert_eq!(handle.get_buffer(), "draft");
         return;
     }
     handle.set_buffer("draft".into(), 5);

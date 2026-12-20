@@ -182,6 +182,23 @@ impl ClipboardPaste {
         self.probe = Some(now + Duration::from_secs(1));
     }
 
+    /// Retries discovery when a terminal client may have attached since the
+    /// previous probe, without disturbing an existing probe or acquisition.
+    pub(super) fn focus_gained(&mut self, now: Instant) -> Effects {
+        if self.enabled
+            || self.handoff_blocked
+            || self.busy()
+            || self.probe.is_some_and(|deadline| now < deadline)
+        {
+            return Effects::default();
+        }
+        self.probe(now);
+        Effects {
+            output: b"\x1b[?5522$p".to_vec(),
+            ..Effects::default()
+        }
+    }
+
     /// Revokes local ownership; already queued terminal bytes cannot be
     /// retracted.
     pub(super) fn reset(&mut self) {
@@ -211,15 +228,18 @@ impl ClipboardPaste {
         self.stream_obligation
     }
 
-    /// Revokes acquisition while retaining the independent stream obligation.
-    pub(super) fn begin_handoff(&mut self) -> ClipboardFence {
+    /// Blocks admission during handoff and returns a fence if native mode was
+    /// previously admitted.
+    pub(super) fn begin_handoff(&mut self) -> Option<ClipboardFence> {
         self.reset();
         self.handoff_blocked = true;
-        self.serial += 1;
-        ClipboardFence::new(format!("tau-fence-{}-{}", self.identity, self.serial))
+        self.needs_fence().then(|| {
+            self.serial += 1;
+            ClipboardFence::new(format!("tau-fence-{}-{}", self.identity, self.serial))
+        })
     }
 
-    /// Discharges the obligation only after the correlated fence completed.
+    /// Restores admission after reader retirement and any required fence.
     pub(super) fn finish_handoff(&mut self) {
         self.stream_obligation = false;
         self.handoff_blocked = false;
