@@ -139,12 +139,24 @@ Check relative paths and symlinks without changing discovery ordering. Utility
 receipts use the same shared projection: successful papercut recording returns empty text; best-effort failure reports `status: not recorded` and a reason; archive receipts retain
 the generated archive path or explicit `none`. Papercut lists contain
 generation/count/format headers and metadata records only; reads return only a
-Markdown payload. Timer schedules retain only a generated timer ID, derived from a sanitized call ID without an extra `call-` prefix; schedules
-with a supplied ID and successful cancels have empty results. Cancel UI metadata
-still distinguishes `not active`. Lists contain count/format headers
-with optional records. Verify that empty lists have no blank payload region and
-that timer records preserve one-shot, fixed-interval, daily, and awaiting-timezone
-states. Replay must recognize compact timer successes.
+Markdown payload.
+
+Check that the schedule signature requires a message and shows the minimum
+delay of 10 seconds and minimum recurrence interval of 60 seconds. If you omit
+the timer ID, expect the result to contain only the generated ID: the sanitized
+call ID with no extra `call-` prefix. If you supply a timer ID, expect an empty
+result.
+
+Pass no other arguments to list and only a timer ID to cancel. Verify that
+live list and cancel calls reject unused fields before changing timer state.
+With a valid cancel call, expect `removed: true` for an active timer or
+`removed: false` with a `not active` chip if the timer is absent.
+
+Check that list results contain count and format headers, plus records when
+present. Empty lists have no blank payload region. Verify that records preserve
+one-shot, fixed-interval, daily, and awaiting-timezone states. Replay must
+recognize compact timer successes, including historical successful cancels
+with unused fields and empty receipts.
 
 The normative entry point is
 [SPEC-context-output-formatting](../../../crates/tau-harness/specs/SPEC-context-output-formatting.md).

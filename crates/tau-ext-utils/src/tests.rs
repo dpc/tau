@@ -1667,9 +1667,8 @@ fn timer_display_and_list_summarize_daily_utc_schedule() {
     );
 }
 
-/// Terminal timer displays must make each successful action useful in compact
-/// history without changing its model-visible result. This covers scheduled,
-/// cancelled, absent, and listed timer lifecycle outcomes deterministically.
+/// Check model-visible receipts and UI details across scheduling, listing, and
+/// cancellation, including rejection of unused fields before mutation.
 #[test]
 fn timer_completion_display_summarizes_successful_action_outcomes() {
     let mut rt = runtime();
@@ -1703,6 +1702,20 @@ fn timer_completion_display_summarizes_successful_action_outcomes() {
         agent,
         cbor_map(vec![("action", CborValue::Text("list".to_owned()))]),
     );
+    let list_with_timer_id = started(
+        "call-filtered-list",
+        agent,
+        cbor_map(vec![
+            ("action", text_result("list".to_owned())),
+            ("timer_id", text_result("standup".to_owned())),
+        ]),
+    );
+    assert_eq!(
+        rt.handle_live_tool(&list_with_timer_id, UnixMicros::new(0))
+            .err()
+            .as_deref(),
+        Some("timer_id is not used by list")
+    );
     let listed = rt
         .handle_live_tool(&list, UnixMicros::new(0))
         .expect("list");
@@ -1723,10 +1736,29 @@ fn timer_completion_display_summarizes_successful_action_outcomes() {
             ("timer_id", CborValue::Text("standup".to_owned())),
         ]),
     );
+    let cancel_with_message = started(
+        "call-cancel-with-message",
+        agent,
+        cbor_map(vec![
+            ("action", text_result("cancel".to_owned())),
+            ("timer_id", text_result("standup".to_owned())),
+            ("message", text_result("private reminder".to_owned())),
+        ]),
+    );
+    assert_eq!(
+        rt.handle_live_tool(&cancel_with_message, UnixMicros::new(0))
+            .err()
+            .as_deref(),
+        Some("message is not used by cancel")
+    );
     let cancelled = rt
         .handle_live_tool(&cancel, UnixMicros::new(0))
         .expect("cancel");
-    assert_eq!(rendered(&cancelled.result), "");
+    assert_eq!(rendered(&cancelled.result), "removed: true");
+    assert_eq!(
+        tau_proto::cbor_bool_field(&cancelled.result, "removed"),
+        Some(true)
+    );
     assert_eq!(cancelled.display.args, "cancel standup");
     assert!(cancelled.display.info_chips.is_empty());
     assert!(cancelled.display.payload.is_none());
@@ -1734,7 +1766,11 @@ fn timer_completion_display_summarizes_successful_action_outcomes() {
     let absent = rt
         .handle_live_tool(&cancel, UnixMicros::new(0))
         .expect("cancel absent timer");
-    assert_eq!(rendered(&absent.result), "");
+    assert_eq!(rendered(&absent.result), "removed: false");
+    assert_eq!(
+        tau_proto::cbor_bool_field(&absent.result, "removed"),
+        Some(false)
+    );
     assert_eq!(absent.display.info_chips, ["not active"]);
 
     let empty = rt
@@ -1801,29 +1837,51 @@ fn compact_timer_receipts_replay_live_mutations() {
     let absent = live
         .handle_live_tool(&absent_call, now)
         .expect("cancel absent");
-    for (invoke, completion, expected_count) in [
-        (schedule, scheduled, 1),
-        (list, listed, 1),
-        (cancel, cancelled, 0),
-        (absent_call, absent, 0),
-    ] {
-        replay.handle_started_replay(&invoke, Some(now));
+    let replay_success = |replay: &mut TimerRuntime, invoke: &ToolStarted, result| {
+        replay.handle_started_replay(invoke, Some(now));
         replay.handle_result_replay(&ToolResult {
             captured_output: None,
             presentation: Default::default(),
-            call_id: invoke.call_id,
-            tool_name: invoke.tool_name,
+            call_id: invoke.call_id.clone(),
+            tool_name: invoke.tool_name.clone(),
             tool_type: ToolType::Function,
-            result: completion.result,
+            result,
             provider_content: Vec::new(),
             kind: ToolResultKind::Final,
             display: None,
-            originator: invoke.originator,
+            originator: invoke.originator.clone(),
         });
-        assert_eq!(replay.timers.len(), expected_count);
         assert!(replay.pending_invocations.is_empty());
+    };
+    for (invoke, result, expected_count) in [
+        (&schedule, scheduled.result.clone(), 1),
+        (&list, listed.result, 1),
+        (&cancel, cancelled.result, 0),
+        (&absent_call, absent.result, 0),
+    ] {
+        replay_success(&mut replay, invoke, result);
+        assert_eq!(replay.timers.len(), expected_count);
     }
     assert!(live.timers.is_empty());
+
+    let mut legacy_replay = runtime();
+    let legacy_cancel = started(
+        "legacy-cancel",
+        "agent-one",
+        cbor_map(vec![
+            ("action", text_result("cancel".to_owned())),
+            ("timer_id", text_result("generated".to_owned())),
+            ("interval_seconds", CborValue::Integer(60.into())),
+        ]),
+    );
+    replay_success(&mut legacy_replay, &schedule, scheduled.result);
+    assert_eq!(legacy_replay.timers.len(), 1);
+    replay_success(
+        &mut legacy_replay,
+        &legacy_cancel,
+        result_fields(Vec::new()),
+    );
+    assert!(legacy_replay.timers.is_empty());
 }
 
 /// Timer display args do not echo unknown actions or unsafe timer ids.

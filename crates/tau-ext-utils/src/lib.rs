@@ -1342,6 +1342,7 @@ impl TimerRuntime {
             started_at,
         };
         let action = parse_action(&pending.arguments, pending.call_id.as_str())?;
+        validate_live_action_fields(&action, &pending.arguments)?;
         let display_args = timer_action_display_args(&action);
         // Only scheduling exposes its submitted reminder. Listing and canceling
         // must not copy reminder bodies from the active timer map.
@@ -1531,16 +1532,13 @@ impl TimerRuntime {
                 timer_id: timer_id.to_owned(),
             })
             .is_some();
-        if removed {
-            TimerActionResult {
-                result: result_fields(Vec::new()),
-                outcome: TimerActionOutcome::NoAdditionalContext,
-            }
-        } else {
-            TimerActionResult {
-                result: result_fields(Vec::new()),
-                outcome: TimerActionOutcome::NotActive,
-            }
+        TimerActionResult {
+            result: result_fields(vec![("removed", CborValue::Bool(removed))]),
+            outcome: if removed {
+                TimerActionOutcome::NoAdditionalContext
+            } else {
+                TimerActionOutcome::NotActive
+            },
         }
     }
 
@@ -2375,18 +2373,18 @@ fn error_display(args: String, label: &str) -> ToolUseState {
 
 fn timer_tool_spec() -> ToolSpec {
     ToolSpec {
-        exec_signature: Some("(*, action: 'schedule' | 'cancel' | 'list', timer_id: str = ..., delay_seconds: int = ..., interval_seconds: int = ..., daily_time: str = ..., cron: str = ..., weekday: str = ..., utc: bool = ..., message: str = ...) -> str | {} | {timer_id: str}".into()),
+        exec_signature: Some(format!("(*, action: 'schedule' | 'cancel' | 'list', timer_id: str = ..., delay_seconds: int = ..., interval_seconds: int = ..., daily_time: str = ..., cron: str = ..., weekday: str = ..., utc: bool = ..., message: str = ...) -> str | {{}} | {{timer_id: str}} | {{removed: bool}}. Schedule requires message; delay_seconds >= {MIN_DELAY_SECONDS}, interval_seconds >= {MIN_INTERVAL_SECONDS}. Cancel requires only timer_id; list takes no other arguments.")),
         cancellable: false,
         provider_scope: None,
         name: tau_proto::ToolName::new(TIMER_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Manage timer reminders. Choose delay_seconds for a one-shot, interval_seconds for fixed recurrence, daily_time for a daily or weekly wall-clock schedule, or cron for a five-field crontab schedule. Timers wake the agent with internal prompts.".to_owned()),
+        description: Some("Manage timer reminders. Schedule requires message and uses delay_seconds for a one-shot, interval_seconds for fixed recurrence, daily_time for a daily or weekly wall-clock schedule, or cron for a five-field crontab schedule. Cancel requires timer_id and reports whether it removed an active timer. List takes no other arguments. Timers wake the agent with internal prompts.".to_owned()),
         tool_type: ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["schedule", "cancel", "list"]},
-                "timer_id": {"type": "string", "maxLength": MAX_TIMER_ID_BYTES, "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Path-safe id. Required for cancel; optional for schedule."},
+                "timer_id": {"type": "string", "maxLength": MAX_TIMER_ID_BYTES, "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Path-safe id. Required for cancel; optional for schedule; not allowed for list."},
                 "delay_seconds": {"type": "integer", "minimum": MIN_DELAY_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Initial delay before the first relative firing. Required for a one-shot; defaults to interval_seconds for fixed recurrence."},
                 "interval_seconds": {"type": "integer", "minimum": MIN_INTERVAL_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Fixed recurrence, also used as the initial delay unless delay_seconds is provided."},
                 "daily_time": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "Daily wall-clock time in exact HH:MM format. Mutually exclusive with delay_seconds and interval_seconds."},
@@ -2396,7 +2394,7 @@ fn timer_tool_spec() -> ToolSpec {
                 // Keep the byte limit in runtime validation: JSON Schema
                 // maxLength counts characters, and large values also produce
                 // grammar repetitions that llama.cpp refuses to parse.
-                "message": {"type": "string", "description": format!("Reminder text; maximum {MAX_MESSAGE_BYTES} bytes.")}
+                "message": {"type": "string", "description": format!("Required reminder text for schedule; maximum {MAX_MESSAGE_BYTES} bytes.")}
             },
             "required": ["action"],
             "additionalProperties": false
@@ -2631,6 +2629,42 @@ fn parse_action(value: &CborValue, call_id: &str) -> Result<TimerAction, String>
         "list" => Ok(TimerAction::List),
         other => Err(format!("unsupported timer action `{other}`")),
     }
+}
+
+/// Check arguments previously ignored by list and cancel. Replay deliberately
+/// skips this check so historical successful cancels still remove their timer.
+fn validate_live_action_fields(action: &TimerAction, value: &CborValue) -> Result<(), String> {
+    let action_name = match action {
+        TimerAction::Schedule(_) => return Ok(()),
+        TimerAction::Cancel { .. } => "cancel",
+        TimerAction::List => "list",
+    };
+    let CborValue::Map(entries) = value else {
+        return Err("timer arguments must be a map".to_owned());
+    };
+    for (key, _) in entries {
+        match key {
+            CborValue::Text(key) if key == "action" => {}
+            CborValue::Text(key) if key == "timer_id" && action_name == "cancel" => {}
+            CborValue::Text(key)
+                if matches!(
+                    key.as_str(),
+                    "timer_id"
+                        | "delay_seconds"
+                        | "interval_seconds"
+                        | "daily_time"
+                        | "cron"
+                        | "weekday"
+                        | "utc"
+                        | "message"
+                ) =>
+            {
+                return Err(format!("{key} is not used by {action_name}"));
+            }
+            _ => return Err(format!("unexpected argument for {action_name}")),
+        }
+    }
+    Ok(())
 }
 
 fn bounded_seconds(value: &CborValue, key: &str, min: u64, max: u64) -> Result<u64, String> {
