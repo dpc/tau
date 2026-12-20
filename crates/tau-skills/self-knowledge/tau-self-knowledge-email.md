@@ -101,10 +101,12 @@ OAuth supports Gmail, not generic providers; command-based password/token
 sources are rejected.
 
 List results contain headers such as `format: ...`, a blank line, then
-unindented rows. Pass the leading message UID as `email_id` and folder IDs
-unchanged. `email_read` attachment metadata is structured detail, not a list.
-Pagination uses `page_truncated` and `next_cursor` when available; it is not
-rendering omission or a saved-output claim.
+unindented rows. A message UID is unique only within its folder. For reads,
+access requests, and message management, pass both
+`folder` (the opaque folder ID) and `email_id` (the decimal UID string from
+the row). `email_read` returns attachment metadata as structured detail, not a list.
+To fetch the next page, call `email_list_recent(cursor=next_cursor)` with no
+other arguments. The cursor carries the original scope.
 
 
 ## Secrets
@@ -203,8 +205,10 @@ Message management:
 
 Outgoing sends:
 
+- Pass `from_address` to `email_send` to override the sender for one send.
 - `email_send` sends immediately only when every `to`, `cc`, `bcc`, and `reply_to` address is allowed.
-- Otherwise it queues the full draft and returns `approval_required`.
+- `status=approval_required` means the draft is queued for approval, even if
+  `ok=true`.
 - Use `:email out list`, `:email out open <id>`, `:email out approve <id> [id...]`, and `:email out deny <id> [id...]` to review, send, or reject.
 - Denied outgoing approval ids leave the pending queue and cannot later be approved or sent.
 - If `email_send` returns `approval_required`, the agent should not call `email_send` again for the same draft.

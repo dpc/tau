@@ -43,7 +43,11 @@ See `docs/skills.md` and
 `tau dev preview-declarations` previews config-derived declarations and gaps
 without credentials. It may launch trusted extension executables for bounded
 inspection; it does not establish effective tools/prompts, policy, or readiness.
-A partial/failed report is not an empty inventory. For effective composition use
-`tau --role ROLE dev print-tools` and `tau --role ROLE dev print-prompt`;
-these start a temporary harness and extensions with their normal side effects.
+A partial/failed report is not an empty inventory. To inspect the effective tools and prompt, use
+`tau --role ROLE dev print-tools` and `tau --role ROLE dev print-prompt`.
+For a Python exec-only role, `print-prompt` shows the rendered tool catalog.
+Check it for the intended signatures and descriptions. Both commands start a
+temporary harness and run normal extension startup. Use a scratch
+configuration and state directory with test credentials if startup would
+touch live services or state.
 See `docs/declaration-inspection.md` for scope and outcomes.

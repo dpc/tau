@@ -47,6 +47,8 @@ line-coordinate `edit` explains half-open ranges and undecorated `context_line`.
 For standalone Codex search, check that the catalog advertises the 4096 UTF-8
 byte limit and query-only domain restrictions. Use a mock transport to verify
 that overlong and blank text get field-specific diagnostics before dispatch.
+Run the offline rendered catalog regression with
+`cargo nextest run -p dpc-tau --test dev_previews -E 'test(=print_prompt_renders_python_tool_contracts)'`.
 
 When `export` and `import` are exposed, verify a small original round trip:
 export a local regular file and confirm only `kind` and `blob` output headers,

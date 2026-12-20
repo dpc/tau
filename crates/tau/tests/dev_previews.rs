@@ -1198,6 +1198,119 @@ fn discovery_previews_match_launching_in_selected_workdir() {
     }
 }
 
+/// Checks the effective Python catalog for both shell edit styles and native
+/// Codex search without a provider call.
+#[test]
+fn print_prompt_renders_python_tool_contracts() {
+    let home = TempDir::new().expect("temporary home");
+    let config = home.path().join(".config/tau");
+    let state = home.path().join(".state/tau");
+    let settings = state.join("providers/provider-builtin");
+    let credentials =
+        state.join("secrets/ext/provider-builtin/providers/0123456789abcdef0123456789abcdef");
+    for dir in [&config, &settings, &credentials] {
+        std::fs::create_dir_all(dir).expect("create fixture directory");
+    }
+    std::fs::write(
+        settings.join("chatgpt.json"),
+        r#"{"kind":"chatgpt","credential":{"kind":"oauth","identity":"0123456789abcdef0123456789abcdef"}}"#,
+    )
+    .expect("write ChatGPT settings");
+    std::fs::write(
+        credentials.join("oauth.json"),
+        r#"{"version":0,"kind":"chatgpt_oauth","access_token":"a","refresh_token":"r","expires_at_ms":18446744073709551615,"account_id":"fixture"}"#,
+    )
+    .expect("write synthetic ChatGPT credential");
+
+    for (style, edit_guidance) in [
+        (
+            "replace",
+            [
+                "Each oldText must match exactly once in the original file",
+                "omit read line numbers and flags",
+            ],
+        ),
+        (
+            "edit",
+            [
+                "Use 1-based half-open ranges in the original file",
+                "Set context_line to the exact original start line, including indentation, without read decorations",
+            ],
+        ),
+    ] {
+        std::fs::write(
+            config.join("harness.yaml"),
+            format!(
+                r#"codemode: true
+tool_policy:
+  default_shell_tool_style: {style}
+  rules:
+    builtin.chatgpt-shell:
+      enable: false
+agents:
+  role_groups:
+    preview:
+      roles:
+        catalog:
+          model: chatgpt/gpt-5.6-luna
+          tools: [exec, read, edit, web_search]
+"#
+            ),
+        )
+        .expect("write catalog preview config");
+        let output = preview(
+            &home,
+            None,
+            &[
+                "--disable-extension",
+                "std-websearch",
+                "--role",
+                "catalog",
+                "dev",
+                "print-prompt",
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{style} preview failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let prompt = String::from_utf8(output.stdout).expect("UTF-8 prompt");
+        let (_, catalog) = prompt
+            .split_once("### Python functions inside `exec`")
+            .expect("Python catalog heading");
+        for (name, guidance) in [
+            (
+                "read",
+                [
+                    "Use either ranges or top-level start_line/end_line",
+                    "all line bounds are 1-based and inclusive",
+                ],
+            ),
+            ("edit", edit_guidance),
+            (
+                "web_search",
+                [
+                    "at most 4096 UTF-8 bytes each",
+                    "Domain-restricted searches accept only query",
+                ],
+            ),
+        ] {
+            let prefix = format!("{name}(*,");
+            let line = catalog
+                .lines()
+                .find(|line| line.starts_with(&prefix))
+                .unwrap_or_else(|| panic!("{style} catalog is missing {name}"));
+            for clause in guidance {
+                assert!(
+                    line.contains(clause),
+                    "{style} {name} is missing {clause:?}: {line}"
+                );
+            }
+        }
+    }
+}
+
 /// Proves previews report exact-route uncertainty instead of inferring a
 /// provider-visible surface when configured Codex metadata is unavailable.
 #[test]

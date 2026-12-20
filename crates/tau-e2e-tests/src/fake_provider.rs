@@ -2292,14 +2292,13 @@ finish('"' + result + '"')"#;
                         "agent_watch call has no validated agent_start child identity",
                     ));
                 };
-                let child_agent_id = child_agent_id.to_string();
                 emit_tool_call(
                     handle,
                     prompt,
                     call_id,
                     "agent_watch",
                     cbor_map(vec![
-                        ("agent_id", CborValue::Text(child_agent_id)),
+                        ("agent_id", CborValue::Text(format!("@{child_agent_id}"))),
                         ("enable", CborValue::Bool(true)),
                     ]),
                 )
@@ -5063,9 +5062,9 @@ fn agent_watch_parameters() -> serde_json::Value {
         "properties": {
             "agent_id": {
                 "type": "string",
-                "maxLength": tau_proto::AGENT_ID_MAX_LEN,
-                "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                "description": "Agent id to watch or stop watching. Must contain only ASCII letters, digits, `_`, or `-`."
+                "maxLength": tau_proto::AGENT_ID_MAX_LEN + 1,
+                "pattern": "^@?[A-Za-z0-9_-]{1,64}$",
+                "description": "Bare agent ID or @agent to watch or stop watching. The ID itself must contain only ASCII letters, digits, `_`, or `-`."
             },
             "enable": {
                 "type": "boolean",
