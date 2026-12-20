@@ -275,7 +275,18 @@ locking rules. On success, the tool returns the changed-file summary as text.
 If a hunk fails after earlier changes, look for the partial changes in
 `ToolError.details`.
 
-Use `await tools.skill(query="project-guide")` to load a skill from the calling agent’s setup. A single match returns a dictionary with `content`. To search skill bodies as part of a keyword search, set `search_content=True`. With multiple matches, you get ranked `matches` and either `loaded_skill` or `guidance`. With no matches, you get guidance text. The skill tool reads at most 64 KiB of source content per skill and returns at most 50 ranked matches. For large results, print slices to stay within the display limit.
+Use `await tools.skill(query="project-guide")` to load a skill from the
+calling agent’s setup. Read the loaded skill body from the dictionary’s
+top-level `content` key. Check `truncated` to see whether Tau cut the body
+short. With multiple matches, the dictionary includes up to 50 ranked entries
+in `matches` and the full count in `total_matches`, even when Tau loads a skill.
+If a tie prevents Tau from loading a skill, the dictionary includes `guidance`
+instead of the loaded skill fields. With no matches, the tool returns
+guidance as plain text.
+
+To include skill bodies in a keyword search, set `search_content=True`. The
+tool reads at most 64 KiB of source content per skill. For large results,
+print slices to stay within the display limit.
 
 To send a Tau blob reference without uploading its bytes, use `await tools.message(recipient_id="@worker", attachments=[{"blob": key}])`. For a native destination, use `await tools.channel_action(destination="!bridge/room", operation="describe")` to discover supported options and attachment modes. Set `attachment_mode` explicitly when sending native attachments. Use a supplied one-shot CLI address only for the final text reply.
 

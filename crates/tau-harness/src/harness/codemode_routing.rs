@@ -360,7 +360,7 @@ impl Harness {
             signature.push_str(concat!(
                 " Print content or search guidance: ",
                 "s = await tools.skill(query=\"…\"); ",
-                "print(s.get(\"loaded_skill\", s).get(\"content\", s) if isinstance(s, dict) else s)"
+                "print(s.get(\"content\", s) if isinstance(s, dict) else s)"
             ));
         }
         self.append_search_guidance(visible, spec, &mut signature);

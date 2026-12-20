@@ -241,7 +241,7 @@ fn skill_prefix_search_lists_only_suffixed_names() {
                 .expect("ambiguous search guidance")
                 .contains("in `query`")
         );
-        assert!(cbor_map_field(&result, "loaded_skill").is_none());
+        assert!(cbor_map_field(&result, "content").is_none());
         assert_eq!(
             display.expect("search result display").args,
             "multipart-review-"
@@ -1730,7 +1730,6 @@ fn truncated_skill_search_uses_standard_success_status() {
             frontmatter_warnings: Vec::new(),
             hits,
             total_matches: 56,
-            truncated: true,
             auto_load_name: None,
             warnings: Vec::new(),
         },
@@ -1742,7 +1741,10 @@ fn truncated_skill_search_uses_standard_success_status() {
     assert_eq!(display.status_text, "ok");
     assert_eq!(display.stats.matches, Some(50));
     assert_eq!(cbor_map_u64(&result, "total_matches"), Some(56));
-    assert_eq!(cbor_map_bool(&result, "truncated"), Some(true));
+    assert!(
+        matches!(cbor_map_field(&result, "matches"), Some(CborValue::Array(matches)) if matches.len() == 50)
+    );
+    assert!(cbor_map_field(&result, "truncated").is_none());
 }
 
 /// Empty skill searches preserve their structured content-search choice and
@@ -1758,7 +1760,6 @@ fn skill_search_guidance_matches_content_search_branch() {
                 frontmatter_warnings: Vec::new(),
                 hits: Vec::new(),
                 total_matches: 0,
-                truncated: false,
                 auto_load_name: None,
                 warnings: Vec::new(),
             },

@@ -1248,7 +1248,8 @@ impl FakeState {
                         if tool.name.as_str() == "exec"
                             && prompt.system_prompt.contains("skill(*, query: str") =>
                     {
-                        const EXTRACT: &str = r#"s.get("loaded_skill", s).get("content", s) if isinstance(s, dict) else s"#;
+                        const EXTRACT: &str =
+                            r#"s.get("content", s) if isinstance(s, dict) else s"#;
                         let example =
                             format!(r#"s = await tools.skill(query="…"); print({EXTRACT})"#);
                         if !prompt.system_prompt.contains(&example) {
@@ -1268,22 +1269,25 @@ single, exact, search, ambiguous, missing = await asyncio.gather(
     tools.skill(query='guide'),
     tools.skill(query='quasarunmatched'),
 )
-assert 'A cormorant swims here.' in selected(single), single
-assert exact['total_matches'] == 2 and 'The cormorant nests here.' in selected(exact), exact
-assert search['loaded_skill'] == exact['loaded_skill'] and search['total_matches'] == 2, search
+assert 'A cormorant swims here.' in single['content'], single
+assert exact['total_matches'] == 2 and 'The cormorant nests here.' in exact['content'], exact
+assert search['total_matches'] == 2, search
+for field in ['name', 'description', 'content', 'truncated', 'total_bytes']:
+    assert search[field] == exact[field], (field, search, exact)
+assert 'loaded_skill' not in exact and 'loaded_skill' not in search
 assert [hit['name'] for hit in search['matches']] == ['project-guide', 'another-guide']
-assert 'loaded_skill' not in ambiguous and 'guidance' in ambiguous, ambiguous
+assert 'content' not in ambiguous and 'guidance' in ambiguous, ambiguous
 assert selected(ambiguous) == ambiguous
 assert isinstance(missing, str) and selected(missing) == missing, missing
 for name in ['quasaralpha', 'quasarbeta', 'quasargamma']:
     assert isinstance(await tools.skill(query=name), str)
 large = await tools.skill(query='vastguide')
-assert large['name'] == 'vastguide' and large['truncated']
+assert large['name'] == 'vastguide' and large['truncated'] and large['total_matches'] == 2
 frontmatter = "---\ndescription: Extra\n\n---\n"
 body, notice = large['content'].split('\n\n[skill content truncated at ')
 assert body == 'x' * (65536 - len(frontmatter))
 assert notice == f'65536 bytes; file has {65536 + len(frontmatter)} bytes]'
-exact['loaded_skill']['name']
+exact['name']
 "#
                         .replace("__EXTRACT__", EXTRACT);
                         ("exec", serde_json::json!({"code":code}))

@@ -196,7 +196,7 @@ impl Query {
     fn complete_search(
         mut self,
         host: &mut InternalToolHost<'_>,
-        loaded: SkillResult<Option<SkillOutput>>,
+        loaded: SkillResult<Option<LoadedSkillOutput>>,
     ) {
         let result = loaded.map(|loaded| {
             skill_search_result(
@@ -208,7 +208,6 @@ impl Query {
                     warnings: vec![],
                     hits: std::mem::take(&mut self.hits),
                     auto_load_name: None,
-                    truncated: self.total > MAX_SKILL_SEARCH_MATCHES,
                     total_matches: self.total,
                 },
                 loaded,

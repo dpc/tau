@@ -216,16 +216,19 @@ distinct query terms that matched, not an occurrence count.
 
 By default, Tau does not read skill bodies during search. For keyword queries, `search_content: true` also searches the first 64 KiB of the skill file after stripping frontmatter from that prefix.
 
-If one skill matches, Tau loads it and returns `name`, `description`, `content`,
-and truncation metadata at the top level. If several skills match, Tau returns
-up to 50 ranked hits with names, descriptions, `matched_terms`, and
-`matched_fields`.
+Tau gives priority to an exact name match, ignoring case and surrounding
+whitespace. Otherwise, it loads a skill only if it matches more terms than
+every other hit. Alphabetical order affects the list only.
 
-Tau includes the loaded skill result under `loaded_skill` alongside the ranked
-hits when it can pick a winner. An exact name match takes priority (ignoring
-case and surrounding whitespace). Otherwise, Tau loads a skill only if it
-matches more terms than every other hit. Alphabetical order affects the list
-only.
+When Tau loads a skill, it returns `name`, `description`, `content`,
+`truncated`, and `total_bytes` at the top level. `content` holds the skill
+body, and `truncated` indicates whether Tau cut that body short.
+
+If several skills match, Tau returns up to 50 ranked entries in `matches`
+and the full count in `total_matches`, whether or not it loads a skill.
+If a tie prevents Tau from loading a skill, it returns `guidance` alongside
+the match fields and omits the loaded skill fields. With no matches, Tau
+returns guidance as plain text.
 
 To load a skill from a tied list, pass its exact name as `query`. To search
 again, try a more distinctive term; generic terms can add matches because the

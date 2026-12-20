@@ -403,14 +403,12 @@ fn owner_skill_fixture(content: bool) -> Result<DeterministicFixture, Box<dyn st
         dir.join("SKILL.md"),
         "---\ndescription: Project documentation\n---\nThe cormorant nests here.\n",
     )?;
-    if content {
-        let alternative = fixture.shell_base().join(".agents/skills/another-guide");
-        std::fs::create_dir_all(&alternative)?;
-        std::fs::write(
-            alternative.join("SKILL.md"),
-            "---\ndescription: Alternate guide\n---\nA cormorant swims here.\n",
-        )?;
-    }
+    let alternative = fixture.shell_base().join(".agents/skills/another-guide");
+    std::fs::create_dir_all(&alternative)?;
+    std::fs::write(
+        alternative.join("SKILL.md"),
+        "---\ndescription: An alternative to project-guide\n---\nA cormorant swims here.\n",
+    )?;
     Ok(fixture)
 }
 
@@ -426,10 +424,10 @@ fn exec_only_loads_and_searches_owned_project_skills() -> Result<(), Box<dyn std
     role["required_tools"] = serde_json::json!(["skill"]);
     std::fs::write(path, serde_json::to_vec(&config)?)?;
     for (name, filter, size) in [
-        ("project-guide-extra", "", 1),
         ("quasaralpha", "disable-model-invocation: true", 1),
         ("quasarbeta", "only-roles: []", 1),
         ("vastguide", "", 65536),
+        ("vastguide-extra", "", 1),
     ] {
         let dir = fixture.shell_base().join(".agents/skills").join(name);
         std::fs::create_dir_all(&dir)?;
@@ -470,18 +468,19 @@ fn model_loads_and_content_searches_owned_project_skill() -> Result<(), Box<dyn 
             panic!("expected exactly one skill result")
         };
         assert_eq!(result.call_id.as_str(), "owner-skill");
-        let loaded = if content {
-            let CborValue::Map(fields) = &result.result else {
-                panic!("missing skill search result map: {:?}", result.result)
-            };
-            let find = |field| {
-                fields
-                    .iter()
-                    .find_map(|(key, value)| (key.as_text() == Some(field)).then_some(value))
-            };
-            let Some(CborValue::Array(matches)) = find("matches") else {
-                panic!("missing ranked skill matches: {fields:?}")
-            };
+        let CborValue::Map(fields) = &result.result else {
+            panic!("missing skill result map: {:?}", result.result)
+        };
+        let find = |field| {
+            fields
+                .iter()
+                .find_map(|(key, value)| (key.as_text() == Some(field)).then_some(value))
+        };
+        let Some(CborValue::Array(matches)) = find("matches") else {
+            panic!("missing ranked skill matches: {fields:?}")
+        };
+        assert_eq!(matches.len(), 2);
+        if content {
             let names: Vec<_> = matches
                 .iter()
                 .filter_map(|hit| {
@@ -496,22 +495,12 @@ fn model_loads_and_content_searches_owned_project_skill() -> Result<(), Box<dyn 
                 })
                 .collect();
             assert_eq!(names, ["project-guide", "another-guide"]);
-            assert!(find("guidance").is_none(), "{fields:?}");
-            find("loaded_skill").expect("same result includes the winner")
-        } else {
-            &result.result
-        };
-        let CborValue::Map(fields) = loaded else {
-            panic!("missing loaded skill map: {loaded:?}")
-        };
-        assert!(
-            fields
-                .iter()
-                .any(|(key, value)| key.as_text() == Some("content")
-                    && value
-                        .as_text()
-                        .is_some_and(|text| text.trim() == "The cormorant nests here.")),
-            "{fields:?}"
+        }
+        assert!(find("guidance").is_none(), "{fields:?}");
+        assert!(find("loaded_skill").is_none(), "{fields:?}");
+        assert_eq!(
+            find("content").and_then(CborValue::as_text).map(str::trim),
+            Some("The cormorant nests here.")
         );
     }
     Ok(())
