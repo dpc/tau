@@ -152,7 +152,12 @@
 #     require: false
 #     secrets:
 #       swarm_worker_secret: {}
+#       swarm_host_key: {}
 #     config:
+#       fleet:
+#         root: "<fleet CA public key in hex>"
+#         cert: "<host signing certificate in hex>"
+#         key_secret: "swarm_host_key"
 #       endpoint:
 #         peer_id: "kix..."
 #         # relay_url: "https://relay.example.net"
