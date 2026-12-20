@@ -27,7 +27,7 @@
     tau-ext-zulip.url = "git+https://radicle.dpc.pw/z2LFTBWK7VpAwC3Bpxohkh91aqXd.git?ref=main&rev=e7b3574319536760a7c12af46ecae4492bfeaf19";
     tau-ext-pim.url = "git+https://radicle.dpc.pw/z4FCuiVzFns5iTquhsYCntZyVWCqi.git?ref=main";
     tau-ext-rhai.url = "git+https://radicle.dpc.pw/z5RLeoLpNH8Wuba64rZ63u61RkQp.git?ref=master&rev=40ce2ad3845347c26c2a92041ecf4a4486361916";
-    tau-ext-swarm.url = "git+https://radicle.dpc.pw/z38my9x3Rmn6VYtDMiLKgjK3tRv8o.git?ref=master&rev=fb30f210e0d43ccccdc0c09bf4ed0772eef4a624";
+    tau-ext-swarm.url = "git+https://radicle.dpc.pw/z38my9x3Rmn6VYtDMiLKgjK3tRv8o.git?ref=master&rev=bed21a99dcbef972473ed2a2b3cf2621067c3f30";
     tau-ext-xmpp.url = "git+https://radicle.dpc.pw/zpN6uwkd6ok9qRAX5yZaF7w8xzDd.git?ref=master&rev=b1a05c4ac8c4cc1426cc5a7166ca1ca607e0c9fb";
   };
 
