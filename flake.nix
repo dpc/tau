@@ -13,22 +13,22 @@
       url = "git+https://radicle.dpc.pw/z2HR882B4c4mTdAgdt4SozpdeTuMf.git";
       flake = false;
     };
-    tau-ext-acp.url = "git+https://radicle.dpc.pw/zLDqgMNJNvBEGoQmABDxBSqjQ6h5.git?ref=master&rev=20d752d380b40b22c84ddce8590bf33d21b59600";
-    tau-ext-avatar.url = "git+https://radicle.dpc.pw/z4Mnx3hDDiEui2NQSqPAMMeuGoYqU.git?ref=master&rev=5a8306913042be9e5a3ab6e9cf853e3df721b1f7";
-    tau-ext-discord.url = "git+https://radicle.dpc.pw/z3xEMWxFEWv7fKYLRhYVCpytsrcSd.git?rev=23f693a4cbf490ef6b4f29b58e769c077acf211a";
-    tau-ext-gccp.url = "git+https://radicle.dpc.pw/zwf4UgifFChk7DEJ1s8m6ZVKcZKK.git?ref=master&rev=ab9bafd4640fb94d9b8a6f4f6e8c90b7b3212d09";
-    tau-ext-github-standalone.url = "git+https://radicle.dpc.pw/zeY514sMfgDNMC8czs3C1V1MFsaH.git?rev=0929819b225f610c8938346bded0cf88390c7bb9";
-    tau-ext-github-watch.url = "git+https://radicle.dpc.pw/z3PEvMYoZ9swP7NuzfrErK9eQUdsR.git?ref=master&rev=93c2b8bf444ef118dfdb1f2b8d673c3d951cc544";
-    tau-ext-notion.url = "git+https://radicle.dpc.pw/z4WRqfLq3TPUGZYC67SG3Rh1CQHoL.git?ref=master&rev=7b24dd9383698d1dd75945711c22f59a7f3dee18";
-    tau-ext-vm.url = "git+https://radicle.dpc.pw/z21pH5E9Bbop8mL6DURfd22YNLJ75.git?ref=master&rev=e4a25327bac6c15db4af575a4ed05ba0a78a2758";
+    tau-ext-acp.url = "git+https://radicle.dpc.pw/zLDqgMNJNvBEGoQmABDxBSqjQ6h5.git?ref=master&rev=cbbe50c6d1d46920ecaab456c05e4ff616c97bb8";
+    tau-ext-avatar.url = "git+https://radicle.dpc.pw/z4Mnx3hDDiEui2NQSqPAMMeuGoYqU.git?ref=master&rev=ff035953a08c21712675930a8245f3ddc900cf58";
+    tau-ext-discord.url = "git+https://radicle.dpc.pw/z3xEMWxFEWv7fKYLRhYVCpytsrcSd.git?rev=d8ea70635ed0fc0588258c9a0f7c60b9190c3e8a";
+    tau-ext-gccp.url = "git+https://radicle.dpc.pw/zwf4UgifFChk7DEJ1s8m6ZVKcZKK.git?ref=master&rev=f0203bc0aeea543dc3a28097c9d0d8feecd35678";
+    tau-ext-github-standalone.url = "git+https://radicle.dpc.pw/zeY514sMfgDNMC8czs3C1V1MFsaH.git?rev=51daad7b372a2ab529db3edc3eba5a91b5f23de9";
+    tau-ext-github-watch.url = "git+https://radicle.dpc.pw/z3PEvMYoZ9swP7NuzfrErK9eQUdsR.git?ref=master&rev=4decf4a0f5815f07e6c4a18a1bd7e603d4df1220";
+    tau-ext-notion.url = "git+https://radicle.dpc.pw/z4WRqfLq3TPUGZYC67SG3Rh1CQHoL.git?ref=master&rev=49f44ddc42e2b73e2f00744025e3206e85e60902";
+    tau-ext-vm.url = "git+https://radicle.dpc.pw/z21pH5E9Bbop8mL6DURfd22YNLJ75.git?ref=master&rev=b44041982bc98b94dc50c8c52c3cad41dfaf6e5c";
     tau-ext-rostra.url = "git+https://radicle.dpc.pw/z4LrrRivcgNjJii5wzbjTvA8ttt6o.git?ref=main";
     tau-ext-slack.url = "git+https://radicle.dpc.pw/z3NJhEtKWCbHPa28wDQSYJ8eEfBjg.git?ref=master";
     tau-ext-telegram.url = "git+https://radicle.dpc.pw/z3sPdSePnxtBvP9pTLwUwVgpMU68r.git?ref=main";
-    tau-ext-zulip.url = "git+https://radicle.dpc.pw/z2LFTBWK7VpAwC3Bpxohkh91aqXd.git?ref=main&rev=d741db1eff8feff1abbad26445784ee20ba0a955";
+    tau-ext-zulip.url = "git+https://radicle.dpc.pw/z2LFTBWK7VpAwC3Bpxohkh91aqXd.git?ref=main&rev=e7b3574319536760a7c12af46ecae4492bfeaf19";
     tau-ext-pim.url = "git+https://radicle.dpc.pw/z4FCuiVzFns5iTquhsYCntZyVWCqi.git?ref=main";
-    tau-ext-rhai.url = "git+https://radicle.dpc.pw/z5RLeoLpNH8Wuba64rZ63u61RkQp.git?ref=master&rev=fb4a6e34643d701543683d7a80192366b18eeb36";
-    tau-ext-swarm.url = "git+https://radicle.dpc.pw/z38my9x3Rmn6VYtDMiLKgjK3tRv8o.git?ref=refs/namespaces/z6MkiksiCWT4LDhMQK75t6y3m2gj5iQPE1nhJfJuX1wd5Uef/refs/heads/release/pin-refresh-tau-0.4.0&rev=c4e68917cab788c4de3ac7d849b1720aee6aa7b1";
-    tau-ext-xmpp.url = "git+https://radicle.dpc.pw/zpN6uwkd6ok9qRAX5yZaF7w8xzDd.git?ref=master&rev=04d5732aed587f168784dbbea8dac8b690df7973";
+    tau-ext-rhai.url = "git+https://radicle.dpc.pw/z5RLeoLpNH8Wuba64rZ63u61RkQp.git?ref=master&rev=40ce2ad3845347c26c2a92041ecf4a4486361916";
+    tau-ext-swarm.url = "git+https://radicle.dpc.pw/z38my9x3Rmn6VYtDMiLKgjK3tRv8o.git?ref=master&rev=fb30f210e0d43ccccdc0c09bf4ed0772eef4a624";
+    tau-ext-xmpp.url = "git+https://radicle.dpc.pw/zpN6uwkd6ok9qRAX5yZaF7w8xzDd.git?ref=master&rev=b1a05c4ac8c4cc1426cc5a7166ca1ca607e0c9fb";
   };
 
   outputs =

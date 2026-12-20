@@ -43,7 +43,7 @@ manifest = "Cargo.toml"
 name = "tau-ext-slack"
 package = "dpc-tau-ext-slack"
 stamp_build_identity = ["tau-ext-slack"]
-version = "0.9.0"
+version = "0.10.0"
 
 [[projects]]
 binaries = ["tau-ext-swarm"]

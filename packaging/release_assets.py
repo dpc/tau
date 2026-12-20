@@ -16,15 +16,15 @@ METADATA = ("build-manifest", "source-manifest", "toolchain")
 
 # Exact proto and client versions in the tagged core and locked native sources.
 SDK_LOCK_VERSIONS = {
-    "tau": "0.58.0",
-    "tau-ext-pim": "0.47.0",
-    "tau-ext-rhai": "0.47.0",
-    "tau-ext-rostra": "0.51.0",
-    "tau-ext-slack": "0.51.0",
-    "tau-ext-swarm": "0.47.0",
-    "tau-ext-telegram": "0.47.0",
-    "tau-ext-xmpp": "0.51.0",
-    "tau-ext-zulip": "0.51.0",
+    "tau": "0.72.0",
+    "tau-ext-pim": "0.72.0",
+    "tau-ext-rhai": "0.72.0",
+    "tau-ext-rostra": "0.72.0",
+    "tau-ext-slack": "0.72.0",
+    "tau-ext-swarm": "0.72.0",
+    "tau-ext-telegram": "0.72.0",
+    "tau-ext-xmpp": "0.72.0",
+    "tau-ext-zulip": "0.72.0",
 }
 
 
