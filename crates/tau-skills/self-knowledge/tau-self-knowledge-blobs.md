@@ -12,9 +12,9 @@ Discord, Slack, Zulip, XMPP and Rostra search producers use one UTF-8
 `application/json` object with `schema: "tau.search.v1"`, not JSONL.
 Load the corresponding extension skill for its exact tool, filters and grants.
 Telegram has no search tool. These separately maintained search tools first shipped for protocol 27.
-The blob interface requires a build for protocol 29 (SDK 0.46.0); a protocol-27
-binary cannot provide it. Verify publication, activation, live server coverage and
-retention separately.
+The blob interface first shipped in protocol 29 (SDK 0.46.0). A search
+extension must match the harness protocol major, currently 30. Verify
+publication, activation, live server coverage and retention separately.
 
 A successful call returns a finalized canonical blob reference and a capped
 inline preview. The blob contains **all authorized matches from that bounded
