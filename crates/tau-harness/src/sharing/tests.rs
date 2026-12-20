@@ -14,6 +14,16 @@ fn install(path: &Path, bytes: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn ca() -> SecretKey {
+    SecretKey::from_bytes(&[77; 32])
+}
+
+fn certify(root: &Path, id: EndpointId, name: &str) -> io::Result<()> {
+    let cert = iroh_ca_dpc::issue(&ca(), id, name, 0, u64::MAX).expect("issue");
+    let hex: String = cert.iter().map(|b| format!("{b:02x}")).collect();
+    fs::write(root.join("cert"), format!("{hex}\n"))
+}
+
 // RFC 8032 test 1.
 const SEED: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
 const PUBLIC: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
@@ -59,6 +69,8 @@ fn sharing_only_reads_credentials_for_standard_local_persistent_root() -> io::Re
     startup.sharing = Some(Sharing {
         socket_publish: Default::default(),
         socket_connect: Default::default(),
+        ca_root: ca().public().to_string(),
+        certificate_file: temp.path().join("cert"),
         identity_file: identity.clone(),
         group_key_file: group.clone(),
         members: [peer, PUBLIC.to_owned()].into(),
@@ -76,6 +88,14 @@ fn sharing_only_reads_credentials_for_standard_local_persistent_root() -> io::Re
     assert!(check(&startup).is_err());
     fs::remove_file(&group)?;
     install(&group, &"42".repeat(32))?;
+    assert!(check(&startup).is_err());
+    certify(
+        temp.path(),
+        SecretKey::from_bytes(&[1; 32]).public(),
+        "peer",
+    )?;
+    assert!(check(&startup).is_err());
+    certify(temp.path(), PUBLIC.parse().expect("id"), "local")?;
     check(&startup)?;
     let members = &mut startup.sharing.as_mut().expect("configured").members;
     members.remove(PUBLIC);
@@ -90,6 +110,8 @@ fn plan(root: &Path, own: u8) -> io::Result<Plan> {
     let settings = Sharing {
         socket_publish: Default::default(),
         socket_connect: Default::default(),
+        ca_root: ca().public().to_string(),
+        certificate_file: root.join("cert"),
         identity_file: root.join("id"),
         group_key_file: root.join("group"),
         members: [own, 3 - own]
@@ -147,6 +169,7 @@ fn sharing_election_lease_loss_and_recovery() -> io::Result<()> {
     let b = tmp.path().join("b");
     for (n, root) in [(1, &a), (2, &b)] {
         fs::create_dir(root)?;
+        certify(root, SecretKey::from_bytes(&[n; 32]).public(), "host")?;
         install(&root.join("id"), &format!("{n:02x}").repeat(32))?;
         install(&root.join("group"), &"42".repeat(32))?;
     }
@@ -174,6 +197,10 @@ fn sharing_election_lease_loss_and_recovery() -> io::Result<()> {
     first.wait()?;
     let third = plan(&a, 1)?.start(&a, &a, Default::default())?;
     assert_eq!(pid()?, old);
+    let id = SecretKey::from_bytes(&[1; 32]).public();
+    certify(&a, id, "reissued")?;
+    assert!(plan(&a, 1)?.start(&a, &a, Default::default()).is_err());
+    certify(&a, id, "host")?;
     let limits = tau_proto::BlobLimits {
         stored_bytes: tau_proto::BlobSize::new(1024).expect("small"),
         ..Default::default()
@@ -189,6 +216,7 @@ fn sharing_election_lease_loss_and_recovery() -> io::Result<()> {
     // second endpoint with the same identity, even at a different runtime.
     let clone = tmp.path().join("clone");
     fs::create_dir(&clone)?;
+    fs::copy(a.join("cert"), clone.join("cert"))?;
     fs::copy(a.join("group"), clone.join("group"))?;
     fs::hard_link(a.join("id"), clone.join("id"))?;
     assert!(
@@ -248,6 +276,8 @@ pub(crate) fn loopback_pair(a: &Path, b: &Path) -> io::Result<(Lease, Lease)> {
         let settings = Sharing {
             socket_publish: Default::default(),
             socket_connect: Default::default(),
+            ca_root: ca().public().to_string(),
+            certificate_file: root.join("cert"),
             identity_file: root.join("id"),
             group_key_file: root.join("group"),
             members: keys.iter().map(|k| k.public().to_string()).collect(),
@@ -256,6 +286,7 @@ pub(crate) fn loopback_pair(a: &Path, b: &Path) -> io::Result<(Lease, Lease)> {
             &settings.identity_file,
             &blake3::Hash::from_bytes(keys[index].to_bytes()).to_hex(),
         )?;
+        certify(root, keys[index].public(), "host")?;
         install(&settings.group_key_file, &"42".repeat(32))?;
         Plan {
             credentials: validate_credentials(&settings)?,
@@ -452,6 +483,8 @@ async fn sharing_socket_broker() -> io::Result<()> {
     let settings = Sharing {
         socket_publish: Default::default(),
         socket_connect: Default::default(),
+        ca_root: ca().public().to_string(),
+        certificate_file: a.join("cert"),
         identity_file: a.join("id"),
         group_key_file: a.join("group"),
         members: [key(&a)?, key(&b)?].into(),
@@ -559,6 +592,7 @@ fn standalone_sharing_cold_and_warm_fetch_only() -> io::Result<()> {
     fs::write(tmp.path().join("exchange"), [])?;
     for (n, root) in [(1, &a), (2, &b)] {
         fs::create_dir(root)?;
+        certify(root, SecretKey::from_bytes(&[n; 32]).public(), "host")?;
         install(&root.join("id"), &format!("{n:02x}").repeat(32))?;
         install(&root.join("group"), &"42".repeat(32))?;
     }
@@ -621,6 +655,7 @@ async fn legacy_worker(replaced: bool) -> io::Result<()> {
     let tmp = tempfile::tempdir_in("/tmp")?;
     let canonical = tmp.path().canonicalize()?;
     let root = canonical.as_path();
+    certify(root, SecretKey::from_bytes(&[1; 32]).public(), "host")?;
     install(&root.join("id"), &"01".repeat(32))?;
     install(&root.join("group"), &"42".repeat(32))?;
     let socket = lease::socket_path(root, root);

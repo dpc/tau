@@ -1,7 +1,8 @@
 //! Private, versioned endpoint-to-endpoint RPC. Only the dialer initiates
 //! calls; QUIC stream boundaries + FIN frame the fixed-size Locate request.
+use std::ops::Range;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iroh::endpoint::{Connection, Incoming, QuicTransportConfig, presets};
 use iroh::{Endpoint, EndpointAddr};
@@ -46,7 +47,7 @@ impl Live {
 pub(super) use blobs::{Catalog, FetchError};
 const GET: u16 = 2;
 
-const ALPN: &[u8] = b"tau/share/1";
+const ALPN: &[u8] = b"tau/share/2";
 const AUTH: Duration = Duration::from_secs(8);
 const LOOKUP: Duration = super::TRANSFER;
 const LOCATE: u16 = 1;
@@ -65,7 +66,28 @@ pub(super) struct Reference {
     pub secret: [u8; 32],
 }
 
+fn valid(interval: &Range<u64>) -> bool {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .is_ok_and(|now| interval.contains(&now.as_secs()))
+}
+
+// Enforce expiry even for idle controls and long-lived socket streams.
+async fn expire(connection: Connection, interval: Range<u64>) {
+    while valid(&interval) {
+        tokio::select! {
+            _ = connection.closed() => return,
+            _ = sleep(Duration::from_secs(1)) => {}
+        }
+    }
+    connection.close(0u32.into(), b"certificate expired");
+}
+
 pub(super) struct Link {
+    /// Intersection of the two certified lifetimes.
+    validity: Range<u64>,
+    /// Dropping the link cancels its expiry task.
+    expiry: JoinSet<()>,
     connection: Connection,
     live: Live,
     binding: [u8; 32],
@@ -84,11 +106,13 @@ impl Link {
         context[32..].copy_from_slice(ids[1].as_bytes());
         let mut binding = [0; 32];
         connection
-            .export_keying_material(&mut binding, b"EXPORTER-tau/share/1", &context)
+            .export_keying_material(&mut binding, b"EXPORTER-tau/share/2", &context)
             .map_err(|_| ())?;
         Ok(Self {
             connection,
             live: Live::new(SLOTS),
+            validity: c.validity.clone(),
+            expiry: JoinSet::new(),
             binding,
         })
     }
@@ -98,7 +122,10 @@ impl Link {
         mac.update(&[role]).update(&self.binding).finalize()
     }
 
-    async fn authenticate(&self, c: &Credentials, caller: bool) -> Result<()> {
+    async fn authenticate(&mut self, c: &Credentials, caller: bool) -> Result<()> {
+        if !valid(&self.validity) {
+            return Err(());
+        }
         let (mut tx, mut rx) = if caller {
             self.connection.open_bi().await.map_err(|_| ())?
         } else {
@@ -108,23 +135,43 @@ impl Link {
             tx.write_all(self.proof(c, u8::from(!caller)).as_bytes())
                 .await
                 .map_err(|_| ())?;
+            tx.write_all(&c.certificate).await.map_err(|_| ())?;
             tx.finish().map_err(|_| ())
         };
         let check = async {
-            let bytes = rx.read_to_end(32).await.map_err(|_| ())?;
-            verify(self.proof(c, u8::from(caller)), &bytes)
+            let bytes = rx
+                .read_to_end(32 + iroh_ca_dpc::MAX_CERT_LEN)
+                .await
+                .map_err(|_| ())?;
+            let (proof, cert) = bytes.split_at_checked(32).ok_or(())?;
+            verify(self.proof(c, u8::from(caller)), proof)?;
+            iroh_ca_dpc::verify(cert, c.ca_root, self.connection.remote_id()).map_err(|_| ())
         };
-        if caller {
+        let peer = if caller {
             send.await?;
-            check.await
+            check.await?
         } else {
-            check.await?;
-            send.await
+            let peer = check.await?;
+            send.await?;
+            peer
+        };
+        self.validity.start = self.validity.start.max(peer.valid_from());
+        self.validity.end = self.validity.end.min(peer.expires());
+        if !valid(&self.validity) {
+            return Err(());
         }
+        self.expiry
+            .spawn(expire(self.connection.clone(), self.validity.clone()));
+        Ok(())
+    }
+
+    async fn open_bi(&self) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)> {
+        let stream = self.connection.open_bi().await.map_err(|_| ())?;
+        valid(&self.validity).then_some(stream).ok_or(())
     }
 
     async fn probe(&self, r: Reference) -> Result<Option<Query>> {
-        let (mut tx, mut rx) = self.connection.open_bi().await.map_err(|_| ())?;
+        let (mut tx, mut rx) = self.open_bi().await?;
         let query = Query {
             binding: self.binding,
             nonce: rand::random(),
@@ -160,7 +207,7 @@ struct Query {
 impl Query {
     fn tag(&self, secret: &[u8; 32], role: u8) -> blake3::Hash {
         let mut mac = blake3::Hasher::new_keyed(secret);
-        mac.update(b"tau/share/1/locate")
+        mac.update(b"tau/share/2/locate")
             .update(&[role, self.kind])
             .update(&self.binding)
             .update(&self.nonce)
@@ -171,7 +218,7 @@ impl Query {
     // indices are unique within this exporter binding.
     fn request(&self, secret: &[u8; 32], method: u16, stream: u64) -> blake3::Hash {
         let mut mac = blake3::Hasher::new_keyed(secret);
-        mac.update(b"tau/share/1/request")
+        mac.update(b"tau/share/2/request")
             .update(&method.to_be_bytes())
             .update(&stream.to_be_bytes())
             .update(&[self.kind])
@@ -246,7 +293,7 @@ impl Fleet {
         let mut cache = peer.cached.lock().await;
         if let Some(link) = cache
             .as_ref()
-            .filter(|l| l.connection.close_reason().is_none())
+            .filter(|l| l.connection.close_reason().is_none() && valid(&l.validity))
         {
             return Ok(link.clone());
         }
@@ -255,8 +302,9 @@ impl Fleet {
             .connect(peer.address.clone(), ALPN)
             .await
             .map_err(|_| ())?;
-        let link = Arc::new(Link::pinned(c, &self.credentials, true)?);
+        let mut link = Link::pinned(c, &self.credentials, true)?;
         link.authenticate(&self.credentials, true).await?;
+        let link = Arc::new(link);
         *cache = Some(link.clone());
         Ok(link)
     }
@@ -286,7 +334,7 @@ impl Fleet {
 
 async fn admit(incoming: Incoming, c: Arc<Credentials>) -> Result<Link> {
     let connection = incoming.await.map_err(|_| ())?;
-    let link = Link::pinned(connection, &c, false)?;
+    let mut link = Link::pinned(connection, &c, false)?;
     link.authenticate(&c, false).await?;
     Ok(link)
 }
@@ -347,8 +395,10 @@ async fn serve(link: Link, server: Server) {
     loop {
         tokio::select! {
             _ = calls.join_next(), if !calls.is_empty() => {},
+            _ = link.connection.closed() => return,
             opened = link.connection.accept_bi(), if calls.len() < STREAMS as usize => {
                 let Ok((tx, rx)) = opened else { return; };
+                if !valid(&link.validity) {return;}
                 calls.spawn(server.clone().dispatch(link.binding,link.live.clone(),rx,tx));
             }
         }

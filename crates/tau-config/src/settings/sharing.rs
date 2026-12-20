@@ -18,6 +18,12 @@ pub struct Sharing {
     /// File containing this root's independent Iroh identity seed.
     #[serde(deserialize_with = "absolute_path")]
     pub identity_file: PathBuf,
+    /// Public key of the fleet certificate authority.
+    #[serde(deserialize_with = "ca_root")]
+    pub ca_root: String,
+    /// Public certificate for the configured endpoint.
+    #[serde(deserialize_with = "certificate_path")]
+    pub certificate_file: PathBuf,
     /// File containing the fleet's shared authentication key.
     #[serde(deserialize_with = "absolute_path")]
     pub group_key_file: PathBuf,
@@ -36,6 +42,33 @@ fn absolute_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PathBuf, D::E
     Ok(path)
 }
 
+fn certificate_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+    let path = PathBuf::deserialize(d)?;
+    if !path.is_absolute() {
+        return Err(D::Error::custom(
+            "sharing.certificate_file must be absolute",
+        ));
+    }
+    Ok(path)
+}
+
+fn public_key(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn ca_root<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let id = String::deserialize(d)?;
+    if !public_key(&id) {
+        return Err(D::Error::custom(
+            "sharing.ca_root requires 64 lowercase hex digits",
+        ));
+    }
+    Ok(id)
+}
+
 fn roster<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<String>, D::Error> {
     let ids = Vec::<String>::deserialize(d)?;
     if !(2..=16).contains(&ids.len()) {
@@ -45,11 +78,7 @@ fn roster<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<String>, D:
     }
     let mut roster = BTreeSet::new();
     for id in ids {
-        if id.len() != 64
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        {
+        if !public_key(&id) {
             return Err(D::Error::custom(
                 "sharing.members requires 64 lowercase hex digits per endpoint",
             ));

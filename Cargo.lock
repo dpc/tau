@@ -1558,6 +1558,7 @@ dependencies = [
  "handlebars",
  "image",
  "iroh",
+ "iroh-ca-dpc",
  "json5",
  "jsonschema",
  "libc",
@@ -2528,6 +2529,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hex"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
 name = "http"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2936,6 +2943,17 @@ dependencies = [
  "tracing",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "iroh-ca-dpc"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "074700ecf822c20c65e5785f5e8f67c27800ea40aabbad949960c8d22b1789ae"
+dependencies = [
+ "hex",
+ "iroh-base",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

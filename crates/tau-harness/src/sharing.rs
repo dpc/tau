@@ -71,6 +71,12 @@ pub(crate) struct Plan {
 }
 
 struct Credentials {
+    /// Pinned fleet issuer, independent of the membership roster.
+    ca_root: EndpointId,
+    /// Public bytes sent alongside the group proof.
+    certificate: Vec<u8>,
+    /// Verified interval of the local certificate in Unix seconds.
+    validity: std::ops::Range<u64>,
     identity: SecretKey,
     group: Zeroizing<[u8; 32]>,
     peers: Vec<EndpointId>,
@@ -102,11 +108,38 @@ fn validate_credentials(sharing: &tau_config::settings::Sharing) -> io::Result<C
             "sharing.members must include the local public ID",
         ));
     }
+    let ca_root = sharing
+        .ca_root
+        .parse::<EndpointId>()
+        .ok()
+        .filter(|id| !id.as_verifying_key().is_weak())
+        .ok_or_else(|| io::Error::other("invalid sharing.ca_root"))?;
+    let certificate = read_certificate(&sharing.certificate_file)
+        .map_err(|e| io::Error::new(e.kind(), format!("sharing.certificate_file: {e}")))?;
+    let local = iroh_ca_dpc::verify(&certificate, ca_root, own)
+        .map_err(|e| io::Error::other(format!("sharing.certificate_file: {e}")))?;
     Ok(Credentials {
+        ca_root,
+        certificate,
+        validity: local.valid_from()..local.expires(),
         identity: SecretKey::from_bytes(&seed),
         group,
         peers,
     })
+}
+
+fn read_certificate(path: &Path) -> io::Result<Vec<u8>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
+    let mut text = String::new();
+    file.take((2 * iroh_ca_dpc::MAX_CERT_LEN + 2) as u64)
+        .read_to_string(&mut text)?;
+    iroh_ca_dpc::decode_hex(text.strip_suffix('\n').unwrap_or(&text)).map_err(io::Error::other)
 }
 
 fn read_key(path: &Path, field: &str) -> io::Result<Zeroizing<[u8; 32]>> {

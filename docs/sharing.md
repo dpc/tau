@@ -44,11 +44,19 @@ Before enabling sharing, run this on each host to obtain only its public ID:
 tau share public-id --identity-file /run/agenix/tau-share-identity
 ```
 
+Use your fleet CA and `iroh-ca issue` (iroh-ca-dpc 0.1.0) to issue a certificate
+for each public ID. Save the command's stdout on the corresponding host as a
+public regular file (lowercase hex with an optional final LF). Use an absolute
+path to the file, including for files in the Nix store. Pin the same CA public
+key on every host as 64 lowercase hex digits. Keep the CA secret private.
+
 In `harness.yaml` or a harness drop-in on participating hosts only, list the
 same 2–16 distinct public IDs, including the local one:
 
 ```yaml
 sharing:
+  ca_root: "<fleet-ca-public-key>"
+  certificate_file: /etc/tau/share.cert
   identity_file: /run/agenix/tau-share-identity
   group_key_file: /run/agenix/tau-share-group
   members: ["<first-public-id>", "<second-public-id>"]
@@ -67,8 +75,6 @@ Protect the worker socket under the harness runtime mask. The first participant
 starts a shared endpoint worker, and the worker stops when the last participant
 closes. A standalone download joins only after Tau confirms a local miss. It
 can fetch originals, but only a participating session enables inbound service.
-During an upgrade, a download that joins an already running older worker can
-keep that worker and its inbound service alive until the download finishes.
 Stop all participants before changing credentials, membership or software.
 Don't clone a host identity.
 
@@ -76,7 +82,12 @@ Don't clone a host identity.
 
 Iroh can contact public n0 address discovery and relay infrastructure and
 disclose network addresses to peers. End-to-end encrypted RPC may use a relay.
-Tau checks configured endpoint IDs and mutual proofs of the group key.
+Each peer presents its public certificate and verifies the other peer's
+certificate against the pinned CA and the Iroh-authenticated endpoint ID.
+When a certificate expires, Tau closes links, including live sockets.
+Renew certificates before they expire and restart all participants.
+Certificate names and labels grant no permissions. Tau still checks the
+configured endpoint IDs and both peers' proofs of the group key.
 Tau queries peers in parallel using randomized per-connection key tags, then
 fetches from the first verified positive responder. Peers consult only their local
 stores. If a peer is offline or its scan is incomplete, Tau may report the blob

@@ -100,6 +100,8 @@ pub(super) fn policy(
     let mut h = blake3::Hasher::new_keyed(&credentials.group);
     h.update(VERSION);
     h.update(credentials.identity.public().as_bytes());
+    h.update(credentials.ca_root.as_bytes());
+    h.update(blake3::hash(&credentials.certificate).as_bytes());
     h.update(&limits.stored_bytes.get().to_be_bytes());
     h.update(&limits.expanded_bytes.get().to_be_bytes());
     h.update(blake3::hash(root.as_os_str().as_encoded_bytes()).as_bytes());
@@ -141,6 +143,7 @@ impl Plan {
             runtime,
             limits,
             serde_json::json!({
+                "ca_root":s.ca_root,"certificate_file":s.certificate_file,
                 "identity_file":s.identity_file,"group_key_file":s.group_key_file,"members":s.members
             }),
         ))?;

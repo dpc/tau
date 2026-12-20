@@ -8007,9 +8007,13 @@ fn sharing_validates_layered_public_roster_without_opening_secrets()
     let a = "ab".repeat(32);
     let b = "cd".repeat(32);
     let valid = format!(
-        "sharing:\n  identity_file: /run/agenix/identity\n  group_key_file: /run/agenix/group\n  members: ['{a}', '{b}']\n"
+        "sharing:\n  ca_root: '{a}'\n  certificate_file: /nix/store/public-cert\n  identity_file: /run/agenix/identity\n  group_key_file: /run/agenix/group\n  members: ['{a}', '{b}']\n"
     );
     for bad in [
+        valid.replace("/nix/store/public-cert", "relative"),
+        valid.replace(&format!("ca_root: '{a}'"), "ca_root: broken"),
+        valid.replace("  certificate_file: /nix/store/public-cert\n", ""),
+        valid.replace(&format!("  ca_root: '{a}'\n"), ""),
         valid.replace(&a, &b),
         valid.replace(&b, &b.to_uppercase()),
         valid.replace(&b, "broken"),

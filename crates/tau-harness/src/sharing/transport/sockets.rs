@@ -15,7 +15,7 @@ pub(super) const OPEN: u16 = 4;
 fn reference(token: &Id) -> Reference {
     Reference {
         kind: KIND,
-        secret: blake3::derive_key("tau/share/1/socket", token),
+        secret: blake3::derive_key("tau/share/2/socket", token),
     }
 }
 
@@ -60,7 +60,7 @@ impl Fleet {
             .clone()
             .try_acquire_owned()
             .map_err(unavailable)?;
-        let (mut tx, mut rx) = link.connection.open_bi().await.map_err(unavailable)?;
+        let (mut tx, mut rx) = link.open_bi().await.map_err(unavailable)?;
         let mut header = ATTACH.to_be_bytes().to_vec();
         header.push(KIND);
         header.extend(query.nonce);
@@ -96,7 +96,7 @@ impl Remote {
             .clone()
             .try_acquire_owned()
             .map_err(unavailable)?;
-        let (mut tx, mut rx) = self.link.connection.open_bi().await.map_err(unavailable)?;
+        let (mut tx, mut rx) = self.link.open_bi().await.map_err(unavailable)?;
         let mut header = OPEN.to_be_bytes().to_vec();
         header.extend(self.handle);
         tx.write_all(&header).await.map_err(unavailable)?;

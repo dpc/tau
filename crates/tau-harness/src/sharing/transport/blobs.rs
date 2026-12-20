@@ -15,7 +15,7 @@ const IDENTITY_LIMIT: usize = 4096;
 pub(super) fn reference(key: &BlobKey) -> Reference {
     Reference {
         kind: KIND,
-        secret: blake3::derive_key("tau/share/1/blob", key.as_str().as_bytes()),
+        secret: blake3::derive_key("tau/share/2/blob", key.as_str().as_bytes()),
     }
 }
 
@@ -160,7 +160,7 @@ impl Catalog {
         let Some((link, query)) = fleet.locate(r).await? else {
             return Ok(false);
         };
-        let (mut tx, mut rx) = link.connection.open_bi().await.map_err(|_| ())?;
+        let (mut tx, mut rx) = link.open_bi().await.map_err(|_| ())?;
         let mut header = GET.to_be_bytes().to_vec();
         header.push(KIND);
         header.extend(query.nonce);

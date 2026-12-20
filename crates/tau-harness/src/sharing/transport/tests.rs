@@ -4,6 +4,10 @@ use crate::blob_store::BlobStore;
 fn keys(n: u8, group: u8, others: &[u8]) -> Arc<Credentials> {
     let key = |i| iroh::SecretKey::from_bytes(&[i; 32]);
     Arc::new(Credentials {
+        ca_root: key(77).public(),
+        certificate: iroh_ca_dpc::issue(&key(77), key(n).public(), "host", 0, u64::MAX)
+            .expect("issue"),
+        validity: 0..u64::MAX,
         identity: key(n),
         group: zeroize::Zeroizing::new([group; 32]),
         peers: others.iter().map(|&i| key(i).public()).collect(),
@@ -28,6 +32,82 @@ async fn sharing_authenticated_discovery() {
     timeout(Duration::from_secs(10), exercise())
         .await
         .expect("loopback deadline");
+}
+
+#[tokio::test]
+async fn sharing_requires_both_endpoint_certificates() {
+    let temp = tempfile::tempdir().expect("root");
+    let catalog = Catalog::new(
+        temp.path().to_owned(),
+        tau_proto::BlobLimits::default().stored_bytes,
+    );
+    let client = keys(1, 9, &[2]);
+    let server = keys(2, 9, &[1]);
+    let a = local(&client).await;
+    let b = local(&server).await;
+    let missing = Reference {
+        kind: blobs::KIND,
+        secret: [0; 32],
+    };
+    for caller in [true, false] {
+        let id = if caller { a.id() } else { b.id() };
+        let issue = |root, subject, end| {
+            iroh_ca_dpc::issue(
+                &iroh::SecretKey::from_bytes(&[root; 32]),
+                subject,
+                "host",
+                0,
+                end,
+            )
+            .expect("issue")
+        };
+        for cert in [
+            vec![],
+            issue(77, keys(3, 9, &[]).identity.public(), u64::MAX),
+            issue(88, id, u64::MAX),
+            issue(77, id, 1),
+        ] {
+            let mut dial = keys(1, 9, &[2]);
+            let mut listen = keys(2, 9, &[1]);
+            let bad = if caller { &mut dial } else { &mut listen };
+            Arc::get_mut(bad).expect("unique").certificate = cert;
+            let service = tokio::spawn(accept(
+                b.clone(),
+                listen,
+                catalog.clone(),
+                Default::default(),
+            ));
+            let fleet = Arc::new(Fleet::new(a.clone(), dial, std::iter::once(b.addr())));
+            assert!(fleet.locate(missing).await.is_err());
+            service.abort();
+            let _ = service.await;
+        }
+    }
+    // An authenticated connection cannot outlive a short peer certificate.
+    let mut server = server;
+    let end = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+        + 3;
+    Arc::get_mut(&mut server).expect("unique").certificate = iroh_ca_dpc::issue(
+        &iroh::SecretKey::from_bytes(&[77; 32]),
+        b.id(),
+        "host",
+        0,
+        end,
+    )
+    .expect("issue");
+    let service = tokio::spawn(accept(b.clone(), server, catalog, Default::default()));
+    let fleet = Arc::new(Fleet::new(a.clone(), client, std::iter::once(b.addr())));
+    assert!(matches!(fleet.locate(missing).await, Ok(None)));
+    let link = fleet.connect(&fleet.peers[0]).await.expect("cached link");
+    timeout(Duration::from_secs(6), link.connection.closed())
+        .await
+        .expect("expiry");
+    assert!(fleet.locate(missing).await.is_err());
+    service.abort();
+    tokio::join!(a.close(), b.close());
 }
 
 async fn exercise() {

@@ -54,7 +54,7 @@ stronger security guarantee for adversarial content. Deprecated full-digest
 references retain full verification.
 
 [Opt-in machine sharing](docs/sharing.md) extends known-key reads to a
-cooperative group with pinned endpoint IDs and a shared secret. Trust each
+cooperative group that pins CA-certified endpoint IDs and uses a shared secret. Trust each
 group member to read any original in the state root whose key they know.
 Shell projections inherit remote read access. Verified local copies persist
 after opt-out. Treat network traffic before authentication as untrusted Internet
