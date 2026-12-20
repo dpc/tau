@@ -23,6 +23,10 @@ item retains at most 40 source characters before any ellipsis, quoting delimiter
 or list omission marker is added. Dynamic property path segments, rejected
 values, and allowed values obey these rendering budgets.
 
+Codemode rejection diagnostics use the same bounds and show declared fields
+and constraints. They omit supplied values and undeclared key names, including
+dynamic path segments.
+
 Nearest-name suggestion work has a separate fail-closed budget: it observes at
 most 128 candidates and considers requested or candidate names only when each is
 at most 80 characters. Exceeding either budget produces no suggestion.

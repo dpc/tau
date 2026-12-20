@@ -1,6 +1,7 @@
 //! Framed VM callbacks. A callback has authority only while its exact VM and
 //! outer snippet still own the active slot; Python supplies no agent identity.
 
+use std::borrow::Cow;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -393,7 +394,7 @@ impl Harness {
                 arguments,
             } => (namespace, name, Some(arguments)),
         };
-        let result: Result<_, &'static str> = (|| {
+        let result: Result<_, Cow<'static, str>> = (|| {
             let observe = |reason| self.observe_invalid_call(&key.0, &outer, call_ref, reason);
             let (visible, target) = if let Some(media) = print_media {
                 self.print_target(&key.0, &outer, media)?

@@ -20,6 +20,7 @@ mod scheme;
 mod scoped;
 mod skill_queries;
 mod status;
+mod validation;
 
 fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) {
     let mut h = quiet_provider_harness(dir).expect("harness");
@@ -555,7 +556,7 @@ assert (await tools.exec_command(cmd='echo direct')).stdout == 'direct\n'
 try:
     exec_command(command='echo old')
 except RuntimeError as exc:
-    assert 'invalid tool arguments' in str(exc), exc
+    assert 'missing required argument(s): `cmd`' in str(exc), exc
 else:
     assert False, 'the old command keyword must be rejected'
 first['body'].strip() + '; ' + second['body'].strip()

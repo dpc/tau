@@ -1,9 +1,11 @@
 //! Restricted Python uses the caller's frozen model surface, not configured
 //! peer authority. Inner results have runtime correlation only.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use tau_config::settings::Interpreter;
+use tau_proto::validate_tool_arguments_redacted;
 
 use super::invalid_tool_call::Rejection;
 use super::*;
@@ -854,7 +856,7 @@ impl Harness {
         visible: &ToolName,
         args: serde_json::Value,
         target: &Target,
-    ) -> Result<ToolRequest, (Rejection<'static>, &'static str)> {
+    ) -> Result<ToolRequest, (Rejection<'static>, Cow<'static, str>)> {
         let arguments = if is_exec_patch(&target.spec) {
             let patch = match &args {
                 serde_json::Value::String(patch)
@@ -872,20 +874,24 @@ impl Harness {
             }
             .ok_or((
                 Rejection::PatchShape,
-                "apply_patch expects exactly one keyword argument: patch (str)",
+                "apply_patch expects exactly one keyword argument: patch (str)".into(),
             ))?;
             CborValue::Text(patch.to_owned())
         } else {
             if args.is_string() {
                 return Err((
                     Rejection::NestedSchema,
-                    "tools accept keyword arguments only",
+                    "tools accept keyword arguments only".into(),
                 ));
             }
             tau_proto::json_to_cbor(&args)
         };
-        validate_tool_arguments(&target.spec, &arguments)
-            .map_err(|_| (Rejection::NestedSchema, "invalid tool arguments"))?;
+        validate_tool_arguments_redacted(&target.spec, &arguments).map_err(|error| {
+            (
+                Rejection::NestedSchema,
+                format!("invalid tool arguments: {error}").into(),
+            )
+        })?;
         Ok(ToolRequest {
             call_id: format!("exec-{:032x}", rand::random::<u128>()).into(),
             tool_name: visible.clone(),

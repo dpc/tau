@@ -64,11 +64,8 @@ fn unsigned_example_tool(value: u64) -> ToolSpec {
 fn validate_with_object_work(
     tool: &ToolSpec,
     arguments: &CborValue,
-) -> (
-    Result<(), ToolArgumentValidationError>,
-    ObjectValidationWork,
-) {
-    let mut work = ObjectValidationWork::default();
+) -> (Result<(), ToolArgumentValidationError>, ValidationWork) {
+    let mut work = ValidationWork::new(false);
     let result = validate_json_schema_with_work(
         tool.parameters.as_ref().expect("strict tool schema"),
         arguments,
@@ -108,7 +105,7 @@ fn legacy_validate_json_schema(
             .iter()
             .any(|allowed| json_enum_value_matches(allowed, value))
     {
-        return Err(enum_error(path, enum_values, value));
+        return Err(enum_error(path, enum_values, Some(value)));
     }
     match value {
         CborValue::Map(entries) => legacy_validate_object_schema(schema, entries, path),
@@ -164,7 +161,7 @@ fn legacy_validate_object_schema(
                 .take(MAX_DIAGNOSTIC_ITEMS + 1)
                 .collect::<Vec<_>>();
             allowed.sort_unstable();
-            return Err(unexpected_properties_error(path, &unknown, &allowed));
+            return Err(unexpected_properties_error(path, Some(&unknown), &allowed));
         }
     }
     for (key, field_value) in entries {

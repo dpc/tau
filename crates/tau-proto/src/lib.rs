@@ -193,7 +193,7 @@ pub use tool_output_content::*;
 pub use tool_validation::{
     ToolArgumentRepair, ToolArgumentValidationError, ToolExampleValidationError,
     repair_tool_arguments, tool_example_hint, validate_argument_schema, validate_tool_arguments,
-    validate_tool_examples,
+    validate_tool_arguments_redacted, validate_tool_examples,
 };
 
 /// Current harness-peer wire and extension-visible event contract revision.

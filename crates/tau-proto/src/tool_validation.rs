@@ -218,13 +218,30 @@ pub fn validate_tool_arguments(
     tool: &ToolSpec,
     arguments: &CborValue,
 ) -> Result<(), ToolArgumentValidationError> {
+    validate_tool_arguments_with_work(tool, arguments, &mut ValidationWork::new(false))
+}
+
+/// Validates tool arguments without reflecting supplied values or undeclared
+/// keys in the diagnostic.
+pub fn validate_tool_arguments_redacted(
+    tool: &ToolSpec,
+    arguments: &CborValue,
+) -> Result<(), ToolArgumentValidationError> {
+    validate_tool_arguments_with_work(tool, arguments, &mut ValidationWork::new(true))
+}
+
+fn validate_tool_arguments_with_work(
+    tool: &ToolSpec,
+    arguments: &CborValue,
+    work: &mut ValidationWork,
+) -> Result<(), ToolArgumentValidationError> {
     if !matches!(tool.tool_type, ToolType::Function) {
         return Ok(());
     }
     let Some(schema) = tool.parameters.as_ref() else {
         return Ok(());
     };
-    validate_json_schema(schema, arguments, "$")
+    validate_json_schema_with_work(schema, arguments, "$", work)
 }
 
 /// Validate one resolved native action's options with the ordinary tool schema
@@ -851,12 +868,13 @@ fn validate_json_schema(
     value: &CborValue,
     path: &str,
 ) -> Result<(), ToolArgumentValidationError> {
-    validate_json_schema_with_work(schema, value, path, &mut ObjectValidationWork::default())
+    validate_json_schema_with_work(schema, value, path, &mut ValidationWork::new(false))
 }
 
-/// Exact object-validation work observed by focused complexity tests.
-#[derive(Default)]
-struct ObjectValidationWork {
+/// Diagnostic policy and test-only counters for one validation.
+struct ValidationWork {
+    /// Omit argument values and undeclared keys from diagnoses.
+    hide_input: bool,
     /// Argument map entries visited while building borrowed key views.
     #[cfg(test)]
     indexed_entries: usize,
@@ -868,7 +886,20 @@ struct ObjectValidationWork {
     closed_key_visits: usize,
 }
 
-impl ObjectValidationWork {
+impl ValidationWork {
+    /// Sets the diagnostic policy and starts with no recorded work.
+    fn new(hide_input: bool) -> Self {
+        Self {
+            hide_input,
+            #[cfg(test)]
+            indexed_entries: 0,
+            #[cfg(test)]
+            required_lookups: 0,
+            #[cfg(test)]
+            closed_key_visits: 0,
+        }
+    }
+
     /// Records one argument map entry indexed by the production path.
     fn indexed_entry(&mut self) {
         #[cfg(test)]
@@ -905,7 +936,7 @@ struct ObjectKeyView<'a> {
 impl<'a> ObjectKeyView<'a> {
     /// Builds one borrowed key index with work linear in the argument map
     /// width.
-    fn new(entries: &'a [(CborValue, CborValue)], work: &mut ObjectValidationWork) -> Self {
+    fn new(entries: &'a [(CborValue, CborValue)], work: &mut ValidationWork) -> Self {
         let mut string_keys = path_std_collections::HashSet::with_capacity(entries.len());
         for (key, _) in entries {
             work.indexed_entry();
@@ -937,7 +968,7 @@ fn validate_json_schema_with_work(
     schema: &serde_json::Value,
     value: &CborValue,
     path: &str,
-    work: &mut ObjectValidationWork,
+    work: &mut ValidationWork,
 ) -> Result<(), ToolArgumentValidationError> {
     match schema {
         serde_json::Value::Bool(true) => return Ok(()),
@@ -965,7 +996,11 @@ fn validate_json_schema_with_work(
             .iter()
             .any(|allowed| json_enum_value_matches(allowed, value))
     {
-        return Err(enum_error(path, enum_values, value));
+        return Err(enum_error(
+            path,
+            enum_values,
+            (!work.hide_input).then_some(value),
+        ));
     }
 
     match value {
@@ -1117,7 +1152,7 @@ fn type_error(
 fn enum_error(
     path: &str,
     enum_values: &[serde_json::Value],
-    value: &CborValue,
+    value: Option<&CborValue>,
 ) -> ToolArgumentValidationError {
     let allowed = enum_values
         .iter()
@@ -1125,12 +1160,14 @@ fn enum_error(
         .map(short_json_value)
         .collect::<Vec<_>>();
     let allowed = bounded_list(allowed, enum_values.len());
-    let mut message = format!(
-        "invalid enum value {}; allowed values: {}",
-        short_cbor_value(value),
-        allowed
-    );
-    if let CborValue::Text(text) = value
+    let mut message = match value {
+        Some(value) => format!(
+            "invalid enum value {}; allowed values: {allowed}",
+            short_cbor_value(value),
+        ),
+        None => format!("invalid enum value; allowed values: {allowed}"),
+    };
+    if let Some(CborValue::Text(text)) = value
         && let Some(suggestion) = nearest_name_suggestion(
             text,
             enum_values.iter().filter_map(serde_json::Value::as_str),
@@ -1145,7 +1182,7 @@ fn validate_object_schema(
     schema: &serde_json::Map<String, serde_json::Value>,
     entries: &[(CborValue, CborValue)],
     path: &str,
-    work: &mut ObjectValidationWork,
+    work: &mut ValidationWork,
 ) -> Result<(), ToolArgumentValidationError> {
     let properties = schema
         .get("properties")
@@ -1194,7 +1231,11 @@ fn validate_object_schema(
                 .take(MAX_DIAGNOSTIC_ITEMS + 1)
                 .collect::<Vec<_>>();
             allowed.sort_unstable();
-            return Err(unexpected_properties_error(path, &unknown, &allowed));
+            return Err(unexpected_properties_error(
+                path,
+                (!work.hide_input).then_some(unknown.as_slice()),
+                &allowed,
+            ));
         }
     }
 
@@ -1217,10 +1258,11 @@ fn validate_object_schema(
         match schema.get("additionalProperties") {
             Some(serde_json::Value::Bool(false)) => {}
             Some(additional_schema @ serde_json::Value::Object(_)) => {
+                let segment = if work.hide_input { "*" } else { field_name };
                 validate_json_schema_with_work(
                     additional_schema,
                     field_value,
-                    &child_path(path, field_name),
+                    &child_path(path, segment),
                     work,
                 )?;
             }
@@ -1261,17 +1303,9 @@ fn missing_required_error(path: &str, names: &[&str]) -> ToolArgumentValidationE
 
 fn unexpected_properties_error(
     path: &str,
-    names: &[&str],
+    names: Option<&[&str]>,
     allowed: &[&str],
 ) -> ToolArgumentValidationError {
-    let quoted = bounded_list(
-        names
-            .iter()
-            .take(MAX_DIAGNOSTIC_ITEMS)
-            .map(|name| format!("`{}`", bounded_text(name, MAX_DIAGNOSTIC_ITEM_CHARS)))
-            .collect::<Vec<_>>(),
-        names.len(),
-    );
     let allowed = if allowed.is_empty() {
         "none".to_owned()
     } else {
@@ -1285,10 +1319,21 @@ fn unexpected_properties_error(
         )
     };
     let noun = if path == "$" { "argument" } else { "property" };
-    ToolArgumentValidationError::new(
-        path,
-        format!("unexpected {noun}(s): {quoted}; allowed fields: {allowed}"),
-    )
+    let unexpected = match names {
+        Some(names) => {
+            let quoted = bounded_list(
+                names
+                    .iter()
+                    .take(MAX_DIAGNOSTIC_ITEMS)
+                    .map(|name| format!("`{}`", bounded_text(name, MAX_DIAGNOSTIC_ITEM_CHARS)))
+                    .collect(),
+                names.len(),
+            );
+            format!("unexpected {noun}(s): {quoted}")
+        }
+        None => format!("unexpected {noun}(s)"),
+    };
+    ToolArgumentValidationError::new(path, format!("{unexpected}; allowed fields: {allowed}"))
 }
 
 fn bounded_list(items: Vec<String>, total_items: usize) -> String {
@@ -1304,7 +1349,7 @@ fn validate_array_schema(
     schema: &serde_json::Map<String, serde_json::Value>,
     values: &[CborValue],
     path: &str,
-    work: &mut ObjectValidationWork,
+    work: &mut ValidationWork,
 ) -> Result<(), ToolArgumentValidationError> {
     if let Some(min_items) = schema
         .get("minItems")
