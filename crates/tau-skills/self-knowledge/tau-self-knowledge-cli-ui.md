@@ -94,7 +94,25 @@ diagnostics and internal prompts even with `show-internal-prompts` on.
 
 ## Prompt history and editing
 
-Default `Enter` submits; `Shift-Enter`/`Alt-Enter` inserts a newline.
+By default, `Enter` queues your prompt. `Ctrl-Enter` submits it with zero
+delay at the next point where the agent can accept input. `Shift-Enter` or
+`Alt-Enter` inserts a newline. If you see a completion preview, either prompt
+action accepts it instead.
+
+Queueing can start an idle agent or wake an input-only `wait` if it is the
+only outstanding call. Queued input can join a continuation already due to
+run, but does not interrupt inference or foreground tools or start a response
+on its own while background calls are running. Bare `wait()` waits for
+background work. `Ctrl-Enter` can wake a wait for tool work but does not cancel
+inference.
+
+With an empty editor and an agent selected, `Ctrl-Enter` requests delivery
+of any pending input without sending a blank prompt. Empty `Enter` leaves
+pending input queued.
+
+See the [CLI keybindings reference](https://github.com/dpc/tau/blob/master/docs/cli-keybindings.md)
+for all defaults and action names.
+
 `Ctrl-C` clears a nonempty draft (undoable). On an empty draft, the first
 `Ctrl-C` arms cancellation and a second consecutive press cancels the current
 response. `Ctrl-D` exits only when no agent/session work is in progress;
@@ -108,8 +126,7 @@ agents; configure Backspace to send DEL or override the binding.
 For a paste of at least 8 KiB, Tau uploads normalized text and inserts an
 editable blob reference rather than submitting the text. See
 `tau-self-knowledge-blobs` for upload failure, Enter retry, Ctrl-C
-discard, and retention behavior. `docs/cli-keybindings.md` is the complete
-key reference.
+discard, and retention behavior.
 
 Submitted prompts are kept in the current process and persisted under the state directory as `prompt-history.cbor`. Up/Down navigate prompt history. Built-in key bindings also support prompt undo/redo, Ctrl-R history search, Ctrl-O/Ctrl-G external editor integration, and shell-backed prompt insertion commands. Run `:prompt respond [response_rel_idx]` to open the editor with a prior response. Zero selects the newest response. Use `:prompt respond-history` or shifted `C-O` to put the complete durable Markdown conversation below the existing trailer marker. If your terminal reports bare `^O`, you keep ordinary `C-o`.
 
