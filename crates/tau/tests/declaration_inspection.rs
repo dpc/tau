@@ -13,18 +13,25 @@ fn inspect(root: &Path, extension: &str) -> Output {
 
 /// Run declaration inspection using explicit ordered config options.
 fn inspect_with_args(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_tau"))
+    inspection_command(root)
+        .args(args)
+        .args(["dev", "preview-declarations"])
+        .output()
+        .expect("run declaration CLI")
+}
+
+/// Isolates declaration tests from the developer's Tau settings.
+fn inspection_command(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tau"));
+    command
         .env_clear()
         .envs(tau_test_support::llvm_profile_environment())
         .env("HOME", root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_STATE_HOME", root.join("state"))
         .env("XDG_RUNTIME_DIR", root.join("runtime"))
-        .current_dir(root)
-        .args(args)
-        .args(["dev", "preview-declarations"])
-        .output()
-        .expect("run declaration CLI")
+        .current_dir(root);
+    command
 }
 
 /// The deployment launcher sees the complete inner argv after a profile clears
@@ -156,6 +163,44 @@ fn declaration_cli_inspects_utils_without_state_or_agent_context() {
     assert!(!String::from_utf8_lossy(&output.stdout).contains("CONTEXT_DISCOVERY_CANARY"));
     assert!(!root.path().join("state").exists());
     assert!(!root.path().join("runtime").exists());
+}
+
+/// The collector ignores the runtime-only state-access force while it still
+/// validates the environment it uses to choose and configure extensions.
+#[test]
+fn declaration_cli_ignores_runtime_state_access_environment() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let run = |enable| {
+        inspection_command(root.path())
+            .env("TAU_EXTENSION_TAU_STATE_ACCESS", "not-a-mode")
+            .env("TAU_ENABLE_EXTENSIONS", enable)
+            .args([
+                "--disable-extensions-all",
+                "--enable-extension",
+                "std-utils",
+                "dev",
+                "preview-declarations",
+            ])
+            .output()
+            .expect("run declaration CLI")
+    };
+    let output = run("std-utils");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON inventory");
+    assert_eq!(value["extensions"][0]["outcome"], "complete_declarations");
+    assert!(!root.path().join("state").exists());
+
+    let output = run(",");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("TAU_ENABLE_EXTENSIONS") && stderr.contains("empty"),
+        "{stderr}"
+    );
 }
 
 /// Config-owned provider candidates survive inaccessible runtime credentials

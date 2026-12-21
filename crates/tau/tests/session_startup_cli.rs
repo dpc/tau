@@ -357,22 +357,138 @@ fn public_attach_rejects_explicit_launch_override_flags() {
     }
 }
 
-/// Profile environment selection remains active for a command that launches a
-/// scratch Tau process, preventing attach's exemption from leaking into other
-/// launcher paths.
+/// Version and offline trace ignore ambient aliases but still report explicit
+/// incompatible flags before doing work.
 #[test]
-fn public_dev_tmux_still_rejects_ambient_profile_selection() {
+fn public_offline_commands_distinguish_alias_flags_from_environment() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let output = tau_command(&temp)
-        .env("TAU_PROFILE", "focused")
-        .args(["dev", "tmux", "start"])
+    let invoke = || {
+        let mut cmd = tau_command(&temp);
+        cmd.env("TAU_PROVIDER_ALIASES", "{")
+            .env("TAU_MODEL_ALIASES", "{");
+        cmd
+    };
+    let output = invoke().arg("--version").output().expect("run public tau");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).starts_with("tau"));
+
+    for args in [&["--version"][..], &["agent", "trace", "missing-agent"]] {
+        for flag in [
+            ["--provider-alias", "default=work"],
+            ["--model-alias", "fast=provider/model"],
+        ] {
+            let output = invoke().args(flag).args(args).output().expect("run Tau");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{args:?} {flag:?}");
+            assert!(
+                stderr.contains(flag[0]) && stderr.contains("cannot apply"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+/// Only tmux start launches Tau. Operations on an existing scratch session
+/// should reach target lookup even with poisoned startup configuration.
+#[test]
+fn public_dev_tmux_checks_startup_environment_only_when_starting() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cases = [
+        (
+            "TAU_PROFILE",
+            "focused",
+            "cannot use a configuration profile",
+        ),
+        ("TAU_PROVIDER_ALIASES", "{", "TAU_PROVIDER_ALIASES"),
+        ("TAU_MODEL_ALIASES", "{", "TAU_MODEL_ALIASES"),
+        ("TAU_ENABLE_EXTENSIONS", ",", "TAU_ENABLE_EXTENSIONS"),
+        (
+            "TAU_EXTENSION_TAU_STATE_ACCESS",
+            "not-a-mode",
+            "TAU_EXTENSION_TAU_STATE_ACCESS",
+        ),
+    ];
+    for (key, value, diagnostic) in cases {
+        let output = tau_command(&temp)
+            .env(key, value)
+            .args(["dev", "tmux", "start", "--scratch-root", "absent"])
+            .output()
+            .expect("run public tau");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{key}");
+        assert!(stderr.contains(diagnostic), "{stderr}");
+    }
+
+    for action in ["capture", "send", "stop"] {
+        let mut command = tau_command(&temp);
+        command.envs(cases.map(|(key, value, _)| (key, value)));
+        command.args(["dev", "tmux", action, "--scratch-root", "absent"]);
+        if action == "send" {
+            command.arg("hello");
+        }
+        let output = command.output().expect("run public tau");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{action}");
+        assert!(
+            stderr.contains("does not exist or is not a directory"),
+            "{stderr}"
+        );
+    }
+}
+
+/// Both launch paths must still validate malformed public aliases: the outer
+/// CLI before lowering them, and direct harness dispatch in its own loader.
+#[test]
+fn public_harness_startup_still_validates_ambient_aliases() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    for args in [
+        &["--prompt-stdin"][..],
+        &["component", "harness"],
+        &["component", "harness", "--initial-ui-stdio"],
+    ] {
+        for key in ["TAU_PROVIDER_ALIASES", "TAU_MODEL_ALIASES"] {
+            let output = tau_command(&temp)
+                .env(key, "{")
+                .args(args)
+                .stdin(Stdio::null())
+                .output()
+                .expect("run public tau");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{args:?} {key}");
+            assert!(stderr.contains(key) && stderr.contains("JSON"), "{stderr}");
+        }
+    }
+}
+
+/// The built-in debug dump keeps working in a shell with unrelated launch
+/// configuration.
+#[test]
+fn public_dump_initial_prompt_ignores_ambient_launch_settings() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dump = temp.path().join("dump");
+    let invoke = || {
+        let mut command = tau_command(&temp);
+        command
+            .args(["dev", "dump-initial-prompt", "--message", "hi", "--out"])
+            .arg(&dump);
+        command
+    };
+    let clean = invoke().output().expect("run public tau");
+    let inherited = invoke()
+        .env("TAU_PROFILE", "missing-profile")
+        .env("TAU_PROVIDER_ALIASES", "{")
+        .env("TAU_ENABLE_EXTENSIONS", ",")
+        .env("TAU_EXTENSION_TAU_STATE_ACCESS", "not-a-mode")
         .output()
         .expect("run public tau");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(!output.status.success());
-    assert!(
-        stderr.contains("cannot use a configuration profile"),
-        "{stderr}"
+    assert_eq!(
+        String::from_utf8_lossy(&inherited.stderr),
+        String::from_utf8_lossy(&clean.stderr),
     );
+    assert_eq!(inherited.status, clean.status);
+    assert_eq!(inherited.stdout, clean.stdout);
 }

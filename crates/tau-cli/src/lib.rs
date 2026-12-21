@@ -764,8 +764,9 @@ fn consumes_harness_settings(command: &DispatchCommand) -> bool {
     }
 }
 
-/// Returns whether a dispatch path must reject all public alias inputs even if
-/// another internal validation path happens to inspect harness settings.
+/// Returns whether a dispatch path rejects explicit alias flags even if an
+/// internal validation path inspects harness settings. Of these paths, only
+/// `dev tmux start` also rejects inherited alias variables.
 fn rejects_model_reference_alias_inputs(command: &DispatchCommand) -> bool {
     !consumes_harness_settings(command)
         || matches!(
@@ -958,29 +959,10 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
                 std::env::var_os(key)
             }
         };
-        // Blob and identity commands are independent of startup aliases
-        // inherited from the terminal environment.
-        let alias_environment = |name| {
-            if !version
-                && matches!(
-                    &command,
-                    Some(cli::Command::Blob { .. } | cli::Command::Share { .. })
-                )
-            {
-                None
-            } else {
-                ambient(name)
-            }
-        };
-        let provider_alias_environment =
-            alias_environment(tau_config::settings::TAU_PROVIDER_ALIASES_ENV);
-        let model_alias_environment =
-            alias_environment(tau_config::settings::TAU_MODEL_ALIASES_ENV);
         let alias_input_presence = ModelReferenceAliasInputPresence {
             provider_flag: !harness.provider_alias.is_empty(),
             model_flag: !harness.model_alias.is_empty(),
-            provider_environment: provider_alias_environment.is_some(),
-            model_environment: model_alias_environment.is_some(),
+            ..Default::default()
         };
         if version {
             check_launch_flags(
@@ -1051,6 +1033,20 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
                 command: cli::DevCommand::DumpInitialPrompt { .. }
             })
         );
+        let preview_declarations = matches!(
+            &command,
+            DispatchCommand::Other(cli::Command::Dev {
+                command: cli::DevCommand::PreviewDeclarations,
+            })
+        );
+        let dev_tmux_start = matches!(
+            &command,
+            DispatchCommand::Other(cli::Command::Dev {
+                command: cli::DevCommand::Tmux {
+                    command: cli::DevTmuxCommand::Start(_),
+                },
+            })
+        );
         let consumes_harness_settings = consumes_harness_settings(&command);
         // Provider maintenance loads settings to resolve instance names and
         // named secrets, without starting or validating a live harness.
@@ -1062,14 +1058,7 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
             || provider_maintenance
             || matches!(&command, DispatchCommand::Other(cli::Command::Blob { .. }));
         if !harness.extra_agents_dirs.is_empty()
-            && (!consumes_harness_settings
-                || dump_initial_prompt
-                || matches!(
-                    &command,
-                    DispatchCommand::Other(cli::Command::Dev {
-                        command: cli::DevCommand::PreviewDeclarations,
-                    })
-                ))
+            && (!consumes_harness_settings || dump_initial_prompt || preview_declarations)
         {
             return Err(CliError::Participant(
                 "--agents-dir requires starting a harness".to_owned(),
@@ -1112,15 +1101,26 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
         let harness_config_file = supports_file
             .then(tau_config::paths::harness_config_file)
             .flatten();
-        if rejects_model_reference_alias_inputs(&command) || direct_harness_component {
+        // A direct harness component reads its own alias environment. The tmux
+        // launcher checks inherited inputs before handing off to a scratch Tau.
+        let rejects_alias_inputs =
+            rejects_model_reference_alias_inputs(&command) || direct_harness_component;
+        let alias_environment = |key| {
+            if !rejects_alias_inputs || dev_tmux_start {
+                ambient(key)
+            } else {
+                None
+            }
+        };
+        let provider_alias_environment =
+            alias_environment(tau_config::settings::TAU_PROVIDER_ALIASES_ENV);
+        let model_alias_environment =
+            alias_environment(tau_config::settings::TAU_MODEL_ALIASES_ENV);
+        if rejects_alias_inputs {
             reject_model_reference_alias_inputs(
                 ModelReferenceAliasInputPresence {
-                    provider_environment: !direct_harness_component
-                        && !attaching
-                        && alias_input_presence.provider_environment,
-                    model_environment: !direct_harness_component
-                        && !attaching
-                        && alias_input_presence.model_environment,
+                    provider_environment: provider_alias_environment.is_some(),
+                    model_environment: model_alias_environment.is_some(),
                     ..alias_input_presence
                 },
                 if direct_harness_component {
@@ -1134,12 +1134,8 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
         }
         let alias_config_overrides = tau_config::settings::model_reference_alias_config_overrides(
             tau_config::settings::ModelReferenceAliasSources {
-                provider_environment: (!direct_harness_component && !attaching)
-                    .then_some(provider_alias_environment)
-                    .flatten(),
-                model_environment: (!direct_harness_component && !attaching)
-                    .then_some(model_alias_environment)
-                    .flatten(),
+                provider_environment: provider_alias_environment,
+                model_environment: model_alias_environment,
                 provider_cli: &harness.provider_alias,
                 model_cli: &harness.model_alias,
             },
@@ -1160,27 +1156,8 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
                 &extension_cli_overrides,
             )?;
         }
-        let profile_was_selected = profile_was_explicitly_selected
-            || ambient(tau_config::settings::TAU_PROFILE_ENV).is_some();
-        let reads_extension_environment = match &command {
-            DispatchCommand::Startup {
-                mode: StartupMode::New | StartupMode::Resume(_),
-                ..
-            } => true,
-            DispatchCommand::Other(cli::Command::Dev {
-                command:
-                    cli::DevCommand::PrintPrompt { .. }
-                    | cli::DevCommand::PrintSystemPrompt
-                    | cli::DevCommand::PrintSkills { .. }
-                    | cli::DevCommand::PrintAgentsMd { .. }
-                    | cli::DevCommand::PrintTools
-                    | cli::DevCommand::PreviewDeclarations
-                    | cli::DevCommand::Tmux { .. },
-            }) => true,
-            DispatchCommand::Other(cli::Command::Component { name, .. }) => name == "harness",
-            DispatchCommand::Other(cli::Command::Serve { .. }) => true,
-            _ => false,
-        };
+        let reads_extension_environment =
+            (consumes_harness_settings && !dump_initial_prompt) || dev_tmux_start;
         let environment_extension_names = if reads_extension_environment {
             tau_config::settings::parse_enable_extensions_env(ambient(
                 tau_config::settings::TAU_ENABLE_EXTENSIONS_ENV,
@@ -1189,7 +1166,9 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
         } else {
             Vec::new()
         };
-        if reads_extension_environment {
+        // Declaration inspection never applies the runtime state-access
+        // override. Isolated exec still applies it in the child harness.
+        if reads_extension_environment && !preview_declarations {
             tau_config::settings::parse_tau_state_access_env(std::env::var_os(
                 tau_config::settings::TAU_EXTENSION_TAU_STATE_ACCESS_ENV,
             ))
@@ -1254,6 +1233,8 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
             DispatchCommand::Other(cli::Command::Dev {
                 command: cli::DevCommand::Tmux { .. },
             }) => {
+                let profile_was_selected = profile_was_explicitly_selected
+                    || (dev_tmux_start && ambient(tau_config::settings::TAU_PROFILE_ENV).is_some());
                 reject_dev_tmux_startup_overrides(
                     profile_was_selected.then_some("selected"),
                     harness.role.as_deref(),
@@ -1290,12 +1271,7 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
 
         // Declaration inspection owns a config-only loader. Do not route it
         // through ordinary validators that also consult state-owned settings.
-        if matches!(
-            &command,
-            DispatchCommand::Other(cli::Command::Dev {
-                command: cli::DevCommand::PreviewDeclarations,
-            })
-        ) {
+        if preview_declarations {
             return preview_declarations::run(
                 harness.profile.as_deref(),
                 harness_config_file.as_deref(),
@@ -1316,6 +1292,15 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
                     )
                     .map_err(|error| CliError::Participant(error.to_string()))
                 })?
+            } else if dump_initial_prompt {
+                // The dump itself uses built-ins. Keep the CLI preflight, but
+                // don't select an ambient launch profile for it.
+                tau_config::settings::selected_profile_in_from_sources(
+                    &path_tau_config_settings::TauDirs::default(),
+                    None,
+                    None,
+                )
+                .map_err(|error| CliError::Participant(error.to_string()))?
             } else {
                 tau_config::settings::selected_profile(harness.profile.as_deref())
                     .map_err(|error| CliError::Participant(error.to_string()))?

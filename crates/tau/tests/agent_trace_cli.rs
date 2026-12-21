@@ -42,6 +42,8 @@ fn start_agent(
 /// Runs the real CLI trace command against an externally held writer lock.
 fn trace(root: &std::path::Path, agents_dir: &std::path::Path, agent_id: &AgentId) -> Vec<u8> {
     let output = support::isolated_tau_command(tau_bin(), root)
+        .env("TAU_PROVIDER_ALIASES", "{")
+        .env("TAU_MODEL_ALIASES", "{")
         .args([
             "agent",
             "trace",
