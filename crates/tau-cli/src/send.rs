@@ -1,10 +1,13 @@
 //! Headless command submission client.
 
 use std::io as path_std_io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use tau_proto::{Event, HarnessInputMessage, HarnessOutputMessage};
+use tau_proto::{
+    Event, HarnessInputMessage, HarnessOutputMessage, UiCreateAgentInitialPrompt,
+    UiCreateAgentOutcome,
+};
 
 use crate::CliError;
 use crate::chat::extension_command;
@@ -233,6 +236,26 @@ fn send_message(
         CliError::Participant(format!("no running daemon for session `{session_id}`"))
     })?;
     let socket_path = tau_harness::runtime_dir::socket_path(&harness_path);
+    send_message_to_socket(&socket_path, session_id, message, COMMAND_RESPONSE_TIMEOUT)
+}
+
+fn send_message_to_socket(
+    socket_path: &Path,
+    session_id: &tau_proto::SessionId,
+    message: HarnessInputMessage,
+    timeout: Duration,
+) -> Result<(), CliError> {
+    if let HarnessInputMessage::Emit(emit) = &message
+        && let Event::UiCreateAgent(request) = emit.event.as_ref()
+    {
+        return send_prompt(
+            socket_path,
+            session_id,
+            &message,
+            &request.request_id,
+            Instant::now() + timeout,
+        );
+    }
     let effort_command = matches!(
         &message,
         HarnessInputMessage::Emit(tau_proto::Emit { event, .. })
@@ -246,10 +269,10 @@ fn send_message(
                 | HarnessInputMessage::UiDebugEventStatsRequest(_)
         )
     {
-        let deadline = Instant::now() + COMMAND_RESPONSE_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         let (mut reader, mut writer, harness_protocol_version) =
             crate::ui_client::connect_ui_client_until_with_version(
-                &socket_path,
+                socket_path,
                 "tau-dev-send",
                 session_id,
                 deadline,
@@ -269,10 +292,94 @@ fn send_message(
         );
     } else {
         let (_reader, mut writer) =
-            crate::ui_client::connect_ui_client(&socket_path, "tau-dev-send", Some(session_id))?;
+            crate::ui_client::connect_ui_client(socket_path, "tau-dev-send", Some(session_id))?;
         crate::ui_client::send_message(&mut writer, &message)?;
     }
     Ok(())
+}
+
+/// Send once on an admitted socket, then wait only for prompt admission.
+fn send_prompt(
+    socket_path: &Path,
+    session_id: &tau_proto::SessionId,
+    message: &HarnessInputMessage,
+    request_id: &str,
+    deadline: Instant,
+) -> Result<(), CliError> {
+    let (mut reader, mut writer) = crate::ui_client::connect_ui_client_until(
+        socket_path,
+        "tau-dev-send",
+        session_id,
+        deadline,
+    )?;
+    if Instant::now() >= deadline {
+        return Err(CliError::Participant(
+            "prompt submission deadline elapsed before sending".to_owned(),
+        ));
+    }
+    crate::ui_client::send_message(&mut writer, message).map_err(unconfirmed_prompt)?;
+    read_prompt_acceptance(&mut reader, session_id, request_id, deadline)
+}
+
+/// Ignore unrelated traffic without extending the absolute submission deadline.
+fn read_prompt_acceptance(
+    reader: &mut crate::ui_client::UiInputReader,
+    session_id: &tau_proto::SessionId,
+    request_id: &str,
+    deadline: Instant,
+) -> Result<(), CliError> {
+    loop {
+        if Instant::now() >= deadline {
+            return Err(unconfirmed_prompt("deadline elapsed"));
+        }
+        let message = reader.read_message().map_err(unconfirmed_prompt)?;
+        // The reader may already have buffered a frame when the deadline
+        // expires.
+        if Instant::now() >= deadline {
+            return Err(unconfirmed_prompt("deadline elapsed"));
+        }
+        match message {
+            Some(HarnessOutputMessage::Deliver(delivery)) if !delivery.replay => {
+                if let Event::UiCreateAgentResult(result) = delivery.into_event()
+                    && &result.session_id == session_id
+                    && result.request_id == request_id
+                {
+                    return match result.outcome {
+                        UiCreateAgentOutcome::Created {
+                            initial_prompt: UiCreateAgentInitialPrompt::Queued,
+                            ..
+                        } => Ok(()),
+                        UiCreateAgentOutcome::Created {
+                            initial_prompt: UiCreateAgentInitialPrompt::Absent,
+                            ..
+                        } => Err(CliError::Participant(
+                            "harness created the agent without queuing its initial prompt"
+                                .to_owned(),
+                        )),
+                        UiCreateAgentOutcome::Rejected { message, .. } => {
+                            Err(CliError::Participant(format!("prompt rejected: {message}")))
+                        }
+                    };
+                }
+            }
+            Some(HarnessOutputMessage::Disconnect(disconnect)) => {
+                return Err(unconfirmed_prompt(
+                    disconnect
+                        .reason
+                        .as_deref()
+                        .unwrap_or("daemon disconnected"),
+                ));
+            }
+            None => return Err(unconfirmed_prompt("daemon disconnected")),
+            _ => {}
+        }
+    }
+}
+
+fn unconfirmed_prompt(reason: impl std::fmt::Display) -> CliError {
+    CliError::Participant(format!(
+        "prompt acceptance unconfirmed: {reason}; submission was not retried"
+    ))
 }
 
 /// Formats one requester-directed command result for unconditional headless

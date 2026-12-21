@@ -1,10 +1,11 @@
-use std::io::BufWriter;
+use std::io::{BufWriter, Read, Write};
 use std::os::unix::net as path_std_os_unix_net;
 use std::time as path_std_time;
 
 use tau_proto::{
-    Event, HarnessInputMessage, HarnessOutputMessage, NodeId, PromptOriginator, UiRoleUpdateAction,
-    UiTreeNavigationTarget,
+    Event, EventDelivery, HarnessInputMessage, HarnessOutputMessage, NodeId, PromptOriginator,
+    SessionAccepted, UiCreateAgent, UiCreateAgentInitialPrompt, UiCreateAgentOutcome,
+    UiCreateAgentRejection, UiCreateAgentResult, UiRoleUpdateAction, UiTreeNavigationTarget,
 };
 
 use super::{
@@ -16,6 +17,255 @@ use crate::test_support::TREE_PREVIEW_PARITY_NOTICE;
 use crate::ui_prompt::DEFAULT_AGENT_ROLE;
 
 const SESSION_ID: &str = "test-session";
+
+fn with_prompt_peer(
+    timeout: path_std_time::Duration,
+    respond: impl FnOnce(
+        &mut tau_proto::HarnessOutputWriter<path_std_os_unix_net::UnixStream>,
+        UiCreateAgent,
+    ) + Send
+    + 'static,
+) -> Result<(), crate::CliError> {
+    let directory = tempfile::tempdir().expect("socket directory");
+    let socket = directory.path().join("harness.sock");
+    let listener = path_std_os_unix_net::UnixListener::bind(&socket).expect("listen");
+    let session_id = SESSION_ID.parse().expect("session");
+    let peer = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(path_std_time::Duration::from_secs(4)))
+            .expect("peer timeout");
+        let mut input = tau_proto::HarnessInputReader::new(stream.try_clone().expect("clone"));
+        let mut output = tau_proto::HarnessOutputWriter::new(stream);
+        let Some(HarnessInputMessage::Hello(hello)) = input.read_message().expect("hello") else {
+            panic!("expected UI hello");
+        };
+        assert_eq!(
+            hello
+                .expected_session_id
+                .as_ref()
+                .map(tau_proto::SessionId::as_str),
+            Some(SESSION_ID)
+        );
+        output
+            .write_message(&HarnessOutputMessage::SessionAccepted(SessionAccepted {
+                session_id: SESSION_ID.parse().expect("session"),
+                harness_protocol_version: None,
+            }))
+            .expect("admit");
+        output.flush().expect("flush");
+        let Some(HarnessInputMessage::Emit(emit)) = input.read_message().expect("submission")
+        else {
+            panic!("expected prompt submission without subscribing");
+        };
+        let Event::UiCreateAgent(request) = *emit.event else {
+            panic!("expected create-agent prompt");
+        };
+        assert_eq!(
+            request.initial_prompt.as_deref(),
+            Some("normal user message")
+        );
+        respond(&mut output, request);
+        assert!(input.read_message().expect("client detached").is_none());
+        listener
+    });
+    let message = message("normal user message").expect("classify prompt");
+    let result = super::send_message_to_socket(&socket, &session_id, message, timeout);
+    let listener = peer.join().expect("peer");
+    listener.set_nonblocking(true).expect("nonblocking");
+    assert_eq!(
+        listener.accept().expect_err("no reconnection").kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    result
+}
+
+fn prompt_result(request: UiCreateAgent, outcome: UiCreateAgentOutcome) -> HarnessOutputMessage {
+    HarnessOutputMessage::Deliver(EventDelivery::direct(Event::UiCreateAgentResult(
+        UiCreateAgentResult {
+            request_id: request.request_id,
+            session_id: request.session_id,
+            outcome,
+        },
+    )))
+}
+
+fn created(initial_prompt: UiCreateAgentInitialPrompt) -> UiCreateAgentOutcome {
+    UiCreateAgentOutcome::Created {
+        agent_id: "test-agent".parse().expect("agent"),
+        initial_prompt,
+    }
+}
+
+#[test]
+fn headless_prompt_ignores_unrelated_results_and_detaches_at_acceptance() {
+    with_prompt_peer(path_std_time::Duration::from_secs(3), |output, request| {
+        let rejected = UiCreateAgentOutcome::Rejected {
+            reason: UiCreateAgentRejection::RoleUnavailable,
+            message: "unrelated rejection".to_owned(),
+            agent_id: None,
+        };
+        let mut wrong_request = request.clone();
+        wrong_request.request_id = "other-request".to_owned();
+        let mut wrong_session = request.clone();
+        wrong_session.session_id = "other-session".parse().expect("session");
+        for frame in [
+            HarnessOutputMessage::Deliver(EventDelivery::direct(Event::HarnessNotice(
+                tau_proto::HarnessNotice {
+                    kind: tau_proto::notice_kind::HARNESS_NOTICE.to_owned(),
+                    message: "unrelated command response".to_owned(),
+                    level: tau_proto::NoticeLevel::Info,
+                    purpose: tau_proto::NoticePurpose::Response,
+                },
+            ))),
+            prompt_result(wrong_request, rejected.clone()),
+            prompt_result(wrong_session, rejected),
+            prompt_result(request, created(UiCreateAgentInitialPrompt::Queued)),
+        ] {
+            output.write_message(&frame).expect("frame");
+        }
+        output.flush().expect("flush");
+        // The fixture waits for the client to detach without sending any
+        // inference events or closing its write side.
+    })
+    .expect("matching acceptance");
+}
+
+#[test]
+fn headless_prompt_requires_the_initial_prompt_to_be_queued() {
+    for (outcome, expected) in [
+        (
+            created(UiCreateAgentInitialPrompt::Absent),
+            "without queuing",
+        ),
+        (
+            UiCreateAgentOutcome::Rejected {
+                reason: UiCreateAgentRejection::InitialPromptFailed,
+                message: "could not admit the initial prompt".to_owned(),
+                agent_id: Some("test-agent".parse().expect("agent")),
+            },
+            "prompt rejected: could not admit the initial prompt",
+        ),
+    ] {
+        let error = with_prompt_peer(
+            path_std_time::Duration::from_secs(3),
+            move |output, request| {
+                output
+                    .write_message(&prompt_result(request, outcome))
+                    .expect("result");
+                output.flush().expect("flush");
+            },
+        )
+        .expect_err("prompt was not queued");
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn headless_prompt_transport_failures_leave_acceptance_unconfirmed() {
+    const MALFORMED: &[u8] = &[0xff];
+    let decode_failure = tau_proto::decode_harness_output_from_slice(MALFORMED)
+        .expect_err("invalid CBOR")
+        .to_string();
+    for (response, expected) in [
+        ("eof", "daemon disconnected"),
+        ("disconnect", "connection closed by test peer"),
+        ("malformed", decode_failure.as_str()),
+        ("no reply", "deadline elapsed"),
+    ] {
+        let error = with_prompt_peer(path_std_time::Duration::from_secs(1), move |output, _| {
+            match response {
+                "eof" => output
+                    .get_ref()
+                    .shutdown(std::net::Shutdown::Write)
+                    .expect("EOF"),
+                "disconnect" => {
+                    output
+                        .write_message(&HarnessOutputMessage::Disconnect(tau_proto::Disconnect {
+                            reason: Some("connection closed by test peer".to_owned()),
+                        }))
+                        .expect("disconnect");
+                }
+                "malformed" => output.get_ref().write_all(MALFORMED).expect("invalid CBOR"),
+                "no reply" => {}
+                _ => unreachable!(),
+            }
+            output.flush().expect("flush");
+        })
+        .expect_err(response);
+        let message = error.to_string();
+        assert!(
+            message.contains("prompt acceptance unconfirmed"),
+            "{response}: {message}"
+        );
+        assert!(message.contains(expected), "{response}: {message}");
+        assert!(
+            message.contains("submission was not retried"),
+            "{response}: {message}"
+        );
+    }
+}
+
+struct LateReplyTail {
+    /// Remaining bytes of a valid matching result.
+    bytes: std::io::Cursor<Vec<u8>>,
+    /// Withhold those bytes until the submission deadline has expired.
+    deadline: path_std_time::Instant,
+    /// Lets the test distinguish completing the read from skipping it.
+    read: std::sync::mpsc::Sender<usize>,
+}
+
+impl Read for LateReplyTail {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        while let Some(remaining) = self
+            .deadline
+            .checked_duration_since(path_std_time::Instant::now())
+        {
+            std::thread::sleep(remaining);
+        }
+        let bytes = self.bytes.read(buffer)?;
+        self.read.send(bytes).expect("read observer");
+        Ok(bytes)
+    }
+}
+
+#[test]
+fn headless_prompt_rejects_a_matching_reply_that_finishes_decoding_after_deadline() {
+    let session_id = SESSION_ID.parse::<tau_proto::SessionId>().expect("session");
+    let Some(Event::UiCreateAgent(request)) = event("normal user message") else {
+        panic!("expected prompt");
+    };
+    let request_id = request.request_id.clone();
+    let mut bytes = Vec::new();
+    let mut output = tau_proto::HarnessOutputWriter::new(&mut bytes);
+    output
+        .write_message(&prompt_result(
+            request,
+            created(UiCreateAgentInitialPrompt::Queued),
+        ))
+        .expect("result");
+    let tail = bytes.split_off(bytes.len() / 2);
+    let tail_len = tail.len();
+    let (read, observed) = std::sync::mpsc::channel();
+    let deadline = path_std_time::Instant::now() + path_std_time::Duration::from_secs(1);
+    let source = std::io::Cursor::new(bytes).chain(LateReplyTail {
+        bytes: std::io::Cursor::new(tail),
+        deadline,
+        read,
+    });
+    let mut reader = tau_proto::PeerInputReader::new(Box::new(source) as Box<dyn Read + Send>);
+    let error = super::read_prompt_acceptance(&mut reader, &session_id, &request_id, deadline)
+        .expect_err("expired deadline");
+    assert_eq!(
+        observed.try_recv().expect("read completed across deadline"),
+        tail_len
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("acceptance unconfirmed: deadline elapsed")
+    );
+}
 
 /// Headless execution subscribes before discovery, targets the advertised
 /// nonce, sends exactly once, and returns only after authenticated acceptance.

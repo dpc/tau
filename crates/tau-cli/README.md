@@ -174,5 +174,11 @@ The current implementation has a socket reader thread, renderer path, redraw/tim
 ## Command paths
 
 Interactive chat, `tau dev send`, and `--prompt-stdin` should share socket/session setup and prompt construction wherever possible. Mode-specific command capabilities are fine, but avoid duplicating protocol handshakes or command parsing in separate paths.
-Bare `:tree` is a one-shot exception to fire-and-forget `tau dev send`: it
-waits for and prints the harness's single requester-directed multiline notice.
+
+For prompt submissions, `tau dev send` exits with success only after the
+harness confirms it queued the initial prompt. It does not wait for a model
+response. If the command loses that confirmation, it fails without resending.
+The harness may already have queued the prompt.
+
+Bare `:tree` waits for and prints the harness's single requester-directed
+multiline notice.

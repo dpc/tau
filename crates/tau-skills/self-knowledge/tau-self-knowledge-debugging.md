@@ -101,7 +101,13 @@ cargo r -- dev send <session_id> '!pwd'
 ```
 
 The command verifies session identity and supports prompts, core commands, and
-`!` / `!!` shell submissions. It rejects `dev send <session_id> :compact`
+`!` / `!!` shell submissions. For a prompt, the command exits with success
+only after the harness confirms it queued the prompt, without waiting for the
+model.
+If the command cannot confirm acceptance, inspect the session before resending:
+the harness may already have queued the prompt.
+
+It rejects `dev send <session_id> :compact`
 because it has no agent target; another UI's selection does not supply one.
 Attach, select the agent, and enter `:compact`, or use enabled model tools
 `compact {}` / `agent_compact {agent_id}`. See

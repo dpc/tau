@@ -172,6 +172,14 @@ no-ops there, `:skill` remains harness-forwarded, and unknown or malformed colon
 commands fail locally instead of becoming model prompts. Slash-prefixed text is
 submitted as an ordinary prompt in both clients.
 
+For prompt submissions, `tau dev send` uses one ten-second deadline for
+connecting, submitting the prompt, and receiving the admission result from
+[SPEC-ui-create-agent-admission](../../../specs/SPEC-ui-create-agent-admission.md).
+The client succeeds only if the result matches the requested session and
+create request and reports a `Queued` initial prompt. It detaches at admission
+without waiting for inference. If the client loses confirmation after submitting
+the prompt, it treats admission as unconfirmed and does not resend automatically.
+
 `:tree` argument parsing is CLI-owned, while anchor resolution is harness-owned.
 Bare `:tree` sends the dedicated `ui_tree_request` message and renders the
 harness's exactly one requester-directed multiline notice. `tau dev send`

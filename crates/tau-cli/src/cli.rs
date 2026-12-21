@@ -753,12 +753,12 @@ pub struct AgentListArgs {
 
 #[derive(Subcommand)]
 pub enum DevCommand {
-    /// Send one line to a running session.
+    /// Send one line to a running session and confirm prompt acceptance.
     Send {
         /// Running session identifier.
         session_id: SessionId,
 
-        /// Line to submit. Commands are interpreted like the TUI.
+        /// Line to submit. Prompts wait for queue confirmation, not a response.
         #[arg(required = true, trailing_var_arg = true)]
         line: Vec<String>,
     },
