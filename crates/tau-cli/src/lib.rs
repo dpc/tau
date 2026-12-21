@@ -1639,9 +1639,17 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
             }
 
             DispatchCommand::Other(cli::Command::Dev { command }) => match command {
-                cli::DevCommand::Send { session_id, line } => {
+                cli::DevCommand::Send {
+                    session_id,
+                    role,
+                    line,
+                } => {
                     reject_harness_config_overrides(&harness_config_overrides, "dev send")?;
-                    send::run_send(&session_id, &line.join(" "))
+                    send::run_send(
+                        &session_id,
+                        &line.join(" "),
+                        role.as_deref().or(harness.role.as_deref()),
+                    )
                 }
                 cli::DevCommand::DumpInitialPrompt { out, message } => {
                     reject_harness_config_overrides(

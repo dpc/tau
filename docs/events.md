@@ -156,7 +156,7 @@ for control of the emit/intercept pipeline.
   `harness.config_error`, `harness.failure`, `harness.internal_warning`,
   `harness.introduction`,
   `harness.notice`, `harness.replay_error`, `model.selection`,
-  `skill.collision`, and `ui.command_error`. Expected skill-name collisions are
+  `skill.collision`, `ui.prompt_accepted`, and `ui.command_error`. Expected skill-name collisions are
   trace-level notices. The `harness.introduction` kind is sent directly to a
   newly spawned harness's initial conversational UI; it is not published,
   persisted, replayed, or broadcast to attached clients.
@@ -1114,11 +1114,15 @@ intent.
 - **`ui.prompt_submitted`** — The user submitted a prompt request for an
   existing agent: session id, text, required `agent_id`, originator (defaults to
   `user`), and user/internal message class. For an authenticated visible-user
-  request, successful admission durably records the interaction, makes the exact
-  existing target `active`, broadcasts fresh complete stats, and then queues or
-  dispatches the prompt. The required id is the target; textual mentions do not
-  route. Other accepted requests do not mutate navigation. The harness translates
-  accepted requests into durable `agent.prompt_submitted` facts.
+  request, the harness durably records the interaction, makes the exact existing
+  target `active`, and broadcasts fresh complete stats. After committing the
+  interaction for a correlated visible prompt (not a flush), the harness sends
+  the requester alone a live `ui.prompt_accepted` notice with `ctx_id` as its
+  message. The notice confirms admission for processing. Later prompt
+  preprocessing or publication can still fail. The required id is the target;
+  textual mentions do not route. Other accepted requests do not mutate
+  navigation. During processing, the harness translates requests into durable
+  `agent.prompt_submitted` facts and queues or dispatches the prompt.
   Optional `delivery_delay` retains its duration shape (zero means immediate,
   exact `Duration::MAX` means pull-only); omission uses existing source defaults.
   Authenticated visible UI input also accepts `"when_quiescent"` to queue without

@@ -175,10 +175,16 @@ The current implementation has a socket reader thread, renderer path, redraw/tim
 
 Interactive chat, `tau dev send`, and `--prompt-stdin` should share socket/session setup and prompt construction wherever possible. Mode-specific command capabilities are fine, but avoid duplicating protocol handshakes or command parsing in separate paths.
 
-For prompt submissions, `tau dev send` exits with success only after the
-harness confirms it queued the initial prompt. It does not wait for a model
-response. If the command loses that confirmation, it fails without resending.
-The harness may already have queued the prompt.
+Use `tau message` for ordinary messages, such as handing work to another
+session. Use `tau dev send` to submit a user prompt or UI command without
+attaching an interactive client. Prompts go to the session's main agent by
+default. To create a new agent and give it the prompt, use
+`tau dev send -r ROLE SESSION PROMPT`.
+
+For prompts, `tau dev send` exits successfully once the harness confirms
+admission, before any model response is required. If the command loses that
+confirmation, it fails without resending: the harness may have queued the
+prompt.
 
 Bare `:tree` waits for and prints the harness's single requester-directed
 multiline notice.

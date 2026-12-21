@@ -12,4 +12,6 @@ pub const HARNESS_INTRODUCTION: &str = "harness.introduction";
 pub const HARNESS_SHELL_SNAPSHOT_OMITTED: &str = "harness.shell_snapshot_omitted";
 pub const MODEL_SELECTION: &str = "model.selection";
 pub const SKILL_COLLISION: &str = "skill.collision";
+/// Direct response carrying a visible UI prompt's accepted correlation ID.
+pub const UI_PROMPT_ACCEPTED: &str = "ui.prompt_accepted";
 pub const UI_COMMAND_ERROR: &str = "ui.command_error";

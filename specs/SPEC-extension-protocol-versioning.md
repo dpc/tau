@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 30.1 adds `ui.prompt_accepted`, a direct notice that confirms
+admission of a correlated visible prompt to an existing agent. Headless UI
+clients that require this confirmation must check for support before
+submitting the prompt.
+
 Protocol 30.0 starts a new compatibility generation. It inherits the optional
 features introduced through 29.65. Their historical minor thresholds describe
 individual wire shapes, not permission to operate across majors. Configured

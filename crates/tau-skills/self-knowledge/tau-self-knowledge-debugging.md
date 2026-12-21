@@ -90,25 +90,32 @@ startup, reconnects, blob version-skew triage, and stderr privacy and mirroring.
 
 ## Drive a running session
 
-Use `cargo r -- dev send <session_id> <line...>` for user-equivalent input
-through the running session's socket/UI path:
+For handoffs, use `tau message '&SESSION' 'text'` to reach the session's
+main agent. To test what happens when a user enters a prompt or command in
+chat, use `tau dev send` without attaching a client. By default, prompts go
+to main (requires harness protocol 30.1 or newer). Use `-r ROLE` to create a
+new agent and give it the prompt:
 
 ```bash
 cargo r -- dev send <session_id> "normal user message"
+cargo r -- dev send -r reviewer <session_id> "review the change"
 cargo r -- dev send <session_id> :cancel
 cargo r -- dev send <session_id> :model test/model
-cargo r -- dev send <session_id> '!pwd'
+cargo r -- dev send <session_id> '!shell pwd'
 ```
 
-The command verifies session identity and supports prompts, core commands, and
-`!` / `!!` shell submissions. For a prompt, the command exits with success
-only after the harness confirms it queued the prompt, without waiting for the
-model.
-If the command cannot confirm acceptance, inspect the session before resending:
-the harness may already have queued the prompt.
+`dev send` verifies session identity and supports prompts, core commands, and
+`!instance command` shell submissions. `!!` requires interactive agent
+selection.
 
-It rejects `dev send <session_id> :compact`
-because it has no agent target; another UI's selection does not supply one.
+For an existing agent, `dev send` exits successfully once the harness commits
+the interaction and confirms admission for processing. Prompt preprocessing or
+publication can still fail, and the command does not wait for the model. If you
+lose confirmation, inspect the session before resending: the harness may have
+admitted the prompt.
+
+`dev send <session_id> :compact` fails because it has no agent target. An agent
+selected in another UI does not supply one.
 Attach, select the agent, and enter `:compact`, or use enabled model tools
 `compact {}` / `agent_compact {agent_id}`. See
 [manual compaction tools](tau-self-knowledge-harness.md#manual-compaction-tools).

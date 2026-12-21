@@ -753,12 +753,17 @@ pub struct AgentListArgs {
 
 #[derive(Subcommand)]
 pub enum DevCommand {
-    /// Send one line to a running session and confirm prompt acceptance.
+    /// Submit UI input to a running session. Prompts target its main agent.
     Send {
+        /// Create a new agent for this prompt instead of addressing main.
+        #[arg(short = 'r', long)]
+        role: Option<String>,
+
         /// Running session identifier.
         session_id: SessionId,
 
-        /// Line to submit. Prompts wait for queue confirmation, not a response.
+        /// Line to submit. Wait for prompt admission to processing, not a
+        /// response.
         #[arg(required = true, trailing_var_arg = true)]
         line: Vec<String>,
     },

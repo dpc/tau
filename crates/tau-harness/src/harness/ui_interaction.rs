@@ -258,6 +258,7 @@ impl Harness {
                 self.flush_pending_input(&owner.cid);
             }
             UiInteractionAdmission::Prompt(prompt) => {
+                let ctx_id = prompt.ctx_id.clone();
                 match self.submit_prompt_to_agent(
                     self.session_runtime.current_session_id.clone(),
                     owner.agent_id.as_str(),
@@ -272,7 +273,17 @@ impl Harness {
                             format!("failed to submit accepted UI prompt: {error}"),
                         );
                     }
-                    Ok(_) => {}
+                    Ok(PromptSubmission::Queued | PromptSubmission::Dispatched) => {
+                        if let Some(ctx_id) = ctx_id {
+                            self.send_direct_harness_notice(
+                                &owner.client_id,
+                                tau_proto::notice_kind::UI_PROMPT_ACCEPTED,
+                                tau_proto::NoticeLevel::Info,
+                                tau_proto::NoticePurpose::Response,
+                                ctx_id,
+                            );
+                        }
+                    }
                 }
             }
             UiInteractionAdmission::Created(admission) => {

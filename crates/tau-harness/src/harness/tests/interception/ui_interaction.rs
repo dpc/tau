@@ -94,8 +94,72 @@ fn delayed_ui_input_retains_baseline_across_interaction_interception() {
     }));
 }
 
+fn accepted(frames: &Arc<Mutex<Vec<RoutedFrame>>>) -> Vec<String> {
+    frames
+        .lock()
+        .expect("frames")
+        .iter()
+        .filter_map(|frame| match peel_inner_event(&frame.frame) {
+            Some(Event::HarnessNotice(notice))
+                if notice.kind == tau_proto::notice_kind::UI_PROMPT_ACCEPTED =>
+            {
+                Some(notice.message.clone())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+}
+
+/// Admission hands input to the harness for processing. Canonical prompt
+/// publication may still park or fail after that handoff.
+#[test]
+fn correlated_prompt_admission_does_not_wait_for_prompt_publication() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(tmp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let ui = connect_test_client(&mut h, "interaction-ui", tau_proto::ClientKind::Ui);
+    connect_test_tool(&mut h, "prompt-gate");
+    h.handle_extension_event(
+        "prompt-gate",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PROMPT_SUBMITTED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register prompt gate");
+    submit_with_context(&mut h, &id, "held input", Some("held".to_owned()));
+    assert_eq!(interactions(&h, &id), 1);
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    assert_eq!(accepted(&ui), ["held"]);
+    assert_eq!(
+        event_log_count(&h, |event| matches!(event, Event::AgentPromptSubmitted(_))),
+        0
+    );
+    reject_next_semantic_admission(&h);
+    h.handle_extension_event(
+        "prompt-gate",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("reject prompt");
+    assert_eq!(
+        event_log_count(&h, |event| matches!(event, Event::AgentPromptSubmitted(_))),
+        0
+    );
+    assert_eq!(accepted(&ui), ["held"]);
+    h.shutdown().expect("shutdown");
+}
+
 /// Submit a visible input through authenticated UI intake.
 fn submit(h: &mut Harness, agent_id: &AgentId, text: &str) {
+    submit_with_context(h, agent_id, text, None);
+}
+
+fn submit_with_context(h: &mut Harness, agent_id: &AgentId, text: &str, ctx_id: Option<String>) {
     h.handle_authenticated_ui_prompt_submitted(
         &crate::test_connection_id("interaction-ui"),
         tau_proto::UiPromptSubmitted {
@@ -107,7 +171,7 @@ fn submit(h: &mut Harness, agent_id: &AgentId, text: &str) {
             agent_id: agent_id.clone(),
             message_class: tau_proto::PromptMessageClass::User,
             originator: tau_proto::PromptOriginator::User,
-            ctx_id: None,
+            ctx_id,
         },
     )
     .expect("UI intake");
@@ -270,14 +334,18 @@ fn successive_parked_interactions_have_distinct_commit_outcomes() {
     let id = durable_agent_id_for_conversation(&h, &cid);
     intercept_interactions(&mut h);
     let ui = connect_test_client(&mut h, "interaction-ui", tau_proto::ClientKind::Ui);
-    submit(&mut h, &id, "first rejected");
-    submit(&mut h, &id, "second accepted");
+    let observer = connect_test_client(&mut h, "other-ui", tau_proto::ClientKind::Ui);
+    submit_with_context(&mut h, &id, "first rejected", Some("first".to_owned()));
+    submit_with_context(&mut h, &id, "second accepted", Some("second".to_owned()));
     assert_unaccepted(&h, &cid, &id);
     reject_next_semantic_admission(&h);
     release_interaction(&mut h);
     assert_unaccepted(&h, &cid, &id);
     assert_eq!(ui_errors(&ui), 1);
+    assert!(accepted(&ui).is_empty());
     release_interaction(&mut h);
+    assert_eq!(accepted(&ui), ["second"]);
+    assert!(accepted(&observer).is_empty());
     assert_eq!(interactions(&h, &id), 1);
     assert_eq!(h.session_runtime.user_interaction_order[id.as_str()], 1);
     assert!(event_log_events(&h).iter().any(|event| matches!(event,

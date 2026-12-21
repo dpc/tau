@@ -1,5 +1,12 @@
 # Extension SDK releases
 
+## Unreleased
+
+Protocol 30.1 adds `ui.prompt_accepted`, a direct notice that confirms
+admission of a correlated visible UI prompt to an existing agent. UI clients
+that need admission confirmation can use this notice. Extensions need no
+changes.
+
 ## SDK 0.72.0 / skills 0.29.0
 
 We published proto 0.72.0, client 0.72.0, and skills 0.29.0 on crates.io.

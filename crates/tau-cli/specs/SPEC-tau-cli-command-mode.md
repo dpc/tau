@@ -166,19 +166,27 @@ so neither CLI command/action dispatch nor harness skill expansion interprets
 colon-prefixed stdin. For example, stdin `:skill` reaches the initial agent prompt
 as `:skill`.
 
-Headless `tau dev send` shares the colon grammar, literal escape, shell
-shortcuts, and control-event mappings. Interactive-only commands are explicit
-no-ops there, `:skill` remains harness-forwarded, and unknown or malformed colon
-commands fail locally instead of becoming model prompts. Slash-prefixed text is
-submitted as an ordinary prompt in both clients.
+`tau dev send` submits headless UI input; `tau message` sends ordinary
+messages. The headless client shares chat's colon grammar, literal escape,
+shell shortcuts, and control-event mappings. It treats interactive-only
+commands as explicit no-ops, forwards `:skill` to the harness, and rejects
+unknown or malformed colon commands locally. Both clients submit
+slash-prefixed text as an ordinary prompt.
 
-For prompt submissions, `tau dev send` uses one ten-second deadline for
-connecting, submitting the prompt, and receiving the admission result from
+For prompts, `tau dev send` uses one ten-second deadline for connection,
+target resolution, submission, and admission. Like chat, it requests
+[canonical main](../../../specs/SPEC-session-main-agent.md) by default. If
+main is absent or unavailable, the command fails. Otherwise, the client waits
+for the directed `ui.prompt_accepted` response with the matching prompt
+correlation ID. The harness sends this response after committing the
+interaction. It confirms admission for processing; later prompt preprocessing
+or publication can still fail. With `-r ROLE` or `--role ROLE`, the client
+creates a new agent and requires a matching session and create request with a
+`Queued` initial prompt under
 [SPEC-ui-create-agent-admission](../../../specs/SPEC-ui-create-agent-admission.md).
-The client succeeds only if the result matches the requested session and
-create request and reports a `Queued` initial prompt. It detaches at admission
-without waiting for inference. If the client loses confirmation after submitting
-the prompt, it treats admission as unconfirmed and does not resend automatically.
+The client detaches at admission without waiting for inference. If it loses
+confirmation after submitting the prompt, it treats admission as unconfirmed
+and does not resend automatically.
 
 `:tree` argument parsing is CLI-owned, while anchor resolution is harness-owned.
 Bare `:tree` sends the dedicated `ui_tree_request` message and renders the

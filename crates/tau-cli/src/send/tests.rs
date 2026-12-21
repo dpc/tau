@@ -16,7 +16,6 @@ use super::{
 };
 use crate::chat::extension_command;
 use crate::test_support::TREE_PREVIEW_PARITY_NOTICE;
-use crate::ui_prompt::DEFAULT_AGENT_ROLE;
 
 const SESSION_ID: &str = "test-session";
 
@@ -25,6 +24,33 @@ fn with_prompt_peer(
     respond: impl FnOnce(
         &mut tau_proto::HarnessOutputWriter<path_std_os_unix_net::UnixStream>,
         UiCreateAgent,
+    ) + Send
+    + 'static,
+) -> Result<(), crate::CliError> {
+    with_peer(timeout, Some("reviewer"), None, move |input, output| {
+        let Some(HarnessInputMessage::Emit(emit)) = input.read_message().expect("submission")
+        else {
+            panic!("expected prompt submission without subscribing");
+        };
+        let Event::UiCreateAgent(request) = *emit.event else {
+            panic!("expected create-agent prompt");
+        };
+        assert_eq!(request.role, "reviewer");
+        assert_eq!(
+            request.initial_prompt.as_deref(),
+            Some("normal user message")
+        );
+        respond(output, request);
+    })
+}
+
+fn with_peer(
+    timeout: path_std_time::Duration,
+    role: Option<&str>,
+    version: Option<tau_proto::ProtocolVersion>,
+    respond: impl FnOnce(
+        &mut tau_proto::HarnessInputReader<path_std_os_unix_net::UnixStream>,
+        &mut tau_proto::HarnessOutputWriter<path_std_os_unix_net::UnixStream>,
     ) + Send
     + 'static,
 ) -> Result<(), crate::CliError> {
@@ -52,27 +78,22 @@ fn with_prompt_peer(
         output
             .write_message(&HarnessOutputMessage::SessionAccepted(SessionAccepted {
                 session_id: SESSION_ID.parse().expect("session"),
-                harness_protocol_version: None,
+                harness_protocol_version: version,
             }))
             .expect("admit");
         output.flush().expect("flush");
-        let Some(HarnessInputMessage::Emit(emit)) = input.read_message().expect("submission")
-        else {
-            panic!("expected prompt submission without subscribing");
-        };
-        let Event::UiCreateAgent(request) = *emit.event else {
-            panic!("expected create-agent prompt");
-        };
-        assert_eq!(
-            request.initial_prompt.as_deref(),
-            Some("normal user message")
-        );
-        respond(&mut output, request);
+        respond(&mut input, &mut output);
         assert!(input.read_message().expect("client detached").is_none());
         listener
     });
-    let message = message("normal user message").expect("classify prompt");
-    let result = super::send_message_to_socket(&socket, &session_id, message, timeout);
+    let result = super::send_prompt(
+        &socket,
+        &session_id,
+        role,
+        "normal user message".to_owned(),
+        super::PromptCommandHandling::Interpret,
+        path_std_time::Instant::now() + timeout,
+    );
     let listener = peer.join().expect("peer");
     listener.set_nonblocking(true).expect("nonblocking");
     assert_eq!(
@@ -80,6 +101,121 @@ fn with_prompt_peer(
         std::io::ErrorKind::WouldBlock
     );
     result
+}
+
+#[test]
+fn headless_main_prompt_requires_confirmation_support_before_sending() {
+    let error = with_peer(
+        path_std_time::Duration::from_secs(3),
+        None,
+        Some(tau_proto::ProtocolVersion::new(30, 0)),
+        |_, _| {},
+    )
+    .expect_err("old daemon");
+    assert!(error.to_string().contains("30.1"));
+}
+
+#[test]
+fn headless_main_prompt_waits_for_direct_correlated_admission() {
+    for scenario in [
+        "accepted",
+        "rejected",
+        "mainless",
+        "unavailable",
+        "wrong correlation",
+    ] {
+        let result = with_peer(
+            path_std_time::Duration::from_secs(3),
+            None,
+            Some(tau_proto::PROTOCOL_VERSION),
+            move |input, output| {
+                assert!(matches!(
+                    input.read_message().expect("ensure main"),
+                    Some(HarnessInputMessage::UiEnsureMainAgent)
+                ));
+                assert!(matches!(
+                    input.read_message().expect("subscribe"),
+                    Some(HarnessInputMessage::Subscribe(_))
+                ));
+                let session_id = SESSION_ID.parse::<tau_proto::SessionId>().expect("session");
+                let main = "coordinator-Bgaa"
+                    .parse::<tau_proto::AgentId>()
+                    .expect("agent");
+                if scenario == "unavailable" {
+                    output
+                        .write_message(&HarnessOutputMessage::deliver(
+                            Event::AgentRuntimeUnavailable(tau_proto::AgentRuntimeUnavailable {
+                                session_id: session_id.clone(),
+                                agent_id: main.clone(),
+                            }),
+                        ))
+                        .expect("unavailable");
+                }
+                output
+                    .write_message(&HarnessOutputMessage::deliver(
+                        Event::SessionReplayComplete(tau_proto::SessionReplayComplete {
+                            session_id: session_id.clone(),
+                            main_agent_id: (scenario != "mainless").then_some(main.clone()),
+                            error: None,
+                        }),
+                    ))
+                    .expect("replay boundary");
+                output.flush().expect("flush replay");
+                if matches!(scenario, "mainless" | "unavailable") {
+                    return;
+                }
+                let Some(HarnessInputMessage::Emit(emit)) = input.read_message().expect("prompt")
+                else {
+                    panic!("expected prompt")
+                };
+                let Event::UiPromptSubmitted(request) = *emit.event else {
+                    panic!("expected existing-agent prompt")
+                };
+                assert_eq!(request.agent_id, main);
+                assert_eq!(request.session_id, session_id);
+                assert_eq!(request.text, "normal user message");
+                let (kind, message) = match scenario {
+                    "accepted" => (
+                        tau_proto::notice_kind::UI_PROMPT_ACCEPTED,
+                        request.ctx_id.expect("correlation"),
+                    ),
+                    "rejected" => (
+                        tau_proto::notice_kind::UI_COMMAND_ERROR,
+                        "not admitted".to_owned(),
+                    ),
+                    _ => (
+                        tau_proto::notice_kind::UI_PROMPT_ACCEPTED,
+                        "other".to_owned(),
+                    ),
+                };
+                output
+                    .write_message(&HarnessOutputMessage::deliver(Event::HarnessNotice(
+                        tau_proto::HarnessNotice::response(
+                            kind,
+                            message,
+                            tau_proto::NoticeLevel::Info,
+                        ),
+                    )))
+                    .expect("response");
+                output.flush().expect("flush response");
+                if scenario == "wrong correlation" {
+                    output.get_ref().shutdown(Shutdown::Write).expect("EOF");
+                }
+            },
+        );
+        let expected = match scenario {
+            "accepted" => {
+                result.expect("accepted");
+                continue;
+            }
+            "rejected" => "not admitted",
+            "mainless" => "no main agent",
+            "unavailable" => "unavailable",
+            _ => "acceptance unconfirmed",
+        };
+        let error = result.expect_err(scenario);
+        assert!(error.to_string().contains(expected), "{error}");
+    }
 }
 
 fn prompt_result(request: UiCreateAgent, outcome: UiCreateAgentOutcome) -> HarnessOutputMessage {
@@ -253,8 +389,13 @@ fn headless_prompt_rejects_a_matching_reply_that_finishes_decoding_after_deadlin
         read,
     });
     let mut reader = tau_proto::PeerInputReader::new(Box::new(source) as Box<dyn Read + Send>);
-    let error = super::read_prompt_acceptance(&mut reader, &session_id, &request_id, deadline)
-        .expect_err("expired deadline");
+    let error = super::read_prompt_acceptance(
+        &mut reader,
+        &session_id,
+        super::Admission::Create(request_id),
+        deadline,
+    )
+    .expect_err("expired deadline");
     assert_eq!(
         observed.try_recv().expect("read completed across deadline"),
         tail_len
@@ -421,6 +562,7 @@ fn run_send(session_id: &str, line: &str) -> Result<(), crate::CliError> {
     run_send_typed(
         &session_id.parse().expect("test session id must be valid"),
         line,
+        None,
     )
 }
 
@@ -428,7 +570,7 @@ fn prompt_text(text: &str) -> String {
     match event(text).expect("prompt event") {
         Event::UiCreateAgent(req) => {
             assert_eq!(req.session_id, SESSION_ID);
-            assert_eq!(req.role, DEFAULT_AGENT_ROLE);
+            assert_eq!(req.role, "reviewer");
             assert_eq!(req.model_override, None);
             assert_eq!(req.originator, PromptOriginator::User);
             let ctx_id = req.ctx_id.as_deref().expect("prompt correlation id");

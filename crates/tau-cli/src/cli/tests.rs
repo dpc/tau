@@ -115,9 +115,25 @@ fn session_commands_parse_session_ids_at_the_clap_boundary() {
     assert!(matches!(
         dev_send.command,
         Some(Command::Dev {
-            command: DevCommand::Send { ref session_id, ref line },
+            command: DevCommand::Send { role: None, ref session_id, ref line },
         }) if session_id.as_str() == "session_A-1" && line.as_slice() == ["hello"]
     ));
+
+    for flag in ["-r", "--role"] {
+        let cli = Cli::parse_from([
+            "tau",
+            "dev",
+            "send",
+            flag,
+            "reviewer",
+            "session_A-1",
+            "hello",
+            "-r",
+        ]);
+        assert!(matches!(cli.command, Some(Command::Dev {
+            command: DevCommand::Send { role: Some(role), line, .. },
+        }) if role == "reviewer" && line == ["hello", "-r"]));
+    }
 
     for command in [
         ["tau", "agent", "list", "bad.id"].as_slice(),

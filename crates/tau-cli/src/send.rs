@@ -13,22 +13,40 @@ use crate::CliError;
 use crate::chat::extension_command;
 use crate::debug_commands::{self, DebugCommand};
 use crate::ui_prompt::{
-    CreateUserAgentPromptOptions, DEFAULT_AGENT_ROLE, PromptCommandHandling,
-    create_user_agent_prompt,
+    CreateUserAgentPromptOptions, PromptCommandHandling, create_user_agent_prompt,
 };
 
 const COMMAND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 enum SendLineDisposition {
+    Prompt(String, PromptCommandHandling),
     Message(Box<HarnessInputMessage>),
     /// Requires discovery and explicit process selection before submission.
     Shell(String),
     Noop,
 }
 
-pub(crate) fn run_send(session_id: &tau_proto::SessionId, line: &str) -> Result<(), CliError> {
+pub(crate) fn run_send(
+    session_id: &tau_proto::SessionId,
+    line: &str,
+    role: Option<&str>,
+) -> Result<(), CliError> {
     let disposition = classify_send_line(session_id, line)?;
+    if role.is_some() && !matches!(disposition, SendLineDisposition::Prompt(..)) {
+        return Err(CliError::Participant("--role requires a prompt".to_owned()));
+    }
     match disposition {
+        SendLineDisposition::Prompt(text, handling) => {
+            let socket_path = session_socket(session_id)?;
+            send_prompt(
+                &socket_path,
+                session_id,
+                role,
+                text,
+                handling,
+                Instant::now() + COMMAND_RESPONSE_TIMEOUT,
+            )
+        }
         SendLineDisposition::Message(message) => send_message(session_id, *message),
         SendLineDisposition::Shell(line) => send_shell(session_id, &line),
         SendLineDisposition::Noop => Ok(()),
@@ -55,17 +73,20 @@ fn classify_send_line(
 
     if canonical_line.is_some() {
         let text = crate::chat::redacted_command_echo_line(text);
-        return Ok(SendLineDisposition::Message(Box::new(
-            HarnessInputMessage::emit(Event::UiCreateAgent(create_user_agent_prompt(
-                session_id,
-                DEFAULT_AGENT_ROLE,
-                text.as_ref(),
-                CreateUserAgentPromptOptions {
-                    command_handling: PromptCommandHandling::LiteralEscape,
-                    ..CreateUserAgentPromptOptions::default()
-                },
-            ))),
-        )));
+        return Ok(SendLineDisposition::Prompt(
+            text.into_owned(),
+            PromptCommandHandling::LiteralEscape,
+        ));
+    }
+    if !text.starts_with(':')
+        || text == ":skill"
+        || text.starts_with(":skill ")
+        || text.starts_with(":skill:")
+    {
+        return Ok(SendLineDisposition::Prompt(
+            text.to_owned(),
+            PromptCommandHandling::Interpret,
+        ));
     }
     if text == ":tree" {
         return Ok(SendLineDisposition::Message(Box::new(
@@ -232,11 +253,19 @@ fn send_message(
     session_id: &tau_proto::SessionId,
     message: HarnessInputMessage,
 ) -> Result<(), CliError> {
+    send_message_to_socket(
+        &session_socket(session_id)?,
+        session_id,
+        message,
+        COMMAND_RESPONSE_TIMEOUT,
+    )
+}
+
+fn session_socket(session_id: &tau_proto::SessionId) -> Result<PathBuf, CliError> {
     let harness_path = find_daemon_for_session(session_id.as_str()).ok_or_else(|| {
         CliError::Participant(format!("no running daemon for session `{session_id}`"))
     })?;
-    let socket_path = tau_harness::runtime_dir::socket_path(&harness_path);
-    send_message_to_socket(&socket_path, session_id, message, COMMAND_RESPONSE_TIMEOUT)
+    Ok(tau_harness::runtime_dir::socket_path(&harness_path))
 }
 
 fn send_message_to_socket(
@@ -245,17 +274,6 @@ fn send_message_to_socket(
     message: HarnessInputMessage,
     timeout: Duration,
 ) -> Result<(), CliError> {
-    if let HarnessInputMessage::Emit(emit) = &message
-        && let Event::UiCreateAgent(request) = emit.event.as_ref()
-    {
-        return send_prompt(
-            socket_path,
-            session_id,
-            &message,
-            &request.request_id,
-            Instant::now() + timeout,
-        );
-    }
     let effort_command = matches!(
         &message,
         HarnessInputMessage::Emit(tau_proto::Emit { event, .. })
@@ -298,34 +316,186 @@ fn send_message_to_socket(
     Ok(())
 }
 
+fn create_prompt(
+    session_id: &tau_proto::SessionId,
+    role: &str,
+    text: String,
+    handling: PromptCommandHandling,
+) -> tau_proto::UiCreateAgent {
+    create_user_agent_prompt(
+        session_id,
+        role,
+        text,
+        CreateUserAgentPromptOptions {
+            command_handling: handling,
+            ..Default::default()
+        },
+    )
+}
+
 /// Send once on an admitted socket, then wait only for prompt admission.
 fn send_prompt(
     socket_path: &Path,
     session_id: &tau_proto::SessionId,
-    message: &HarnessInputMessage,
-    request_id: &str,
+    role: Option<&str>,
+    text: String,
+    handling: PromptCommandHandling,
     deadline: Instant,
 ) -> Result<(), CliError> {
-    let (mut reader, mut writer) = crate::ui_client::connect_ui_client_until(
+    let (mut reader, mut writer, version) = crate::ui_client::connect_ui_client_until_with_version(
         socket_path,
         "tau-dev-send",
         session_id,
         deadline,
     )?;
+    let (event, expected) = if let Some(role) = role {
+        let request = create_prompt(session_id, role, text, handling);
+        let expected = Admission::Create(request.request_id.clone());
+        (Event::UiCreateAgent(request), expected)
+    } else {
+        if version < Some(tau_proto::ProtocolVersion::new(30, 1)) {
+            return Err(CliError::Participant(
+                "confirming main prompt acceptance requires harness protocol 30.1 or newer"
+                    .to_owned(),
+            ));
+        }
+        let agent_id = resolve_main(session_id, &mut reader, &mut writer, deadline)?;
+        // Each admitted connection carries exactly one submission.
+        let ctx_id = format!("dev-send-{}", std::process::id());
+        (
+            Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+                response_schema: None,
+                delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::ZERO)),
+                session_id: session_id.clone(),
+                text,
+                literal: matches!(handling, PromptCommandHandling::LiteralEscape),
+                agent_id,
+                message_class: tau_proto::PromptMessageClass::User,
+                originator: tau_proto::PromptOriginator::User,
+                ctx_id: Some(ctx_id.clone()),
+            }),
+            Admission::Main(ctx_id),
+        )
+    };
     if Instant::now() >= deadline {
         return Err(CliError::Participant(
             "prompt submission deadline elapsed before sending".to_owned(),
         ));
     }
-    crate::ui_client::send_message(&mut writer, message).map_err(unconfirmed_prompt)?;
-    read_prompt_acceptance(&mut reader, session_id, request_id, deadline)
+    crate::ui_client::send_message(&mut writer, &HarnessInputMessage::emit(event))
+        .map_err(unconfirmed_prompt)?;
+    read_prompt_acceptance(&mut reader, session_id, expected, deadline)
+}
+
+enum Admission {
+    Main(String),
+    Create(String),
+}
+
+impl Admission {
+    /// Only a live response for this submission can confirm acceptance.
+    fn outcome(
+        &self,
+        session_id: &tau_proto::SessionId,
+        event: Event,
+    ) -> Option<Result<(), CliError>> {
+        match (self, event) {
+            (Self::Main(ctx_id), Event::HarnessNotice(notice))
+                if notice.purpose == tau_proto::NoticePurpose::Response =>
+            {
+                match notice.kind.as_str() {
+                    tau_proto::notice_kind::UI_PROMPT_ACCEPTED if &notice.message == ctx_id => {
+                        Some(Ok(()))
+                    }
+                    tau_proto::notice_kind::UI_COMMAND_ERROR => Some(Err(CliError::Participant(
+                        format!("prompt rejected: {}", notice.message),
+                    ))),
+                    _ => None,
+                }
+            }
+            (Self::Create(request_id), Event::UiCreateAgentResult(result))
+                if &result.session_id == session_id && &result.request_id == request_id =>
+            {
+                Some(match result.outcome {
+                    UiCreateAgentOutcome::Created {
+                        initial_prompt: UiCreateAgentInitialPrompt::Queued,
+                        ..
+                    } => Ok(()),
+                    UiCreateAgentOutcome::Created {
+                        initial_prompt: UiCreateAgentInitialPrompt::Absent,
+                        ..
+                    } => Err(CliError::Participant(
+                        "harness created the agent without queuing its initial prompt".to_owned(),
+                    )),
+                    UiCreateAgentOutcome::Rejected { message, .. } => {
+                        Err(CliError::Participant(format!("prompt rejected: {message}")))
+                    }
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Like chat, await canonical membership, without requesting transcript
+/// history.
+fn resolve_main(
+    session_id: &tau_proto::SessionId,
+    reader: &mut crate::ui_client::UiInputReader,
+    writer: &mut crate::ui_client::UiOutputWriter,
+    deadline: Instant,
+) -> Result<tau_proto::AgentId, CliError> {
+    crate::ui_client::send_message(writer, &HarnessInputMessage::UiEnsureMainAgent)?;
+    crate::ui_client::send_message(
+        writer,
+        &HarnessInputMessage::Subscribe(tau_proto::Subscribe {
+            historical_selectors: Vec::new(),
+            live_selectors: Vec::new(),
+        }),
+    )?;
+    let mut unavailable = std::collections::HashSet::new();
+    while Instant::now() < deadline {
+        match reader.read_message().map_err(path_std_io::Error::other)? {
+            Some(HarnessOutputMessage::Deliver(delivery)) => match delivery.into_event() {
+                Event::AgentRuntimeUnavailable(agent) if &agent.session_id == session_id => {
+                    unavailable.insert(agent.agent_id);
+                }
+                Event::SessionReplayComplete(done) if &done.session_id == session_id => {
+                    if let Some(error) = done.error {
+                        return Err(CliError::Participant(error));
+                    }
+                    let main = done.main_agent_id.ok_or_else(|| {
+                        CliError::Participant(
+                            "session has no main agent; use --role to create an agent".to_owned(),
+                        )
+                    })?;
+                    if unavailable.contains(&main) {
+                        return Err(CliError::Participant(format!(
+                            "session main agent `{main}` is unavailable"
+                        )));
+                    }
+                    return Ok(main);
+                }
+                _ => {}
+            },
+            None | Some(HarnessOutputMessage::Disconnect(_)) => {
+                return Err(CliError::Participant(
+                    "daemon disconnected before resolving main".to_owned(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    Err(CliError::Participant(
+        "deadline elapsed resolving main".to_owned(),
+    ))
 }
 
 /// Ignore unrelated traffic without extending the absolute submission deadline.
 fn read_prompt_acceptance(
     reader: &mut crate::ui_client::UiInputReader,
     session_id: &tau_proto::SessionId,
-    request_id: &str,
+    expected: Admission,
     deadline: Instant,
 ) -> Result<(), CliError> {
     loop {
@@ -340,26 +510,8 @@ fn read_prompt_acceptance(
         }
         match message {
             Some(HarnessOutputMessage::Deliver(delivery)) if !delivery.replay => {
-                if let Event::UiCreateAgentResult(result) = delivery.into_event()
-                    && &result.session_id == session_id
-                    && result.request_id == request_id
-                {
-                    return match result.outcome {
-                        UiCreateAgentOutcome::Created {
-                            initial_prompt: UiCreateAgentInitialPrompt::Queued,
-                            ..
-                        } => Ok(()),
-                        UiCreateAgentOutcome::Created {
-                            initial_prompt: UiCreateAgentInitialPrompt::Absent,
-                            ..
-                        } => Err(CliError::Participant(
-                            "harness created the agent without queuing its initial prompt"
-                                .to_owned(),
-                        )),
-                        UiCreateAgentOutcome::Rejected { message, .. } => {
-                            Err(CliError::Participant(format!("prompt rejected: {message}")))
-                        }
-                    };
+                if let Some(result) = expected.outcome(session_id, delivery.into_event()) {
+                    return result;
                 }
             }
             Some(HarnessOutputMessage::Disconnect(disconnect)) => {
@@ -393,6 +545,9 @@ fn message_for_line(session_id: &str, line: &str) -> Option<HarnessInputMessage>
     let session_id = tau_proto::SessionId::parse(session_id).ok()?;
     match classify_send_line(&session_id, line).ok()? {
         SendLineDisposition::Message(message) => Some(*message),
+        SendLineDisposition::Prompt(text, handling) => Some(HarnessInputMessage::emit(
+            Event::UiCreateAgent(create_prompt(&session_id, "reviewer", text, handling)),
+        )),
         SendLineDisposition::Noop | SendLineDisposition::Shell(_) => None,
     }
 }
@@ -440,22 +595,6 @@ fn event_for_line(session_id: &tau_proto::SessionId, text: &str) -> Option<Event
         return Some(crate::ui_events::agent_effort_select(
             session_id, None, effort,
         ));
-    }
-    if text == ":skill" || text.starts_with(":skill ") || text.starts_with(":skill:") {
-        return Some(Event::UiCreateAgent(create_user_agent_prompt(
-            session_id,
-            DEFAULT_AGENT_ROLE,
-            text,
-            CreateUserAgentPromptOptions::default(),
-        )));
-    }
-    if !text.starts_with(':') {
-        return Some(Event::UiCreateAgent(create_user_agent_prompt(
-            session_id,
-            DEFAULT_AGENT_ROLE,
-            text,
-            CreateUserAgentPromptOptions::default(),
-        )));
     }
     None
 }
