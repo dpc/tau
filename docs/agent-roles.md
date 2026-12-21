@@ -648,13 +648,13 @@ still fails closed.
 
 Global harness policy is configured under `tool_policy`. Set `default_shell_tool_style` to `codex`, `edit`, or `replace` to choose the apply-patch, line-coordinate, or exact-text implementation. Missing, null, or whitespace-only values select exact-text `replace` except for ChatGPT/Codex models, which select `apply_patch`. Both non-Codex implementations are provider-visible as `edit`; public named enables and allow-lists retain the selected style rather than exposing their distinct backing identities. Rules under `tool_policy.rules` are keyed by stable rule name. Rules default to `enable: true`, can be disabled with `enable: false`, match when all `when.model_tags` patterns match the selected model, then run `disable_tool_tags` before `enable_tool_tags`. Rules sort by `priority` (default `0`, lower runs first) and then by rule name for ties. Tag patterns are exact (`shell:workdir`) or terminal prefix wildcards (`shell:*`, `shell:edit:*`). Built-in rule `builtin.chatgpt-shell` matches `shell:chatgpt`, disables `shell:*`, and re-enables `shell:edit:apply_patch`, `shell:exec:shell_command` (the tag for model-visible `exec_command`), `shell:workdir`, and `shell:lock`. It separately enables the provider-independent `blob:read:image` consumer. Image-producing tools remain independently gated by the exact provider route modalities. Rule names may contain dots; for CLI overrides, prefer the whole-map form such as `--harness-config 'tool_policy={rules: {builtin.chatgpt-shell: {enable: false}}}'` rather than dotted paths through the rule name.
 
-Tau ships built-in `engineer-junior`, `engineer`, and `engineer-senior` roles,
-without a main designation. `engineer-junior` uses lower reasoning
-for straightforward engineering work, `engineer` uses balanced
-individual-contributor defaults, and `engineer-senior` is the
-higher-reasoning engineering variant. Their built-in shared effort is 0.5,
-so junior, engineer, and senior request 0.35, 0.5, and 0.65 respectively;
-higher-precedence `agents.effort` settings rebase the relative presets.
+Tau ships three engineer roles, none designated as main. `engineer` uses the
+shared reasoning effort for general implementation. `engineer-junior` uses
+less effort for straightforward work, and `engineer-senior` uses more for
+demanding work. Both adjustments are relative to the shared `agents.effort`
+setting. See the
+[built-in harness configuration](../crates/tau-config/config/built-in.harness.yaml)
+for the shipped settings.
 
 For every role whose effective tool surface includes `agent_start`, Tau's
 built-in global prompt fragment lists the available agent roles for
