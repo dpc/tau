@@ -42,19 +42,20 @@ where
 
     /// Transfers a ready maintenance admission to its sole worker terminal
     /// owner.
-    pub(super) fn start_admitted_cache_refresh(
+    pub(super) fn start_admitted_prewarm(
         &mut self,
-        refresh: tau_proto::AgentCacheRefreshRequested,
+        request: tau_proto::AgentPromptPrewarmRequested,
         model: ModelId,
-        deadline: Instant,
+        refresh: Option<(tau_proto::ProviderCacheRefreshId, Instant)>,
         profiles: &mut BuiltinProviderProfiles,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
-        let refresh_id = refresh.refresh_id.clone();
-        if deadline <= Instant::now() {
+        if let Some((refresh_id, deadline)) = &refresh
+            && *deadline <= Instant::now()
+        {
             return send_cache_refresh_terminal(
                 handle,
-                refresh_id,
+                refresh_id.clone(),
                 tau_proto::ProviderCacheRefreshStatus::DeadlineExceeded,
             );
         }
@@ -65,6 +66,10 @@ where
                 &mut self.oauth_refresh_rejections,
             )
         else {
+            let Some((refresh_id, _)) = refresh else {
+                self.clear_prewarm_profile(&model.provider);
+                return Ok(());
+            };
             return send_cache_refresh_terminal(
                 handle,
                 refresh_id,
@@ -78,25 +83,31 @@ where
         self.reconcile_prewarm_profile(&model.provider, &config);
         let key = PrewarmKey {
             provider: model.provider,
-            agent_id: refresh.prompt.agent_id.clone(),
-            refresh_id: Some(refresh_id.clone()),
+            agent_id: request.agent_id.clone(),
+            refresh_id: refresh.as_ref().map(|(id, _)| id.clone()),
         };
         let Some((generation, abort)) = self.prewarm_supervisor.begin(key.clone()) else {
+            let Some((refresh_id, _)) = refresh else {
+                return Ok(());
+            };
             return send_cache_refresh_terminal(
                 handle,
                 refresh_id,
                 tau_proto::ProviderCacheRefreshStatus::Failed,
             );
         };
-        let deadline_abort = abort.clone();
-        thread::spawn(move || {
-            if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-                thread::sleep(remaining);
-            }
-            deadline_abort.cancel();
-        });
+        if let Some((_, deadline)) = &refresh {
+            let deadline = *deadline;
+            let deadline_abort = abort.clone();
+            thread::spawn(move || {
+                if let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                    thread::sleep(remaining);
+                }
+                deadline_abort.cancel();
+            });
+        }
         let debug_provider_requests = debug_provider_requests_for(
-            &refresh.prompt.session_id,
+            &request.session_id,
             &self.diagnostics.session_debug_allowed,
         );
         let executor = self.prewarm_executor.clone();
@@ -109,23 +120,31 @@ where
             .expect("provider runtime worker waker is installed before dispatch")
             .clone();
         thread::spawn(move || {
-            let status = PrewarmExecution {
+            let execution = PrewarmExecution {
                 runtime,
                 image_resolution: Some(image_resolution),
                 config,
-                request: refresh.prompt,
-                refresh_id: Some(refresh_id.clone()),
+                request,
+                refresh_id: refresh.as_ref().map(|(id, _)| id.clone()),
                 debug_provider_requests,
                 abort,
-            }
-            .execute_refresh(&executor, deadline, Instant::now);
+            };
+            let terminal = if let Some((id, deadline)) = refresh {
+                Some((
+                    id,
+                    execution.execute_refresh(&executor, deadline, Instant::now),
+                ))
+            } else {
+                let _ = executor(execution);
+                None
+            };
             let _ = send_worker_message(
                 &tx,
                 &waker,
                 WorkerMessage::PrewarmDone {
                     key,
                     generation,
-                    terminal: Some((refresh_id, status)),
+                    terminal,
                 },
             );
         });

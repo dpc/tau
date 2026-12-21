@@ -144,9 +144,7 @@ use tau_provider::credential_codec;
 use tau_provider::local_summary_compaction::ConfigError as SummaryCompactionConfigError;
 mod compact_progress;
 mod compact_route;
-use compact_route::{
-    apply_compact_route_downgrades, compact_identity_models, compact_with_local_fallback,
-};
+use compact_route::{apply_compact_route_downgrades, compact_with_local_fallback};
 use tau_provider::retry_policy::{RetryClass, RetryDecision};
 use tau_provider_codex::{
     AttemptOutcome as CodexAttemptOutcome, ChatGptRetryIdentity, CodexError, CodexMode,
@@ -278,34 +276,6 @@ impl BuiltinProviderProfiles {
             }
             Some(ProviderCredential::Stored(_)) | Some(ProviderCredential::Keyless) | None => None,
         }
-    }
-
-    #[cfg(test)]
-    fn resolve_initial_quota_backends<R>(
-        &mut self,
-        mut resolve: impl FnMut(&ModelId, &mut Self) -> Option<R>,
-    ) -> Vec<(ProviderName, R)> {
-        let models = self
-            .providers
-            .iter()
-            .filter_map(|(provider, profile)| {
-                let BuiltinProviderProfile::Chatgpt(profile) = profile else {
-                    return None;
-                };
-                profile
-                    .catalog(provider)
-                    .into_iter()
-                    .next()
-                    .map(|model| model.id)
-            })
-            .collect::<Vec<_>>();
-        models
-            .into_iter()
-            .filter_map(|model| {
-                let backend = resolve(&model, self)?;
-                Some((model.provider, backend))
-            })
-            .collect()
     }
 }
 
@@ -3442,7 +3412,12 @@ where
             .unwrap_or_default();
         complete_observations.remove(provider);
         complete_observations.extend(observations);
-        self.publish_models_if_changed_from_models(models, complete_observations, handle)?;
+        self.publish_models_if_changed_from_models(
+            profiles,
+            models,
+            complete_observations,
+            handle,
+        )?;
         Ok(true)
     }
 
@@ -3485,12 +3460,13 @@ where
                 models.sort_by(|left, right| left.id.provider.cmp(&right.id.provider));
             }
         }
-        self.publish_models_if_changed_from_models(models, observations, handle)
+        self.publish_models_if_changed_from_models(profiles, models, observations, handle)
     }
 
     /// Publishes a replacement from complete model and credential snapshots.
     fn publish_models_if_changed_from_models(
         &mut self,
+        profiles: &BuiltinProviderProfiles,
         mut models: Vec<ProviderModelInfo>,
         observations: BTreeMap<ProviderName, CredentialObservation>,
         handle: &ClientHandle,
@@ -3506,6 +3482,9 @@ where
                 self.codex_runtime.retire_compact_identity(identity);
             }
         }
+        // Track all published aliases and modes, not just the prompt's model.
+        self.compact_profile_identities
+            .extend(compact_route::published_identities(profiles, &models));
         apply_compact_route_downgrades(
             &mut models,
             &self.compact_profile_identities,
@@ -3548,19 +3527,6 @@ where
             .runtime
             .set((self.worker_tx.clone(), waker.clone()));
         self.worker_waker = Some(waker);
-    }
-
-    /// Rehydrates one provider after its resolver may rotate or adopt an OAuth
-    /// credential generation.
-    fn observe_selected_oauth_resolution(
-        &mut self,
-        provider: &ProviderName,
-        observes_oauth_refresh: bool,
-        handle: &ClientHandle,
-    ) -> ClientResult<()> {
-        observe_oauth_resolution_with(observes_oauth_refresh, || {
-            self.load_selected_profile(provider, handle).map(|_| ())
-        })
     }
 
     #[cfg(not(test))]
@@ -3658,7 +3624,6 @@ where
     /// re-entering blocking Secret or network refresh work.
     fn resolve_admitted_backend_with_quota(
         &mut self,
-        publication_current: bool,
         model: &ModelId,
         profiles: &mut BuiltinProviderProfiles,
         handle: &ClientHandle,
@@ -3679,25 +3644,6 @@ where
         self.reconcile_provider_profile(&model.provider, provider_generation(&backend));
         if let PromptBackend::Responses(config) | PromptBackend::ForwardedChatgpt(config) = &backend
         {
-            if publication_current {
-                let identity = config.inference_identity();
-                let changed = self
-                    .compact_profile_identities
-                    .insert(model.clone(), identity)
-                    .is_some_and(|previous| previous != identity);
-                if changed {
-                    let mut models = self.declared.models.as_ref().map_or_else(
-                        || models_for_profiles(profiles),
-                        |previous| replace_provider_models(previous, &model.provider, profiles),
-                    );
-                    apply_compact_route_downgrades(
-                        &mut models,
-                        &self.compact_profile_identities,
-                        &self.unavailable_compact_identities,
-                    );
-                    self.emit_model_declaration(models, handle)?;
-                }
-            }
             if matches!(&backend, PromptBackend::Responses(_)) {
                 let _ = self.ensure_quota_profile(&model.provider, config, handle)?;
             } else {
@@ -3790,7 +3736,7 @@ where
                 self.images.tools.cancel(&cancel.target_call_id, handle)?
             }
             Event::HarnessSessionDir(session_dir) => self.record_session_debug_policy(session_dir),
-            Event::AgentPromptPrewarmRequested(prewarm) => self.prewarm_backend(prewarm, handle)?,
+            Event::AgentPromptPrewarmRequested(prewarm) => self.prewarm_backend(prewarm)?,
             Event::AgentCacheRefreshRequested(refresh) => {
                 self.cache_refresh_backend(refresh, handle)?
             }
@@ -3822,88 +3768,63 @@ where
         );
     }
 
+    /// Reserve the worker budget before retaining a potentially large prefix.
     fn prewarm_backend(
         &mut self,
-        prewarm: tau_proto::AgentPromptPrewarmRequested,
-        handle: &ClientHandle,
+        request: tau_proto::AgentPromptPrewarmRequested,
     ) -> ClientResult<()> {
-        let requested_provider = prewarm.model.as_ref().map(|model| model.provider.clone());
-        let mut profiles = match requested_provider.as_ref() {
-            Some(provider) => self.load_selected_profile(provider, handle)?,
-            None => BuiltinProviderProfiles::default(),
-        };
-        let observes_oauth_refresh = requested_provider
-            .as_ref()
-            .is_some_and(|provider| profiles.chatgpt_credential_reference(provider).is_some());
-        let resolved = resolve_prewarm_backend(
-            &prewarm,
-            &mut profiles,
-            &mut self.oauth_refresh_rejections,
-            self.codex_runtime.network(),
-            self.extension_data_client.as_ref(),
-        );
-        if let Some(provider) = requested_provider.as_ref() {
-            self.observe_selected_oauth_resolution(provider, observes_oauth_refresh, handle)?;
-        }
-        let Some((model, config)) = resolved else {
-            if let Some(provider) = requested_provider {
-                self.clear_prewarm_profile(&provider);
-            }
+        let Some(model) = request.model.clone() else {
             return Ok(());
         };
-        self.reconcile_provider_profile(
-            &model.provider,
-            Some(ProviderGeneration::Chatgpt(config.profile_identity())),
-        );
-        self.reconcile_prewarm_profile(&model.provider, &config);
         let key = PrewarmKey {
-            provider: model.provider,
-            agent_id: prewarm.agent_id.clone(),
+            provider: model.provider.clone(),
+            agent_id: request.agent_id.clone(),
             refresh_id: None,
         };
         let Some((generation, abort)) = self.prewarm_supervisor.begin(key.clone()) else {
-            tracing::debug!(
-                target: LOG_TARGET,
-                session_id = %prewarm.session_id,
-                "skipping prompt prewarm: duplicate or supervisor capacity reached",
-            );
             return Ok(());
         };
-        let debug_provider_requests = debug_provider_requests_for(
-            &prewarm.session_id,
-            &self.diagnostics.session_debug_allowed,
-        );
-        let executor = self.prewarm_executor.clone();
-        let runtime = self.codex_runtime.clone();
-        let image_resolution = self.image_resolution_client();
-        let tx = self.worker_tx.clone();
-        let waker = self
-            .worker_waker
-            .as_ref()
-            .expect("provider runtime worker waker is installed before dispatch")
-            .clone();
-        thread::spawn(move || {
-            let _ = executor(PrewarmExecution {
-                runtime,
-                image_resolution: Some(image_resolution),
-                config,
-                request: prewarm,
-                refresh_id: None,
-                debug_provider_requests,
-                abort,
-            });
-            let _ = send_worker_message(
-                &tx,
-                &waker,
-                WorkerMessage::PrewarmDone {
-                    key,
-                    generation,
-                    terminal: None,
-                },
-            );
-        });
-        Ok(())
+        self.start_provider_credential_read(PendingPromptAdmissionKind::Prewarm {
+            request,
+            model,
+            key,
+            generation,
+            abort,
+        })
     }
+
+    /// Canceled reservations have no worker to send PrewarmDone.
+    fn retire_canceled_prewarms(&mut self) {
+        while let Some(index) =
+            self.credential_admission
+                .admissions
+                .iter_mut()
+                .position(|admission| {
+                    if let PendingPromptAdmissionKind::Prewarm { abort, .. } = &mut admission.kind {
+                        abort.is_aborted()
+                    } else {
+                        false
+                    }
+                })
+        {
+            let admission = self
+                .credential_admission
+                .admissions
+                .remove(index)
+                .expect("located prewarm");
+            self.cancel_admission_deadlines(&admission);
+            if let PendingPromptAdmissionKind::Prewarm {
+                key, generation, ..
+            } = admission.kind
+            {
+                self.prewarm_supervisor.complete(&key, generation);
+            }
+            if let Some(key) = admission.oauth_refresh {
+                self.prune_unreferenced_prompt_oauth(&key);
+            }
+        }
+    }
+
     fn reconcile_provider_profile(
         &mut self,
         provider: &ProviderName,
@@ -3917,6 +3838,7 @@ where
         self.provider_admission.observe_profile(provider, changed);
         if changed {
             self.prewarm_supervisor.cancel_provider(provider);
+            self.retire_canceled_prewarms();
             if let Err(error) = self.codex_runtime.invalidate_profile_websockets(provider) {
                 tracing::debug!(
                     target: LOG_TARGET,
@@ -3934,6 +3856,7 @@ where
             .is_some_and(|previous| previous != identity);
         if changed {
             self.prewarm_supervisor.cancel_provider(provider);
+            self.retire_canceled_prewarms();
             if let Err(error) = self.codex_runtime.invalidate_profile_websockets(provider) {
                 tracing::debug!(
                     target: LOG_TARGET,
@@ -3946,6 +3869,7 @@ where
     fn clear_prewarm_profile(&mut self, provider: &ProviderName) {
         if self.prewarm_profile_identities.remove(provider).is_some() {
             self.prewarm_supervisor.cancel_provider(provider);
+            self.retire_canceled_prewarms();
             if let Err(error) = self.codex_runtime.invalidate_profile_websockets(provider) {
                 tracing::debug!(
                     target: LOG_TARGET,
@@ -3957,6 +3881,7 @@ where
 
     fn cancel_all_prewarms(&mut self) {
         self.prewarm_supervisor.cancel_all();
+        self.retire_canceled_prewarms();
     }
 
     fn finish_canceled_prompt(
@@ -4011,7 +3936,11 @@ where
             PendingPromptAdmissionKind::Preparation(request) => {
                 self.provider_admission.remove_pin(&request.episode_id);
             }
-            PendingPromptAdmissionKind::Forward(_) => {}
+            PendingPromptAdmissionKind::Forward(_) | PendingPromptAdmissionKind::Prewarm { .. } => {
+            }
+            PendingPromptAdmissionKind::Compact { identity, .. } => {
+                self.finish_compact_discovery(*identity, handle)?
+            }
             PendingPromptAdmissionKind::CacheRefresh {
                 refresh, deadline, ..
             } => {
@@ -4038,8 +3967,7 @@ where
             PendingPromptAdmissionKind::Preparation(_) => {
                 self.diagnostics.receipt.current_input.take()
             }
-            PendingPromptAdmissionKind::Forward(_)
-            | PendingPromptAdmissionKind::CacheRefresh { .. } => None,
+            _ => None,
         };
         if let Some(observation) = receipt_observation.as_mut() {
             observation.handler_dispatched();
@@ -4161,6 +4089,19 @@ where
         else {
             return Ok(());
         };
+        let codex_maintenance = matches!(
+            admission.kind,
+            PendingPromptAdmissionKind::Prewarm { .. } | PendingPromptAdmissionKind::Compact { .. }
+        );
+        if codex_maintenance
+            && admission.observation_seq < self.declared.watermark(&admission.kind.model().provider)
+        {
+            // A newer publication won. Settle against that declaration without
+            // exchanging a stale refresh token, even if CAS would later fail.
+            admission.request_id = None;
+            admission.observations = Some(BTreeMap::new());
+            return Ok(());
+        }
         let payload = result.result;
         if let Some(observation) = admission.receipt_observation.as_mut() {
             let bytes = match &payload {
@@ -4187,7 +4128,9 @@ where
             return Ok(());
         }
         admission.observations = Some(observations);
-        self.stage_grok_refresh(&result.request_id);
+        if !codex_maintenance {
+            self.stage_grok_refresh(&result.request_id);
+        }
         self.stage_prompt_oauth_refresh(&result.request_id);
         if let Some(admission) = self
             .credential_admission
@@ -4743,11 +4686,7 @@ where
                 .admissions
                 .iter()
                 .position(|admission| {
-                    let maintenance = matches!(
-                        admission.kind,
-                        PendingPromptAdmissionKind::CacheRefresh { .. }
-                            | PendingPromptAdmissionKind::Forward(_)
-                    );
+                    let maintenance = admission.kind.agent_prompt_id().is_none();
                     let eligible = maintenance || !saw_prompt;
                     saw_prompt |= !maintenance;
                     eligible
@@ -4835,18 +4774,35 @@ where
             PendingPromptAdmissionKind::Preparation(request) => self.finish_provider_preparation(
                 request,
                 &mut admission.profiles,
-                publication_current,
                 admission.receipt_observation.take(),
                 handle,
             ),
+            PendingPromptAdmissionKind::Prewarm {
+                request,
+                model,
+                key,
+                generation,
+                ..
+            } => {
+                // Release before profile reconciliation can cancel old workers.
+                // The loop transfers the slot to the worker without yielding.
+                self.prewarm_supervisor.complete(&key, generation);
+                if !publication_current {
+                    return Ok(());
+                }
+                self.start_admitted_prewarm(request, model, None, &mut admission.profiles, handle)
+            }
+            PendingPromptAdmissionKind::Compact { identity, .. } => {
+                self.finish_compact_discovery(identity, handle)
+            }
             PendingPromptAdmissionKind::CacheRefresh {
                 refresh,
                 model,
                 deadline,
-            } => self.start_admitted_cache_refresh(
-                refresh,
+            } => self.start_admitted_prewarm(
+                refresh.prompt,
                 model,
-                deadline,
+                Some((refresh.refresh_id, deadline)),
                 &mut admission.profiles,
                 handle,
             ),
@@ -5149,50 +5105,61 @@ where
         Ok(())
     }
 
-    /// Reloads current profile ownership before publishing a native-compaction
-    /// downgrade; duplicate observations do not republish, and stale ones
-    /// retire.
+    /// Recheck only namespaces that published this generation. Models sharing
+    /// a credential need one read, even with mixed Standard/Lite catalogs.
     fn reconcile_unavailable_compact_route(
         &mut self,
         identity: InferenceProfileIdentity,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
-        let mut profiles = self.load_all_profiles(handle)?;
-        let observes_oauth_refresh = profiles
-            .providers
-            .values()
-            .any(|profile| matches!(profile, BuiltinProviderProfile::Chatgpt(_)));
-        for model in compact_identity_models(&profiles) {
-            if let Some(
-                PromptBackend::Responses(config) | PromptBackend::ForwardedChatgpt(config),
-            ) = resolve_prompt_backend(
-                &model,
-                &mut profiles,
-                &mut self.oauth_refresh_rejections,
-                self.codex_runtime.network(),
-                self.extension_data_client.as_ref(),
-            ) {
-                self.compact_profile_identities
-                    .insert(model, config.inference_identity());
-            }
+        if self.input_closed
+            || self.unavailable_compact_identities.contains(&identity)
+            || self.compact_discovery_pending(identity)
+        {
+            return Ok(());
         }
-        if observes_oauth_refresh {
-            // This reload can change unrelated providers as well as the failed
-            // route.
-            profiles = self.load_all_profiles(handle)?;
+        let mut seen = HashSet::new();
+        let owners = self
+            .compact_profile_identities
+            .iter()
+            .filter(|(model, current)| **current == identity && seen.insert(model.provider.clone()))
+            .map(|(model, _)| model.clone())
+            .collect::<Vec<_>>();
+        for model in owners {
+            self.start_provider_credential_read(PendingPromptAdmissionKind::Compact {
+                model,
+                identity,
+            })?;
+        }
+        self.finish_compact_discovery(identity, handle)
+    }
+
+    fn compact_discovery_pending(&self, identity: InferenceProfileIdentity) -> bool {
+        self.credential_admission.admissions.iter().any(|admission| {
+ matches!(admission.kind, PendingPromptAdmissionKind::Compact { identity: pending, .. } if pending == identity)
+})
+    }
+
+    /// Decide ownership against the latest published observations after every
+    /// alias settles. An inconclusive read retains its previous declaration.
+    fn finish_compact_discovery(
+        &mut self,
+        identity: InferenceProfileIdentity,
+        handle: &ClientHandle,
+    ) -> ClientResult<()> {
+        if self.compact_discovery_pending(identity) {
+            return Ok(());
         }
         if compact_negative_identity_is_owned(identity, &self.compact_profile_identities) {
             let changed = self.unavailable_compact_identities.insert(identity);
             if !changed {
                 return Ok(());
             }
-            // Full hydration may have retained declarations for unreadable
-            // siblings.
             let mut models = self
                 .declared
                 .models
                 .clone()
-                .unwrap_or_else(|| models_for_profiles(&profiles));
+                .expect("published compact owner");
             apply_compact_route_downgrades(
                 &mut models,
                 &self.compact_profile_identities,
@@ -5446,18 +5413,6 @@ fn declaration_needs_publication(
         || declared_observations != Some(observations)
 }
 
-/// Runs the authoritative post-resolution observation only for OAuth-backed
-/// routes.
-fn observe_oauth_resolution_with(
-    observes_oauth_refresh: bool,
-    rehydrate_and_publish: impl FnOnce() -> ClientResult<()>,
-) -> ClientResult<()> {
-    if observes_oauth_refresh {
-        rehydrate_and_publish()?;
-    }
-    Ok(())
-}
-
 /// Reconciles one provider-wide generation without exporting private hashes.
 fn reconcile_provider_generation(
     identities: &mut BTreeMap<ProviderName, Option<ProviderGeneration>>,
@@ -5627,6 +5582,10 @@ fn prompt_oauth_identity(model: &ModelId, profile: &ChatGptProfile) -> BackendPr
 
 /// Keep 401 identity and dispatch on exactly the same resolved configuration.
 fn chatgpt_prompt_backend(model: &ModelId, profile: &ChatGptProfile) -> PromptBackend {
+    PromptBackend::Responses(chatgpt_config(model, profile))
+}
+
+fn chatgpt_config(model: &ModelId, profile: &ChatGptProfile) -> ResolvedConfig {
     let config = tau_provider_codex::resolved_config_for_provider_model(
         &model.provider,
         &model.model,
@@ -5636,7 +5595,7 @@ fn chatgpt_prompt_backend(model: &ModelId, profile: &ChatGptProfile) -> PromptBa
         ),
         profile.responses_mode(model),
     );
-    PromptBackend::Responses(config)
+    config.with_application_idle_timeout_secs(profile.application_idle_timeout_secs)
 }
 
 /// One prompt held at the credential boundary before it is eligible for
@@ -5674,6 +5633,19 @@ enum PendingPromptAdmissionKind {
     Forward(forwarding::chatgpt::Request),
     /// Content-free preparation under harness-owned logical retry scheduling.
     Preparation(tau_proto::ProviderAttemptPreparation),
+    /// Best-effort prefix with a reserved supervisor slot.
+    Prewarm {
+        request: tau_proto::AgentPromptPrewarmRequested,
+        model: ModelId,
+        key: PrewarmKey,
+        generation: u64,
+        abort: PrewarmAbort,
+    },
+    /// Recheck one published owner of a failed native route.
+    Compact {
+        model: ModelId,
+        identity: InferenceProfileIdentity,
+    },
     /// Optional maintenance shares credential mechanics, never prompt FIFO.
     CacheRefresh {
         /// Original content and terminal correlation.
@@ -5689,7 +5661,10 @@ impl PendingPromptAdmissionKind {
     /// Returns the prompt identity protected by this admission.
     fn agent_prompt_id(&self) -> Option<&tau_proto::AgentPromptId> {
         match self {
-            Self::CacheRefresh { .. } | Self::Forward(_) => None,
+            Self::Prewarm { .. }
+            | Self::Compact { .. }
+            | Self::CacheRefresh { .. }
+            | Self::Forward(_) => None,
             Self::Preparation(request) => Some(&request.agent_prompt_id),
         }
     }
@@ -5698,7 +5673,9 @@ impl PendingPromptAdmissionKind {
     fn model(&self) -> &ModelId {
         match self {
             Self::Forward(request) => &request.model,
-            Self::CacheRefresh { model, .. } => model,
+            Self::Prewarm { model, .. }
+            | Self::Compact { model, .. }
+            | Self::CacheRefresh { model, .. } => model,
             Self::Preparation(request) => &request.model,
         }
     }
@@ -6629,30 +6606,6 @@ impl TurnAbort for SharedRetryContext {
     }
 }
 
-fn resolve_prompt_backend(
-    model: &ModelId,
-    profiles: &mut BuiltinProviderProfiles,
-    refresh_rejections: &mut OAuthRefreshRejectionCache,
-    network: &tau_provider::OutboundNetworkPolicy,
-    extension_data_client: Option<&ExtensionDataClient>,
-) -> Option<PromptBackend> {
-    if matches!(
-        profiles.providers.get(&model.provider),
-        Some(BuiltinProviderProfile::Chatgpt(_))
-    ) {
-        resolve_responses_backend(
-            model,
-            profiles,
-            refresh_rejections,
-            network,
-            extension_data_client,
-        )
-        .map(PromptBackend::Responses)
-    } else {
-        resolve_prompt_backend_without_refresh(model, profiles, refresh_rejections)
-    }
-}
-
 /// Resolves an already-hydrated prompt profile without performing OAuth I/O.
 fn resolve_prompt_backend_without_refresh(
     model: &ModelId,
@@ -6716,362 +6669,6 @@ fn resolve_prompt_backend_without_refresh(
             })
         }
     }
-}
-
-fn resolve_responses_backend(
-    model: &ModelId,
-    profiles: &mut BuiltinProviderProfiles,
-    refresh_rejections: &mut OAuthRefreshRejectionCache,
-    network: &tau_provider::OutboundNetworkPolicy,
-    extension_data_client: Option<&ExtensionDataClient>,
-) -> Option<ResolvedConfig> {
-    let credential_reference = profiles
-        .chatgpt_credential_reference(&model.provider)
-        .cloned();
-    let Some(profile) = profiles.providers.get_mut(&model.provider) else {
-        refresh_rejections.clear(&model.provider);
-        return None;
-    };
-    match profile {
-        BuiltinProviderProfile::Chatgpt(profile) => {
-            let mode = profile.responses_mode(model);
-            let credential_reference = credential_reference?;
-            resolve_chatgpt_backend(
-                model,
-                &credential_reference,
-                &mut profile.auth,
-                mode,
-                refresh_rejections,
-                network,
-                extension_data_client,
-            )
-            .map(|config| {
-                config.with_application_idle_timeout_secs(profile.application_idle_timeout_secs)
-            })
-        }
-        BuiltinProviderProfile::ForwardedChatgpt(_)
-        | BuiltinProviderProfile::ChatCompletions(_)
-        | BuiltinProviderProfile::ChatgptPlan(_)
-        | BuiltinProviderProfile::Grok(_)
-        | BuiltinProviderProfile::OpenRouter(_)
-        | BuiltinProviderProfile::Responses(_) => {
-            refresh_rejections.clear(&model.provider);
-            None
-        }
-    }
-}
-
-fn resolve_chatgpt_backend(
-    model: &ModelId,
-    credential_reference: &ProviderCredentialReference,
-    auth_store: &mut OpenAiAuth,
-    mode: CodexMode,
-    refresh_rejections: &mut OAuthRefreshRejectionCache,
-    network: &tau_provider::OutboundNetworkPolicy,
-    extension_data_client: Option<&ExtensionDataClient>,
-) -> Option<ResolvedConfig> {
-    resolve_chatgpt_backend_with_refresh(
-        model,
-        &model.provider,
-        credential_reference,
-        auth_store,
-        mode,
-        refresh_rejections,
-        |provider, credential_reference, rejections, force| {
-            refresh_chatgpt_credentials_rpc(
-                provider,
-                credential_reference,
-                rejections,
-                force,
-                network,
-                extension_data_client,
-            )
-        },
-    )
-}
-
-fn resolve_chatgpt_backend_with_refresh(
-    model: &ModelId,
-    provider_name: &ProviderName,
-    credential_reference: &ProviderCredentialReference,
-    auth_store: &mut OpenAiAuth,
-    mode: CodexMode,
-    refresh_rejections: &mut OAuthRefreshRejectionCache,
-    refresh: impl FnOnce(
-        &ProviderName,
-        &ProviderCredentialReference,
-        &mut OAuthRefreshRejectionCache,
-        bool,
-    ) -> Result<OpenAiAuth, RefreshCredentialsError>,
-) -> Option<ResolvedConfig> {
-    let current_config = tau_provider_codex::resolved_config_for_provider_model(
-        &model.provider,
-        &model.model,
-        tau_provider_codex::ResolvedCredentials::new(
-            auth_store.access_token.clone(),
-            auth_store.account_id.clone(),
-        ),
-        mode,
-    );
-    let current_identity = backend_profile_identity(&PromptBackend::Responses(current_config));
-    if current_identity
-        .is_some_and(|identity| refresh_rejections.unauthorized_exhausted(provider_name, identity))
-    {
-        return None;
-    }
-    let forced = current_identity
-        .is_some_and(|identity| refresh_rejections.take_unauthorized(provider_name, identity));
-    let refresh_due =
-        oauth_token_should_refresh(&auth_store.access_token, auth_store.expires_at_ms)
-            && !auth_store.refresh_token.trim().is_empty();
-    if forced || refresh_due || refresh_rejections.contains(provider_name) {
-        match refresh(
-            provider_name,
-            credential_reference,
-            refresh_rejections,
-            forced,
-        ) {
-            Ok(refreshed) => {
-                *auth_store = refreshed;
-            }
-            Err(error @ RefreshCredentialsError::Storage(_)) => {
-                tracing::debug!(
-                    target: LOG_TARGET,
-                    provider = %provider_name,
-                    %error,
-                    "ChatGPT credential refresh details"
-                );
-                tracing::warn!(
-                    target: LOG_TARGET,
-                    "failed to refresh ChatGPT credentials"
-                );
-                if forced {
-                    auth_store.access_token.clear();
-                }
-            }
-            Err(
-                error @ (RefreshCredentialsError::IdentityMismatch
-                | RefreshCredentialsError::RejectedGeneration),
-            ) => {
-                tracing::debug!(
-                    target: LOG_TARGET,
-                    provider = %provider_name,
-                    %error,
-                    "ChatGPT credential refresh details"
-                );
-                tracing::warn!(
-                    target: LOG_TARGET,
-                    "failed to refresh ChatGPT credentials"
-                );
-                auth_store.access_token.clear();
-            }
-            Err(
-                RefreshCredentialsError::OAuth { credentials, error }
-                | RefreshCredentialsError::Suppressed { credentials, error },
-            ) => {
-                *auth_store = *credentials;
-                tracing::debug!(
-                    target: LOG_TARGET,
-                    provider = %provider_name,
-                    %error,
-                    "ChatGPT credential refresh details"
-                );
-                tracing::warn!(
-                    target: LOG_TARGET,
-                    "failed to refresh ChatGPT credentials"
-                );
-                if forced {
-                    auth_store.access_token.clear();
-                }
-            }
-        }
-    }
-    if auth_store.access_token.trim().is_empty() || oauth_token_is_expired(auth_store.expires_at_ms)
-    {
-        return None;
-    }
-
-    Some(tau_provider_codex::resolved_config_for_provider_model(
-        &model.provider,
-        &model.model,
-        tau_provider_codex::ResolvedCredentials::new(
-            auth_store.access_token.clone(),
-            auth_store.account_id.clone(),
-        ),
-        mode,
-    ))
-}
-
-/// Closed result category for one Secret RPC used by OAuth credential refresh.
-enum OAuthCredentialStorageError {
-    /// The Secret RPC failed for a reason other than a CAS race.
-    Unavailable,
-    /// Another refresher replaced the credential after its initial read.
-    GenerationMismatch,
-}
-
-fn refresh_chatgpt_credentials_rpc(
-    provider_name: &ProviderName,
-    credential_reference: &ProviderCredentialReference,
-    refresh_rejections: &mut OAuthRefreshRejectionCache,
-    force: bool,
-    network: &tau_provider::OutboundNetworkPolicy,
-    extension_data_client: Option<&ExtensionDataClient>,
-) -> Result<OpenAiAuth, RefreshCredentialsError> {
-    let client = extension_data_client.ok_or_else(|| {
-        RefreshCredentialsError::Storage(path_std_io::Error::new(
-            path_std_io::ErrorKind::PermissionDenied,
-            "Secret RPC is unavailable",
-        ))
-    })?;
-    refresh_chatgpt_credentials_with(
-        provider_name,
-        credential_reference,
-        refresh_rejections,
-        force,
-        |operation| {
-            client
-                .request(tau_proto::ExtensionDataScope::Secret, operation)
-                .map_err(|error| match error {
-                    tau_client::ExtensionDataRpcError::Harness {
-                        kind: tau_proto::ExtensionDataErrorKind::GenerationMismatch,
-                        ..
-                    } => OAuthCredentialStorageError::GenerationMismatch,
-                    tau_client::ExtensionDataRpcError::Client(_)
-                    | tau_client::ExtensionDataRpcError::Harness { .. }
-                    | tau_client::ExtensionDataRpcError::InputClosed
-                    | tau_client::ExtensionDataRpcError::Disconnect(_)
-                    | tau_client::ExtensionDataRpcError::Timeout => {
-                        OAuthCredentialStorageError::Unavailable
-                    }
-                })
-        },
-        |refresh_token| tau_provider_codex::oauth::openai_codex_refresh(refresh_token, network),
-    )
-}
-
-fn refresh_chatgpt_credentials_with(
-    provider_name: &ProviderName,
-    credential_reference: &ProviderCredentialReference,
-    refresh_rejections: &mut OAuthRefreshRejectionCache,
-    force: bool,
-    mut request: impl FnMut(
-        tau_proto::ExtensionDataRequestOp,
-    ) -> Result<tau_proto::ExtensionDataValue, OAuthCredentialStorageError>,
-    refresh: impl FnOnce(
-        &str,
-    ) -> Result<
-        tau_provider_codex::oauth::OAuthTokenRefresh,
-        tau_provider_codex::oauth::OAuthError,
-    >,
-) -> Result<OpenAiAuth, RefreshCredentialsError> {
-    let path = credential_reference.path().clone();
-    let value = request(tau_proto::ExtensionDataRequestOp::ReadFile { path: path.clone() })
-        .map_err(|_| {
-            RefreshCredentialsError::Storage(path_std_io::Error::other(
-                "could not read OAuth credential through Secret RPC",
-            ))
-        })?;
-    let tau_proto::ExtensionDataValue::ReadFile { contents } = value else {
-        return Err(RefreshCredentialsError::Storage(path_std_io::Error::other(
-            "unexpected OAuth credential read result",
-        )));
-    };
-    let record: credential_record::ChatGptOAuthCredential = credential_codec::decode(&contents)
-        .map_err(|_| {
-            RefreshCredentialsError::Storage(path_std_io::Error::new(
-                path_std_io::ErrorKind::InvalidData,
-                "invalid version-zero OAuth credential",
-            ))
-        })?;
-    let current = record.into_auth();
-    if let Some(error) = refresh_rejections.rejection(provider_name, &current) {
-        return Err(RefreshCredentialsError::Suppressed {
-            credentials: Box::new(current),
-            error,
-        });
-    }
-    if !refresh_required(&current, force)? {
-        refresh_rejections.clear_refresh_rejection(provider_name);
-        return Ok(current);
-    }
-    let tokens = match refresh(&current.refresh_token) {
-        Ok(tokens) => tokens,
-        Err(error) => {
-            refresh_rejections.record_if_permanent(provider_name, &current, &error);
-            return Err(RefreshCredentialsError::OAuth {
-                credentials: Box::new(current),
-                error,
-            });
-        }
-    };
-    let refreshed = merge_chatgpt_refresh(&current, tokens)?;
-    let replacement = credential_codec::encode(&credential_record::ChatGptOAuthCredential::from(
-        refreshed.clone(),
-    ))
-    .map_err(|_| {
-        RefreshCredentialsError::Storage(path_std_io::Error::other(
-            "could not encode refreshed OAuth credential",
-        ))
-    })?;
-    let expected_generation = blake3::hash(&contents).to_hex().to_string();
-    match request(tau_proto::ExtensionDataRequestOp::CompareAndSwapFile {
-        path: path.clone(),
-        expected_generation,
-        contents: replacement,
-    }) {
-        Ok(tau_proto::ExtensionDataValue::CompareAndSwapFile) => {
-            if force && refreshed.access_token == current.access_token {
-                return Err(RefreshCredentialsError::RejectedGeneration);
-            }
-            refresh_rejections.clear_refresh_rejection(provider_name);
-            Ok(refreshed)
-        }
-        Ok(_) => Err(RefreshCredentialsError::Storage(path_std_io::Error::other(
-            "unexpected OAuth credential CAS result",
-        ))),
-        Err(OAuthCredentialStorageError::GenerationMismatch) => {
-            // A concurrent rotating refresh may have won CAS. Reload and use
-            // its complete generation rather than retrying the
-            // now-consumed token.
-            let value =
-                request(tau_proto::ExtensionDataRequestOp::ReadFile { path }).map_err(|_| {
-                    RefreshCredentialsError::Storage(path_std_io::Error::other(
-                        "OAuth credential CAS failed and reload was unavailable",
-                    ))
-                })?;
-            let tau_proto::ExtensionDataValue::ReadFile { contents } = value else {
-                return Err(RefreshCredentialsError::Storage(path_std_io::Error::other(
-                    "unexpected OAuth credential reload result",
-                )));
-            };
-            let record: credential_record::ChatGptOAuthCredential =
-                credential_codec::decode(&contents).map_err(|_| {
-                    RefreshCredentialsError::Storage(path_std_io::Error::new(
-                        path_std_io::ErrorKind::InvalidData,
-                        "invalid reloaded version-zero OAuth credential",
-                    ))
-                })?;
-            let authoritative = record.into_auth();
-            validate_authoritative_rotation(&current, &authoritative, force)?;
-            refresh_rejections.clear_refresh_rejection(provider_name);
-            Ok(authoritative)
-        }
-        Err(OAuthCredentialStorageError::Unavailable) => Err(RefreshCredentialsError::Storage(
-            path_std_io::Error::other("OAuth credential CAS failed"),
-        )),
-    }
-}
-
-fn refresh_required(current: &OpenAiAuth, force: bool) -> Result<bool, RefreshCredentialsError> {
-    if current.refresh_token.trim().is_empty() {
-        return if force {
-            Err(RefreshCredentialsError::RejectedGeneration)
-        } else {
-            Ok(false)
-        };
-    }
-    Ok(force || oauth_token_should_refresh(&current.access_token, current.expires_at_ms))
 }
 
 fn validate_authoritative_rotation(
@@ -7164,44 +6761,6 @@ fn duration_millis_u64(duration: Duration) -> u64 {
 
 fn jwt_issued_at_ms(jwt: &str) -> Option<u64> {
     tau_provider_codex::oauth::jwt_issued_at_ms(jwt)
-}
-
-fn resolve_prewarm_backend(
-    prewarm: &tau_proto::AgentPromptPrewarmRequested,
-    profiles: &mut BuiltinProviderProfiles,
-    refresh_rejections: &mut OAuthRefreshRejectionCache,
-    network: &tau_provider::OutboundNetworkPolicy,
-    extension_data_client: Option<&ExtensionDataClient>,
-) -> Option<(ModelId, ResolvedConfig)> {
-    let Some(model) = prewarm.model.as_ref() else {
-        tracing::debug!(
-            target: LOG_TARGET,
-            agent_id = %prewarm.agent_id,
-            "skipping prompt prewarm: no selected model",
-        );
-        return None;
-    };
-    if let Some(BuiltinProviderProfile::ForwardedChatgpt(profile)) =
-        profiles.providers.get(&model.provider)
-    {
-        return profile.config(model).map(|config| (model.clone(), config));
-    }
-    let Some(config) = resolve_responses_backend(
-        model,
-        profiles,
-        refresh_rejections,
-        network,
-        extension_data_client,
-    ) else {
-        tracing::debug!(
-            target: LOG_TARGET,
-            agent_id = %prewarm.agent_id,
-            model = %model,
-            "skipping prompt prewarm: unsupported backend",
-        );
-        return None;
-    };
-    Some((model.clone(), config))
 }
 
 /// Emits a successful final response unless a concurrent cancellation won.

@@ -344,3 +344,258 @@ fn full_reload_io_preserves_confirmed_models_until_definitive_read() {
     });
     assert_eq!(declarations(&frames), 2);
 }
+
+fn ordinary_prewarm(runtime: &mut TestRuntime) -> String {
+    runtime
+        .dispatch_one(live_event(
+            11,
+            Event::AgentPromptPrewarmRequested(prewarm()),
+        ))
+        .expect("prewarm");
+    runtime
+        .state()
+        .credential_admission
+        .admissions
+        .back()
+        .expect("pending")
+        .request_id
+        .clone()
+        .expect("read")
+}
+
+#[test]
+fn preparation_cancels_deferred_prewarm_before_secret_reply() {
+    let frames = with_runtime(|runtime| {
+        let id = ordinary_prewarm(runtime);
+        assert_eq!(ordinary_prewarm(runtime), id);
+        prepare_with(
+            runtime,
+            "prompt-preparation",
+            reply(String::new(), false).result,
+        );
+        runtime
+            .state_mut()
+            .handle_extension_data_result(reply(id, true))
+            .expect("late reply");
+        drain(runtime);
+        let state = runtime.state();
+        assert!(state.prewarm_supervisor.is_empty());
+        assert!(state.credential_admission.admissions.is_empty());
+        assert!(state.credential_admission.oauth_refreshes.is_empty());
+    });
+    assert_prompt_prepared(&frames);
+    assert_eq!(secret_requests(&frames).len(), 2);
+}
+
+/// A rotation that wins CAS during discovery applies to both consumers. A
+/// late negative for the old identity cannot downgrade the new declaration.
+#[test]
+fn prewarm_and_compact_discovery_adopt_shared_cas_winner() {
+    with_runtime(|runtime| {
+        let handle = runtime.handle();
+        let payload = reply(String::new(), true).result;
+        sync_read(runtime, payload.clone(), true);
+        let identity = runtime.state().compact_profile_identities[&prompt().model];
+        let (tx, rx) = mpsc::channel();
+        runtime.state_mut().prewarm_executor = Arc::new(move |execution| {
+            tx.send(
+                execution
+                    .config
+                    .credentials_match("winner", Some("account")),
+            )
+            .expect("worker");
+            tau_proto::ProviderCacheRefreshStatus::Succeeded
+        });
+        let first = ordinary_prewarm(runtime);
+        let state = runtime.state_mut();
+        state
+            .reconcile_unavailable_compact_route(identity, &handle)
+            .expect("discover");
+        let second = state
+            .credential_admission
+            .admissions
+            .back()
+            .expect("compact")
+            .request_id
+            .clone()
+            .expect("read");
+        assert_ne!(first, second);
+        for request_id in [first, second] {
+            state
+                .handle_extension_data_result(ExtensionDataResult {
+                    request_id,
+                    result: payload.clone(),
+                })
+                .expect("read");
+        }
+        assert_eq!(state.credential_admission.oauth_refreshes.len(), 1);
+        let (key, flight) = state
+            .credential_admission
+            .oauth_refreshes
+            .iter()
+            .next()
+            .expect("flight");
+        state
+            .handle_prompt_oauth_refresh_finished(key.clone(), flight.owner, Ok(rotated()))
+            .expect("refresh");
+        let pending = |r: &TestRuntime| {
+            r.state()
+                .credential_admission
+                .oauth_rpcs
+                .keys()
+                .next()
+                .cloned()
+                .expect("RPC")
+        };
+        let request_id = pending(runtime);
+        runtime
+            .state_mut()
+            .handle_extension_data_result(ExtensionDataResult {
+                request_id,
+                result: Payload::Error {
+                    kind: ExtensionDataErrorKind::GenerationMismatch,
+                    message: String::new(),
+                },
+            })
+            .expect("lost CAS");
+        let mut auth = chatgpt_auth();
+        auth.access_token = "winner".into();
+        let contents = tau_provider::credential_codec::encode(
+            &credential_record::ChatGptOAuthCredential::from(auth),
+        )
+        .expect("winner");
+        let request_id = pending(runtime);
+        runtime
+            .state_mut()
+            .handle_extension_data_result(ExtensionDataResult {
+                request_id,
+                result: Payload::Ok {
+                    value: tau_proto::ExtensionDataValue::ReadFile { contents },
+                },
+            })
+            .expect("reload");
+        drain(runtime);
+        assert!(rx.recv_timeout(Duration::from_secs(2)).expect("prewarm"));
+        let state = runtime.state();
+        assert!(state.credential_admission.admissions.is_empty());
+        assert!(
+            !state
+                .compact_profile_identities
+                .values()
+                .any(|id| *id == identity)
+        );
+        assert!(state.unavailable_compact_identities.is_empty());
+        assert!(
+            state
+                .declared
+                .models
+                .as_ref()
+                .expect("published")
+                .iter()
+                .any(|m| m.standalone_compaction_threshold.is_some())
+        );
+    });
+}
+
+#[test]
+fn rejected_prewarm_and_compact_leave_forced_refresh_to_real_prompt() {
+    with_runtime(|runtime| {
+        let payload = reply(String::new(), false).result;
+        sync_read(runtime, payload.clone(), true);
+        let handle = runtime.handle();
+        let first = ordinary_prewarm(runtime);
+        let state = runtime.state_mut();
+        let identity = state.compact_profile_identities[&prompt().model];
+        state
+            .reconcile_unavailable_compact_route(identity, &handle)
+            .expect("discover");
+        let second = state
+            .credential_admission
+            .admissions
+            .back()
+            .expect("compact")
+            .request_id
+            .clone()
+            .expect("read");
+        let backend = resolve_prompt_backend_without_refresh(
+            &prompt().model,
+            &mut profiles_with_chatgpt_auth(chatgpt_auth()),
+            &mut state.oauth_refresh_rejections,
+        )
+        .expect("backend");
+        state.oauth_refresh_rejections.record_unauthorized(
+            prompt().model.provider,
+            backend_profile_identity(&backend).expect("identity"),
+        );
+        for request_id in [first, second] {
+            state
+                .handle_extension_data_result(ExtensionDataResult {
+                    request_id,
+                    result: payload.clone(),
+                })
+                .expect("read");
+        }
+        assert!(state.credential_admission.oauth_refreshes.is_empty());
+        drain(runtime);
+        assert!(runtime.state().prewarm_supervisor.is_empty());
+        assert!(
+            runtime
+                .state()
+                .unavailable_compact_identities
+                .contains(&identity)
+        );
+        prepare_with(runtime, "real", payload);
+        assert!(
+            runtime
+                .state()
+                .credential_admission
+                .oauth_refreshes
+                .values()
+                .next()
+                .expect("flight")
+                .forced
+        );
+    });
+}
+
+/// A newer publication can supersede both reads before a refresh-due reply
+/// arrives. Neither consumer may exchange the old refresh token.
+#[test]
+fn superseded_prewarm_and_compact_settle_without_oauth() {
+    with_runtime(|runtime| {
+        let held = reply(String::new(), true).result;
+        sync_read(runtime, held.clone(), true);
+        let handle = runtime.handle();
+        let first = ordinary_prewarm(runtime);
+        let state = runtime.state_mut();
+        let identity = state.compact_profile_identities[&prompt().model];
+        state
+            .reconcile_unavailable_compact_route(identity, &handle)
+            .expect("discover");
+        let second = state
+            .credential_admission
+            .admissions
+            .back()
+            .expect("compact")
+            .request_id
+            .clone()
+            .expect("read");
+        // The new record extends expiry but still references the same bearer.
+        sync_read(runtime, reply(String::new(), false).result, false);
+        let state = runtime.state_mut();
+        for request_id in [first, second] {
+            state
+                .handle_extension_data_result(ExtensionDataResult {
+                    request_id,
+                    result: held.clone(),
+                })
+                .expect("late reply");
+        }
+        assert!(state.credential_admission.oauth_refreshes.is_empty());
+        drain(runtime);
+        let state = runtime.state();
+        assert!(state.credential_admission.admissions.is_empty());
+        assert!(state.prewarm_supervisor.is_empty());
+        assert!(state.unavailable_compact_identities.contains(&identity));
+    });
+}

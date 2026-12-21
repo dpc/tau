@@ -104,7 +104,7 @@ fn compact_route_identity_discovery_preserves_mixed_family_catalogs() {
         expires_at_ms: now_ms().saturating_add(3_600_000),
         account_id: Some("account-b".to_owned()),
     };
-    let mut profiles = BuiltinProviderProfiles {
+    let profiles = BuiltinProviderProfiles {
         credentials: BTreeMap::from([
             (
                 unavailable.clone(),
@@ -197,22 +197,8 @@ fn compact_route_identity_discovery_preserves_mixed_family_catalogs() {
         .map(|model| model.id.clone())
         .collect::<Vec<_>>();
     assert!(!native_default_models.is_empty());
-    let mut identities = HashMap::new();
-    let mut refresh_rejections = OAuthRefreshRejectionCache::default();
-
-    for model in compact_identity_models(&profiles) {
-        let Some(PromptBackend::Responses(config)) = resolve_prompt_backend(
-            &model,
-            &mut profiles,
-            &mut refresh_rejections,
-            &test_network_policy(),
-            None,
-        ) else {
-            continue;
-        };
-        identities.insert(model, config.inference_identity());
-    }
-
+    let identities =
+        compact_route::published_identities(&profiles, &before).collect::<HashMap<_, _>>();
     let unavailable_identity = identities[&native_default_models[0]];
     let unavailable_identities = HashSet::from([unavailable_identity]);
     let mut replacement = models_for_profiles(&profiles);
@@ -2057,7 +2043,7 @@ fn assert_compact_reconciliation(sibling_before: bool, sibling_after: bool, rota
                 _ => {}
             }
         }
-        assert!(replies.is_empty(), "both full Secret reads must run");
+        assert!(replies.is_empty(), "all scripted reads must run");
         declarations
     });
 
@@ -2067,13 +2053,21 @@ fn assert_compact_reconciliation(sibling_before: bool, sibling_after: bool, rota
     );
     let mut runtime = TauExtensionRunner::new(extension)
         .start_manual_loop_with_state(provider_reader, provider_writer, |_| {
-            observation_test_runtime_with(move |_: Option<&ProviderName>| profiles.clone())
+            observation_test_runtime_with(move |selected: Option<&ProviderName>| match selected {
+                Some(name) => profiles.selected(name),
+                None => profiles.clone(),
+            })
         })
         .expect("configured runtime");
     let handle = runtime.handle();
     let client = runtime.extension_data_client();
+    let waker = runtime.waker();
     let state = runtime.state_mut();
+    state.set_worker_waker(waker);
     state.extension_data_client = Some(client);
+    state
+        .load_all_profiles(&handle)
+        .expect("initial declaration");
     state
         .worker_tx
         .send(WorkerMessage::CompactRouteUnavailable { identity })
@@ -2081,6 +2075,23 @@ fn assert_compact_reconciliation(sibling_before: bool, sibling_after: bool, rota
     state
         .drain_worker_messages(&handle)
         .expect("reconcile route");
+    let tau_client::ManualRuntimeInput::Message(
+        tau_proto::HarnessOutputMessage::ExtensionDataResult(result),
+    ) = runtime
+        .recv_timeout(Duration::from_secs(2))
+        .expect("recheck")
+    else {
+        panic!("expected async Secret reply")
+    };
+    // An independent sibling publication can overtake the deferred reply.
+    let state = runtime.state_mut();
+    state
+        .load_selected_profile(&sibling, &handle)
+        .expect("sibling publication");
+    state
+        .handle_extension_data_result(*result)
+        .expect("route recheck");
+    state.drain_prompt_admissions(&handle).expect("discovery");
     assert_eq!(
         state.unavailable_compact_identities.contains(&identity),
         !rotate
@@ -2161,8 +2172,7 @@ fn production_credential_hydration_and_replacement_preserve_wire_order() {
     ));
 }
 
-/// Proves a real ChatGPT resolver is followed by an authoritative Secret
-/// reread whose changed OAuth generation publishes a replacement declaration.
+/// A current token needs only one prewarm read to publish a new generation.
 #[test]
 fn production_oauth_resolution_publishes_authoritative_generation() {
     let oauth_record = |account: &str| {
@@ -2194,15 +2204,9 @@ fn production_oauth_resolution_publishes_authoritative_generation() {
         ),
         "providers/0123456789abcdef0123456789abcdef/oauth.json",
         vec![
+            (vec![ProductionCredentialReply::Contents(initial)], true),
             (
-                vec![ProductionCredentialReply::Contents(initial.clone())],
-                true,
-            ),
-            (
-                vec![
-                    ProductionCredentialReply::Contents(initial),
-                    ProductionCredentialReply::Contents(authoritative),
-                ],
+                vec![ProductionCredentialReply::Contents(authoritative)],
                 true,
             ),
         ],
@@ -2214,7 +2218,6 @@ fn production_oauth_resolution_publishes_authoritative_generation() {
             ProductionCredentialTrace::SecretRequest,
             ProductionCredentialTrace::Declaration(initial_models),
             ProductionCredentialTrace::Ready,
-            ProductionCredentialTrace::SecretRequest,
             ProductionCredentialTrace::SecretRequest,
             ProductionCredentialTrace::Declaration(replacement_models),
         ] if !initial_models.is_empty() && initial_models == replacement_models
@@ -2893,32 +2896,6 @@ fn selected_identity_rotation_declaration_preserves_sibling_models() {
     );
 }
 
-/// Proves the centralized post-OAuth-resolution boundary always performs the
-/// authoritative rehydration that detects a refresh or adopted CAS winner.
-#[test]
-fn oauth_resolution_observes_authoritative_replacement_generation() {
-    let provider = ProviderName::new("chatgpt");
-    let models = Vec::<ProviderModelInfo>::new();
-    let previous = BTreeMap::from([(
-        provider.clone(),
-        CredentialObservation::Contents(blake3::hash(b"pre-refresh")),
-    )]);
-    let authoritative = BTreeMap::from([(
-        provider,
-        CredentialObservation::Contents(blake3::hash(b"cas-winner")),
-    )]);
-    let mut published = false;
-
-    observe_oauth_resolution_with(true, || {
-        published =
-            declaration_needs_publication(Some(&models), Some(&previous), &models, &authoritative);
-        Ok(())
-    })
-    .expect("post-resolution observation");
-
-    assert!(published, "authoritative OAuth generation republishes");
-}
-
 /// Proves rotating one alias does not clear compact-negative evidence still
 /// referenced by an unchanged provider with the same inference identity.
 #[test]
@@ -3354,24 +3331,10 @@ fn chatgpt_application_idle_timeout_validation_and_resolution() {
             )]),
             ..Default::default()
         };
-        let config = resolve_responses_backend(
-            &ModelId::new(provider, ModelName::new("gpt-6-astra")),
-            &mut profiles,
-            &mut OAuthRefreshRejectionCache::default(),
-            &test_network_policy(),
-            None,
-        )
-        .expect("valid resolved credentials");
-        assert_eq!(
-            config.application_idle_timeout(),
-            Duration::from_secs(u64::from(seconds))
-        );
-        let backend = resolve_prompt_backend(
+        let backend = resolve_prompt_backend_without_refresh(
             &ModelId::new(ProviderName::new("chatgpt"), ModelName::new("gpt-6-astra")),
             &mut profiles,
             &mut OAuthRefreshRejectionCache::default(),
-            &test_network_policy(),
-            None,
         )
         .expect("ordinary prompt backend");
         let PromptBackend::Responses(config) = backend else {
@@ -3605,185 +3568,6 @@ fn oauth_unauthorized_recovery_is_exact_generation_and_once_only() {
     assert!(cache.unauthorized_exhausted(&provider, first));
 }
 
-/// A canonical 401 forces refresh while the token is locally valid, and a
-/// failed recovery makes that exact generation unavailable without a second
-/// endpoint attempt.
-#[test]
-fn oauth_unauthorized_forces_once_then_suppresses_rejected_generation() {
-    let provider = ProviderName::new("chatgpt-fedi");
-    let credential_reference = oauth_test_credential_reference();
-    let model = ModelId::new(provider.clone(), ModelName::new("gpt-5.4"));
-    let original = OpenAiAuth {
-        access_token: oauth_test_jwt("account-a"),
-        refresh_token: "refresh-a".to_owned(),
-        expires_at_ms: u64::MAX,
-        account_id: Some("account-a".to_owned()),
-    };
-    let config = tau_provider_codex::resolved_config_for_provider_model(
-        &provider,
-        &model.model,
-        tau_provider_codex::ResolvedCredentials::new(
-            original.access_token.clone(),
-            original.account_id.clone(),
-        ),
-        CodexMode::Standard,
-    );
-    let identity = backend_profile_identity(&PromptBackend::Responses(config))
-        .expect("ChatGPT backend identity");
-    let mut cache = OAuthRefreshRejectionCache::default();
-    cache.record_unauthorized(provider.clone(), identity);
-    let attempts = Cell::new(0);
-    let rejection = path_tau_provider_codex_oauth::OAuthError::from_http_response(502, "{}");
-
-    let mut auth = original.clone();
-    let first = resolve_chatgpt_backend_with_refresh(
-        &model,
-        &provider,
-        &credential_reference,
-        &mut auth,
-        CodexMode::Standard,
-        &mut cache,
-        |_, reference, _, force| {
-            assert!(force);
-            assert_eq!(
-                reference.path().as_str(),
-                "providers/0123456789abcdef0123456789abcdef/oauth.json"
-            );
-            attempts.set(attempts.get() + 1);
-            Err(RefreshCredentialsError::OAuth {
-                credentials: Box::new(original.clone()),
-                error: rejection.clone(),
-            })
-        },
-    );
-    assert!(first.is_none());
-    assert_eq!(attempts.get(), 1);
-
-    auth = original;
-    let second = resolve_chatgpt_backend_with_refresh(
-        &model,
-        &provider,
-        &credential_reference,
-        &mut auth,
-        CodexMode::Standard,
-        &mut cache,
-        |_, _, _, _| panic!("rejected generation must remain suppressed"),
-    );
-    assert!(second.is_none());
-    assert_eq!(attempts.get(), 1);
-}
-
-/// Ensures the refresh read, CAS publication, and losing-CAS reload all use
-/// the parsed credential identity rather than the provider namespace.
-#[test]
-fn oauth_refresh_cas_and_reload_follow_credential_identity() {
-    let provider = ProviderName::new("chatgpt-fedi");
-    let credential_reference = oauth_test_credential_reference();
-    let current = OpenAiAuth {
-        access_token: oauth_test_jwt("account-a"),
-        refresh_token: "refresh-current".to_owned(),
-        expires_at_ms: u64::MAX,
-        account_id: Some("account-a".to_owned()),
-    };
-    let mut winner = current.clone();
-    winner.access_token = format!("{}-winner", oauth_test_jwt("account-a"));
-    winner.refresh_token = "refresh-winner".to_owned();
-    let mut current_record = serde_json::to_vec(&credential_record::ChatGptOAuthCredential::from(
-        current.clone(),
-    ))
-    .expect("legacy credential");
-    credential_record::read_for_hydration(&credential_reference, |op| match op {
-        tau_proto::ExtensionDataRequestOp::ReadFile { .. } => {
-            Ok(tau_proto::ExtensionDataValue::ReadFile {
-                contents: current_record.clone(),
-            })
-        }
-        tau_proto::ExtensionDataRequestOp::CompareAndSwapFile { contents, .. } => {
-            current_record = contents;
-            Ok(tau_proto::ExtensionDataValue::CompareAndSwapFile)
-        }
-        _ => panic!("unexpected storage operation"),
-    })
-    .expect("convert before rotation");
-    let converted_generation = blake3::hash(&current_record).to_hex().to_string();
-    let winner_record = credential_codec::encode(&credential_record::ChatGptOAuthCredential::from(
-        winner.clone(),
-    ))
-    .expect("encode winning credential");
-    let mut results = VecDeque::from([
-        Ok(tau_proto::ExtensionDataValue::ReadFile {
-            contents: current_record,
-        }),
-        Err(OAuthCredentialStorageError::GenerationMismatch),
-        Ok(tau_proto::ExtensionDataValue::ReadFile {
-            contents: winner_record,
-        }),
-    ]);
-    let mut operations = Vec::new();
-    let mut rejections = OAuthRefreshRejectionCache::default();
-
-    let refreshed = refresh_chatgpt_credentials_with(
-        &provider,
-        &credential_reference,
-        &mut rejections,
-        true,
-        |operation| {
-            operations.push(operation);
-            results.pop_front().expect("expected Secret RPC operation")
-        },
-        |refresh_token| {
-            assert_eq!(refresh_token, "refresh-current");
-            Ok(path_tau_provider_codex_oauth::OAuthTokenRefresh {
-                access_token: Some(format!("{}-attempt", oauth_test_jwt("account-a"))),
-                refresh_token: Some("refresh-attempt".to_owned()),
-                expires_at_ms: Some(u64::MAX),
-                account_id: Some("account-a".to_owned()),
-            })
-        },
-    )
-    .expect("losing CAS adopts same-account winner");
-
-    assert!(
-        matches!(&operations[1], tau_proto::ExtensionDataRequestOp::CompareAndSwapFile {expected_generation, ..} if expected_generation == &converted_generation)
-    );
-    assert_eq!(refreshed, winner);
-    assert!(results.is_empty(), "all expected Secret RPC operations ran");
-    let paths = operations
-        .into_iter()
-        .map(|operation| match operation {
-            tau_proto::ExtensionDataRequestOp::ReadFile { path }
-            | tau_proto::ExtensionDataRequestOp::CompareAndSwapFile { path, .. } => path,
-            _ => panic!("unexpected OAuth credential operation"),
-        })
-        .map(|path| path.as_str().to_owned())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        paths,
-        [
-            "providers/0123456789abcdef0123456789abcdef/oauth.json",
-            "providers/0123456789abcdef0123456789abcdef/oauth.json",
-            "providers/0123456789abcdef0123456789abcdef/oauth.json",
-        ],
-        "initial read, CAS, and reload retain the parsed credential identity"
-    );
-}
-
-/// Forced recovery without a refresh credential cannot return the exact
-/// rejected access token as a usable backend.
-#[test]
-fn oauth_unauthorized_with_empty_refresh_token_fails_closed() {
-    let current = OpenAiAuth {
-        access_token: oauth_test_jwt("account-a"),
-        refresh_token: String::new(),
-        expires_at_ms: u64::MAX,
-        account_id: Some("account-a".to_owned()),
-    };
-    assert!(matches!(
-        refresh_required(&current, true),
-        Err(RefreshCredentialsError::RejectedGeneration)
-    ));
-}
-
 /// Automatic retry can reload token rotation only within the pinned account.
 #[test]
 fn automatic_retry_refuses_cross_account_backend_rotation() {
@@ -3850,296 +3634,6 @@ fn oauth_cas_adoption_rejects_missing_and_blank_identity() {
             validate_authoritative_rotation(&current, &winner, true),
             Err(RefreshCredentialsError::IdentityMismatch)
         ));
-    }
-}
-
-/// Startup quota initialization must resolve one model per ChatGPT profile, so
-/// one rejected refresh cannot be amplified by every published model. The
-/// typed trace projection excludes arbitrary provider fields and preserves
-/// provider attribution.
-#[test]
-fn startup_quota_initialization_resolves_once_per_provider() {
-    let first = ProviderName::new("first");
-    let second = ProviderName::new("second");
-    let expired = OpenAiAuth {
-        access_token: "expired".to_owned(),
-        refresh_token: "reused".to_owned(),
-        expires_at_ms: now_ms().saturating_sub(1),
-        account_id: None,
-    };
-    let mut profiles = BuiltinProviderProfiles {
-        credentials: BTreeMap::from([
-            (
-                first.clone(),
-                ProviderCredential::Stored(oauth_test_credential_reference()),
-            ),
-            (
-                second.clone(),
-                ProviderCredential::Stored(oauth_test_credential_reference()),
-            ),
-        ]),
-        providers: BTreeMap::from([
-            (
-                first.clone(),
-                BuiltinProviderProfile::Chatgpt(ChatGptProfile {
-                    image_generation: false,
-                    auth: expired.clone(),
-                    codemode: Default::default(),
-                    cache_diagnostics: Default::default(),
-                    ..Default::default()
-                }),
-            ),
-            (
-                second.clone(),
-                BuiltinProviderProfile::Chatgpt(ChatGptProfile {
-                    image_generation: false,
-                    auth: expired,
-                    codemode: Default::default(),
-                    cache_diagnostics: Default::default(),
-                    ..Default::default()
-                }),
-            ),
-            (
-                ProviderName::new("router"),
-                BuiltinProviderProfile::OpenRouter(OpenRouterProfile::default()),
-            ),
-        ]),
-        missing_logins: Default::default(),
-    };
-
-    let published = models_for_profiles(&profiles);
-    let mut attempts = Vec::new();
-    let trace = SharedTraceWriter::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .without_time()
-        .with_ansi(false)
-        .with_writer({
-            let trace = trace.clone();
-            move || trace.clone()
-        })
-        .finish();
-    let reflected_secret = "oauth-reflected-secret";
-    let rejection_body = serde_json::json!({
-        "error": {
-            "code": reflected_secret,
-            "message": format!("reflected {reflected_secret}"),
-        }
-    })
-    .to_string();
-    let rejection =
-        path_tau_provider_codex_oauth::OAuthError::from_http_response(400, &rejection_body);
-    let mut refresh_rejections = OAuthRefreshRejectionCache::default();
-    let resolved = tracing::subscriber::with_default(subscriber, || {
-        profiles.resolve_initial_quota_backends(|model, profiles| {
-            let BuiltinProviderProfile::Chatgpt(profile) = profiles
-                .providers
-                .get_mut(&model.provider)
-                .expect("selected ChatGPT profile")
-            else {
-                panic!("quota initialization selected non-ChatGPT profile");
-            };
-            let mode = profile.responses_mode(model);
-            let authoritative = profile.auth.clone();
-            resolve_chatgpt_backend_with_refresh(
-                model,
-                &model.provider,
-                &oauth_test_credential_reference(),
-                &mut profile.auth,
-                mode,
-                &mut refresh_rejections,
-                |provider, _, _, _| {
-                    attempts.push(provider.clone());
-                    Err(RefreshCredentialsError::OAuth {
-                        credentials: Box::new(authoritative),
-                        error: rejection.clone(),
-                    })
-                },
-            )
-        })
-    });
-    let trace = String::from_utf8(trace.bytes()).expect("UTF-8 trace output");
-
-    assert!(resolved.is_empty(), "expired credentials stay unavailable");
-    assert!(published.len() > attempts.len());
-    assert_eq!(attempts.len(), 2);
-    assert_eq!(
-        attempts.iter().cloned().collect::<HashSet<_>>(),
-        HashSet::from([first.clone(), second.clone()])
-    );
-    assert_eq!(
-        trace
-            .matches("failed to refresh ChatGPT credentials")
-            .count(),
-        2
-    );
-    assert!(trace.contains(&format!("provider={first}")));
-    assert!(trace.contains(&format!("provider={second}")));
-    assert!(!trace.contains("provider=router"));
-    assert!(trace.contains("HTTP 400"));
-    assert!(!trace.contains(reflected_secret));
-    for warning in trace.lines().filter(|line| line.contains(" WARN ")) {
-        assert!(!warning.contains("provider="));
-        assert!(!warning.contains("HTTP 400"));
-    }
-
-    for profile in profiles.providers.values_mut() {
-        if let BuiltinProviderProfile::Chatgpt(profile) = profile {
-            profile.auth.expires_at_ms = u64::MAX;
-        }
-    }
-    let mut successful_rejections = OAuthRefreshRejectionCache::default();
-    let successful = profiles.resolve_initial_quota_backends(|model, profiles| {
-        resolve_responses_backend(
-            model,
-            profiles,
-            &mut successful_rejections,
-            &test_network_policy(),
-            None,
-        )
-    });
-    assert_eq!(successful.len(), 2);
-}
-
-/// A permanent provider rejection is attempted once for an exact on-disk
-/// credential and Responses-mode generation. Credential or mode replacement
-/// permits a new attempt, while a valid replacement clears stale suppression
-/// without calling the endpoint.
-#[test]
-fn refresh_failure_falls_back_only_to_still_valid_access_token() {
-    let provider = ProviderName::new("chatgpt-fedi");
-    let credential_reference = oauth_test_credential_reference();
-    let model = ModelId::new(provider.clone(), ModelName::new("gpt-5.4"));
-    let rejection = path_tau_provider_codex_oauth::OAuthError::from_http_response(
-        400,
-        r#"{"error":{"code":"refresh_token_reused"}}"#,
-    );
-    let preemptive_refreshes = Cell::new(0);
-
-    for (expires_at_ms, refresh_token, expected_available) in [
-        (now_ms().saturating_sub(1), "refresh", false),
-        (now_ms().saturating_sub(1), "", false),
-        (now_ms().saturating_add(60_000), "refresh", true),
-    ] {
-        let mut auth = OpenAiAuth {
-            access_token: "access".to_owned(),
-            refresh_token: refresh_token.to_owned(),
-            expires_at_ms,
-            account_id: None,
-        };
-        let mut cache = OAuthRefreshRejectionCache::default();
-        let authoritative = auth.clone();
-        let config = resolve_chatgpt_backend_with_refresh(
-            &model,
-            &provider,
-            &credential_reference,
-            &mut auth,
-            CodexMode::Standard,
-            &mut cache,
-            |requested_provider, reference, _, force| {
-                assert_eq!(requested_provider, &provider);
-                assert_eq!(
-                    reference.path().as_str(),
-                    "providers/0123456789abcdef0123456789abcdef/oauth.json"
-                );
-                assert!(!force, "expiry-triggered refresh is not forced recovery");
-                preemptive_refreshes.set(preemptive_refreshes.get() + 1);
-                Err(RefreshCredentialsError::OAuth {
-                    credentials: Box::new(authoritative),
-                    error: rejection.clone(),
-                })
-            },
-        );
-
-        assert_eq!(config.is_some(), expected_available);
-    }
-    assert_eq!(
-        preemptive_refreshes.get(),
-        2,
-        "expired and near-expiry credentials both preemptively refresh"
-    );
-}
-
-/// Permanent refresh codes suppress only the exact Secret-RPC credential
-/// generation. Replacement credentials recover without refreshing, and unknown
-/// or server failures never poison the generation cache.
-#[test]
-fn maintenance_refresh_rejections_are_generation_scoped() {
-    let provider = ProviderName::new("chatgpt");
-    let reference = oauth_test_credential_reference();
-    let original = OpenAiAuth {
-        access_token: oauth_test_jwt("account-a"),
-        refresh_token: "refresh-a".to_owned(),
-        expires_at_ms: 1,
-        account_id: Some("account-a".to_owned()),
-    };
-    for (code, status, permanent) in [
-        ("refresh_token_expired", 400, true),
-        ("refresh_token_expired", 401, true),
-        ("refresh_token_invalidated", 400, true),
-        ("refresh_token_invalidated", 401, true),
-        ("refresh_token_expired", 500, false),
-        ("refresh_token_invalidated", 500, false),
-        ("temporarily_unavailable", 401, false),
-        ("unknown", 400, false),
-    ] {
-        let body = serde_json::json!({"error": {"code": code}}).to_string();
-        let error = path_tau_provider_codex_oauth::OAuthError::from_http_response(status, &body);
-        let mut cache = OAuthRefreshRejectionCache::default();
-        let attempts = Cell::new(0);
-        for index in 0..3 {
-            let result = refresh_chatgpt_credentials_with(
-                &provider,
-                &reference,
-                &mut cache,
-                false,
-                |op| {
-                    assert!(matches!(
-                        op,
-                        tau_proto::ExtensionDataRequestOp::ReadFile { .. }
-                    ));
-                    Ok(tau_proto::ExtensionDataValue::ReadFile {
-                        contents: credential_codec::encode(
-                            &credential_record::ChatGptOAuthCredential::from(original.clone()),
-                        )
-                        .expect("credential"),
-                    })
-                },
-                |_| {
-                    attempts.set(attempts.get() + 1);
-                    Err(error.clone())
-                },
-            );
-            assert!(result.is_err());
-            assert_eq!(
-                matches!(result, Err(RefreshCredentialsError::Suppressed { .. })),
-                permanent && index != 0,
-                "{code}: {status}"
-            );
-        }
-        assert_eq!(attempts.get(), if permanent { 1 } else { 3 });
-        let mut replacement = original.clone();
-        replacement.access_token = oauth_test_jwt("account-a");
-        replacement.refresh_token = "replacement".to_owned();
-        replacement.expires_at_ms = u64::MAX;
-        let recovered = refresh_chatgpt_credentials_with(
-            &provider,
-            &reference,
-            &mut cache,
-            false,
-            |_| {
-                Ok(tau_proto::ExtensionDataValue::ReadFile {
-                    contents: credential_codec::encode(
-                        &credential_record::ChatGptOAuthCredential::from(replacement.clone()),
-                    )
-                    .expect("replacement credential"),
-                })
-            },
-            |_| panic!("valid replacement must not refresh"),
-        )
-        .expect("replacement recovers");
-        assert_eq!(recovered.refresh_token, "replacement");
-        assert!(!cache.contains(&provider));
     }
 }
 
@@ -4300,12 +3794,10 @@ fn chat_completions_profiles_publish_and_route_only_configured_models() {
     let models = models_for_profiles(&profiles);
     assert_eq!(model_ids(&models), vec!["local/llama"]);
     assert!(matches!(
-        resolve_prompt_backend(
+        resolve_prompt_backend_without_refresh(
             &ModelId::new(provider_name.clone(), configured.id.clone()),
             &mut profiles,
             &mut refresh_rejections,
-            &test_network_policy(),
-                    None,
         ),
         Some(PromptBackend::ChatCompletions {
             provider,
@@ -4313,12 +3805,10 @@ fn chat_completions_profiles_publish_and_route_only_configured_models() {
         }) if provider.models[model_index].id == configured.id
     ));
     assert!(
-        resolve_prompt_backend(
+        resolve_prompt_backend_without_refresh(
             &ModelId::new(provider_name, ModelName::new("missing")),
             &mut profiles,
             &mut refresh_rejections,
-            &test_network_policy(),
-            None,
         )
         .is_none()
     );
@@ -4350,12 +3840,10 @@ fn openrouter_profiles_publish_and_route_only_configured_models() {
     let models = models_for_profiles(&profiles);
     assert_eq!(model_ids(&models), vec!["openrouter/anthropic/claude-test"]);
     assert!(matches!(
-        resolve_prompt_backend(
+        resolve_prompt_backend_without_refresh(
             &ModelId::new(provider_name.clone(), configured.id.clone()),
             &mut profiles,
             &mut refresh_rejections,
-            &test_network_policy(),
-                    None,
         ),
         Some(PromptBackend::ChatCompletions {
             provider,
@@ -4365,12 +3853,10 @@ fn openrouter_profiles_publish_and_route_only_configured_models() {
                 && provider.models[model_index].id == configured.id
     ));
     assert!(
-        resolve_prompt_backend(
+        resolve_prompt_backend_without_refresh(
             &ModelId::new(provider_name, ModelName::new("missing")),
             &mut profiles,
             &mut refresh_rejections,
-            &test_network_policy(),
-            None,
         )
         .is_none()
     );

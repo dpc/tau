@@ -103,13 +103,7 @@ fn responses_profile_routes_to_public_responses_backend() {
         ProviderName::new("responses"),
         ModelName::new("fixture-model"),
     );
-    let backend = resolve_prompt_backend(
-        &model,
-        &mut profiles,
-        &mut rejections,
-        &test_network_policy(),
-        None,
-    );
+    let backend = resolve_prompt_backend_without_refresh(&model, &mut profiles, &mut rejections);
     let Some(PromptBackend::PublicResponses {
         provider,
         model_index,
@@ -127,13 +121,7 @@ fn compatibility_route_snapshot(
     refresh_rejections: &mut OAuthRefreshRejectionCache,
 ) -> serde_json::Value {
     let requested = model.to_string();
-    match resolve_prompt_backend(
-        &model,
-        profiles,
-        refresh_rejections,
-        &test_network_policy(),
-        None,
-    ) {
+    match resolve_prompt_backend_without_refresh(&model, profiles, refresh_rejections) {
         Some(PromptBackend::Responses(config)) => serde_json::json!({
             "requested": requested,
             "backend": "responses",

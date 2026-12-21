@@ -36,6 +36,19 @@ fn with_runtime(test: impl FnOnce(&mut TestRuntime)) -> Vec<HarnessInputMessage>
     decode_frames(&output.bytes())
 }
 
+/// Seed the same model ownership as startup without issuing Secret RPCs.
+fn seed_publication(
+    state: &mut ProviderRuntime<fn(Option<&ProviderName>) -> BuiltinProviderProfiles>,
+    profiles: &BuiltinProviderProfiles,
+) {
+    let models = models_for_profiles(profiles);
+    state
+        .compact_profile_identities
+        .extend(compact_route::published_identities(profiles, &models));
+    state.declared.models = Some(models);
+    state.declared.credential_observations = Some(BTreeMap::new());
+}
+
 /// Duplicate and stale native-route failures must not republish declarations or
 /// stop the drain before later completions release their worker slots.
 #[test]
@@ -53,6 +66,7 @@ fn compact_downgrade_deduplicates_and_keeps_draining() {
         let stale = InferenceProfileIdentity::from_test_value(99);
         assert_ne!(identity, stale);
         let state = runtime.state_mut();
+        seed_publication(state, &selected);
         state.active_prompts = 1;
         for identity in [identity, identity, stale] {
             state
@@ -67,7 +81,7 @@ fn compact_downgrade_deduplicates_and_keeps_draining() {
         let handle = runtime.handle();
         runtime
             .state_mut()
-            .drain_worker_messages(&handle)
+            .drain_workers_and_start_prompts(&handle)
             .expect("drain");
         assert_eq!(runtime.state().active_prompts, 0);
         assert_eq!(
@@ -164,9 +178,11 @@ fn mixed_codemode_isolates_compact_downgrade_without_resetting_admission() {
             panic!("fixture route")
         };
         assert!(config.mode().is_lite_compatibility());
+        seed_publication(state, &selected);
         state
             .reconcile_unavailable_compact_route(config.inference_identity(), &handle)
             .expect("downgrade");
+        state.drain_prompt_admissions(&handle).expect("discovery");
         for (id, model) in [
             ("one", "gpt-5.6-sol"),
             ("two", "gpt-5.6-luna"),
@@ -188,7 +204,6 @@ fn mixed_codemode_isolates_compact_downgrade_without_resetting_admission() {
                 .finish_provider_preparation(
                     crate::tests::test_preparation(&prompt, id),
                     &mut selected,
-                    true,
                     None,
                     &handle,
                 )

@@ -1,8 +1,6 @@
 //! Process-local suppression for permanently rejected OAuth generations.
 
 use std::collections::BTreeMap;
-use std::error::Error;
-use std::fmt;
 
 use tau_proto::ProviderName;
 use tau_provider_codex::oauth::OAuthError;
@@ -38,11 +36,6 @@ struct UnauthorizedGenerations {
 }
 
 impl OAuthRefreshRejectionCache {
-    /// Returns whether this provider has any remembered rejected generation.
-    pub(crate) fn contains(&self, provider: &ProviderName) -> bool {
-        self.providers.contains_key(provider)
-    }
-
     /// Records one canonical provider 401 for an exact resolved credential
     /// identity.
     pub(crate) fn record_unauthorized(
@@ -156,99 +149,11 @@ impl OAuthRefreshRejectionCache {
     }
 }
 
-/// Typed result of resolving a Secret-RPC-backed ChatGPT credential refresh.
+/// Failed validation of a refreshed or concurrently published credential.
+#[derive(Debug)]
 pub(crate) enum RefreshCredentialsError {
-    /// Credential RPC or serialization failed.
-    Storage(std::io::Error),
     /// Refreshed or concurrently published credentials crossed identity.
     IdentityMismatch,
     /// Forced recovery retained the provider-rejected access token.
     RejectedGeneration,
-    /// The OAuth endpoint rejected the authoritative credential generation.
-    OAuth {
-        /// Credential generation read through Secret RPC.
-        credentials: Box<OpenAiAuth>,
-        /// Typed bounded OAuth failure with credential-safe formatting.
-        error: OAuthError,
-    },
-    /// The authoritative generation already had a permanent rejection.
-    Suppressed {
-        /// Credential generation read through Secret RPC.
-        credentials: Box<OpenAiAuth>,
-        /// Previously recorded typed failure with credential-safe formatting.
-        error: OAuthError,
-    },
-}
-
-impl fmt::Display for RefreshCredentialsError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Storage(error) => write!(formatter, "credential storage failed: {error}"),
-            Self::IdentityMismatch => formatter.write_str("ChatGPT identity changed"),
-            Self::RejectedGeneration => {
-                formatter.write_str("ChatGPT access token was not replaced")
-            }
-            Self::OAuth {
-                credentials: _,
-                error,
-            } => error.fmt(formatter),
-            Self::Suppressed {
-                credentials: _,
-                error,
-            } => {
-                write!(
-                    formatter,
-                    "OAuth refresh suppressed for unchanged credentials: {error}"
-                )
-            }
-        }
-    }
-}
-
-impl fmt::Debug for RefreshCredentialsError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Storage(error) => formatter
-                .debug_tuple("RefreshCredentialsError::Storage")
-                .field(error)
-                .finish(),
-            Self::IdentityMismatch => {
-                formatter.write_str("RefreshCredentialsError::IdentityMismatch")
-            }
-            Self::RejectedGeneration => {
-                formatter.write_str("RefreshCredentialsError::RejectedGeneration")
-            }
-            Self::OAuth {
-                credentials: _,
-                error,
-            } => formatter
-                .debug_tuple("RefreshCredentialsError::OAuth")
-                .field(error)
-                .finish(),
-            Self::Suppressed {
-                credentials: _,
-                error,
-            } => formatter
-                .debug_tuple("RefreshCredentialsError::Suppressed")
-                .field(error)
-                .finish(),
-        }
-    }
-}
-
-impl Error for RefreshCredentialsError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Storage(error) => Some(error),
-            Self::IdentityMismatch | Self::RejectedGeneration => None,
-            Self::OAuth {
-                credentials: _,
-                error,
-            }
-            | Self::Suppressed {
-                credentials: _,
-                error,
-            } => Some(error),
-        }
-    }
 }

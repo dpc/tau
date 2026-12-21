@@ -861,12 +861,10 @@ fn inference_profile_identity_tracks_chat_completions_rotation() {
     };
     let mut profiles = profiles_with_chatgpt_auth(chatgpt_auth());
     let mut refresh_rejections = OAuthRefreshRejectionCache::default();
-    let responses = resolve_prompt_backend(
+    let responses = resolve_prompt_backend_without_refresh(
         &prompt().model,
         &mut profiles,
         &mut refresh_rejections,
-        &test_network_policy(),
-        None,
     )
     .expect("configured Responses backend");
 
@@ -1486,14 +1484,13 @@ fn resolves_chatgpt_to_codex_responses_backend() {
     let mut profiles = profiles_with_chatgpt_auth(chatgpt_auth());
     let mut refresh_rejections = OAuthRefreshRejectionCache::default();
 
-    let config = resolve_responses_backend(
+    let Some(PromptBackend::Responses(config)) = resolve_prompt_backend_without_refresh(
         &model_id(CHATGPT_PROVIDER_NAME, "gpt-5.4"),
         &mut profiles,
         &mut refresh_rejections,
-        &test_network_policy(),
-        None,
-    )
-    .expect("chatgpt backend");
+    ) else {
+        panic!("chatgpt backend")
+    };
 
     assert_eq!(config.base_url(), tau_provider_codex::DEFAULT_BASE_URL);
     assert!(config.credentials_match("access", Some("account")));

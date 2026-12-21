@@ -64,25 +64,23 @@ pub(super) fn apply_compact_route_downgrades(
     }
 }
 
-/// Selects only ChatGPT models for native-compaction identity discovery.
-///
-/// The generic prompt resolver consumes non-ChatGPT profiles when selecting a
-/// backend, so passing sibling catalogs through this loop would corrupt the
-/// complete replacement declaration emitted after a new negative identity.
-pub(super) fn compact_identity_models(profiles: &BuiltinProviderProfiles) -> Vec<ModelId> {
-    profiles
-        .providers
-        .iter()
-        .filter_map(|(provider, profile)| {
-            if let BuiltinProviderProfile::ForwardedChatgpt(profile) = profile {
-                return Some(profile.catalog(provider));
+/// Derive mode-specific ownership from the same hydrated snapshot used for
+/// publication. Siblings absent from a selected read retain their identities.
+pub(super) fn published_identities<'a>(
+    profiles: &'a BuiltinProviderProfiles,
+    models: &'a [ProviderModelInfo],
+) -> impl Iterator<Item = (ModelId, InferenceProfileIdentity)> + 'a {
+    models.iter().filter_map(|model| {
+        let id = &model.id;
+        let config = match profiles.providers.get(&id.provider)? {
+            BuiltinProviderProfile::ForwardedChatgpt(profile) => profile.config(id)?,
+            BuiltinProviderProfile::Chatgpt(profile)
+                if !profile.auth.access_token.trim().is_empty() =>
+            {
+                crate::chatgpt_config(id, profile)
             }
-            let BuiltinProviderProfile::Chatgpt(profile) = profile else {
-                return None;
-            };
-            Some(profile.catalog(provider))
-        })
-        .flatten()
-        .map(|model| model.id)
-        .collect()
+            _ => return None,
+        };
+        Some((id.clone(), config.inference_identity()))
+    })
 }
