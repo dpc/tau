@@ -135,8 +135,7 @@ impl Theme {
     /// Resolves a [`ThemedText`] into spans with concrete styles.
     pub fn resolve<'a>(&self, themed: &'a ThemedText) -> Vec<ResolvedSpan<'a>> {
         let mut out = Vec::new();
-        let mut stack = Vec::new();
-        self.resolve_tree(themed, themed.spans(), &mut stack, &mut out);
+        self.resolve_tree(themed, themed.spans(), ThemeStyle::default(), &mut out);
         out
     }
 
@@ -144,36 +143,25 @@ impl Theme {
         &self,
         themed: &'a ThemedText,
         span: &'a SpanTree<StyleIdx>,
-        stack: &mut Vec<ThemeStyle>,
+        inherited: ThemeStyle,
         out: &mut Vec<ResolvedSpan<'a>>,
     ) {
         match span {
             SpanTree::Text(text) => out.push(ResolvedSpan {
                 text,
-                style: effective_style(stack),
+                style: inherited,
             }),
             SpanTree::Span { style, text } => {
-                stack.push(
-                    themed
-                        .style_name(*style)
-                        .map(|name| self.resolve_style(name))
-                        .unwrap_or_default(),
-                );
+                let effective = themed
+                    .style_name(*style)
+                    .map(|name| inherited.override_with(self.resolve_style(name)))
+                    .unwrap_or(inherited);
                 for child in text {
-                    self.resolve_tree(themed, child, stack, out);
+                    self.resolve_tree(themed, child, effective, out);
                 }
-                stack.pop();
             }
         }
     }
-}
-
-fn effective_style(stack: &[ThemeStyle]) -> ThemeStyle {
-    let mut effective = ThemeStyle::default();
-    for style in stack {
-        effective = effective.override_with(*style);
-    }
-    effective
 }
 
 /// A span of text with resolved style attributes.
