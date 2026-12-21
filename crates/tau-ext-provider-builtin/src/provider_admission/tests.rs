@@ -335,10 +335,19 @@ fn executing_cancel_wakes_worker_and_wins_at_commit() {
     assert_eq!(errors, [Some("(cancelled by harness)")]);
 }
 
-/// A slow Secret reply must fail only its admission. Removing the model
+/// An inconclusive Secret read must fail only its admission. Removing the model
 /// would keep the harness from ever requesting a fresh preparation.
 #[test]
 fn credential_timeout_preserves_model_and_quota_until_confirmed_loss() {
+    check_read_recovery("timeout", "provider credential read timed out");
+}
+
+#[test]
+fn credential_io_preserves_model_and_quota_until_confirmed_loss() {
+    check_read_recovery("io", "provider credential read failed: I/O error");
+}
+
+fn check_read_recovery(failure: &str, diagnostic: &str) {
     let frames = with_runtime(|runtime| {
         let handle = runtime.handle();
         let state = runtime.state_mut();
@@ -346,7 +355,7 @@ fn credential_timeout_preserves_model_and_quota_until_confirmed_loss() {
         let provider = prompt().model.provider;
         let epoch = state.quota.profile_epoch(&provider).expect("quota");
         let valid = reply(String::new(), false).result;
-        for id in ["initial", "timeout", "recovered", "missing"] {
+        for id in ["initial", failure, "recovered", "missing"] {
             let mut request = test_preparation(&prompt(), id);
             if id == "recovered" {
                 request.mode = tau_proto::ProviderAttemptPreparationMode::Automatic {
@@ -372,6 +381,11 @@ fn credential_timeout_preserves_model_and_quota_until_confirmed_loss() {
                 state.drain_worker_messages(&handle).expect("expire");
                 // Deliver the late success before the failed admission leaves
                 // the FIFO.
+            } else if id == "io" {
+                response.result = tau_proto::ExtensionDataResultPayload::Error {
+                    kind: tau_proto::ExtensionDataErrorKind::Io,
+                    message: "sensitive filesystem diagnostic".into(),
+                };
             } else if id == "missing" {
                 response.result = tau_proto::ExtensionDataResultPayload::Error {
                     kind: tau_proto::ExtensionDataErrorKind::NotFound,
@@ -403,7 +417,7 @@ fn credential_timeout_preserves_model_and_quota_until_confirmed_loss() {
                     .any(|m| m.id == prompt().model),
                 id != "missing"
             );
-            if id == "timeout" {
+            if id == failure {
                 state.prompt_concurrency_limit = 1;
                 state.grant_provider_attempts(&handle).expect("grant");
                 state
@@ -424,7 +438,10 @@ fn credential_timeout_preserves_model_and_quota_until_confirmed_loss() {
     let failures: Vec<_> = frames
         .iter()
         .filter_map(|frame| match input_event(frame) {
-            Some(Event::ProviderAttemptFailedReported(report)) => Some(report.category),
+            Some(Event::ProviderAttemptFailedReported(report)) => {
+                assert_eq!(report.error.as_deref(), Some(diagnostic));
+                Some(report.category)
+            }
             _ => None,
         })
         .collect();

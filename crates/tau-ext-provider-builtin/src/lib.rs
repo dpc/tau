@@ -2521,6 +2521,7 @@ fn hydrate_profile_credentials_with(
                 }
                 tracing::warn!(
                     target: LOG_TARGET,
+                    provider = %name,
                     credential_error = credential_hydration_error_category(&error),
                     "skipping provider with unavailable credential"
                 );
@@ -2597,6 +2598,10 @@ fn credential_hydration_error_category(error: &tau_client::ExtensionDataRpcError
             kind: tau_proto::ExtensionDataErrorKind::NotFound,
             ..
         } => "not_found",
+        tau_client::ExtensionDataRpcError::Harness {
+            kind: tau_proto::ExtensionDataErrorKind::Io,
+            ..
+        } => "io",
         tau_client::ExtensionDataRpcError::Harness { .. } => "harness",
         tau_client::ExtensionDataRpcError::Client(_) => "client",
         tau_client::ExtensionDataRpcError::Timeout => "timeout",
@@ -3447,22 +3452,40 @@ where
         &mut self,
         seq: u64,
         profiles: &BuiltinProviderProfiles,
-        observations: BTreeMap<ProviderName, CredentialObservation>,
+        mut observations: BTreeMap<ProviderName, CredentialObservation>,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
-        // Full hydration omits unreadable routes, but transient errors
-        // cannot supersede an outstanding definitive read of that provider.
+        // Keep the last declaration and issue order for unreadable providers.
+        // Never merge credentials back into the profiles used for dispatch.
         self.declared.provider_seq = observations
             .iter()
             .filter(|(_, obs)| **obs == CredentialObservation::Io)
             .map(|(provider, _)| (provider.clone(), self.declared.watermark(provider)))
             .collect();
         self.declared.all_providers_seq = seq;
-        self.publish_models_if_changed_from_models(
-            models_for_profiles(profiles),
-            observations,
-            handle,
-        )
+        let mut models = models_for_profiles(profiles);
+        if !self.declared.provider_seq.is_empty() {
+            for provider in self.declared.provider_seq.keys() {
+                if let Some(previous) = self
+                    .declared
+                    .credential_observations
+                    .as_ref()
+                    .and_then(|prior| prior.get(provider))
+                {
+                    observations.insert(provider.clone(), previous.clone());
+                }
+            }
+            if let Some(previous) = &self.declared.models {
+                models.extend(
+                    previous
+                        .iter()
+                        .filter(|model| self.declared.provider_seq.contains_key(&model.id.provider))
+                        .cloned(),
+                );
+                models.sort_by(|left, right| left.id.provider.cmp(&right.id.provider));
+            }
+        }
+        self.publish_models_if_changed_from_models(models, observations, handle)
     }
 
     /// Publishes a replacement from complete model and credential snapshots.
@@ -4765,8 +4788,12 @@ where
     ) -> ClientResult<()> {
         let provider = admission.kind.model().provider.clone();
         let observations = admission.observations.unwrap_or_default();
-        let timed_out = observations.get(&provider) == Some(&CredentialObservation::TimedOut);
-        let publication_current = !timed_out
+        let read_failure = match observations.get(&provider) {
+            Some(CredentialObservation::TimedOut) => Some("provider credential read timed out"),
+            Some(CredentialObservation::Io) => Some("provider credential read failed: I/O error"),
+            _ => None,
+        };
+        let publication_current = read_failure.is_none()
             && !matches!(admission.kind, PendingPromptAdmissionKind::Forward(_))
             && self.publish_selected_models_if_changed(
                 admission.observation_seq,
@@ -4792,14 +4819,14 @@ where
                 request.finish(&admission.profiles, &observations);
                 Ok(())
             }
-            PendingPromptAdmissionKind::Preparation(request) if timed_out => {
+            PendingPromptAdmissionKind::Preparation(request) if let Some(detail) = read_failure => {
                 // Fail this attempt without reconciling a fictitious profile
                 // removal. Even the first preparation needs an epoch.
                 self.provider_admission.observe_profile(&provider, false);
                 self.queue_provider_preparation(
                     request,
                     PromptBackend::Unavailable {
-                        reason: UnavailableReason::CredentialTimeout,
+                        reason: UnavailableReason::CredentialRead(detail),
                     },
                     admission.receipt_observation.take(),
                     handle,
@@ -5159,7 +5186,13 @@ where
             if !changed {
                 return Ok(());
             }
-            let mut models = models_for_profiles(&profiles);
+            // Full hydration may have retained declarations for unreadable
+            // siblings.
+            let mut models = self
+                .declared
+                .models
+                .clone()
+                .unwrap_or_else(|| models_for_profiles(&profiles));
             apply_compact_route_downgrades(
                 &mut models,
                 &self.compact_profile_identities,
@@ -5881,7 +5914,7 @@ fn run_prompt_credential_deadline_scheduler(
 /// Distinguish a transient local RPC failure from rejected credentials.
 #[derive(Clone)]
 enum UnavailableReason {
-    CredentialTimeout,
+    CredentialRead(&'static str),
     LoginRequired(ProviderName),
     Unknown,
 }

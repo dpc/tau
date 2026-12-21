@@ -251,18 +251,16 @@ where
         self.provider_admission
             .executing
             .insert(job.agent_prompt_id.clone(), request);
-        // A local RPC timeout precedes all remote work. Report it at the
-        // normal Execute boundary so the harness owns retry and backoff.
-        if matches!(
-            job.backend,
-            PromptBackend::Unavailable {
-                reason: UnavailableReason::CredentialTimeout
-            }
-        ) {
+        // An inconclusive credential read precedes all remote work. Report it
+        // at the normal Execute boundary so the harness owns retry and backoff.
+        if let PromptBackend::Unavailable {
+            reason: UnavailableReason::CredentialRead(detail),
+        } = job.backend
+        {
             return self.report_finite_failure(
                 &mut job,
                 &RetryDecision::new(RetryClass::Transport),
-                Some("provider credential read timed out"),
+                Some(detail),
                 handle,
             );
         }

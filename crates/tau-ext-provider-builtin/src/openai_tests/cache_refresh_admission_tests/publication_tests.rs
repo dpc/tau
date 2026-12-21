@@ -307,3 +307,40 @@ fn newer_inconclusive_reads_leave_prompt_publication_live() {
         assert_eq!(declarations(&frames), 1 + usize::from(mode == "full-io"));
     }
 }
+
+#[test]
+fn full_reload_io_preserves_confirmed_models_until_definitive_read() {
+    let frames = with_runtime(|runtime| {
+        sync_read(runtime, reply(String::new(), false).result, true);
+        let prior = runtime.state().declared.credential_observations.clone();
+        sync_read(
+            runtime,
+            Payload::Error {
+                kind: ExtensionDataErrorKind::Io,
+                message: String::new(),
+            },
+            true,
+        );
+        let declared = &runtime.state().declared;
+        assert_eq!(declared.credential_observations, prior);
+        assert!(
+            declared
+                .models
+                .as_ref()
+                .expect("models")
+                .iter()
+                .any(|model| model.id == prompt().model)
+        );
+        sync_read(runtime, missing(), true);
+        assert!(
+            runtime
+                .state()
+                .declared
+                .models
+                .as_ref()
+                .expect("models")
+                .is_empty()
+        );
+    });
+    assert_eq!(declarations(&frames), 2);
+}

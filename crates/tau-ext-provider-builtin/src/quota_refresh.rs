@@ -152,15 +152,18 @@ where
         if self.input_closed {
             return Ok(());
         }
-        if read.deadline <= Instant::now()
-            || matches!(
-                result.result,
-                tau_proto::ExtensionDataResultPayload::Error {
-                    kind: tau_proto::ExtensionDataErrorKind::Io,
-                    ..
-                }
-            )
-        {
+        if read.deadline <= Instant::now() {
+            self.retry_quota_read(provider);
+            return Ok(());
+        }
+        if matches!(
+            result.result,
+            tau_proto::ExtensionDataResultPayload::Error {
+                kind: tau_proto::ExtensionDataErrorKind::Io,
+                ..
+            }
+        ) {
+            tracing::warn!(target: LOG_TARGET, provider = %provider, "quota credential read failed: I/O error; retrying with backoff");
             self.retry_quota_read(provider);
             return Ok(());
         }
