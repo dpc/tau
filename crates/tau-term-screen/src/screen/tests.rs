@@ -269,6 +269,29 @@ fn layout_counts_split_span_emoji_as_one_grapheme() {
     assert_eq!(styled.char_count(), 2);
 }
 
+/// The first span owns the entire cluster, even across empty spans.
+/// The next grapheme must pick up its own style and link.
+#[test]
+fn layout_tracks_styles_across_split_graphemes() {
+    let red = Style::default().fg(Color::Red);
+    let target = "https://example.test";
+    let styled = StyledText::from(vec![
+        Span::plain(""),
+        Span::plain("e"),
+        Span::plain(""),
+        Span::new("\u{301}x\r", red).hyperlink(target),
+        Span::plain("\ny"),
+    ]);
+    let lines = layout_lines().content(&styled).width(80).call();
+    assert_eq!(line_chars(&lines), vec!["e\u{301}x", "y"]);
+    assert_eq!(lines[0][1].style, Style::default());
+    assert_eq!(lines[0][1].hyperlink, None);
+    assert_eq!(lines[0][2].style, red);
+    assert_eq!(lines[0][2].hyperlink.as_deref(), Some(target));
+    assert_eq!(lines[1][0], Cell::plain('y'));
+    assert_eq!(display_width("a\r\nb\t\x1b"), 4);
+}
+
 /// Guards the style-to-cell conversion path so styled spans keep their
 /// attributes after layout.
 #[test]

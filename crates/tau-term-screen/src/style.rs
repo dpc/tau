@@ -21,6 +21,11 @@ use crate::TwoLineElision;
 /// line breaks have no inline width, tabs render as one space, and other
 /// control graphemes render as a visible replacement cell.
 pub fn display_width(text: &str) -> usize {
+    // Every ASCII byte except a line break occupies one column after
+    // sanitization. Cursor movement also calls this on individual graphemes.
+    if text.is_ascii() {
+        return text.bytes().filter(|b| !matches!(b, b'\r' | b'\n')).count();
+    }
     UnicodeSegmentation::graphemes(text, true)
         .map(screen_grapheme_width)
         .sum()
@@ -98,8 +103,8 @@ pub(crate) fn push_grapheme_cells(
     style: Style,
     hyperlink: Option<&Arc<str>>,
 ) {
-    if grapheme == "\t" {
-        cells.push(Cell::new(' ', style).with_hyperlink(hyperlink.cloned()));
+    if let [byte] = grapheme.as_bytes() {
+        cells.push(Cell::new(char::from(*byte), style).with_hyperlink(hyperlink.cloned()));
         return;
     }
     if grapheme.chars().any(char::is_control) {
@@ -121,26 +126,43 @@ pub(crate) fn visit_styled_graphemes(
     spans: &[Span],
     mut f: impl FnMut(&str, Style, Option<&Arc<str>>),
 ) {
-    let mut text = String::new();
-    let mut char_styles = Vec::new();
-    for span in spans {
-        for ch in span.text.chars() {
-            char_styles.push((text.len(), span.style, span.hyperlink.as_ref()));
-            text.push(ch);
+    // ASCII graphemes are single bytes except for CRLF. Check the whole
+    // input first because a later span can extend the previous grapheme.
+    if spans
+        .iter()
+        .all(|span| span.text.is_ascii() && !span.text.contains('\r'))
+    {
+        for span in spans {
+            for i in 0..span.text.len() {
+                f(&span.text[i..i + 1], span.style, span.hyperlink.as_ref());
+            }
         }
+        return;
     }
 
-    let mut style_idx = 0;
-    for (byte, grapheme) in UnicodeSegmentation::grapheme_indices(text.as_str(), true) {
-        while style_idx + 1 < char_styles.len() && char_styles[style_idx + 1].0 <= byte {
-            style_idx += 1;
+    // Segment across span boundaries: a combining mark or the LF in a
+    // CRLF pair can belong to a different span than the grapheme's start.
+    let joined;
+    let text = match spans {
+        [] => return,
+        [span] => span.text.as_str(),
+        _ => {
+            joined = spans
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>();
+            &joined
         }
-        let style = char_styles
-            .get(style_idx)
-            .map(|(_, style, _)| *style)
-            .unwrap_or_default();
-        let hyperlink = char_styles.get(style_idx).and_then(|(_, _, link)| *link);
-        f(grapheme, style, hyperlink);
+    };
+    let mut index = 0;
+    let mut end = spans[0].text.len();
+    for (byte, grapheme) in UnicodeSegmentation::grapheme_indices(text, true) {
+        while end <= byte {
+            index += 1;
+            end += spans[index].text.len();
+        }
+        let span = &spans[index];
+        f(grapheme, span.style, span.hyperlink.as_ref());
     }
 }
 
