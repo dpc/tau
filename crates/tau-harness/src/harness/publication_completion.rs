@@ -3249,9 +3249,14 @@ impl Harness {
         }
         if vm_owned {
             if self.print_child_owner(call_id).is_some() {
-                self.runtime_io
-                    .codemode
-                    .finish_print(call_id, matches!(event, Event::ProviderToolResult(_)));
+                let outcome = match event {
+                    Event::ProviderToolResult(_) => Ok(()),
+                    Event::ProviderToolError(error) => Err(
+                        super::image_admission::print_failure_message(&error.message),
+                    ),
+                    _ => Err("media preparation failed"),
+                };
+                self.runtime_io.codemode.finish_print(call_id, outcome);
             }
             // Runtime-only reports retain normal terminal and UI facts, but
             // never become a wait receipt, loop signature, or model

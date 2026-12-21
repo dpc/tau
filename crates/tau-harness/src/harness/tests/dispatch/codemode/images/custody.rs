@@ -62,6 +62,55 @@ fn drain_verification(h: &mut Harness) {
 }
 
 #[test]
+fn missing_prepared_media_does_not_consume_first_label() {
+    let temp = TempDir::new().expect("state");
+    let (mut h, prompt) = fixture(temp.path(), true, true);
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "outer",
+            "main",
+            r#"
+caught = False
+try:
+    image('missing')
+except RuntimeError as exc:
+    assert str(exc) == 'prepared media or durable transcript is unavailable', str(exc)
+    caught = True
+assert caught, 'expected missing prepared blob error'
+image('valid')
+"#,
+        )],
+    );
+    callback(&mut h);
+    let child = nested_calls(&h, "outer", "read_image")
+        .pop()
+        .expect("private call");
+    let mut result = prepared_result(&h, child, true, dedup::encoded_test_png());
+    let ToolResultContentPart::ImageReference(part) = &mut result.provider_content[0] else {
+        panic!("prepared reference");
+    };
+    part.blob.key = tau_proto::BlobKey::parse("0123456789abcdef01234567").expect("absent key");
+    send_report(&mut h, result);
+    callback(&mut h);
+    report(&mut h, true);
+    drive(&mut h, 1);
+    let events = loaded_agent_events(&h, "s1");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::ProviderToolError(_)))
+    );
+    assert!(events.iter().any(|e| matches!(e,
+        Event::ProviderToolResult(r) if r.call_id.as_str() == "outer"
+            && matches!(r.provider_content.as_slice(), [ToolResultContentPart::ImageReference(_)])
+            && r.result.as_text() == Some("[image 1]\nNone")
+    )));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
 fn interrupted_verification_frees_nested_slot_before_physical_completion() {
     for (cut, expiry) in [
         (ImageVerificationCut::Guarded, false),

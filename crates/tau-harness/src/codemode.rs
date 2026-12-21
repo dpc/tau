@@ -495,7 +495,7 @@ impl Runtime {
 
     /// Only a committed private success consumes an ordinal. No image or
     /// prepared key enters a callback reply or the VM's retained event queue.
-    pub(crate) fn finish_print(&mut self, id: &ToolCallId, success: bool) {
+    pub(crate) fn finish_print(&mut self, id: &ToolCallId, outcome: Result<(), &'static str>) {
         let Some(vm) = self
             .vms
             .values_mut()
@@ -504,7 +504,7 @@ impl Runtime {
             return;
         };
         let pending = vm.printing.take().expect("matched print");
-        let reply = if let Some(image) = pending.verified.filter(|_| success) {
+        let reply = if let Some(image) = pending.verified.filter(|_| outcome.is_ok()) {
             let label = match image.media() {
                 tau_proto::ToolMedia::Image => "image",
                 tau_proto::ToolMedia::Audio => "audio",
@@ -512,7 +512,7 @@ impl Runtime {
             vm.images.push(image);
             serde_json::json!({"ok":format!("[{label} {}]\n", vm.images.len())})
         } else {
-            serde_json::json!({"error":"media preparation failed"})
+            serde_json::json!({"error":outcome.err().unwrap_or("media preparation failed")})
         };
         let _ = pending.reply.try_send(reply);
     }

@@ -193,18 +193,22 @@ impl Harness {
             if part.is_media_reference() {
                 self.begin_tool_image_admission(cid, source, result);
             } else {
-                self.finish_print_child(result, true);
+                self.finish_print_child(result, Ok(()));
             }
             return;
         }
-        self.finish_print_child(result, false);
+        self.finish_print_child(result, Err("media preparation failed"));
     }
 
-    fn finish_print_child(&mut self, mut result: ToolResult, verified: bool) {
+    fn finish_print_child(
+        &mut self,
+        mut result: ToolResult,
+        verification: Result<(), &'static str>,
+    ) {
         if self.tool_routing.tool_runtime.exec_inner_calls[&result.call_id].print_terminal_claimed {
             return;
         }
-        if verified
+        if verification.is_ok()
             && let Some(part) = result.provider_content.pop()
             && self.runtime_io.codemode.stage_image(&result.call_id, part)
         {
@@ -219,7 +223,10 @@ impl Harness {
             self.publish_terminal_tool_error(
                 None,
                 Some(harness_connection_id()),
-                image_admission_error(&result, "media preparation failed"),
+                image_admission_error(
+                    &result,
+                    verification.err().unwrap_or("media preparation failed"),
+                ),
             );
         }
     }
@@ -437,10 +444,13 @@ impl Harness {
             .expect("matched verification");
         let live = pending.live.swap(false, Ordering::AcqRel);
         if self.print_child_owner(&call_id) == Some(&pending.owner.cid) && !pending.settling {
-            let verified = live
-                && outcome.is_ok()
-                && self.image_verification_owner_is_current(&call_id, &pending.owner);
-            self.finish_print_child(*terminal, verified);
+            let verification =
+                if live && self.image_verification_owner_is_current(&call_id, &pending.owner) {
+                    outcome.map_err(image_admission_failure_message)
+                } else {
+                    Err("media preparation failed")
+                };
+            self.finish_print_child(*terminal, verification);
             return;
         }
         if !live
@@ -621,18 +631,44 @@ fn image_admission_error(result: &ToolResult, message: &str) -> ToolError {
     }
 }
 
+const PREPARED_MEDIA_MISSING: &str = "prepared media blob was not found";
+const PREPARED_MEDIA_BUSY: &str = "prepared media storage is busy";
+const PREPARED_MEDIA_INTEGRITY: &str = "prepared media failed size or digest verification";
+const PREPARED_MEDIA_UNAVAILABLE: &str = "prepared media or durable transcript is unavailable";
+
 /// Closed categories preserve useful diagnostics without fetchable authority.
 fn image_admission_failure_message(error: tau_proto::BlobError) -> &'static str {
     match error {
-        tau_proto::BlobError::NotFound => "prepared media blob was not found",
-        tau_proto::BlobError::Busy => "prepared media storage is busy",
-        tau_proto::BlobError::Integrity => "prepared media failed size or digest verification",
+        tau_proto::BlobError::NotFound => PREPARED_MEDIA_MISSING,
+        tau_proto::BlobError::Busy => PREPARED_MEDIA_BUSY,
+        tau_proto::BlobError::Integrity => PREPARED_MEDIA_INTEGRITY,
         tau_proto::BlobError::Invalid => "prepared media or retention metadata was rejected",
         tau_proto::BlobError::Io => "prepared media storage I/O failed",
         tau_proto::BlobError::Unavailable
         | tau_proto::BlobError::Permission
-        | tau_proto::BlobError::SessionMismatch => {
-            "prepared media or durable transcript is unavailable"
+        | tau_proto::BlobError::SessionMismatch => PREPARED_MEDIA_UNAVAILABLE,
+    }
+}
+
+/// Translate exact utility identifiers and verifier messages to fixed callback
+/// text. Child diagnostics, presentation, and unrecognized text stay private.
+pub(super) fn print_failure_message(message: &str) -> &'static str {
+    match message {
+        "media-blob-not-found" => "media blob not found",
+        "media-read-busy" => "media reader busy; try again",
+        "invalid-blob-reference" => "invalid media blob key",
+        "invalid-image-arguments" => "invalid image arguments",
+        "invalid-image-region" => "invalid image crop region",
+        "image-region-out-of-bounds" => "image crop is outside the oriented source",
+        "media-source-limit-exceeded" | "image-limit-exceeded" | "audio-limit-exceeded" => {
+            "media exceeds an inspection size limit"
         }
+        "image-decode-failed" => "could not decode or prepare image",
+        "unsupported-audio-format" => "unsupported audio format",
+        PREPARED_MEDIA_MISSING => PREPARED_MEDIA_MISSING,
+        PREPARED_MEDIA_BUSY => PREPARED_MEDIA_BUSY,
+        PREPARED_MEDIA_INTEGRITY => PREPARED_MEDIA_INTEGRITY,
+        PREPARED_MEDIA_UNAVAILABLE => PREPARED_MEDIA_UNAVAILABLE,
+        _ => "media preparation failed",
     }
 }

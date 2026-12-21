@@ -2371,7 +2371,7 @@ fn read_image_downloads_verified_blob_and_reports_typed_image() {
                 if let Event::ToolErrorReported(error) = *emit.event
                     && error.call_id.as_str() == "bounded-8"
                 {
-                    assert_eq!(error.message, "image-limit-exceeded");
+                    assert_eq!(error.message, "media-read-busy");
                     let display = error.display.as_ref().expect("limited image display");
                     assert_eq!(display.args, tau_proto::blob_uri(&key));
                     assert_eq!(display.status, ToolUseStatus::Error);
@@ -2421,7 +2421,7 @@ fn read_image_downloads_verified_blob_and_reports_typed_image() {
         if let Event::ToolErrorReported(error) = *emit.event
             && error.call_id.as_str() == "bounded-replacement"
         {
-            assert_eq!(error.message, "image-limit-exceeded");
+            assert_eq!(error.message, "media-read-busy");
             assert_eq!(
                 tau_proto::cbor_text_field(error.details.as_ref().expect("diagnostic"), "body")
                     .as_deref(),
@@ -2578,7 +2578,7 @@ fn read_image_downloads_verified_blob_and_reports_typed_image() {
                 if let Event::ToolErrorReported(error) = *emit.event
                     && error.call_id.as_str() == "oversized"
                 {
-                    assert_eq!(error.message, "image-limit-exceeded");
+                    assert_eq!(error.message, "media-source-limit-exceeded");
                     assert!(
                         tau_proto::cbor_text_field(
                             error.details.as_ref().expect("diagnostic"),

@@ -188,6 +188,105 @@ except RuntimeError:
 }
 
 #[test]
+fn media_helper_reports_only_bounded_failures_and_numbers_successes() {
+    let temp = TempDir::new().expect("state");
+    let (mut h, prompt) = fixture(temp.path(), false, true);
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "outer",
+            "main",
+            r#"
+def reject(helper, reason):
+    try:
+        helper('key')
+    except RuntimeError as exc:
+        assert str(exc) == reason, str(exc)
+        return
+    assert False, 'expected media error'
+
+reject(image, 'media blob not found')
+image('valid')
+reject(image, 'media reader busy; try again')
+reject(image, 'invalid image crop region')
+reject(image, 'image crop is outside the oriented source')
+reject(image, 'media exceeds an inspection size limit')
+reject(image, 'could not decode or prepare image')
+reject(image, 'media preparation failed')
+reject(audio, 'unsupported audio format')
+audio('valid')
+'recovered'
+"#,
+        )],
+    );
+    let report_error = |h: &mut Harness, tool, message| {
+        callback(h);
+        let child = nested_calls(h, "outer", tool).pop().expect("media child");
+        let mut error = tool_error(child.as_str(), tool, message);
+        error.details = Some(CborValue::Text("private child details".into()));
+        error.display = Some(tau_proto::ToolUseState {
+            status_text: "private display text".into(),
+            ..Default::default()
+        });
+        h.handle_extension_event_inner(
+            &crate::test_connection_id("reader"),
+            Event::ToolErrorReported(error),
+        )
+        .expect("error report");
+    };
+    report_error(&mut h, "read_image", "media-blob-not-found");
+    callback(&mut h);
+    report(&mut h, false);
+    for message in [
+        "media-read-busy",
+        "invalid-image-region",
+        "image-region-out-of-bounds",
+        "media-source-limit-exceeded",
+        "image-decode-failed",
+        "image-decode-failed: /private/image",
+    ] {
+        report_error(&mut h, "read_image", message);
+    }
+    report_error(&mut h, "read_audio", "unsupported-audio-format");
+    callback(&mut h);
+    let child = nested_calls(&h, "outer", "read_audio")
+        .pop()
+        .expect("audio child");
+    let mut result = final_tool_result(child.as_str(), "read_audio", "audio/ogg");
+    result.provider_content = vec![ToolResultContentPart::Audio(tau_proto::AudioContent {
+        data: b"OggS\0OpusHead".as_slice().into(),
+    })];
+    send_report(&mut h, result);
+    drive(&mut h, 1);
+    let events = loaded_agent_events(&h, "s1");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::ProviderToolError(_)))
+    );
+    let outer = events
+        .iter()
+        .find_map(|e| match e {
+            Event::ProviderToolResult(result) if result.call_id.as_str() == "outer" => Some(result),
+            _ => None,
+        })
+        .expect("successful outer result");
+    assert!(matches!(
+        outer.provider_content.as_slice(),
+        [
+            ToolResultContentPart::Image(_),
+            ToolResultContentPart::Audio(_)
+        ]
+    ));
+    assert_eq!(
+        outer.result.as_text(),
+        Some("[image 1]\n[audio 2]\nrecovered")
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
 fn print_image_rechecks_grants_and_discards_prior_images_on_exception() {
     let temp = TempDir::new().expect("state");
     let (mut h, prompt) = fixture(temp.path(), false, true);

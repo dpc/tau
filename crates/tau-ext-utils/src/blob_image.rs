@@ -70,8 +70,10 @@ impl ReadRequest {
     fn prepare(self, bytes: &[u8]) -> Result<ReadImageOutput, MediaFailure> {
         match self {
             Self::Image(request) => request.prepare(bytes).map_err(MediaFailure::from),
-            Self::Audio(key) => crate::read_audio::prepare(&key, bytes)
-                .map_err(|message| MediaFailure::labeled(message, "unsupported audio format")),
+            Self::Audio(key) => crate::read_audio::prepare(&key, bytes).map_err(|message| {
+                MediaFailure::labeled(message, "unsupported audio format")
+                    .identified("unsupported-audio-format")
+            }),
         }
     }
 }
@@ -82,6 +84,8 @@ struct MediaFailure {
     diagnostic: String,
     /// Static UI label, or empty to use the canonical error identifier.
     label: &'static str,
+    /// Specific error identifier, when known without inspecting the diagnostic.
+    identifier: Option<&'static str>,
 }
 
 impl MediaFailure {
@@ -90,7 +94,14 @@ impl MediaFailure {
         Self {
             diagnostic: diagnostic.into(),
             label,
+            identifier: None,
         }
+    }
+
+    /// Keep a known category separate from the detailed diagnostic.
+    fn identified(mut self, identifier: &'static str) -> Self {
+        self.identifier = Some(identifier);
+        self
     }
 }
 
@@ -223,6 +234,7 @@ impl BlobImageManager {
                     "argument `key` must be a canonical blob reference or bare key",
                     "invalid blob reference",
                 )
+                .identified("invalid-blob-reference")
             });
         self.start_request(invoke, request);
     }
@@ -236,7 +248,8 @@ impl BlobImageManager {
         if MAX_ACTIVE_READS <= self.calls.len() + self.cleanup_allocations.len() {
             self.report_error(
                 &invoke,
-                MediaFailure::labeled("too many active media reads", "media read limit reached"),
+                MediaFailure::labeled("too many active media reads", "media read limit reached")
+                    .identified("media-read-busy"),
             );
             return;
         }
@@ -334,10 +347,11 @@ impl BlobImageManager {
             self.release(&call);
             self.finish_error(
                 call,
-                format!(
+                MediaFailure::from(format!(
                     "media source exceeds the {} byte inspection limit",
                     MAX_SOURCE_BYTES
-                ),
+                ))
+                .identified("media-source-limit-exceeded"),
             );
             return;
         }
@@ -641,13 +655,19 @@ impl BlobImageManager {
     }
 
     fn report_error(&mut self, invoke: &ToolStarted, failure: impl Into<MediaFailure>) {
-        let MediaFailure { diagnostic, label } = failure.into();
+        let MediaFailure {
+            diagnostic,
+            label,
+            identifier,
+        } = failure.into();
         let key = parse_blob_key(&invoke.arguments).ok();
-        let identifier = if invoke.tool_name.as_str().ends_with(crate::read_audio::NAME) {
-            "audio-read-failed"
-        } else {
-            image_error_identifier(&diagnostic)
-        };
+        let identifier = identifier.unwrap_or_else(|| {
+            if invoke.tool_name.as_str().ends_with(crate::read_audio::NAME) {
+                "audio-read-failed"
+            } else {
+                image_error_identifier(&diagnostic)
+            }
+        });
         if let Err(error) = self.handle.report_tool_error(ToolError {
             captured_output: None,
             presentation: Default::default(),
@@ -805,7 +825,7 @@ impl ActiveCall {
 fn image_error_identifier(message: &str) -> &'static str {
     if message.starts_with("argument `region`") && message.contains("outside oriented source") {
         "image-region-out-of-bounds"
-    } else if message.starts_with("argument `region`") {
+    } else if message.starts_with("argument `region`") || message.starts_with("argument `region.") {
         "invalid-image-region"
     } else if message.starts_with("argument `key`") {
         "invalid-blob-reference"
@@ -813,7 +833,7 @@ fn image_error_identifier(message: &str) -> &'static str {
         "invalid-image-arguments"
     } else if message.starts_with("blob ") {
         "image-blob-transfer-failed"
-    } else if message.contains("limit") || message == "too many active media reads" {
+    } else if message.contains("limit") {
         "image-limit-exceeded"
     } else {
         "image-decode-failed"
@@ -829,12 +849,16 @@ impl From<BlobError> for MediaFailure {
                 return Self::labeled(
                     "blob was not found; import or upload the source again",
                     "blob not found",
-                );
+                )
+                .identified("media-blob-not-found");
             }
             BlobError::Integrity => "blob failed size or digest verification",
             BlobError::Invalid => "blob transfer returned an invalid response",
             BlobError::Io => "blob storage I/O failed",
-            BlobError::Busy => "blob storage is busy",
+            BlobError::Busy => {
+                return Self::labeled("blob storage is busy", "blob storage is busy")
+                    .identified("media-read-busy");
+            }
         };
         Self::labeled(label, label)
     }

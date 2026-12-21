@@ -208,7 +208,7 @@ fn missing_image_source_reports_actionable_tool_error() {
     let [Event::ToolErrorReported(error)] = terminal.as_slice() else {
         panic!("one tool error")
     };
-    assert_eq!(error.message, "image-blob-transfer-failed");
+    assert_eq!(error.message, "media-blob-not-found");
     let detail = tau_proto::ToolResponse::from_cbor(error.details.as_ref().expect("diagnostic"));
     assert_eq!(
         detail.body,
@@ -506,7 +506,7 @@ fn prepared_upload_busy_fails_once_without_inline_fallback() {
         let [Event::ToolErrorReported(error)] = terminal.as_slice() else {
             panic!("one error");
         };
-        assert_eq!(error.message, "image-blob-transfer-failed");
+        assert_eq!(error.message, "media-read-busy");
         assert_eq!(
             tau_proto::cbor_text_field(error.details.as_ref().expect("diagnostic"), "body")
                 .as_deref(),
@@ -1039,7 +1039,16 @@ fn audio_pending_and_terminal_rows_keep_only_the_validated_source() {
                     assert!(progress.message.is_none() && progress.progress.is_none());
                     (progress.call_id, progress.display)
                 }
-                Event::ToolErrorReported(error) => (error.call_id, error.display),
+                Event::ToolErrorReported(error) => {
+                    let expected = match error.call_id.as_str() {
+                        "missing-audio" => "media-blob-not-found",
+                        "invalid-audio" => "invalid-blob-reference",
+                        "unsupported-audio" => "unsupported-audio-format",
+                        _ => panic!("unexpected audio error"),
+                    };
+                    assert_eq!(error.message, expected);
+                    (error.call_id, error.display)
+                }
                 Event::ToolCancelledReported(cancelled) => (cancelled.call_id, cancelled.display),
                 Event::ToolResultReported(_) => panic!("unexpected audio result"),
                 _ => continue,
