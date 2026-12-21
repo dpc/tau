@@ -1388,6 +1388,10 @@ impl<'text> InlineScanner<'text> {
     }
 }
 
+fn is_inline_marker(ch: char) -> bool {
+    matches!(ch, '\\' | '`' | '[' | '<' | '*' | '~' | '_')
+}
+
 fn parse_inline_with_style(
     text: &str,
     runs: &mut Vec<MarkdownRun>,
@@ -1397,7 +1401,8 @@ fn parse_inline_with_style(
 ) {
     // A plain line needs no scanner index. This also avoids per-character
     // run merging when reconstructing completed replies on every resize.
-    if !text.contains(['\\', '`', '[', '<', '*', '~', '_', ':']) {
+    // Bare HTTP(S) URLs require "://"; a colon alone is ordinary prose.
+    if !text.contains(is_inline_marker) && !text.contains("://") {
         push_run(runs, text, inherited_style);
         return;
     }
@@ -1522,7 +1527,15 @@ fn parse_inline_range(
             index = end;
             continue;
         }
-        let next = index + ch.len_utf8();
+        // This character failed recognition. Keep the following literal text
+        // together until a marker or the possible start of a bare HTTP(S) URL.
+        let after = index + ch.len_utf8();
+        let next = text[after..end]
+            .find(|ch| {
+                work.inspect();
+                ch == 'h' || is_inline_marker(ch)
+            })
+            .map_or(end, |offset| after + offset);
         push_run(runs, &text[index..next], inherited_style);
         index = next;
     }

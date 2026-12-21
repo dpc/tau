@@ -2498,3 +2498,49 @@ fn live_stream_suffix_transitions_match_full_parser() {
         );
     }
 }
+
+/// Measure full response block construction, including theming and links.
+#[test]
+#[ignore = "manual Markdown rendering benchmark"]
+fn benchmark_markdown_response() {
+    use std::time::Instant;
+    let theme = crate::tests::cli_test_theme();
+    for (kind, line) in [
+        (
+            "plain",
+            "The worker reads the next update and checks whether the current response is complete.",
+        ),
+        (
+            "colon",
+            "Result: the worker reads the next update and checks whether the response is complete.",
+        ),
+        (
+            "mixed",
+            "Run `cargo test` again and inspect the output for any **warning** messages. Try again.",
+        ),
+        (
+            "links",
+            "See https://www.rust-lang.org/ for details, or [read the docs](https://docs.rs/).",
+        ),
+    ] {
+        let text = format!("{line}\n").repeat(128);
+        let mut samples = Vec::new();
+        for run in 0..8 {
+            let start = Instant::now();
+            for _ in 0..100 {
+                std::hint::black_box(markdown_prefixed_block(
+                    &theme,
+                    "agent.response",
+                    "◆ ",
+                    &text,
+                ));
+            }
+            let elapsed = start.elapsed();
+            if 0 < run {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort();
+        eprintln!("{kind}: median {:?}/block", samples[3] / 100);
+    }
+}
