@@ -13,7 +13,7 @@ use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{
     DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _,
-    PermissionsExt as _,
+    PermissionsExt as _, symlink,
 };
 use std::os::unix::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -448,7 +448,7 @@ impl SessionClaim {
                 Err(error) => return Err(error),
             }
             // The symlink is an atomic name reservation, never followed.
-            match std::os::unix::fs::symlink(self.owner_target(), path.with_extension("owner")) {
+            match symlink(self.owner_target(), path.with_extension("owner")) {
                 Ok(()) => {
                     self.socket_path = path;
                     self.record.socket_prefix_len = len;

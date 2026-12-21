@@ -780,7 +780,7 @@ fn read_export_file(
     size: u64,
     limit: u64,
 ) -> Result<Vec<u8>, Failure> {
-    if size > limit {
+    if limit < size {
         return Err(Failure::stored(limit, size, false));
     }
     let mut bytes = Vec::with_capacity(size as usize);

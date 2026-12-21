@@ -1,6 +1,7 @@
 //! Per-feed deltas. Keep live identities until terminal even after reporting
 //! their launch; never retain full producer values here.
 use std::collections::BTreeMap;
+use std::ops::Bound;
 
 use serde_json::Value;
 
@@ -39,10 +40,10 @@ impl Log {
 
     pub(super) fn drain(&mut self, last: u64) -> String {
         let mut rows = std::mem::take(&mut self.completed);
-        for (&id, (name, _)) in self.live.range((
-            std::ops::Bound::Excluded(self.through),
-            std::ops::Bound::Unbounded,
-        )) {
+        for (&id, (name, _)) in self
+            .live
+            .range((Bound::Excluded(self.through), Bound::Unbounded))
+        {
             rows.insert((false, id), name.clone());
         }
         self.through = last;

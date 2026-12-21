@@ -1,5 +1,7 @@
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Cursor, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::net as path_std_os_unix_net;
+use std::sync::mpsc;
 use std::time as path_std_time;
 
 use tau_proto::{
@@ -175,10 +177,7 @@ fn headless_prompt_transport_failures_leave_acceptance_unconfirmed() {
     ] {
         let error = with_prompt_peer(path_std_time::Duration::from_secs(1), move |output, _| {
             match response {
-                "eof" => output
-                    .get_ref()
-                    .shutdown(std::net::Shutdown::Write)
-                    .expect("EOF"),
+                "eof" => output.get_ref().shutdown(Shutdown::Write).expect("EOF"),
                 "disconnect" => {
                     output
                         .write_message(&HarnessOutputMessage::Disconnect(tau_proto::Disconnect {
@@ -208,11 +207,11 @@ fn headless_prompt_transport_failures_leave_acceptance_unconfirmed() {
 
 struct LateReplyTail {
     /// Remaining bytes of a valid matching result.
-    bytes: std::io::Cursor<Vec<u8>>,
+    bytes: Cursor<Vec<u8>>,
     /// Withhold those bytes until the submission deadline has expired.
     deadline: path_std_time::Instant,
     /// Lets the test distinguish completing the read from skipping it.
-    read: std::sync::mpsc::Sender<usize>,
+    read: mpsc::Sender<usize>,
 }
 
 impl Read for LateReplyTail {
@@ -246,10 +245,10 @@ fn headless_prompt_rejects_a_matching_reply_that_finishes_decoding_after_deadlin
         .expect("result");
     let tail = bytes.split_off(bytes.len() / 2);
     let tail_len = tail.len();
-    let (read, observed) = std::sync::mpsc::channel();
+    let (read, observed) = mpsc::channel();
     let deadline = path_std_time::Instant::now() + path_std_time::Duration::from_secs(1);
-    let source = std::io::Cursor::new(bytes).chain(LateReplyTail {
-        bytes: std::io::Cursor::new(tail),
+    let source = Cursor::new(bytes).chain(LateReplyTail {
+        bytes: Cursor::new(tail),
         deadline,
         read,
     });

@@ -1,5 +1,7 @@
 //! Startup directory creation shared by the launcher and persistence worker.
 
+#[cfg(unix)]
+use std::fs::Permissions;
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
@@ -20,7 +22,7 @@ pub(super) fn prepare_root(backend: &dyn PersistenceBackend, root: &Path) -> io:
     let parents = create_missing(backend, root)?;
     #[cfg(unix)]
     backend
-        .set_permissions(root, std::fs::Permissions::from_mode(0o700))
+        .set_permissions(root, Permissions::from_mode(0o700))
         .map_err(|error| failure("chmod directory", root, error))?;
     sync_directories(
         backend,

@@ -165,7 +165,7 @@ fn claimed_listener_skips_occupied_paths() {
         let path = runtime_dir::socket_path(&runtime_dir::harness_path_for_session(&id));
         std::fs::write(&path, b"occupied").expect("write obstruction");
         let second = path.with_file_name(format!("{}.sock", &key[..5]));
-        let _other = std::os::unix::net::UnixListener::bind(&second).expect("bind other listener");
+        let _other = UnixListener::bind(&second).expect("bind other listener");
         let (mut claim, _listener) =
             claim_session_listener(root.path(), &id, &mut None).expect("bind longer socket");
         claim.publish(false).expect("publish claim");
