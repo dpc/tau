@@ -165,6 +165,73 @@ fn benchmark_full_redraw_row_buffer_scaling() {
     }
 }
 
+/// Measures update-to-flush latency on the real redraw thread with a memory
+/// sink. Run either ignored test alone with `--profile profiling -- --ignored
+/// --nocapture`. Compare output volume and full renders alongside latency;
+/// neither terminal emulator cost nor PTY backpressure is included.
+fn benchmark_virtual_redraw(full: bool, frames: usize) {
+    let buf = SharedBuffer::new();
+    let (_term, handle, _input_tx) =
+        Term::new_virtual(120, 40, "> ", Box::new(buf.clone()), CursorShape::Bar);
+    handle.set_redraw_history_size(2_000);
+    let text = "x".repeat(90);
+    handle.with_redraw_suppressed(|| {
+        for idx in 0..4_096 {
+            handle.print_output(
+                format!("hist-{idx}"),
+                plain_block(format!("hist {idx:06} {text}")),
+            );
+        }
+    });
+    handle.redraw_sync();
+    // Reuse the memory sink across frames without measuring its growth.
+    let take_len = || {
+        let mut output = buf.0.lock().expect("shared buffer poisoned");
+        let len = output.len();
+        output.clear();
+        len
+    };
+    take_len();
+
+    let mut times = Vec::with_capacity(frames);
+    let before = handle.full_render_count();
+    let mut bytes = 0;
+    for idx in 0..frames {
+        let prompt = StyledText::from(format!("status {idx:07}"));
+        let started = path_std_time::Instant::now();
+        handle.set_right_prompt(prompt);
+        if full {
+            // Let redraw_sync send the only notification. invalidate_screen()
+            // could wake the renderer early and measure a second pass.
+            handle.lock().terminal.invalidate_screen = true;
+        }
+        handle.redraw_sync();
+        times.push(started.elapsed());
+        bytes += take_len();
+    }
+    times.sort_unstable();
+    let full_renders = handle.full_render_count() - before;
+    eprintln!(
+        "virtual redraw: frames={frames} full_renders={full_renders} bytes={bytes} p50={:?} p95={:?}",
+        times[frames / 2],
+        times[frames * 95 / 100],
+    );
+    assert_eq!(full_renders, if full { frames as u64 } else { 0 });
+    assert!(bytes > 0);
+}
+
+#[test]
+#[ignore = "manual steady-state prompt redraw benchmark"]
+fn benchmark_virtual_prompt_update() {
+    benchmark_virtual_redraw(false, 100_000);
+}
+
+#[test]
+#[ignore = "manual forced scrollback replay benchmark"]
+fn benchmark_virtual_full_redraw() {
+    benchmark_virtual_redraw(true, 300);
+}
+
 /// Rubber rows are canonical allocation-free empty values, so viewport
 /// stabilization does not allocate one cell buffer per blank row.
 #[test]

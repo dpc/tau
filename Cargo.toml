@@ -298,3 +298,11 @@ debug = false
 lto = "thin"
 panic = "abort"
 strip = "symbols"
+
+# Preserve source locations and symbols for CPU profiles. Skip cross-crate
+# LTO to keep repeated instrumentation builds fast; verify gains in release.
+[profile.profiling]
+debug = "line-tables-only"
+inherits = "release"
+lto = "off"
+strip = "none"
