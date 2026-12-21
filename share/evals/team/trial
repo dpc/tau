@@ -40,12 +40,18 @@ ticks() {
 launcher=()
 if [[ -n ${TEAM_LAUNCHER:-} ]]; then
     launcher=("$TEAM_LAUNCHER" "$trial")
+    echo 'Warning: TEAM_LAUNCHER bypasses the built-in private /tmp mount' >&2
+else
+    eval_prepare_tmp Tau "$trial" "$forwarded" "$candidate"
 fi
 cd "$trial/work"
 grader=()
 if [[ -n ${TEAM_GRADER_LAUNCHER:-} ]]; then
     eval_require_commands "$TEAM_GRADER_LAUNCHER"
     grader=("$TEAM_GRADER_LAUNCHER" "$trial")
+    echo 'Warning: TEAM_GRADER_LAUNCHER bypasses the built-in private /tmp mount' >&2
+else
+    eval_prepare_tmp grader "$trial" "" "$fixture" "$TAU_TEAM_CACHE"
 fi
 status=0
 ticks
@@ -58,5 +64,9 @@ ticks
 echo "$(((tick-start)*10))" >"$trial/wall-ms"
 echo "$status" >"$trial/tau-exit-status"
 bash "$fixture/summary" "$trial"
-"${grader[@]}" bash "$fixture/grade" "$trial" || exit 1
+if [[ -n ${TEAM_GRADER_LAUNCHER:-} ]]; then
+    "${grader[@]}" bash "$fixture/grade" "$trial" || exit 1
+else
+    eval_grade "$fixture/grade" "$trial" || exit 1
+fi
 exit "$status"

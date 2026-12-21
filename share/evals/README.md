@@ -38,6 +38,16 @@ Without `--codemode`, coding and parallel use `hybrid`, and status uses the
 candidate default (`false` on stock Tau). Set the mode in both status arms to
 fix effort at 0.5. Coding and parallel set effort to 0.5 in both arms.
 
+On Linux, live trial runners use util-linux `unshare`, `mount`, and `setpriv`
+to try to mount a fresh tmpfs at `/tmp` for Tau and a separate tmpfs at `/tmp`
+for grader scripts. The trial directory persists, and Tau can still access the
+forwarded provider directory. Keep the candidate, fixtures, tools, and other
+dependencies outside `/tmp`. If preflight fails, the runner warns and continues
+with shared `/tmp`. Custom team launchers manage their own mounts. Private
+mounts reduce accidental file collisions; they don't provide a sandbox.
+Neither `--nested=isolated` alone nor setting `TMPDIR` isolates literal
+`/tmp` paths.
+
 Before comparing results, check `run.json` beside `nested.yaml`. Look there for
 the runner's mode, route, effort setting (`null` uses the candidate default),
 timeout, scope flag, and case or variant. The file also records hashes of the
@@ -166,6 +176,7 @@ Run them from this directory without a provider:
 bash parallel/wait/check   # Wait grader with synthetic trial artifacts
 bash parallel/shell-streams/check # Shell stream fixture output and grading
 bash check-trial           # Runner options, artifacts, and cancellation
+TAU_EVAL_REQUIRE_PRIVATE_TMP=1 bash check-trial  # Require both mounts on Linux
 ```
 
 `check-trial` needs a C compiler (`${CC:-cc}`). The wait-suite cancellation

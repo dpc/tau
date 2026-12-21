@@ -54,8 +54,10 @@ cp "$fixture/task.txt" "$trial/task.txt"
 eval_trial_metadata "$trial" "$suite_dir" "$case_name" "$candidate" "$timeout" false
 cd "$trial/work"
 status=0
+eval_prepare_tmp Tau "$trial" "$TAU_FORWARDED_CONFIG_DIR" "$candidate"
+eval_prepare_tmp grader "$trial" "" "$fixture"
 eval_metrics_snapshot "$trial" before
-"$candidate" --harness-config-file "$trial/nested.yaml" --harness-state-dir "$trial/state" \
+"${launcher[@]}" "$candidate" --harness-config-file "$trial/nested.yaml" --harness-state-dir "$trial/state" \
     exec --nested=isolated --timeout "$timeout" --json --accounting-file "$trial/accounting.jsonl" - \
     <"$trial/task.txt" >"$trial/result.json" 2>"$trial/stderr.log" || status=$?
 printf '%s\n' "$status" >"$trial/tau-exit-status"
@@ -66,6 +68,6 @@ agent=$(jq -er 'select(.ok) | .agent_id' result.json)
 "$candidate" agent trace "$agent" --agents-dir "$trial/state/agents" --format agent-tools-jsonl |
     jq -c 'select(.record_type == "call")' >calls.jsonl
 case "$case_name" in
-    ledger|export) bash "$suite_dir/shell-streams/grade" "$case_name" "$trial" ;;
-    *) bash "$fixture/grade" "$trial" ;;
+    ledger|export) eval_grade "$suite_dir/shell-streams/grade" "$case_name" "$trial" ;;
+    *) eval_grade "$fixture/grade" "$trial" ;;
 esac

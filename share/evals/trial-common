@@ -147,3 +147,75 @@ eval_record_runner_exit() {
     printf '%s\n' "$2" >"$1/runner-exit-status" ||
         echo "Could not save runner exit status in $1" >&2 || :
 }
+
+# Run in a new user and mount namespace. Keep the old /tmp as cwd only
+# while restoring the trial and provider paths. -c stops mount from
+# resolving these relative sources against the new /tmp. No supervisor:
+# exec in place so wait/trial can still signal the CLI by PID.
+eval_mount_tmp() {
+    set -eu
+    local trial=$1 provider=$2 dir
+    shift 2
+    cd /tmp
+    mount -int tmpfs -o mode=1777 tmpfs /tmp
+    for dir in "$trial" "$provider"; do
+        [[ $dir == /tmp/* ]] || continue
+        mkdir -p -- "$dir"
+        mount -inc --bind -- "./${dir#/tmp/}" "$dir"
+        [[ ./${dir#/tmp/} -ef $dir ]] || exit 1
+    done
+    if [[ $provider ]]; then cd -P "$trial/work"; else cd -P "$trial"; fi
+    unset OLDPWD
+    export TMPDIR=/tmp
+    exec setpriv --inh-caps=-all --ambient-caps=-all -- "$@"
+}
+
+# Probe the same mount plan before dispatch. Never retry a launched
+# command: a nonzero exit can still mean a billable request was sent.
+# Uses the driver's route and sets its launcher (Tau) or grader prefix.
+eval_plan_tmp() {
+    local phase=$1 trial=$2 provider=$3 required=$4 dir
+    for dir in "$required" "${HOME:-}" "${5:-}"; do
+        [[ $dir != /tmp && $dir != /tmp/* ]] || return 1
+    done
+    [[ :$PATH: != *:/tmp:* && :$PATH: != *:/tmp/* ]] || return 1
+    [[ -z $provider ]] || [[ $provider != /tmp && $provider != "$trial" && $provider != "$trial/"* && $trial != "$provider/"* ]] || return 1
+    local profile='' worker=''
+    if [[ $phase == Tau ]]; then
+        profile=$provider/providers/provider-builtin/${route%%/*}.json
+        [[ -r $profile ]] || profile=
+        worker=${required%/*}/tau-codemode-worker
+        [[ -x $worker ]] || worker=
+    fi
+    local -a probe=(unshare --map-current-user --mount --keep-caps
+        "$BASH" -c "$(declare -f eval_mount_tmp)"$'\neval_mount_tmp "$@"' _ "$trial" "$provider")
+    # shellcheck disable=SC2016 # evaluated by the inner Bash
+    "${probe[@]}" "$BASH" -ec '
+        [[ -w /tmp && -r $1 && -w $2 ]] || exit 1
+        [[ -z $3 || -d $3 ]] || exit 1
+        [[ -z $5 || -x $5 ]] || exit 1
+        if [[ $4 ]]; then
+            socket=$(jq -r ".unix_socket // empty" "$4")
+            [[ -z $socket || -S $socket ]] || exit 1
+        fi
+    ' _ "$required" "$trial" "$provider" "$profile" "$worker" || return 1
+    if [[ $phase == Tau ]]; then
+        launcher=("${probe[@]}")
+    else
+        grader=("${probe[@]}")
+    fi
+}
+
+eval_prepare_tmp() {
+    local phase=$1
+    # shellcheck disable=SC2034 # launcher is consumed by the trial driver
+    if [[ $phase == Tau ]]; then launcher=(); else grader=(); fi
+    if ! eval_plan_tmp "$@" 2>/dev/null; then
+        echo "Warning: private /tmp unavailable for $phase (mount tools, namespaces or paths); continuing with shared /tmp" >&2
+    fi
+}
+
+eval_grade() (
+    unset TAU_FORWARDED_CONFIG_DIR
+    "${grader[@]}" bash "$@"
+)

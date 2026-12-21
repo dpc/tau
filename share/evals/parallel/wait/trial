@@ -107,7 +107,7 @@ interrupt_case() {
 run_case() {
     local case_name=$1 prompt=base delay=23 trial controller='' status=0 grade_status=0 agent started
     local tau_pid='' case_interrupted=false
-    local -a cli
+    local -a cli launcher grader
     trap 'interrupt_case "$tau_pid"' TERM
     case $case_name in
         quick) delay=0.5 ;;
@@ -127,6 +127,8 @@ run_case() {
     cd -P "$trial/work"
     cli=("$candidate" --harness-runtime-dir "$trial/r" --harness-state-dir "$trial/state"
         --harness-config-dir "$config" --harness-cache-dir "$trial/cache")
+    eval_prepare_tmp Tau "$trial" "$config" "$candidate"
+    eval_prepare_tmp grader "$trial" "" "$fixture"
     eval_metrics_snapshot "$trial" before
     [[ $case_interrupted == false ]] || exit 143
     if [[ $case_name == interrupt ]]; then
@@ -134,7 +136,7 @@ run_case() {
         controller=$!
     fi
     started=$(date +%s%N)
-    "${cli[@]}" --harness-config-file "$trial/nested.yaml" \
+    TAU_FORWARDED_CONFIG_DIR="$config" "${launcher[@]}" "${cli[@]}" --harness-config-file "$trial/nested.yaml" \
         exec --nested=isolated --timeout 120s --json --accounting-file "$trial/accounting.jsonl" - \
         <"$trial/task.txt" >"$trial/result.json" 2>"$trial/stderr.log" &
     tau_pid=$!
@@ -161,7 +163,7 @@ run_case() {
     else
         printf '%s\n' missing_agent >"$trial/trace-outcome"
     fi
-    bash "$fixture/grade" "$trial" || grade_status=$?
+    eval_grade "$fixture/grade" "$trial" || grade_status=$?
     ((status == 0)) || exit "$status"
     exit "$grade_status"
 }

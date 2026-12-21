@@ -16,7 +16,7 @@ diff, find, Git, jq, Cargo and Rust (tested with 1.100.0 on x86-64 Linux).
 Put the compiler itself on `PATH` rather than a rustup shim that needs `HOME`.
 
 ```bash
-export TAU_TEAM_CACHE=$(mktemp -d)
+export TAU_TEAM_CACHE=$(mktemp -d "$HOME/tau-team.XXXXXXXX")
 bash cache bat
 bash cache clap
 bash prepare bat  # optional; prints a fresh private trial directory

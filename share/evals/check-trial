@@ -15,7 +15,11 @@ export UNEXPECTED_CURL_LOG=$scratch/unexpected-curl.log
 export TAU_EVAL_TEST_SCRIPT=$scratch/mock-tau
 export TAU_EVAL_TEST_BASH=$BASH
 mkdir -p "$TMPDIR" "$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin" "$scratch/bin" "$scratch/mock"
-printf '%s\n' '{"unix_socket":"/unused.sock"}' >"$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/mock.json"
+(
+    cd "$TAU_FORWARDED_CONFIG_DIR"
+    python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("mock.sock")'
+    jq -n --arg socket "$PWD/mock.sock" '{unix_socket:$socket}' >providers/provider-builtin/mock.json
+)
 route='mock/a "quoted" model'
 
 cat >"$TAU_EVAL_TEST_SCRIPT" <<'EOF'
@@ -147,6 +151,7 @@ esac
 printf '%s\n' "$*" >>"$SCOPE_LOG"
 EOF
 chmod +x "$scratch/mock/curl"
+original_path=$PATH
 export PATH=$scratch/mock:$PATH
 
 check_trial() {
@@ -401,4 +406,49 @@ bash "$fixtures/parallel/cascade/check"
 bash "$fixtures/parallel/pages/check"
 bash "$fixtures/parallel/shell-streams/check"
 bash "$fixtures/parallel/wait/check"
+# Exercise literal /tmp independently of TMPDIR and the stub executable
+# below (which itself depends on files hidden by the mount).
+check_private_tmp() (
+    # shellcheck source=trial-common
+    source "$fixtures/trial-common"
+    local root trial provider sentinel pid route=mock/model
+    root=$(mktemp -d /tmp/tau-eval.XXXXXXXX)
+    trap 'rm -rf -- "$root"' EXIT
+    trial="$root/test trial"
+    provider="$root/provider"
+    sentinel=$root/host
+    mkdir -p "$trial/work" "$provider"
+    touch "$sentinel" "$provider/endpoint"
+    export TAU_FORWARDED_CONFIG_DIR=$provider
+
+    PATH=/nonexistent eval_prepare_tmp Tau "$trial" "$provider" "$BASH" 2>"$root/warning"
+    [[ ${#launcher[@]} == 0 ]]
+    grep -q 'continuing with shared /tmp' "$root/warning"
+
+    eval_prepare_tmp Tau "$trial" "$provider" "$BASH"
+    # Run TAU_EVAL_REQUIRE_PRIVATE_TMP=1 bash check-trial on capable Linux
+    # hosts to treat any unexpected fallback as a regression.
+    if [[ ${#launcher[@]} == 0 && ${TAU_EVAL_REQUIRE_PRIVATE_TMP:-0} != 1 ]]; then return; fi
+    [[ ${#launcher[@]} != 0 ]]
+    eval_prepare_tmp grader "$trial" "" "$BASH"
+    [[ ${#grader[@]} != 0 ]]
+    # shellcheck disable=SC2016
+    "${launcher[@]}" bash -eu -c '
+        [[ $PWD == "$1/work" && $TMPDIR == /tmp && ! -e $2 ]]
+        [[ -f $TAU_FORWARDED_CONFIG_DIR/endpoint ]]
+        echo private >"$2"
+        echo "$$" >../pid
+    ' _ "$trial" "$sentinel" &
+    pid=$!
+    wait "$pid"
+    [[ $(<"$trial/pid") == "$pid" && ! -s $sentinel ]]
+    # shellcheck disable=SC2016
+    eval_grade -eu -c '
+        [[ ! -v TAU_FORWARDED_CONFIG_DIR && ! -e $1 && ! -e $2 ]]
+        echo pass >"$3/graded"
+    ' _ "$sentinel" "$provider" "$trial"
+    [[ -f $trial/graded && ! -s $sentinel ]]
+)
+PATH=$original_path check_private_tmp
+
 echo 'Eval trial checks passed'

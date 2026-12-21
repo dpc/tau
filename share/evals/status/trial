@@ -57,6 +57,7 @@ if [[ -n $eval_mode ]]; then effort=0.5; fi
 eval_config "$route" "$eval_mode" "$effort" >"$trial/nested.yaml"
 eval_trial_metadata "$trial" "$fixture" "$variant" "$candidate" "$timeout" "$eval_scope"
 
+eval_prepare_tmp Tau "$trial" "$forwarded" "$candidate"
 api() {
     curl -fsS --max-time 5 --unix-socket "$sock" -X "$1" "http://localhost/tau/v1/$2"
 }
@@ -76,7 +77,7 @@ cd "$trial/work"
 rc=0
 TIMEFORMAT=%3R
 eval_metrics_snapshot "$trial" before
-{ time TAU_FORWARDED_CONFIG_DIR="$forwarded" "$candidate" \
+{ time TAU_FORWARDED_CONFIG_DIR="$forwarded" "${launcher[@]}" "$candidate" \
     --harness-config-file "$trial/nested.yaml" \
     exec --nested=isolated --ephemeral --timeout "$timeout" --json \
     --accounting-file "$trial/accounting.jsonl" - \
