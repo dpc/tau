@@ -464,14 +464,6 @@ waiting, consuming the stored result, or extending its retention window.
 `recall` raises `RuntimeError` for live, unknown, or expired handles.
 Use handles within one VM lifetime: a replacement VM can reuse the numbers.
 
-Use `page(text)` to print up to 4 KiB at a time without splitting UTF-8
-characters. Try `page(recall(42)["stdout"])` or `page(_tau_last_print)`
-after a print overflow. If you see a continuation marker, run `page()` in
-its own snippet on the same VM. The last page has no marker. Passing a new
-string replaces the current pager. Run each page call on its own so other
-output doesn't cut into the page under the shared 16 KiB print and outcome
-budget.
-
 If your Python catalog includes `dir_lock`, save the `update` future in a VM
 global. Response barriers apply only to direct calls, so await acquisition
 before starting protected work and await that work before calling `unlock`.
@@ -550,7 +542,7 @@ consume this compute budget.
 
 The `exec` worker limits each display to 16 KiB of UTF-8, including printed text, the expression value or error, and any omission notices. When space runs out, the worker gives priority to the print omission notice, then the outcome, then the print preview. It marks a shortened outcome. An expression value that exceeds 16 KiB on its own yields an error. The harness applies a separate 8 KiB capture limit to background completions. Clipping at that limit does not trigger a save in the VM.
 
-When the worker shortens printed output, it reports the save status in a notice, even if the snippet raises an exception. On a successful save, the notice says whether the worker saved the full output or a prefix capped at 1 MiB and rounded down to a UTF-8 boundary. Run `page(_tau_last_print)` in a later snippet on the same VM to read it in chunks. The next successful save replaces the value, and retiring the VM clears the global.
+When the worker shortens printed output, it reports the save status in a notice, even if the snippet raises an exception. On a successful save, the notice says whether the worker saved the full output or a prefix capped at 1 MiB and rounded down to a UTF-8 boundary. Inspect slices of the `_tau_last_print` Python global from later snippets in the same VM. The next successful save replaces the value, and retiring the VM clears the global.
 
 Display overflow alone does not raise `MemoryError`. If VM memory is low, the worker may skip the save and leave the previous value intact. If an unexpected error occurs while setting the global, the notice says the worker could not confirm the save.
 
