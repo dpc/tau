@@ -23,6 +23,7 @@ mod identity;
 mod journal_provenance;
 mod owner;
 mod preparation;
+mod root;
 mod worker;
 
 pub use agent_history_prefix::AgentHistoryPrefix;
@@ -42,6 +43,7 @@ pub use preparation::{
     PreparedAgentStream, PreparedSessionStreams, SessionPreparationMode, SessionPreparationStatus,
     SessionStartupAdmission,
 };
+pub use root::create_state_directory;
 pub(crate) use worker::AgentCheckpointCandidate;
 
 #[cfg(test)]

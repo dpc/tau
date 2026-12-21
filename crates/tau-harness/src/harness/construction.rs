@@ -295,6 +295,18 @@ impl Harness {
         let blob_socket = blob_socket(
             harness_settings.startup.use_forwarded_blobs && !storage_mode.is_memory_only(),
         )?;
+        let sessions_dir = tau_config::settings::sessions_dir_of(&state_dir);
+        let (tx, rx) = mpsc::channel();
+        let (component_ingress, component_ingress_tx) =
+            ComponentIngress::new(tx.clone(), ComponentIngressCapacity::One);
+        let bus = EventBus::new();
+        // Lazy: only the eager session's tree is needed up front
+        // (loaded below via `store.load_session`); other sessions
+        // load on first access. Avoids a startup walk over every
+        // historical session dir.
+        let (store, agent_store, persistence_owner) =
+            Self::open_startup_stores(&state_dir, &sessions_dir, storage_mode, false)?;
+
         let project_root = if storage_mode.is_memory_only() {
             if state_dir.is_dir() {
                 state_dir.canonicalize()?
@@ -311,46 +323,6 @@ impl Harness {
             std::fs::create_dir_all(&project_root)?;
             project_root.canonicalize()?
         };
-        let sessions_dir = tau_config::settings::sessions_dir_of(&state_dir);
-        let (tx, rx) = mpsc::channel();
-        let (component_ingress, component_ingress_tx) =
-            ComponentIngress::new(tx.clone(), ComponentIngressCapacity::One);
-        let bus = EventBus::new();
-        // Lazy: only the eager session's tree is needed up front
-        // (loaded below via `store.load_session`); other sessions
-        // load on first access. Avoids a startup walk over every
-        // historical session dir.
-        let agents_dir = state_dir.join("agents");
-        let persistence_owner = (!storage_mode.is_memory_only())
-            .then(|| {
-                tau_core::SemanticPersistenceOwner::new(Default::default())
-                    .map(Arc::new)
-                    .map_err(|error| HarnessError::Participant(error.to_string()))
-            })
-            .transpose()?;
-        let store = if storage_mode.is_ephemeral() {
-            SessionStore::open_ephemeral(&sessions_dir)?
-        } else {
-            SessionStore::open_managed(
-                &sessions_dir,
-                persistence_owner
-                    .as_ref()
-                    .expect("durable session has owner")
-                    .clone(),
-            )?
-        };
-        let agent_store = if storage_mode.is_memory_only() {
-            AgentStore::open_memory_only(&agents_dir)
-        } else {
-            AgentStore::open_managed(
-                &agents_dir,
-                persistence_owner
-                    .as_ref()
-                    .expect("durable agent has owner")
-                    .clone(),
-            )?
-        };
-
         let (system_prompt_templates, prompt_template_load_warnings) =
             load_system_prompt_templates(dirs.config_dir.as_deref());
         let LoadedRoles {
@@ -924,7 +896,10 @@ impl Harness {
             launch.storage_mode.is_memory_only(),
         )
         .map_err(|error| HarnessError::Participant(error.to_string()))?;
-        if memory_only_agent_store && !launch.storage_mode.is_memory_only() {
+        // Let durable stores create and sync missing state directory entries.
+        if memory_only_agent_store
+            && launch.storage_mode == crate::HarnessStorageMode::SessionEphemeral
+        {
             std::fs::create_dir_all(&state_dir)?;
         }
         tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup_started_at.elapsed().as_millis(), "opening session store");

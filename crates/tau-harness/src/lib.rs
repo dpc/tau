@@ -100,7 +100,10 @@ pub fn dump_initial_prompt(
     harness::Harness::dump_initial_prompt(out_path, user_message)
 }
 
-pub use tau_core::{AgentEntry, AgentTree, SessionMeta, list_session_metas, session_is_locked};
+pub use tau_core::{
+    AgentEntry, AgentTree, SessionMeta, create_state_directory, list_session_metas,
+    session_is_locked,
+};
 pub use tau_proto::AgentId;
 
 pub use crate::agent::WorkStatusReport;

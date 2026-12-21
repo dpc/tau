@@ -57,6 +57,8 @@ struct WriteFaultBackend {
     short_writes: Mutex<Vec<(usize, usize)>>,
     /// Logical traffic across all paths on this fixture's backend.
     io: Mutex<io_budget::Traffic>,
+    /// Ordered directory opens for namespace sync assertions.
+    directory_opens: Mutex<Vec<std::path::PathBuf>>,
     fail_next_directory_create: AtomicBool,
     create_file_call: AtomicUsize,
     fail_create_file_call: AtomicUsize,
@@ -103,6 +105,10 @@ impl Drop for HeldProjection {
 }
 
 impl WriteFaultBackend {
+    fn take_directory_opens(&self) -> Vec<std::path::PathBuf> {
+        std::mem::take(&mut *self.directory_opens.lock().expect("directory opens"))
+    }
+
     fn new() -> Self {
         Self {
             fail_next_write: AtomicBool::new(false),
@@ -138,6 +144,7 @@ impl WriteFaultBackend {
             write_call: AtomicUsize::new(0),
             short_writes: Mutex::default(),
             io: Mutex::default(),
+            directory_opens: Mutex::default(),
             fail_next_directory_create: AtomicBool::new(false),
             create_file_call: AtomicUsize::new(0),
             fail_create_file_call: AtomicUsize::new(0),
@@ -233,8 +240,8 @@ impl WriteFaultBackend {
 }
 
 impl PersistenceBackend for WriteFaultBackend {
-    fn create_owner_directories(&self, path: &Path) -> io::Result<()> {
-        FilesystemBackend.create_owner_directories(path)
+    fn is_directory(&self, path: &Path) -> io::Result<bool> {
+        FilesystemBackend.is_directory(path)
     }
     fn create_owner_directory(&self, path: &Path) -> io::Result<()> {
         if self
@@ -484,6 +491,10 @@ impl PersistenceBackend for WriteFaultBackend {
         FilesystemBackend.remove_file(path)
     }
     fn open_directory(&self, path: &Path) -> io::Result<File> {
+        self.directory_opens
+            .lock()
+            .expect("directory opens")
+            .push(path.to_path_buf());
         FilesystemBackend.open_directory(path)
     }
     fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
@@ -2712,7 +2723,147 @@ fn data_sync_failure_is_diagnosed_and_retried_before_release() {
         .expect("release drains retried sync debt");
 }
 
-/// Root/ancestor directory debt keeps its failed deadline while later FIFO
+/// Existing directories are a boundary, except for the entry added to the
+/// nearest one and the store root's own permissions.
+#[test]
+fn directory_sync_root_stops_at_first_existing_parent() -> Result<(), Box<dyn std::error::Error>> {
+    let base = tempfile::tempdir()?;
+    let state = base.path().join("state");
+    let root = state.join("sessions");
+    let backend = Arc::new(WriteFaultBackend::new());
+    let owner = SemanticPersistenceOwner::with_test_backend(
+        PersistenceCapacity::default(),
+        backend.clone(),
+    )?;
+    owner.prepare_root(root.clone())?;
+    assert_eq!(
+        backend.take_directory_opens(),
+        [root.as_path(), &state, base.path()]
+    );
+    owner.prepare_root(root.clone())?;
+    assert_eq!(backend.take_directory_opens(), [root.as_path()]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        assert_eq!(state.metadata()?.permissions().mode() & 0o777, 0o700);
+        let alias = base.path().join("alias");
+        symlink(&root, &alias)?;
+        std::fs::set_permissions(&root, Permissions::from_mode(0o755))?;
+        owner.prepare_root(alias)?;
+        assert_eq!(root.metadata()?.permissions().mode() & 0o777, 0o700);
+    }
+    Ok(())
+}
+
+/// Keep operation, failing path and backend cause through lifecycle errors.
+#[test]
+fn directory_sync_setup_errors_identify_operation_and_path()
+-> Result<(), Box<dyn std::error::Error>> {
+    let base = tempfile::tempdir()?;
+    let state = base.path().join("state");
+    let root = state.join("agents");
+    let backend = Arc::new(WriteFaultBackend::new());
+    let owner = SemanticPersistenceOwner::with_test_backend(
+        PersistenceCapacity::default(),
+        backend.clone(),
+    )?;
+    backend
+        .fail_next_directory_create
+        .store(true, Ordering::SeqCst);
+    let error = owner
+        .prepare_root(root.clone())
+        .expect_err("injected failure")
+        .to_string();
+    assert!(
+        error.contains(&format!(
+            "create directory {}: injected directory creation failure",
+            state.display()
+        )),
+        "{error}"
+    );
+    backend.fail_next_sync_all.store(true, Ordering::SeqCst);
+    let error = owner
+        .prepare_root(root.clone())
+        .expect_err("injected failure")
+        .to_string();
+    assert!(
+        error.contains(&format!(
+            "sync directory {}: injected full sync failure",
+            root.display()
+        )),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// Each journal must drain its own file and stream entry debt on release,
+/// without walking above the prepared store.
+#[test]
+fn directory_sync_first_release_stays_inside_prepared_stores()
+-> Result<(), Box<dyn std::error::Error>> {
+    use tau_proto::{
+        AgentId, CborValue, Event, PromptOriginator, ToolCallId, ToolName, ToolRequest, ToolType,
+        UnixMicros,
+    };
+    let base = tempfile::tempdir()?;
+    let backend = Arc::new(WriteFaultBackend::new());
+    let owner = Arc::new(SemanticPersistenceOwner::with_test_backend(
+        PersistenceCapacity::default(),
+        backend.clone(),
+    )?);
+    let sessions = base.path().join("sessions");
+    let mut store = SessionStore::open_managed(&sessions, owner.clone())?;
+    store.prepare_session("managed-session", SessionPreparationMode::New)?;
+    backend.take_directory_opens();
+    let agent = AgentId::parse("managed-agent")?;
+    store.append_session_event_at(
+        "managed-session",
+        None,
+        loaded_event("managed-session"),
+        UnixMicros::new(1),
+    )?;
+    store.append_session_restore_event_at(
+        "managed-session",
+        None,
+        Event::ToolRequest(ToolRequest {
+            call_id: ToolCallId::from("call"),
+            tool_name: ToolName::new("demo"),
+            tool_type: ToolType::Function,
+            arguments: CborValue::Null,
+            agent_id: agent.clone(),
+            originator: PromptOriginator::User,
+        }),
+        UnixMicros::new(2),
+    )?;
+    owner.release(
+        &store.managed_persistence_leases("managed-session"),
+        Duration::from_secs(2),
+    )?;
+    let dir = sessions.join("managed-session");
+    assert_eq!(
+        backend.take_directory_opens(),
+        [dir.clone(), sessions.clone(), dir, sessions]
+    );
+
+    let agents = base.path().join("agents");
+    let mut store = AgentStore::open_managed(&agents, owner.clone())?;
+    backend.take_directory_opens();
+    store.reserve_new_agent(agent.as_str())?;
+    store.append_agent_event_at(
+        agent.as_str(),
+        None,
+        crate::AgentEventParent::InheritHead,
+        started_event(&agent),
+        UnixMicros::new(3),
+    )?;
+    owner.release(&store.managed_persistence_leases(), Duration::from_secs(2))?;
+    // Agent provenance publication separately syncs the stream directory.
+    let dir = agents.join(agent.as_str());
+    assert_eq!(backend.take_directory_opens(), [dir.clone(), dir, agents]);
+    Ok(())
+}
+
+/// Stream/root directory debt keeps its failed deadline while later FIFO
 /// traffic advances the same stream, then releases exactly once.
 #[test]
 fn directory_sync_debt_retries_under_continuous_frame_traffic() {

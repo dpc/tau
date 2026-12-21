@@ -2261,25 +2261,20 @@ fn worker_persistent_stream_charge() -> usize {
 }
 
 fn directory_targets(journal_path: &std::path::Path) -> Vec<PathBuf> {
-    let mut targets = Vec::new();
-    let mut current = journal_path.parent();
-    while let Some(path) = current {
-        let normalized = if path.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else {
-            path.to_path_buf()
-        };
-        if targets.last() == Some(&normalized) {
-            break;
-        }
-        targets.push(normalized);
-        let parent = path.parent();
-        if parent == Some(path) {
-            break;
-        }
-        current = parent;
-    }
-    targets
+    // The journal lives in <prepared store>/<stream>. Preparation
+    // already synced the store's own entry if we created it.
+    journal_path
+        .ancestors()
+        .skip(1)
+        .take(2)
+        .map(|path| {
+            if path.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                path.to_path_buf()
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn invalidate_worker(shared: &Weak<Shared>) {

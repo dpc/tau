@@ -66,6 +66,28 @@ fn one_shot_reaper_waits_past_extension_watchdog() -> io::Result<()> {
     .reap_one_shot(true)
 }
 
+/// Fresh headless logging must prepare private state and sessions roots
+/// before the child opens the managed stores.
+#[cfg(unix)]
+#[test]
+fn fresh_daemon_logs_prepare_private_store_ancestors() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let temp = tempfile::tempdir()?;
+    let state = temp.path().join("state");
+    let sessions = state.join("sessions");
+    let _output = daemon_output_for_session_in(
+        &sessions,
+        "session-1",
+        HarnessStorageMode::Durable,
+        SessionLaunchStatus::New,
+    )?;
+    for dir in [&state, &sessions] {
+        assert_eq!(dir.metadata()?.permissions().mode() & 0o777, 0o700);
+    }
+    assert!(tau_harness::harness_log_path(&sessions, "session-1").is_file());
+    Ok(())
+}
+
 /// Resume stderr setup must remain path-free until the harness reports
 /// lock-held readiness, so a deleted selection is not recreated by logging.
 #[test]

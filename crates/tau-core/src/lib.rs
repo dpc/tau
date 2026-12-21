@@ -61,6 +61,7 @@ pub use semantic_persistence::{
     PersistenceUsage, PreparedAgentStream, PreparedSessionStreams, ReleasedAgent,
     SemanticPersistenceOwner, SessionPreparationMode, SessionPreparationStatus,
     SessionStartupAdmission, StreamIdentity, admit_read_only_journal_directory,
+    create_state_directory,
 };
 pub use session::{
     ActiveProviderWindow, AgentEntry, AgentEventParent, AgentEventValidationError,

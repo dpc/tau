@@ -3,6 +3,20 @@ use std::fs::Permissions;
 
 use super::*;
 
+/// Fresh chat logging creates the private state root before daemon startup,
+/// without creating any session artifacts.
+#[cfg(unix)]
+#[test]
+fn fresh_ui_logs_prepare_private_state() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let temp = tempfile::tempdir()?;
+    let state = temp.path().join("state");
+    create_private_ui_dir(&state, "ui-first")?;
+    assert_eq!(state.metadata()?.permissions().mode() & 0o777, 0o700);
+    assert!(!state.join("sessions").exists());
+    Ok(())
+}
+
 /// A process-local permissive umask must not make a newly initialized UI
 /// directory or diagnostic log accessible to other accounts.
 #[cfg(unix)]

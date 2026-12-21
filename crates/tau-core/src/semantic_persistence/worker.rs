@@ -767,18 +767,7 @@ fn process_command(
 ) {
     match command {
         WorkerCommand::PrepareRoot { path, reply } => {
-            let result = shared
-                .backend
-                .create_owner_directories(&path)
-                .and_then(|()| {
-                    let mut target = Some(path.as_path());
-                    while let Some(directory_path) = target {
-                        let directory = shared.backend.open_directory(directory_path)?;
-                        shared.backend.sync_all(&directory)?;
-                        target = directory_path.parent();
-                    }
-                    Ok(())
-                })
+            let result = super::root::prepare_root(shared.backend.as_ref(), &path)
                 .map_err(|error| PersistenceAdmissionError::Lifecycle(error.to_string()));
             let _ = reply.send(result);
         }

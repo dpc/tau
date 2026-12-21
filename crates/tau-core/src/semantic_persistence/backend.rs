@@ -24,8 +24,8 @@ pub(crate) enum ExistingPathKind {
 /// Deterministic tests inject the same interface to fail or block exact state
 /// transitions without changing paths or bypassing production scheduling.
 pub(crate) trait PersistenceBackend: Send + Sync + 'static {
-    /// Creates a private directory hierarchy during explicit preparation.
-    fn create_owner_directories(&self, path: &Path) -> io::Result<()>;
+    /// Follow configured store path symlinks, unlike stream validation.
+    fn is_directory(&self, path: &Path) -> io::Result<bool>;
     /// Creates exactly one directory and fails if it already exists.
     fn create_owner_directory(&self, path: &Path) -> io::Result<()>;
     /// Classifies one existing path without following its final component.
@@ -85,17 +85,8 @@ pub(crate) trait PersistenceBackend: Send + Sync + 'static {
 pub(crate) struct FilesystemBackend;
 
 impl PersistenceBackend for FilesystemBackend {
-    fn create_owner_directories(&self, path: &Path) -> io::Result<()> {
-        let mut builder = DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            builder.mode(0o700);
-        }
-        builder.create(path)?;
-        #[cfg(unix)]
-        self.set_permissions(path, Permissions::from_mode(0o700))?;
-        Ok(())
+    fn is_directory(&self, path: &Path) -> io::Result<bool> {
+        std::fs::metadata(path).map(|metadata| metadata.is_dir())
     }
 
     fn create_owner_directory(&self, path: &Path) -> io::Result<()> {

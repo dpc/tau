@@ -495,6 +495,8 @@ fn daemon_output_for_session_in(
             private_process_group: false,
         });
     }
+    // New-session logs can precede managed store preparation.
+    tau_harness::create_state_directory(sessions_dir)?;
     if let Some(parent) = harness_log.parent() {
         std::fs::create_dir_all(parent)?;
     }

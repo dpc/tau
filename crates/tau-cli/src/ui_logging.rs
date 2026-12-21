@@ -170,6 +170,7 @@ pub fn init(state_dir: &Path) -> io::Result<UiLogging> {
 
 /// Creates ordinary shared parents and an exclusively owned per-UI directory.
 fn create_private_ui_dir(state_dir: &Path, ui_id: &str) -> io::Result<PathBuf> {
+    tau_harness::create_state_directory(state_dir)?;
     let parent = state_dir.join("uis");
     std::fs::create_dir_all(&parent)?;
     let dir = parent.join(ui_id);
