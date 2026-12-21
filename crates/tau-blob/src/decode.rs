@@ -9,7 +9,11 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use zstd::stream::read::Decoder;
 
 use crate::bounded_io::BoundedIo;
-use crate::{Limits, MAX_ENTRIES, check_cancel, check_path, invalid, is_zstd};
+use crate::size_limit::ByteBudget;
+use crate::{
+    Limits, MAX_ENTRIES, SizeLimitExceeded, SizeLimitKind, check_cancel, check_path, invalid,
+    is_zstd,
+};
 
 /// Validates and extracts a complete verified bundle into an owned private
 /// temp.
@@ -22,14 +26,25 @@ pub fn unpack(
     limits: Limits,
     cancelled: impl Fn() -> bool,
 ) -> io::Result<tempfile::TempDir> {
-    if bytes.len() as u64 > limits.stored_bytes || !is_zstd(bytes) {
-        return Err(invalid("invalid or oversized tar.zst directory archive"));
+    if bytes.len() as u64 > limits.stored_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            SizeLimitExceeded {
+                kind: SizeLimitKind::Stored,
+                limit_bytes: limits.stored_bytes,
+                observed_bytes: bytes.len() as u64,
+                at_least: false,
+            },
+        ));
+    }
+    if !is_zstd(bytes) {
+        return Err(invalid("invalid tar.zst directory archive"));
     }
     let mut decoder = Decoder::with_buffer(Cursor::new(bytes))?.single_frame();
     decoder.window_log_max(23)?;
     let bounded = BoundedIo {
         inner: decoder,
-        remaining: limits.stream_bytes(),
+        budget: ByteBudget::new(SizeLimitKind::Stream, limits.stream_bytes()),
         cancelled: &cancelled,
     };
     let mut archive = tar::Archive::new(bounded);
@@ -38,7 +53,7 @@ pub fn unpack(
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()?;
     let mut seen = HashSet::new();
-    let mut remaining = limits.expanded_bytes;
+    let mut expanded = ByteBudget::new(SizeLimitKind::Expanded, limits.expanded_bytes);
     for entry in archive.entries()?.raw(true) {
         check_cancel(&cancelled)?;
         let mut entry = entry?;
@@ -56,9 +71,7 @@ pub fn unpack(
         if kind == tar::EntryType::Directory && entry.size() == 0 {
             fs::DirBuilder::new().mode(0o700).create(target)?;
         } else if kind == tar::EntryType::Regular {
-            remaining = remaining
-                .checked_sub(entry.size())
-                .ok_or_else(|| invalid("expanded directory exceeds byte limit"))?;
+            expanded.consume(entry.size())?;
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -67,7 +80,7 @@ pub fn unpack(
             let expected = entry.size();
             let mut reader = BoundedIo {
                 inner: &mut entry,
-                remaining: expected,
+                budget: ByteBudget::new(SizeLimitKind::Member, expected),
                 cancelled: &cancelled,
             };
             if io::copy(&mut reader, &mut file)? != expected {

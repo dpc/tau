@@ -8,7 +8,8 @@ use rustix_v1::fs::{Dir, Mode, OFlags, open, openat};
 use zstd::stream::write::Encoder;
 
 use crate::bounded_io::BoundedIo;
-use crate::{Limits, MAX_ENTRIES, check_cancel, check_path, invalid};
+use crate::size_limit::ByteBudget;
+use crate::{Limits, MAX_ENTRIES, SizeLimitKind, check_cancel, check_path, invalid};
 
 /// Encodes a quiescent directory with sorted paths and normalized metadata.
 ///
@@ -26,7 +27,7 @@ pub fn pack(path: &Path, limits: Limits, cancelled: impl Fn() -> bool) -> io::Re
     )?);
     let output = BoundedIo {
         inner: Vec::new(),
-        remaining: limits.stored_bytes,
+        budget: ByteBudget::new(SizeLimitKind::Stored, limits.stored_bytes),
         cancelled: &cancelled,
     };
     let mut encoder = Encoder::new(output, 3)?;
@@ -34,18 +35,18 @@ pub fn pack(path: &Path, limits: Limits, cancelled: impl Fn() -> bool) -> io::Re
     encoder.window_log(23)?;
     let stream = BoundedIo {
         inner: encoder,
-        remaining: limits.stream_bytes(),
+        budget: ByteBudget::new(SizeLimitKind::Stream, limits.stream_bytes()),
         cancelled: &cancelled,
     };
     let mut builder = tar::Builder::new(stream);
     let mut entries = 0;
-    let mut remaining = limits.expanded_bytes;
+    let mut expanded = ByteBudget::new(SizeLimitKind::Expanded, limits.expanded_bytes);
     append_directory(
         &root,
         "",
         &mut builder,
         &mut entries,
-        &mut remaining,
+        &mut expanded,
         &cancelled,
     )?;
     builder.finish()?;
@@ -58,7 +59,7 @@ fn append_directory<W: Write>(
     prefix: &str,
     builder: &mut tar::Builder<W>,
     entries: &mut usize,
-    remaining: &mut u64,
+    expanded: &mut ByteBudget,
     cancelled: &impl Fn() -> bool,
 ) -> io::Result<()> {
     let mut names = Vec::new();
@@ -105,22 +106,20 @@ fn append_directory<W: Write>(
             header.set_size(0);
             header.set_cksum();
             builder.append(&header, io::empty())?;
-            append_directory(&file, &path, builder, entries, remaining, cancelled)?;
+            append_directory(&file, &path, builder, entries, expanded, cancelled)?;
         } else if metadata.is_file() {
-            *remaining = remaining
-                .checked_sub(metadata.len())
-                .ok_or_else(|| invalid("expanded directory exceeds byte limit"))?;
+            expanded.consume(metadata.len())?;
             header.set_entry_type(tar::EntryType::Regular);
             header.set_mode(0o600);
             header.set_size(metadata.len());
             header.set_cksum();
             let mut reader = BoundedIo {
                 inner: Read::by_ref(&mut file).take(metadata.len()),
-                remaining: metadata.len(),
+                budget: ByteBudget::new(SizeLimitKind::Member, metadata.len()),
                 cancelled,
             };
             builder.append(&header, &mut reader)?;
-            if reader.remaining != 0 || file.read(&mut [0u8; 1])? != 0 {
+            if reader.budget.remaining() != 0 || file.read(&mut [0u8; 1])? != 0 {
                 return Err(invalid("directory source changed size during export"));
             }
         } else {

@@ -7,11 +7,13 @@ use std::io;
 mod bounded_io;
 mod decode;
 mod encode;
+mod size_limit;
 #[cfg(test)]
 mod tests;
 
 pub use decode::unpack;
 pub use encode::pack;
+pub use size_limit::{SizeLimitExceeded, SizeLimitKind};
 
 /// Blob media declaration selecting directory extraction on import.
 pub const DIRECTORY_MIME: &str = "application/vnd.tau.directory";

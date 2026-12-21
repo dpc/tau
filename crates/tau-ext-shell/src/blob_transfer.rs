@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 #[cfg(unix)]
 use std::fs::OpenOptions;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -24,9 +24,12 @@ use crate::tool_lifecycle::ToolLifecycle;
 use crate::tools::{EXPORT_TOOL_NAME, IMPORT_TOOL_NAME};
 
 mod buffer_budget;
+mod failure;
 mod hints;
 #[cfg(test)]
 mod tests;
+
+use self::failure::Failure;
 
 /// Maximum verified import bytes waiting for or executing local temp writes.
 const IMPORT_WRITE_BYTES_LIMIT: u64 = BLOB_MAX_BYTES;
@@ -98,7 +101,7 @@ enum Command {
         /// Descriptor size from the verified download.
         size: u64,
         /// Completed local path or filesystem failure.
-        result: Result<RetainedTemp, String>,
+        result: Result<RetainedTemp, Failure>,
         /// Cancellation can retire the transfer before the worker stops. Drop
         /// this after the result so barriers also join unreported-file cleanup.
         dispatch: Option<Arc<crate::response_order::Dispatch>>,
@@ -607,21 +610,10 @@ impl BlobTransferControl {
             }
         };
         let command = if invoke.tool_name == EXPORT_TOOL_NAME {
-            prepare_export_with_limits(
-                invoke,
-                lifecycle,
-                workdir,
-                *self.limits.lock().expect("blob limits poisoned"),
-            )
+            prepare_export_with_limits(invoke, lifecycle, workdir, limits)
         } else if invoke.tool_name == IMPORT_TOOL_NAME {
-            prepare_import_with_limit(
-                invoke,
-                lifecycle,
-                self.limits
-                    .lock()
-                    .expect("blob limits poisoned")
-                    .stored_bytes,
-            )
+            prepare_import_with_limit(invoke, lifecycle, limits.stored_bytes)
+                .map_err(|(invoke, lifecycle, message)| (invoke, lifecycle, message.into()))
         } else {
             return false;
         };
@@ -695,7 +687,7 @@ fn prepare_export(
     invoke: ToolStarted,
     lifecycle: ToolLifecycle,
     workdir: &Path,
-) -> Result<Command, (ToolStarted, ToolLifecycle, String)> {
+) -> Result<Command, (ToolStarted, ToolLifecycle, Failure)> {
     prepare_export_with_limits(invoke, lifecycle, workdir, tau_blob::Limits::default())
 }
 
@@ -708,23 +700,23 @@ fn prepare_export_with_limits(
     lifecycle: ToolLifecycle,
     workdir: &Path,
     limits: tau_blob::Limits,
-) -> Result<Command, (ToolStarted, ToolLifecycle, String)> {
+) -> Result<Command, (ToolStarted, ToolLifecycle, Failure)> {
     let Some(path) = tau_proto::cbor_text_field(&invoke.arguments, "path") else {
-        return Err((invoke, lifecycle, "path must be a string".to_owned()));
+        return Err((invoke, lifecycle, "path must be a string".to_owned().into()));
     };
     let path = absolute_path(workdir, &path);
     let mut file = open_export_file(&path).map_err(|error| {
         (
             invoke.clone(),
             lifecycle.clone(),
-            format!("failed to open {}: {error}", path.display()),
+            format!("failed to open {}: {error}", path.display()).into(),
         )
     })?;
     let metadata = file.metadata().map_err(|error| {
         (
             invoke.clone(),
             lifecycle.clone(),
-            format!("failed to inspect {}: {error}", path.display()),
+            format!("failed to inspect {}: {error}", path.display()).into(),
         )
     })?;
     let directory = metadata.is_dir();
@@ -732,7 +724,9 @@ fn prepare_export_with_limits(
         return Err((
             invoke,
             lifecycle,
-            "export path is not a regular file or directory".to_owned(),
+            "export path is not a regular file or directory"
+                .to_owned()
+                .into(),
         ));
     }
     if !directory
@@ -742,40 +736,18 @@ fn prepare_export_with_limits(
         return Err((
             invoke,
             lifecycle,
-            "directory MIME is reserved for directory exports".to_owned(),
-        ));
-    }
-    if !directory && metadata.len() > limits.stored_bytes {
-        return Err((
-            invoke,
-            lifecycle,
-            "blob exceeds the configured stored-byte limit".to_owned(),
+            "directory MIME is reserved for directory exports"
+                .to_owned()
+                .into(),
         ));
     }
     let bytes = if directory {
         tau_blob::pack(&path, limits, || lifecycle.effect_cancel_requested())
+            .map_err(|error| Failure::io(error, || format!("failed to read {}", path.display())))
     } else {
-        let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        Read::by_ref(&mut file)
-            .take(limits.stored_bytes + 1)
-            .read_to_end(&mut bytes)
-            .and_then(|_| {
-                if bytes.len() as u64 > limits.stored_bytes {
-                    Err(io::Error::other(
-                        "blob exceeds configured stored-byte limit",
-                    ))
-                } else {
-                    Ok(bytes)
-                }
-            })
+        read_export_file(&mut file, &path, metadata.len(), limits.stored_bytes)
     }
-    .map_err(|error| {
-        (
-            invoke.clone(),
-            lifecycle.clone(),
-            format!("failed to read {}: {error}", path.display()),
-        )
-    })?;
+    .map_err(|failure| (invoke.clone(), lifecycle.clone(), failure))?;
     let filename = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -785,8 +757,14 @@ fn prepare_export_with_limits(
     } else {
         hints::export_mime(&invoke, filename.as_deref())
     };
-    let upload = BlobUpload::with_metadata(bytes, filename.clone(), mime_type)
-        .map_err(|error| (invoke.clone(), lifecycle.clone(), blob_error_message(error)))?;
+    let upload =
+        BlobUpload::with_metadata(bytes, filename.clone(), mime_type).map_err(|error| {
+            (
+                invoke.clone(),
+                lifecycle.clone(),
+                blob_error_message(error).into(),
+            )
+        })?;
     Ok(Command::StartExport {
         reservation: None,
         directory,
@@ -794,6 +772,25 @@ fn prepare_export_with_limits(
         lifecycle,
         upload,
     })
+}
+
+fn read_export_file(
+    file: &mut File,
+    path: &Path,
+    size: u64,
+    limit: u64,
+) -> Result<Vec<u8>, Failure> {
+    if size > limit {
+        return Err(Failure::stored(limit, size, false));
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| Failure::io(error, || format!("failed to read {}", path.display())))?;
+    if bytes.len() as u64 > limit {
+        return Err(Failure::stored(limit, bytes.len() as u64, true));
+    }
+    Ok(bytes)
 }
 
 /// Opens an export source without waiting for a FIFO writer on Unix.
@@ -886,13 +883,18 @@ fn write_import(
     cancel: &AtomicBool,
     limits: tau_blob::Limits,
     identity: &tau_proto::BlobIdentity,
-) -> Result<RetainedTemp, String> {
+) -> Result<RetainedTemp, Failure> {
     if bytes.len() as u64 > limits.stored_bytes {
-        return Err("blob exceeds configured stored-byte limit".to_owned());
+        return Err(Failure::stored(
+            limits.stored_bytes,
+            bytes.len() as u64,
+            false,
+        ));
     }
     if identity.mime_type() == Some(tau_blob::DIRECTORY_MIME) {
-        let temp = tau_blob::unpack(bytes, limits, || cancel.load(Ordering::Acquire))
-            .map_err(|error| format!("failed to extract directory blob: {error}"))?;
+        let temp = tau_blob::unpack(bytes, limits, || cancel.load(Ordering::Acquire)).map_err(
+            |error| Failure::io(error, || "failed to extract directory blob".to_owned()),
+        )?;
         Ok(RetainedTemp {
             path: Some(temp.keep()),
             directory: true,
@@ -1001,7 +1003,8 @@ fn report_result(output: &Output, invoke: &ToolStarted, result: CborValue) -> bo
         .is_ok()
 }
 
-fn report_error(output: &Output, invoke: &ToolStarted, message: String) {
+fn report_error(output: &Output, invoke: &ToolStarted, failure: impl Into<Failure>) {
+    let (message, details) = failure.into().presentation();
     let display = ToolFailure::new(&message)
         .with_args(invocation_args(invoke))
         .display;
@@ -1012,12 +1015,7 @@ fn report_error(output: &Output, invoke: &ToolStarted, message: String) {
         tool_name: invoke.tool_name.clone(),
         tool_type: tau_proto::ToolType::Function,
         message: "blob-transfer-failed".to_owned(),
-        details: Some(
-            tau_proto::ToolOutput::new()
-                .body(message)
-                .into_cbor()
-                .expect("valid blob transfer diagnostic"),
-        ),
+        details: Some(details.into_cbor().expect("valid blob transfer diagnostic")),
         display: Some(*display),
         originator: invoke.originator.clone(),
     }));

@@ -68,7 +68,8 @@ fn roundtrip_is_private_and_repeatable() {
 #[test]
 fn byte_limits_and_cancellation() {
     let source = tempfile::tempdir().expect("private source");
-    fs::write(source.path().join("data"), [1; 1024]).expect("source bytes");
+    fs::write(source.path().join("a"), [1; 400]).expect("first member");
+    fs::write(source.path().join("b"), [2; 624]).expect("second member");
     let mut limits = Limits {
         expanded_bytes: 1024,
         ..Limits::default()
@@ -81,16 +82,72 @@ fn byte_limits_and_cancellation() {
     );
     unpack(&bytes, limits, || false).expect("extract at both limits");
     limits.stored_bytes -= 1;
-    assert!(pack(source.path(), limits, || false).is_err());
-    assert!(unpack(&bytes, limits, || false).is_err());
+    let stored = SizeLimitExceeded {
+        kind: SizeLimitKind::Stored,
+        limit_bytes: limits.stored_bytes,
+        observed_bytes: bytes.len() as u64,
+        at_least: true,
+    };
+    let error = pack(source.path(), limits, || false).expect_err("compressed output over limit");
+    assert_eq!(size_error(&error), &stored);
+    let error = unpack(&bytes, limits, || false).expect_err("compressed input over limit");
+    assert_eq!(
+        size_error(&error),
+        &SizeLimitExceeded {
+            at_least: false,
+            ..stored
+        }
+    );
     limits = Limits {
         expanded_bytes: 1023,
         ..Limits::default()
     };
-    assert!(pack(source.path(), limits, || false).is_err());
-    assert!(unpack(&bytes, limits, || false).is_err());
+    let expected = SizeLimitExceeded {
+        kind: SizeLimitKind::Expanded,
+        limit_bytes: 1023,
+        observed_bytes: 1024,
+        at_least: true,
+    };
+    let error = pack(source.path(), limits, || false).expect_err("expanded source over limit");
+    assert_eq!(size_error(&error), &expected);
+    let error = unpack(&bytes, limits, || false).expect_err("expanded archive over limit");
+    assert_eq!(size_error(&error), &expected);
     assert!(pack(source.path(), Limits::default(), || true).is_err());
     assert!(unpack(&bytes, Limits::default(), || true).is_err());
+}
+
+fn size_error(error: &std::io::Error) -> &SizeLimitExceeded {
+    error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref())
+        .unwrap_or_else(|| panic!("expected a typed byte-limit error, got {error:?}"))
+}
+
+/// Excess zero padding uses the complete tar stream bound, not the expanded
+/// regular-file budget. The decoder probes one byte past the exact cap.
+#[test]
+fn padded_tar_reports_the_decoded_stream_limit() {
+    let limits = Limits {
+        stored_bytes: 1024,
+        expanded_bytes: 37,
+    };
+    let stream_bytes = 16 * 1024 * 1024 + 37;
+    let mut padded_tar = vec![0; stream_bytes];
+    let bytes = zstd::stream::encode_all(&padded_tar[..], 3).expect("compress empty padded tar");
+    unpack(&bytes, limits, || false).expect("accept padding up to the stream limit");
+
+    padded_tar.extend([0; 2]);
+    let bytes = zstd::stream::encode_all(&padded_tar[..], 3).expect("compress oversized padding");
+    let error = unpack(&bytes, limits, || false).expect_err("reject padding past the stream limit");
+    assert_eq!(
+        size_error(&error),
+        &SizeLimitExceeded {
+            kind: SizeLimitKind::Stream,
+            limit_bytes: stream_bytes as u64,
+            observed_bytes: stream_bytes as u64 + 1,
+            at_least: true,
+        }
+    );
 }
 
 /// Symlink traversal is forbidden for both the selected root and its members.

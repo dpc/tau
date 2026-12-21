@@ -507,6 +507,116 @@ fn regular_file_export_preparation_preserves_bytes() {
     assert_eq!(bytes, expected);
 }
 
+/// Configured caps survive worker preparation into both tool details and UI.
+#[test]
+fn export_reports_effective_byte_limits() {
+    let source = tempfile::tempdir().expect("source");
+    let file = source.path().join("data");
+    fs::write(&file, [0; 43]).expect("example file");
+    for (path, stored, expanded, kind, limit, observation, size) in [
+        (file.as_path(), 31, 256, "stored", 31, "observed_bytes", 43),
+        (
+            source.path(),
+            256,
+            32,
+            "expanded",
+            32,
+            "observed_at_least_bytes",
+            43,
+        ),
+        (
+            source.path(),
+            1,
+            256,
+            "stored",
+            1,
+            "observed_at_least_bytes",
+            0,
+        ),
+    ] {
+        let (invoke, lifecycle, output, rx) = export_preparation_fixture(path);
+        let mut manager = BlobTransferManager::unavailable();
+        manager.configure_limits(tau_proto::BlobLimits {
+            stored_bytes: tau_proto::BlobSize::new(stored).expect("valid stored limit"),
+            expanded_bytes: tau_proto::BlobSize::new(expanded).expect("valid expanded limit"),
+        });
+        assert!(
+            !manager
+                .control
+                .prepare(invoke, lifecycle, source.path(), &output)
+        );
+        assert!(manager.control.queue.lock().expect("queue").is_empty());
+        let error = expect_tool_error(&rx);
+        let details = tau_proto::ToolOutput::from_cbor(&error.details.expect("tool details"))
+            .expect("structured tool details");
+        let headers = details.headers();
+        let header = |key| {
+            headers
+                .iter()
+                .find(|header| header.key == key)
+                .unwrap_or_else(|| panic!("missing header {key}"))
+                .value
+                .as_str()
+        };
+        assert_eq!(header("limit_kind"), kind);
+        assert_eq!(header("limit_bytes"), limit.to_string());
+        let observed = header(observation).parse::<u64>().expect("observed bytes");
+        if size == 0 {
+            assert!(observed > limit, "compressed output should cross the limit");
+        } else {
+            assert_eq!(observed, size);
+        }
+        let display = error.display.expect("user-visible diagnostic");
+        let minimum = if observation == "observed_at_least_bytes" {
+            ">="
+        } else {
+            ""
+        };
+        assert_eq!(
+            display.status_text,
+            format!("{kind}: {minimum}{observed} > {limit} B")
+        );
+        assert!(rx.try_recv().is_err(), "only one failure terminal");
+    }
+}
+
+/// A declared member size can be much larger than any configured cap.
+#[test]
+fn blob_size_error_fits_the_terminal_error_chip_at_maximum_width() {
+    let (message, _) = Failure::Size(tau_blob::SizeLimitExceeded {
+        kind: tau_blob::SizeLimitKind::Expanded,
+        limit_bytes: BLOB_MAX_BYTES,
+        observed_bytes: u64::MAX,
+        at_least: true,
+    })
+    .presentation();
+    assert_eq!(
+        message,
+        format!("expanded: >={} > {BLOB_MAX_BYTES} B", u64::MAX)
+    );
+    assert!(message.len() + ": ".len() <= 48);
+}
+
+/// The opened file may grow after the metadata check; report only the
+/// bounded bytes the reader actually inspected.
+#[test]
+fn regular_file_export_reports_a_lower_bound_after_growth() {
+    let root = tempfile::tempdir().expect("source directory");
+    let path = root.path().join("data");
+    fs::write(&path, [0; 11]).expect("example file");
+    let mut file = File::open(&path).expect("open source");
+    let size = file.metadata().expect("initial metadata").len();
+    fs::write(&path, [0; 43]).expect("grow the opened source");
+    let failure = read_export_file(&mut file, &path, size, 31).expect_err("bounded read");
+    let (_, details) = failure.presentation();
+    assert!(
+        details
+            .headers()
+            .iter()
+            .any(|header| { header.key == "observed_at_least_bytes" && header.value == "32" })
+    );
+}
+
 /// A file MIME override cannot opt into directory extraction and break the
 /// source-kind roundtrip contract before any blob is uploaded.
 #[test]
@@ -525,7 +635,10 @@ fn regular_file_export_rejects_reserved_directory_mime() {
     let Err((_, _, error)) = prepare_export(invoke, lifecycle, tempdir.path()) else {
         panic!("reserved MIME must not queue an upload")
     };
-    assert_eq!(error, "directory MIME is reserved for directory exports");
+    assert_eq!(
+        error.presentation().0,
+        "directory MIME is reserved for directory exports"
+    );
 }
 
 /// The shell boundary must reject directory-root links even when trailing slash
@@ -914,7 +1027,7 @@ fn full_blob_completion_queue_rejects_without_blocking_or_leaking() {
                     dispatch: None,
                     call_id: format!("queued-{index}").into(),
                     size: 0,
-                    result: Err("fixture".to_owned()),
+                    result: Err("fixture".to_owned().into()),
                 })
                 .is_ok()
         );

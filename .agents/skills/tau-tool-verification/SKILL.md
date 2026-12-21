@@ -79,6 +79,10 @@ immutable `application/vnd.tau.directory` metadata selects validated directory
 extraction. Clipboard directory files use `<basename>.tar.zst` without changing
 stored bytes or metadata; explicit safe names win. Stored and expanded
 limits each default to 32 MiB; inspect the effective configuration before testing bounds.
+Use nondefault limits to verify size errors report the failing budget
+(\`stored\`, \`expanded\`, or decoded tar \`stream\`) and \`limit_bytes\`.
+Check \`observed_bytes\` for an exact size and \`observed_at_least_bytes\` when
+the operation stopped before measuring the whole input.
 Explicit export MIME is a declaration, not verified media. Check a PNG clipboard
 blob inserts its reference with `mime_type: image/png`, never an invented filename.
 For an image original, pass
