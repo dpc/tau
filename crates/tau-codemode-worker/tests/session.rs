@@ -108,6 +108,83 @@ fn print_and_result_limits_preserve_framing() {
 }
 
 #[test]
+fn pages_a_recalled_string_across_snippets() {
+    let mut worker = Session::start();
+    worker.send(r#"page(recall(42)["stdout"])"#);
+    let first = "a".repeat(4095);
+    let second = "🌱".repeat(1024);
+    worker.exchange(
+        json!({"op":"recall","handle":42}),
+        json!({"ok":{"result":{"stdout":format!("{first}{second}\nlast")}}}),
+    );
+    let reply = worker.recv();
+    assert_eq!(
+        reply["printed"],
+        format!("{first}\n[more text; call page()]\n")
+    );
+    worker.send("page()");
+    assert_eq!(
+        worker.recv()["printed"],
+        format!("{second}\n[more text; call page()]\n")
+    );
+    worker.send("page()");
+    assert_eq!(worker.recv()["printed"], "\nlast\n");
+    worker.send("page()");
+    assert_eq!(worker.recv()["printed"], "[no more pages]\n");
+}
+
+#[test]
+fn pages_saved_print_output_without_replacing_it() {
+    let replies = run(&[
+        "print('x' * 3000 + '\\n' + 'y' * 15000)",
+        "page(_tau_last_print)",
+        "page(42)",
+        "page()",
+        "page('replacement')",
+        "page()",
+        "_tau_last_print == 'x' * 3000 + '\\n' + 'y' * 15000 + '\\n'",
+    ]);
+    assert!(
+        replies[0]["printed"]
+            .as_str()
+            .expect("overflow notice")
+            .contains("Print truncated")
+    );
+    assert_eq!(
+        replies[1]["printed"],
+        format!("{}\n[more text; call page()]\n", "x".repeat(3000))
+    );
+    assert!(
+        replies[2]["result"]["Err"]
+            .as_str()
+            .expect("type error")
+            .contains("page expects a text string")
+    );
+    assert_eq!(
+        replies[3]["printed"],
+        format!("{}\n[more text; call page()]\n", "y".repeat(4096))
+    );
+    assert_eq!(replies[4]["printed"], "replacement\n");
+    assert_eq!(replies[5]["printed"], "[no more pages]\n");
+    assert_eq!(replies[6]["result"], json!({"Ok":"True"}));
+}
+
+#[test]
+fn paging_large_resident_text_keeps_the_vm_alive() {
+    let replies = run(&[
+        "text = 'z' * (20 * 1024 * 1024)\nmarker = 17",
+        "page(text)",
+        "page()",
+        "(len(text), marker)",
+    ]);
+    let page = format!("{}\n[more text; call page()]\n", "z".repeat(4096));
+    for reply in &replies[1..=2] {
+        assert_eq!(reply["printed"], page);
+    }
+    assert_eq!(replies[3]["result"], json!({"Ok":"(20971520, 17)"}));
+}
+
+#[test]
 fn joint_overflow_saves_prints_that_fit_on_their_own() {
     let replies = run(&[
         "'x' * 16384",
