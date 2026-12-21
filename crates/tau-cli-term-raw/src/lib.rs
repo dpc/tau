@@ -128,7 +128,7 @@ pub use tau_term_screen::{
     TwoLineElision, sanitize_hyperlink_target,
 };
 use tau_term_screen::{
-    Screen, display_width, emit_styled_cells, layout_block, layout_lines, next_grapheme_boundary,
+    Screen, display_width, layout_block, layout_lines, next_grapheme_boundary,
     previous_grapheme_boundary, truncate_to_width,
 };
 use terminal_history_generation::TerminalHistoryGeneration;
@@ -6848,7 +6848,7 @@ fn full_render(
             if 0 < i {
                 stdout.queue(Print("\r\n"))?;
             }
-            emit_styled_cells(stdout, &line.to_cells())?;
+            line.emit(stdout)?;
         }
 
         stdout.queue(Print("\x1b[?7h"))?;

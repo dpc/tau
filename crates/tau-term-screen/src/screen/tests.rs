@@ -339,6 +339,30 @@ fn hyperlink_emission_has_exact_safe_boundaries() {
     assert_eq!(unsafe_buf, b"x");
 }
 
+/// Full replay must match cell emission across style and link boundaries,
+/// including untrusted controls in hand-built cells and targets.
+#[test]
+fn whole_row_emission_matches_sanitized_cells() {
+    let mut cells = StyledText::from(vec![
+        Span::plain("start "),
+        Span::plain("路e\u{301}").hyperlink("https://example.test"),
+        Span::new(" end", Style::default().bg(Color::Blue)),
+    ])
+    .to_cells();
+    cells.push(Cell {
+        ch: '\u{1b}',
+        style: Style::default(),
+        width: 1,
+        hyperlink: Some(path_std_sync::Arc::from("https://bad.test/\u{1b}]8")),
+    });
+    let mut expected = Vec::new();
+    emit_styled_cells(&mut expected, &cells).expect("emit cells");
+    let mut replay = Vec::new();
+    CellRow::new(cells).emit(&mut replay).expect("emit row");
+    assert_eq!(replay, expected);
+    assert!(replay.ends_with("�".as_bytes()));
+}
+
 /// Scrolling must notice a target-only change and emit the same cells as
 /// direct layout, including zero-width continuations and styled padding.
 #[test]

@@ -156,6 +156,24 @@ impl CellRow {
         matches!(self.cells, CellRowStorage::Empty)
     }
 
+    /// Emits this whole row. The caller must start in the default style with
+    /// no open OSC 8 link. Successful emission leaves the same state.
+    ///
+    /// The immutable text was sanitized by `CellRow::new`. Keep it in runs
+    /// instead of rebuilding cells and formatting each character separately.
+    pub fn emit(&self, writer: &mut impl std::io::Write) -> std::io::Result<()> {
+        let CellRowStorage::Cells(data) = &self.cells else {
+            return Ok(());
+        };
+        let mut start = 0;
+        let runs = data.runs.iter().map(|run| {
+            let text = &data.text[start..run.end];
+            start = run.end;
+            (run.style, run.hyperlink.as_deref(), text)
+        });
+        crate::screen::emit_styled_runs(writer, runs)
+    }
+
     /// Expands one physical row for cell-level diffing or output.
     pub fn to_cells(&self) -> Vec<Cell> {
         let CellRowStorage::Cells(data) = &self.cells else {

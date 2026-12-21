@@ -81,8 +81,8 @@ differential update. Use `Screen::invalidate`, `Screen::erase_all`,
 
 `CellRow` owns one normalized immutable physical row. Layout owners and `Screen`
 share the row's text and runs of equal width, style, and hyperlink metadata.
-Empty rows use a canonical allocation-free representation. Rendering expands
-rows into temporary cells for cell-level diffing and output.
+Empty rows use a canonical allocation-free representation. Full replay emits
+the sanitized runs directly. Cell-level diffing expands rows into temporary cells.
 Callers that construct public `Cell` values directly normalize them through
 `CellRow::new` before rendering.
 

@@ -529,14 +529,27 @@ impl Screen {
 /// The caller must ensure the terminal is in default style state before
 /// calling this function.
 pub fn emit_styled_cells(w: &mut impl Write, cells: &[Cell]) -> io::Result<()> {
+    let runs = cells.iter().map(|cell| {
+        (
+            cell.style,
+            cell.hyperlink.as_deref(),
+            Cell::sanitized_char(cell.ch),
+        )
+    });
+    emit_styled_runs(w, runs)
+}
+
+/// Emits already sanitized text, validating OSC 8 targets at the output
+/// boundary.
+pub(crate) fn emit_styled_runs<'a, T: std::fmt::Display>(
+    w: &mut impl Write,
+    runs: impl Iterator<Item = (Style, Option<&'a str>, T)>,
+) -> io::Result<()> {
     let mut current = Style::default();
     let mut current_hyperlink: Option<&str> = None;
 
-    for cell in cells {
-        let hyperlink = cell
-            .hyperlink
-            .as_deref()
-            .and_then(sanitize_hyperlink_target);
+    for (style, target, text) in runs {
+        let hyperlink = target.and_then(sanitize_hyperlink_target);
         if hyperlink != current_hyperlink {
             if current_hyperlink.is_some() {
                 w.write_all(b"\x1b]8;;\x1b\\")?;
@@ -546,17 +559,17 @@ pub fn emit_styled_cells(w: &mut impl Write, cells: &[Cell]) -> io::Result<()> {
             }
             current_hyperlink = hyperlink;
         }
-        if cell.style != current {
+        if style != current {
             // Reset to clean slate, then apply new style.
             if current != Style::default() {
                 w.queue(SetAttribute(Attribute::Reset))?;
             }
-            if cell.style != Style::default() {
-                apply_style(w, &cell.style)?;
+            if style != Style::default() {
+                apply_style(w, &style)?;
             }
-            current = cell.style;
+            current = style;
         }
-        w.queue(Print(cell.normalized().ch))?;
+        w.queue(Print(text))?;
     }
 
     if current_hyperlink.is_some() {
