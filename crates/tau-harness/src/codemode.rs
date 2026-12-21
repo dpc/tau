@@ -914,6 +914,9 @@ impl Vm {
 /// Optional side channels from a completed worker feed.
 #[derive(Default)]
 pub(crate) struct Delivery {
+    /// Python nested-call deltas, separate from worker print and answer
+    /// budgets.
+    footer: String,
     finish: Option<(FinishText, Arc<AtomicBool>)>,
     print_user: Option<FinishText>,
     /// None for other languages and jobs without a worker outcome.
@@ -930,6 +933,7 @@ impl crate::Harness {
             return;
         }
         let owner = vm.active.take();
+        let footer = vm.events.footer();
         let images = std::mem::take(&mut vm.images);
         let cancelled = vm.cancelled;
         let mut lost = VecDeque::new();
@@ -973,6 +977,7 @@ impl crate::Harness {
                 cancelled,
                 images,
                 Delivery {
+                    footer,
                     finish,
                     print_user,
                     scheme_implicit_wait,
@@ -997,6 +1002,7 @@ impl crate::Harness {
         cancelled: bool,
         images: Vec<tau_proto::ToolResultContentPart>,
         Delivery {
+            footer,
             finish,
             print_user,
             scheme_implicit_wait,
@@ -1010,6 +1016,15 @@ impl crate::Harness {
         {
             return;
         }
+        let with_log = |mut text: String| {
+            if !footer.is_empty() {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(&footer);
+            }
+            text
+        };
         let omitted = |mut text: String| {
             if !images.is_empty() {
                 text.push_str("\n[media omitted]");
@@ -1024,7 +1039,7 @@ impl crate::Harness {
                 .or_insert(ImplicitWaitNotice::Pending);
         }
         if cancelled {
-            let output = omitted(result.unwrap_or_else(|error| error));
+            let output = with_log(omitted(result.unwrap_or_else(|error| error)));
             self.publish_internal_tool_cancellation_output(
                 cid,
                 &call.id,
@@ -1051,11 +1066,11 @@ impl crate::Harness {
         } else {
             ""
         };
-        if let Ok(text) = &result
-            && !images.is_empty()
+        if !images.is_empty()
             && finish.is_none()
+            && let Ok(text) = result
         {
-            self.finish_exec_images(&owner, advisory, text, images);
+            self.finish_exec_images(&owner, advisory, &with_log(text), &footer, images);
             return;
         }
         let (Ok(text) | Err(text)) = &mut result;
@@ -1089,7 +1104,7 @@ impl crate::Harness {
                     call_id: call.id.clone(),
                     tool_name: owner.visible_tool_name().clone(),
                     tool_type: call.tool_type,
-                    result: CborValue::Text(receipt),
+                    result: CborValue::Text(with_log(receipt)),
                     provider_content: Vec::new(),
                     kind: tau_proto::ToolResultKind::Final,
                     display: None,
@@ -1127,16 +1142,18 @@ impl crate::Harness {
                 call.id.clone(),
                 owner.visible_tool_name().clone(),
                 call.tool_type,
-                CborValue::Text(text),
+                CborValue::Text(with_log(text)),
                 display,
             ),
+            // Keep the CLI diagnostic intact. Provider error headers escape
+            // newlines, so only the body carries the multiline footer.
             Err(text) => host.finish_tool_with_error(
                 cid,
                 call.id.clone(),
                 owner.visible_tool_name().clone(),
                 call.tool_type,
                 omitted(text),
-                None,
+                (!footer.is_empty()).then_some(CborValue::Text(footer)),
             ),
         }
     }

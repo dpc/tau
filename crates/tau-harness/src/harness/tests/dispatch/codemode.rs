@@ -534,6 +534,64 @@ fn real_shell_harness(state: &std::path::Path, mode: Codemode) -> Harness {
 }
 
 #[test]
+fn inline_result_survives_exception_without_repeating_the_call() {
+    let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
+    let prompt = start_exec_prompt(&mut h, true);
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "failed",
+            "main",
+            r#"(await exec_command(cmd="echo once; exit 7"))["typo"]"#,
+        )],
+    );
+    lock_loss::pump_until(&mut h, |h| {
+        event_log_contains_any_source(h, |e| {
+            let Event::ProviderToolError(error) = e else {
+                return false;
+            };
+            if error.call_id.as_str() != "failed" {
+                return false;
+            }
+            let mut rendered = String::new();
+            tau_proto::write_provider_tool_result_text(
+                error.details.as_ref().expect("diagnostic"),
+                tau_proto::ProviderToolResultStatus::Error {
+                    message: &error.message,
+                },
+                &mut rendered,
+            )
+            .expect("render response");
+            assert!(error.message.contains("typo"));
+            assert!(rendered.contains("typo"));
+            assert!(rendered.ends_with("\nrecall(id):\n1 exec_command exit 7"));
+            true
+        })
+    });
+    let continuation = read_nth_prompt_created(&h, 1);
+    batch(
+        &mut h,
+        &continuation,
+        &[(
+            "recover",
+            "main",
+            r#"
+assert pending_calls() == []
+lookup = recall
+snapshot = lookup(1)
+snapshot['stdout'] = 'changed'
+assert recall(1).shell_process_facts.exit_code == 7
+recall(1).stdout.strip()
+"#,
+        )],
+    );
+    assert_eq!(snippet_with_log(&mut h, "recover").as_text(), Some("once"));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
 fn nested_shell_aliases_return_buffered_output_and_process_status() {
     let state = TempDir::new().expect("test state");
     let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
@@ -853,8 +911,12 @@ print(text[:16000])
 text[-1000:]
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
-    let result = snippet_result(&mut h);
-    let display = result.as_text().expect("exec display");
+    let result = snippet_with_log(&mut h, "outer");
+    let display = result
+        .as_text()
+        .expect("exec display")
+        .strip_suffix("\nrecall(id):\n1 read ok")
+        .expect("footer survives truncation");
     assert!(display.len() <= 16 * 1024);
     assert!(display.contains("_tau_last_print") && display.contains("end"));
     h.shutdown().expect("shutdown");
@@ -1074,7 +1136,18 @@ fn exec_rejects_mismatched_call_type_before_repair() {
     }
 }
 
+/// Existing snippet assertions compare Python output independently of the log.
 fn snippet_result_for(h: &mut Harness, call_id: &str) -> CborValue {
+    let mut result = snippet_with_log(h, call_id);
+    if let CborValue::Text(text) = &mut result
+        && let Some(index) = text.rfind("\nrecall(id):\n")
+    {
+        text.truncate(index);
+    }
+    result
+}
+
+fn snippet_with_log(h: &mut Harness, call_id: &str) -> CborValue {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(result) = event_log_events(h).into_iter().find_map(|e| match e {
@@ -1617,7 +1690,11 @@ empty = tools.structured()
 failure, nothing, value = await asyncio.gather(failed, empty, good)
 assert isinstance(failure, ToolError) and not failure.cancelled, failure
 assert failure.message == 'fixture failure' and failure.details == {'code': 7}, failure
-assert nothing is None, nothing
+assert nothing is None and recall(3) is None, nothing
+failure.details["code"] = 9
+snapshot = recall(id=failed.handle)
+assert isinstance(snapshot, ToolError) and snapshot.details == {"code": 7}
+assert recall(1) == value
 assert value == 'completed out of order', value
 'mixed results'
 "#;
@@ -1654,7 +1731,12 @@ assert value == 'completed out of order', value
         h.handle_extension_event_inner(&owner, event)
             .expect("report terminal");
     }
-    assert_snippet_result(&mut h, "mixed results");
+    assert_eq!(
+        snippet_with_log(&mut h, "outer").as_text(),
+        Some(
+            "mixed results\nrecall(id):\n1 structured ok\n2 structured err: fixture failure\n3 structured ok"
+        )
+    );
     let debug = session_debug(&td);
     assert!(!debug.contains("still running"));
     assert!(!debug.contains("tool.error_reported"));
@@ -1689,7 +1771,7 @@ fn nested_gather_retains_terminals_before_and_during_vm_idle() {
     assert!(event_log_contains_any_source(
         &h,
         |e| matches!(e, Event::ProviderToolResult(r) if r.call_id.as_str() == "launch"
-            && r.result == CborValue::Text("launched".into()))
+            && r.result == CborValue::Text("launched\nrecall(id):\n1 structured ok\n2 structured".into()))
     ));
     h.handle_extension_event_inner(
         &owner,
@@ -1697,11 +1779,23 @@ fn nested_gather_retains_terminals_before_and_during_vm_idle() {
     )
     .expect("complete after the VM goes idle");
     let continuation = read_nth_prompt_created(&h, 1);
-    assert_snippet(
+    batch(
         &mut h,
         &continuation,
-        "import asyncio\nvalues = await asyncio.gather(late, early)\n'/'.join(values)",
-        "during/before",
+        &[(
+            "outer",
+            "main",
+            r#"
+import asyncio
+assert recall(2) == "during" and len(pending_calls()) == 2
+values = await asyncio.gather(late, early)
+'/'.join(values)
+"#,
+        )],
+    );
+    assert_eq!(
+        snippet_with_log(&mut h, "outer").as_text(),
+        Some("during/before\nrecall(id):\n2 structured ok")
     );
     h.shutdown().expect("shutdown");
 }
@@ -1908,6 +2002,12 @@ for failure in [await overflow_with_stream, await overflow]:
 'capacity failures'
 "#,
         "capacity failures",
+    );
+    assert_eq!(
+        snippet_with_log(&mut h, "outer").as_text(),
+        Some(
+            "capacity failures\nrecall(id):\n1..2 structured\n3..4 structured err: nested call capacity reached"
+        )
     );
     // The two admitted calls deliberately have no terminal yet.
     assert_eq!(nested_calls(&h, "outer", "structured").len(), 2);
@@ -2511,7 +2611,7 @@ fn cancel_queued_and_awaiting_calls_preserves_python_cleanup_and_outstanding_too
     }
     assert!(event_log_contains_any_source(&h, |e| matches!(e,
         Event::ToolCancelled(r) if r.call_id.as_str()=="active" &&
-            r.output.as_ref().is_some_and(|output| output.len() == 16 * 1024 &&
+            r.output.as_ref().is_some_and(|output| output.strip_suffix("\nrecall(id):\n1 structured").is_some_and(|printed| printed.len() == 16 * 1024) &&
                 output.starts_with("Print truncated (16801 bytes): complete output in _tau_last_print"))
     )));
     assert!(event_log_contains_any_source(

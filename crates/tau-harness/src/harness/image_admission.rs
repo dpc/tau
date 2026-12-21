@@ -95,6 +95,7 @@ impl Harness {
         owner: &crate::internal_tools::AgentOwnedInternalToolCall,
         advisory: &str,
         text: &str,
+        footer: &str,
         provider_content: Vec<tau_proto::ToolResultContentPart>,
     ) {
         let cid = owner.conversation_id();
@@ -130,7 +131,7 @@ impl Harness {
                 format!(
                     "{advisory}exec media omitted: authorization or transcript validation failed"
                 ),
-                None,
+                (!footer.is_empty()).then(|| CborValue::Text(footer.to_owned())),
             );
             return;
         }

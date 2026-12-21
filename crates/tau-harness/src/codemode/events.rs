@@ -6,6 +6,8 @@ use std::sync::mpsc::SyncSender;
 
 use serde_json::{Value, json};
 
+mod log;
+
 /// Limit live work separately from each of the progress and terminal queues.
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -63,6 +65,14 @@ impl Wait {
 pub(super) struct Events {
     limits: Limits,
     last_handle: u64,
+    /// Python-only launch/completion deltas, independent of terminal custody.
+    log: log::Log,
+    /// Consumed Python snapshots borrow unused terminal capacity. Unlike
+    /// unread results, they never pin the VM or satisfy another await.
+    recent: VecDeque<(u64, Item)>,
+    recent_bytes: usize,
+    /// Count actual snippet handoffs, including snippets without tools.
+    turn: u64,
     /// Missing handles at or below this frontier may have expired rather than
     /// been consumed.
     expired_through: u64,
@@ -90,6 +100,10 @@ impl Events {
         Self {
             limits,
             last_handle: 0,
+            log: Default::default(),
+            recent: Default::default(),
+            recent_bytes: 0,
+            turn: 0,
             expired_through: 0,
             expired: Default::default(),
             live: Default::default(),
@@ -104,6 +118,8 @@ impl Events {
 
     /// Begin the next feed without disturbing its predecessor’s terminals.
     pub(super) fn handoff(&mut self) {
+        self.turn += 1;
+        self.trim_recent();
         self.active = true;
         self.canceled = false;
     }
@@ -113,6 +129,7 @@ impl Events {
         &mut self,
         session_full: bool,
         cancel: bool,
+        python: Option<(&str, bool)>,
     ) -> Result<Admission, &'static str> {
         if !self.active {
             return Err("VM has no active snippet");
@@ -122,6 +139,9 @@ impl Events {
             .checked_add(1)
             .ok_or("VM nested tool handle space exhausted")?;
         self.last_handle = handle;
+        if let Some((name, shell)) = python {
+            self.log.launch(handle, name, shell);
+        }
         let admitted =
             !session_full && self.live.len() < self.limits.max_handles + usize::from(cancel);
         if admitted {
@@ -167,10 +187,16 @@ impl Events {
         };
         // Projection bounds the individual serialized value before it reaches
         // the queue.
-        let payload = value
+        let encoded = value
+            .as_ref()
             .filter(|v| has_wire_headroom(v, 120))
-            .and_then(|v| serde_json::to_vec(&v).ok())
-            .filter(|encoded| encoded.len() <= max_bytes)
+            .and_then(|v| serde_json::to_vec(v).ok())
+            .filter(|encoded| encoded.len() <= max_bytes);
+        if terminal {
+            self.log
+                .complete(handle, encoded.as_ref().and(value.as_ref()));
+        }
+        let payload = encoded
             .unwrap_or_else(|| {
                 if terminal {
                     br#"{"error":"terminal result exceeds retention limit"}"#.to_vec()
@@ -201,11 +227,54 @@ impl Events {
         }
         self.entries[lane] += 1;
         self.bytes[lane] += bytes;
+        if terminal {
+            self.trim_recent();
+        }
         self.queue.push_back(Item {
             handle,
             terminal,
             payload,
         });
+    }
+
+    /// Take only changes since the last Python snippet returned.
+    pub(super) fn footer(&mut self) -> String {
+        self.log.drain(self.last_handle)
+    }
+
+    fn trim_recent(&mut self) {
+        while let Some((turn, _)) = self.recent.front() {
+            if self.turn - turn <= 2
+                && self.recent.len() <= 32
+                && self.entries[1] + self.recent.len() <= self.limits.max_entries
+                && self.bytes[1] + self.recent_bytes <= self.limits.terminal_bytes
+            {
+                break;
+            }
+            let (_, item) = self.recent.pop_front().expect("recent result");
+            self.recent_bytes -= item.payload.len();
+        }
+    }
+
+    /// Snapshot without consuming, reviving a future or extending retention.
+    pub(super) fn recall(&self, handle: u64) -> Value {
+        if let Some(item) = self
+            .queue
+            .iter()
+            .chain(self.recent.iter().map(|(_, item)| item))
+            .find(|e| e.terminal && e.handle == handle)
+        {
+            let event: Value = serde_json::from_slice(&item.payload).expect("retained terminal");
+            return Value::Object(serde_json::Map::from_iter([("ok".into(), event)]));
+        }
+        let reason = if self.live.contains(&handle) {
+            "still running; await its future from pending_calls()"
+        } else if handle == 0 || handle > self.last_handle {
+            "unknown in this VM"
+        } else {
+            "outside retention window"
+        };
+        json!({"error":format!("tool handle {handle} {reason}")})
     }
 
     fn record_expired(&mut self, handle: u64) {
@@ -384,7 +453,14 @@ impl Events {
             let event: Value = if update && item.terminal {
                 Value::Null
             } else {
-                serde_json::from_slice(&self.remove(i).payload).expect("retained event JSON")
+                let item = self.remove(i);
+                let event = serde_json::from_slice(&item.payload).expect("retained event JSON");
+                if item.terminal {
+                    self.recent_bytes += item.payload.len();
+                    self.recent.push_back((self.turn, item));
+                    self.trim_recent();
+                }
+                event
             };
             send(wait.reply, json!({"ok":[h,update,event]}));
         } else {

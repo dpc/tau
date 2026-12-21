@@ -33,7 +33,8 @@ fn process_recovery_selective_progress_and_terminal_custody() {
                 let Request::AsyncCall { .. } = req else {
                     panic!()
                 };
-                let Admission::Live(h) = ev.allocate(false, false).expect("test exchange") else {
+                let Admission::Live(h) = ev.allocate(false, false, None).expect("test exchange")
+                else {
                     panic!()
                 };
                 Ok(json!({"ok":h}))
@@ -100,7 +101,7 @@ fn orphan_inventory_recovers_inline_interruption_and_unread_rejected_call() {
     let start = host
         .feed("await tools.dir_lock()", |req, _| match req {
             Request::AsyncCall { .. } => {
-                let Admission::Live(h) = ev.allocate(false, false).expect("admit") else {
+                let Admission::Live(h) = ev.allocate(false, false, None).expect("admit") else {
                     panic!()
                 };
                 Ok(json!({"ok":h}))
@@ -137,7 +138,7 @@ r=await asyncio.gather(a,b,aliases[0],saved)
                 Request::AsyncCall { name, .. } => {
                     assert_eq!(name, "echo");
                     launched += 1;
-                    let Admission::Rejected(h) = ev.allocate(false, false).expect("capacity")
+                    let Admission::Rejected(h) = ev.allocate(false, false, None).expect("capacity")
                     else {
                         panic!()
                     };
@@ -191,7 +192,7 @@ f = tools.export()
 await asyncio.gather(reader(f), terminal_path(f))"#,
             |req, _| match req {
                 Request::AsyncCall { name, .. } => {
-                    let Admission::Live(h) = ev.allocate(false, false).expect("admit") else {
+                    let Admission::Live(h) = ev.allocate(false, false, None).expect("admit") else {
                         panic!()
                     };
                     calls.push(name);

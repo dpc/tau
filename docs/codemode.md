@@ -434,11 +434,35 @@ already admitted calls can still run. Local cleanup and inspection with
 calls and media requests raise `KeyboardInterrupt`. Run tool-based cleanup,
 including `cancel` or `unlock`, in a later snippet on the same VM.
 
-Save the individual tool futures before gathering when you need to recover
-results after an interruption. A gather can consume some results before it
-is interrupted. You can await those saved futures later on the same VM.
-`pending_calls()` lists live calls and unread completions in handle order;
-if a result was already consumed, recover it from the saved future or result.
+Save individual futures before gathering if you need to recover results after
+an interruption. A gather can consume results before it stops. You can await
+the saved futures in a later snippet on the same VM. `pending_calls()` lists
+live calls and unread completions in handle order. To recover a consumed
+result, use a saved future, a saved value, or `recall(id)`.
+
+Tau adds a compact footer for nested tool calls when a Python snippet
+finishes, even if the snippet raises an exception or Tau truncates its
+printed output. For example:
+
+```text
+recall(id):
+1..3 exec_command ok
+4 message accepted_for_review not_sent
+5 web_search
+```
+
+Tau assigns each future's handle at dispatch. An entry with no outcome marks
+a call that's still running. Tau includes its completion at most once, in the
+footer of the next snippet to finish on that VM after the call completes.
+The footer doesn't wake the agent. Tau caps the log at 2 KiB, gives errors
+priority over ordinary successes, and counts omitted entries in the footer.
+Read the result for full diagnostics, especially before
+retrying a side effect.
+
+`recall(4)` returns a fresh snapshot of the result or `ToolError` without
+waiting, consuming the stored result, or extending its retention window.
+`recall` raises `RuntimeError` for live, unknown, or expired handles.
+Use handles within one VM lifetime: a replacement VM can reuse the numbers.
 
 If your Python catalog includes `dir_lock`, save the `update` future in a VM
 global. Response barriers apply only to direct calls, so await acquisition
@@ -458,8 +482,11 @@ admits at most 1,024 live nested calls per VM and per session. Each VM
 has separate budgets for updates and unread terminals: 1,024 entries each,
 with up to 4 MiB for updates and 8 MiB for unread terminals. Both byte limits
 count event fields and escaping in compact JSON. To stay within the terminal
-limits, the VM evicts the oldest unread completion first. Awaiting a Python
-future whose terminal was evicted returns a `ToolError`. In Scheme, `wait`
+limits, the VM discards consumed snapshots before evicting the oldest unread
+completion. Each Python VM uses spare terminal capacity to keep up to 32
+consumed snapshots through the next two snippets. These snapshots don't
+block idle VM reclamation. If the VM evicts a Python future's terminal
+result, awaiting that future returns a `ToolError`. In Scheme, `wait`
 returns a tool error, and `select` raises an error for an expired handle.
 
 The harness checks the caps only when admitting a new VM and keeps idle

@@ -13,7 +13,7 @@ fn start(max_handles: usize, max_entries: usize, max_bytes: usize) -> Events {
     events
 }
 fn admit(events: &mut Events) -> u64 {
-    let Admission::Live(h) = events.allocate(false, false).expect("issue handle") else {
+    let Admission::Live(h) = events.allocate(false, false, None).expect("issue handle") else {
         panic!("rejected")
     };
     h
@@ -94,7 +94,7 @@ fn trimming_and_rejection_bound_even_empty_results_and_report_expiry() {
     let live = admit(&mut ev);
     for _ in 0..1000 {
         assert!(matches!(
-            ev.allocate(false, false),
+            ev.allocate(false, false, None),
             Ok(Admission::Rejected(_))
         ));
         assert!(ev.entries[1] <= 2);
@@ -322,13 +322,13 @@ fn resolution_splits_interest_and_retains_aggregates_across_handoff() {
 fn mixed_expiry_unknown_and_capacity_rejection_remain_per_handle() {
     let mut ev = start(1, 1, 256);
     let live = admit(&mut ev);
-    let Admission::Rejected(expired) = ev.allocate(false, false).expect("admission") else {
+    let Admission::Rejected(expired) = ev.allocate(false, false, None).expect("admission") else {
         panic!()
     };
-    let Admission::Live(cancel) = ev.allocate(false, true).expect("admission") else {
+    let Admission::Live(cancel) = ev.allocate(false, true, None).expect("admission") else {
         panic!()
     };
-    let Admission::Rejected(rejected) = ev.allocate(false, true).expect("admission") else {
+    let Admission::Rejected(rejected) = ev.allocate(false, true, None).expect("admission") else {
         panic!()
     };
     let mut other = start(1, 1, 256);
@@ -376,10 +376,11 @@ fn mixed_expiry_unknown_and_capacity_rejection_remain_per_handle() {
 fn expiry_wins_over_noisy_progress_without_consuming_it() {
     let mut ev = start(1, 1, 256);
     let live = admit(&mut ev);
-    let Admission::Rejected(expired) = ev.allocate(false, false).expect("first excess") else {
+    let Admission::Rejected(expired) = ev.allocate(false, false, None).expect("first excess")
+    else {
         panic!()
     };
-    ev.allocate(false, false).expect("evict");
+    ev.allocate(false, false, None).expect("evict");
     ev.arrive(live, Some(json!({"update":1})), false);
     let first = resolve(&mut ev, &[expired], &[live])
         .try_recv()
@@ -504,4 +505,87 @@ fn group_commit_respects_cancellation_and_fifo_eviction_during_preview() {
     assert_eq!(ev.pending_calls(), BTreeSet::from([c]));
     wait(&mut ev, c).try_recv().expect("unrelated");
     assert_eq!(ev.bytes, [0; 2]);
+}
+
+#[test]
+fn recall_expires_by_snippet_and_borrows_only_spare_terminal_space() {
+    let mut ev = start(8, 64, 4096);
+    let value = json!({"result":"snapshot"});
+    for id in 1..=512 {
+        let h = admit(&mut ev);
+        ev.arrive(h, Some(value.clone()), true);
+        assert_eq!(
+            resolve(&mut ev, &[h], &[])
+                .recv()
+                .expect("terminal fixture")["ok"][2],
+            value
+        );
+        assert_eq!(ev.recall(id)["ok"], value);
+    }
+    assert!(
+        ev.recall(480)["error"]
+            .as_str()
+            .expect("terminal fixture")
+            .contains("outside retention")
+    );
+    assert_eq!(ev.recall(481)["ok"], value);
+    ev.idle();
+    assert!(ev.reclaimable());
+    for _ in 0..2 {
+        ev.handoff();
+        assert_eq!(ev.recall(512)["ok"], value);
+        ev.idle();
+    }
+    ev.handoff();
+    assert!(ev.recall(512)["error"].is_string());
+
+    let mut ev = start(3, 3, 48);
+    let [a, b, c] = [admit(&mut ev), admit(&mut ev), admit(&mut ev)];
+    for h in [a, b] {
+        ev.arrive(h, Some(value.clone()), true);
+    }
+    resolve(&mut ev, &[b], &[])
+        .recv()
+        .expect("terminal fixture");
+    assert_eq!(ev.recall(b)["ok"], value);
+    ev.arrive(c, Some(value.clone()), true);
+    assert!(ev.recall(b)["error"].is_string());
+    for h in [a, c] {
+        assert_eq!(ev.recall(h)["ok"], value);
+    }
+    assert_eq!(ev.pending_calls(), BTreeSet::from([a, c]));
+}
+
+#[test]
+fn compact_log_keeps_errors_and_review_state_under_success_pressure() {
+    let mut ev = start(1, 2, 1024);
+    let mut call = |name: &str, event| {
+        let Admission::Live(id) = ev
+            .allocate(false, false, Some((name, false)))
+            .expect("terminal fixture")
+        else {
+            panic!()
+        };
+        ev.arrive(id, Some(event), true);
+    };
+    call(
+        "message",
+        json!({"error":"delivery failed","details":"line\nbreak"}),
+    );
+    call(
+        "message",
+        json!({"result":{"status":"accepted_for_review","remote_delivery":"not_sent"}}),
+    );
+    call(
+        "message",
+        json!({"result":{"status":"accepted_for_review","intended_recipient_status":"pending_review","warning":"check"}}),
+    );
+    for _ in 0..600 {
+        call("a", json!({"result":null}));
+        call("b", json!({"result":null}));
+    }
+    let log = ev.footer();
+    assert!(log.starts_with("recall(id):\n1 message err: delivery failed: line break\n2 message accepted_for_review not_sent\n3 message accepted_for_review pending_review warning: check recall before retry\n"));
+    assert!(log.len() <= 2048 && log.ends_with(" omitted"));
+    assert!(ev.footer().is_empty());
 }

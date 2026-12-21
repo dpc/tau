@@ -66,6 +66,9 @@ enum Request<'a> {
         name: &'a str,
     },
     PendingCalls,
+    Recall {
+        handle: u64,
+    },
     AsyncCall {
         namespace: &'a str,
         name: &'a str,
@@ -92,7 +95,7 @@ pub(super) fn lookup(
         .into(),
         (
             None,
-            "notify" | "pending_calls" | "next_update" | "import_tool" | "signature"
+            "notify" | "recall" | "pending_calls" | "next_update" | "import_tool" | "signature"
             | "print_image" | "image" | "audio" | "finish" | "print_user",
         ) => MontyObject::function(name, None).into(),
         (None, "ToolError") => terminal::tool_error_type().into(),
@@ -240,18 +243,29 @@ pub(super) fn dispatch(
             }
             Ok(Request::PendingCalls)
         }
-        (None, "next_update") => {
-            let Some(h) = parameters(&call.args, ["handle"]).and_then(|[h]| {
-                match unstable::node(h) {
-                    MontyNode::Int(v) => u64::try_from(*v).ok(),
-                    MontyNode::BigInt(v) => u64::try_from(v).ok(),
-                    _ => None,
-                }
-                .filter(|h| *h != 0)
-            }) else {
-                return Ok(type_error("expected next_update(f.handle)").into());
+        (None, name @ ("next_update" | "recall")) => {
+            let recall = name == "recall";
+            let Some(h) =
+                parameters(&call.args, [if recall { "id" } else { "handle" }]).and_then(|[h]| {
+                    match unstable::node(h) {
+                        MontyNode::Int(v) => u64::try_from(*v).ok(),
+                        MontyNode::BigInt(v) => u64::try_from(v).ok(),
+                        _ => None,
+                    }
+                    .filter(|h| *h != 0)
+                })
+            else {
+                return Ok(type_error(if recall {
+                    "expected recall(id) with a positive integer"
+                } else {
+                    "expected next_update(f.handle)"
+                })
+                .into());
             };
-            return Ok(Answer::Future(UPDATE | u128::from(h)));
+            if !recall {
+                return Ok(Answer::Future(UPDATE | u128::from(h)));
+            }
+            Ok(Request::Recall { handle: h })
         }
         (None, "import_tool") => {
             let Some([namespace, name]) = parameters(&call.args, ["namespace", "name"])
@@ -406,6 +420,7 @@ impl Request<'_> {
             }
             Self::Notify { .. } => Ok(MontyObject::none()),
             Self::Signature { .. } => Ok(python(value)),
+            Self::Recall { .. } => terminal::answer(value),
             Self::PendingCalls | Self::AsyncCall { .. } => unreachable!("handled by dispatch"),
         }
     }

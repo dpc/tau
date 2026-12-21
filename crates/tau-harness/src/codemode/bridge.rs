@@ -48,6 +48,9 @@ pub(super) enum Request {
         arguments: Value,
     },
     PendingCalls,
+    Recall {
+        handle: u64,
+    },
     Resolve {
         terminals: Vec<u64>,
         updates: Vec<u64>,
@@ -104,6 +107,7 @@ impl Request {
             Self::Notify { .. }
             | Self::AsyncCall { .. }
             | Self::Resolve { .. }
+            | Self::Recall { .. }
             | Self::PendingCalls => interpreter == Interpreter::Python,
             _ => true,
         }
@@ -287,7 +291,12 @@ impl Runtime {
             });
             return Ok(None);
         }
-        let admission = vm.events.allocate(session_full, cancel)?;
+        let admission = vm.events.allocate(
+            session_full,
+            cancel,
+            (intent.key.1 == super::Interpreter::Python)
+                .then_some((intent.visible.as_str(), output == super::OutputMode::Shell)),
+        )?;
         let Admission::Live(handle) = admission else {
             return Ok(Some(admission));
         };
@@ -354,6 +363,10 @@ impl Harness {
                     json!({"error":"monitor output limit reached or lane closed"})
                 };
                 let _ = reply.try_send(result);
+                return;
+            }
+            Request::Recall { handle } => {
+                let _ = reply.try_send(vm.events.recall(handle));
                 return;
             }
             Request::PendingCalls => {
