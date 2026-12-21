@@ -3474,6 +3474,35 @@ fn tree_notice_renders_multiline_result_without_reformatting() {
 }
 
 #[test]
+fn message_after_enabling_thinking_shows_retained_reasoning() {
+    let (_term, handle, vt) = setup(80, 24);
+    let mut renderer = marker_test_renderer(handle.clone());
+    renderer.switch_agent(agent_id("main"));
+    renderer.apply_setting("show-thinking", "false");
+    let send = |message: &str, thinking| {
+        Event::ProviderResponseUpdated(provider_response_delta_update(
+            test_agent_prompt_id("sp-hidden"),
+            message,
+            thinking,
+            tau_proto::PromptOriginator::User,
+        ))
+    };
+    renderer.handle(&send("", Some("checking details".into())));
+    sync(&handle);
+    assert!(!vt.screen_contains(80, "checking details"));
+
+    renderer.apply_setting("show-thinking", "true");
+    renderer.handle(&send("actual answer", None));
+    sync(&handle);
+    let screen = vt.screen_text(80).join("\n");
+    assert!(
+        screen.find("checking details").expect("reasoning")
+            < screen.find("actual answer").expect("response"),
+        "{screen}"
+    );
+}
+
+#[test]
 fn thinking_renders_as_separate_block_above_response() {
     let (_term, handle, vt) = setup(80, 24);
     let mut renderer = EventRenderer::new(

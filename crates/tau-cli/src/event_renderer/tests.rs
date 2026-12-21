@@ -6043,6 +6043,69 @@ fn embedded_tool_continuation_trace_renders_fully_idle() {
     );
 }
 
+/// Time message-only samples after visible reasoning, through virtual terminal
+/// redraw. Run the optimized test binary with `--ignored --nocapture`.
+#[test]
+#[ignore = "manual streaming redraw benchmark"]
+fn benchmark_message_after_thinking() {
+    use tau_proto::ProviderResponseTextDelta::{Message, ReasoningText};
+
+    for lines in [1, 64, 512] {
+        let mut samples = Vec::new();
+        for run in 0..8 {
+            let (_term, handle, vt) = crate::tests::setup(100, 32);
+            let mut renderer = EventRenderer::new(
+                handle.clone(),
+                tau_cli_term::CompletionData::new(),
+                crate::tests::cli_test_theme(),
+            );
+            renderer.presentation.verbose_mode = true;
+            renderer.presentation.show_thinking = true;
+            renderer.switch_agent(agent_id("main"));
+            let event = |delta| {
+                tau_proto::Event::ProviderResponseUpdated(tau_proto::ProviderResponseUpdated {
+                    agent_prompt_id: tau_proto::AgentPromptId::parse("sp-stream")
+                        .expect("prompt id"),
+                    agent_id: agent_id("main"),
+                    deltas: vec![delta],
+                    compaction: None,
+                    status: None,
+                    response_stats: None,
+                    originator: tau_proto::PromptOriginator::User,
+                })
+            };
+            renderer.handle(&event(ReasoningText {
+                output_index: 0,
+                kind: tau_proto::ReasoningTextKind::Full,
+                text: "Inspect **ordering** in `main` and check the result.\n".repeat(lines),
+            }));
+            handle.redraw_sync();
+            assert!(vt.screen_contains(100, "ordering"));
+            let message = event(Message {
+                output_index: 1,
+                text: "some more text. ".to_owned(),
+                phase: None,
+            });
+            let start = Instant::now();
+            for _ in 0..96 {
+                renderer.handle(&message);
+                handle.redraw_sync();
+            }
+            let elapsed = start.elapsed();
+            assert!(vt.screen_contains(100, "ordering"));
+            assert_eq!(vt.screen_text(100).join("").matches("some").count(), 96);
+            if 0 < run {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort();
+        eprintln!(
+            "{lines} thinking lines: median {:?}/update ({samples:?})",
+            samples[3] / 96
+        );
+    }
+}
+
 /// Indexed streaming joins must preserve bucket order, gap semantics, and
 /// same-index arrival order while rendering the retained reasoning allocation
 /// directly instead of replacing it with a second state copy.
@@ -6098,7 +6161,7 @@ fn indexed_stream_join_preserves_order_and_reasoning_ownership() {
     let (response, response_update, thinking_update) = renderer.accumulate_response_update(&first);
     assert_eq!(response, "earlylate-a-b");
     assert_eq!(response_update, super::MarkdownStreamUpdate::Replace);
-    assert_eq!(thinking_update, super::MarkdownStreamUpdate::Replace);
+    assert_eq!(thinking_update, Some(super::MarkdownStreamUpdate::Replace));
     let retained_pointer = renderer
         .transcript
         .runtime
@@ -6145,7 +6208,7 @@ fn indexed_stream_join_preserves_order_and_reasoning_ownership() {
     let (response, response_update, thinking_update) = renderer.accumulate_response_update(&middle);
     assert_eq!(response, "early-middle-late-a-b");
     assert_eq!(response_update, super::MarkdownStreamUpdate::Replace);
-    assert_eq!(thinking_update, super::MarkdownStreamUpdate::Replace);
+    assert_eq!(thinking_update, Some(super::MarkdownStreamUpdate::Replace));
     assert_eq!(
         renderer
             .transcript

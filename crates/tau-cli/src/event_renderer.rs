@@ -7633,7 +7633,9 @@ impl EventRenderer {
         }
         let (text, response_update, thinking_update) = self.accumulate_response_update(update);
         self.update_editor_current_response(update, &text);
-        self.update_live_thinking_block(spid, thinking_update);
+        if let Some(update) = thinking_update {
+            self.update_live_thinking_block(spid, update);
+        }
         self.update_live_compaction_block(spid, update_compaction_status(update));
         self.update_live_response_block(spid, &text, response_update);
     }
@@ -7714,7 +7716,7 @@ impl EventRenderer {
     fn accumulate_response_update(
         &mut self,
         update: &tau_proto::ProviderResponseUpdated,
-    ) -> (String, MarkdownStreamUpdate, MarkdownStreamUpdate) {
+    ) -> (String, MarkdownStreamUpdate, Option<MarkdownStreamUpdate>) {
         use std::ops::Bound;
 
         let state = self
@@ -7724,7 +7726,7 @@ impl EventRenderer {
             .entry(update.agent_prompt_id.clone())
             .or_default();
         let mut response_update = MarkdownStreamUpdate::Append;
-        let mut thinking_update = MarkdownStreamUpdate::Append;
+        let mut thinking_update = None;
         for delta in &update.deltas {
             match delta {
                 ProviderResponseTextDelta::Suppressed => {}
@@ -7747,12 +7749,13 @@ impl EventRenderer {
                 ProviderResponseTextDelta::ReasoningText {
                     output_index, text, ..
                 } => {
+                    thinking_update.get_or_insert(MarkdownStreamUpdate::Append);
                     if state
                         .thinking_text_by_index
                         .range((Bound::Excluded(*output_index), Bound::Unbounded))
                         .any(|(_, text)| !text.is_empty())
                     {
-                        thinking_update = MarkdownStreamUpdate::Replace;
+                        thinking_update = Some(MarkdownStreamUpdate::Replace);
                     }
                     state
                         .thinking_text_by_index
@@ -7770,9 +7773,15 @@ impl EventRenderer {
             state.missing_response_prefix,
             |_| {},
         );
-        let thinking =
-            join_indexed_text(&state.thinking_text_by_index, state.missing_thinking_prefix);
-        state.thinking_text = (!thinking.is_empty()).then_some(thinking);
+        if thinking_update.is_some() {
+            let thinking =
+                join_indexed_text(&state.thinking_text_by_index, state.missing_thinking_prefix);
+            state.thinking_text = (!thinking.is_empty()).then_some(thinking);
+        } else if state.thinking_text.is_some() && state.thinking_block_id.is_none() {
+            // Reasoning may have arrived while show-thinking was off. The next
+            // message can be the first opportunity to insert its live block.
+            thinking_update = Some(MarkdownStreamUpdate::Append);
+        }
         (text, response_update, thinking_update)
     }
 
