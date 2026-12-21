@@ -3191,8 +3191,8 @@ fn released_gpt_6_2_and_6_3_catalog_preserves_defaults_and_private_boundaries() 
                 ),
                 (
                     "gpt-6.3-astra",
-                    272_000,
-                    258_400,
+                    872_000,
+                    828_400,
                     None,
                     (8_000_000, 400_000, 10_000_000, 40_000_000),
                 ),
@@ -3627,7 +3627,7 @@ fn context_defaults_align_metadata_and_request_configuration() {
                 ("gpt-6-astra", 1_050_000, 997_500, Some(945_000)),
                 ("gpt-6.2-astra", 1_050_000, 922_000, None),
                 ("gpt-6.2-sol", 1_050_000, 922_000, None),
-                ("gpt-6.3-astra", 272_000, 258_400, None),
+                ("gpt-6.3-astra", 872_000, 828_400, None),
                 ("gpt-6-sol", 1_050_000, 997_500, None),
                 ("gpt-6-luna", 1_050_000, 997_500, None),
                 ("gpt-6.1-sol", 1_050_000, 997_500, None),
@@ -3640,6 +3640,7 @@ fn context_defaults_align_metadata_and_request_configuration() {
                 ("gpt-6-astra-experimental", 272_000, 258_400, None),
                 ("gpt-6.1-sol-experimental", 272_000, 258_400, None),
                 ("gpt-6.1-terra-experimental", 272_000, 258_400, None),
+                ("gpt-6.3-astra-experimental", 272_000, 258_400, None),
                 ("gpt-6", 272_000, 258_400, None),
                 ("unknown", 272_000, 258_400, None),
             ] {

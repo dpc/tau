@@ -133,10 +133,11 @@ local-summary compaction.
 
 For GPT-6.3 Astra, its exact row in the [Codex 0.177.2 catalog](https://github.com/openai/codex/blob/50f488a05be806686c5a512dd32044d8ded0b3ac/codex-rs/models-manager/models.json)
 establishes text and image input, and [its image tool handler](https://github.com/openai/codex/blob/50f488a05be806686c5a512dd32044d8ded0b3ac/codex-rs/core/src/tools/handlers/view_image.rs)
-establishes native, typed image function output. Tau uses local-summary
-compaction and Codex’s default 272,000-token context window as its budget,
-rather than the public API limit. The source comparison leaves Standard tool
-rounds on individual subscription accounts unverified.
+establishes native, typed image function output. Tau keeps local-summary
+compaction and sets Astra’s context budget to the pinned Codex catalog’s
+configurable maximum of 872,000 tokens. The upstream Codex client defaults to
+272,000 tokens; the public API limit does not set Tau’s budget. The source comparison leaves
+Standard tool rounds on individual subscription accounts unverified.
 
 The Terra 6.1 audit uses the same modality and native function-output evidence from
 [Codex revision 19d730175](https://github.com/openai/codex/tree/19d730175f68d56aba23eae6c765b4e133299069)
@@ -408,6 +409,8 @@ ChatGPT model metadata publishes Tau's raw context-window default as the total
 window and a 95-percent effective ceiling as the separate input maximum.
 Known GPT-5.6 Sol/Terra/Luna, GPT-6 Astra/Sol/Luna, and GPT-6.1 Sol/Terra share a
 1,050,000-token raw default; unknown and legacy models retain 272,000 tokens.
+For GPT-6.3 Astra, Tau publishes a total window of 872,000 tokens and an
+effective input ceiling of 828,400 tokens (95 percent of the total).
 These are local budgeting defaults, not verified private-backend capacities.
 Native standalone compaction thresholds derive from 90 percent of the raw window,
 while runtime usage, local context limits, and reserve scheduling use the

@@ -1081,7 +1081,7 @@
           "kind": "unknown"
         }
       },
-      "context_window": 272000,
+      "context_window": 872000,
       "efforts": {
         "control": {
           "kind": "mapped",
@@ -1100,7 +1100,7 @@
       "est_uncached_input_cost_1m_usd": "8",
       "id": "chatgpt/gpt-6.3-astra",
       "input_modalities": ["text", "image"],
-      "max_input_tokens": 258400,
+      "max_input_tokens": 828400,
       "supported_tool_types": ["function", "custom"],
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
@@ -1335,7 +1335,7 @@
       "credential_present": true,
       "mode": "lite_compatibility",
       "model": "gpt-6.3-astra",
-      "raw_context_window": 272000,
+      "raw_context_window": 872000,
       "requested": "chatgpt/gpt-6.3-astra",
       "supports_compaction": false,
       "supports_encrypted_reasoning": true,

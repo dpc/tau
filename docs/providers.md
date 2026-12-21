@@ -2228,6 +2228,11 @@ Sol/Terra models share Tau's 1,050,000-token total-window default and 997,500-to
 effective input ceiling. These are local budgeting defaults, not verified
 private-backend capacities; unknown and legacy models retain the conservative
 272,000-token total and 258,400-token effective fallback.
+For GPT-6.3 Astra, the upstream Codex client defaults to 272,000 tokens. Tau
+uses the pinned Codex catalog’s configurable maximum of 872,000 tokens and
+sets the effective input ceiling at 95 percent of that window (828,400 tokens).
+This is Tau’s model budget, not a measure of live capacity across accounts.
+Tau keeps local-summary compaction for Astra.
 GPT-5.6 models include `max` among their reasoning choices.
 GPT-6 Sol and Luna publish a 128,000-token output capability and the documented
 `none` through `max` reasoning choices except `minimal`.

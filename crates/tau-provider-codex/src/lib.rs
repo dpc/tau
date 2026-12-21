@@ -38,6 +38,8 @@ pub const LOG_TARGET: &str = "provider-codex";
 pub const DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api";
 
 const DEFAULT_RAW_CONTEXT_WINDOW: tau_proto::TokenCount = tau_proto::TokenCount::new(272_000);
+// Codex lists 272,000 as the default and 872,000 as the configurable maximum.
+const GPT_6_3_ASTRA_RAW_CONTEXT_WINDOW: tau_proto::TokenCount = tau_proto::TokenCount::new(872_000);
 // Tau's shared input-budget default for the known contemporary models, not a
 // verified private-backend capacity. Unknown and legacy models keep the
 // fallback.
@@ -2129,9 +2131,7 @@ fn default_affinity_for_model(model: &str) -> i32 {
 
 fn raw_context_window_for_model(model: &str) -> tau_proto::TokenCount {
     if model == GPT_6_3_ASTRA {
-        // Match the official Codex client default rather than the public API
-        // window.
-        tau_proto::TokenCount::new(272_000)
+        GPT_6_3_ASTRA_RAW_CONTEXT_WINDOW
     } else if is_gpt_5_6(model) || is_gpt_6(model) {
         CONTEMPORARY_RAW_CONTEXT_WINDOW
     } else {
