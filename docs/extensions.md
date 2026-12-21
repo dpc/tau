@@ -106,6 +106,10 @@ discoverable while the standalone installation supplies its own copy as data.
 
 ## Who supplies filesystem isolation?
 
+Supervised extensions and their launcher wrappers receive the bare active session
+ID in `TAU_SESSION_ID`. Tau sets it on every launch, including respawns, so
+wrappers can display the session alongside the project directory.
+
 By default, Tau sets up Linux user and mount namespaces before running the
 first executable in a supervised extension’s argv. If setup fails, Tau stops
 the launch. To manage filesystem isolation yourself, set this at the top level

@@ -157,6 +157,7 @@ fn connect_supervised_test_process(
     let spawned = spawn_supervised(
         &config,
         kind.clone(),
+        &h.session_runtime.current_session_id,
         None,
         &h.runtime_io.tx,
         &h.runtime_io.component_ingress_tx,

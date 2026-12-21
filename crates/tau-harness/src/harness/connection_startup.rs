@@ -83,6 +83,7 @@ impl Harness {
             let spawned = match spawn_supervised(
                 ext_config,
                 kind.clone(),
+                &self.session_runtime.current_session_id,
                 log_path,
                 &self.runtime_io.tx,
                 &self.runtime_io.component_ingress_tx,

@@ -532,16 +532,18 @@ fn fixed_session_stderr_mirror_does_not_reinterpret_empty_tau_log() {
     );
 }
 
-/// Both process entrypoints export defaults, preserve overrides and keep
-/// one-shot secrets out of the initial and replacement child environments.
+/// Both process entrypoints export the active session, preserve build
+/// overrides, and keep one-shot secrets out of the initial and replacement
+/// environments.
 #[test]
 fn harness_environment_survives_supervised_respawn() {
-    for serve in [true, false] {
+    for (serve, isolation) in [(true, "harness"), (true, "external"), (false, "harness")] {
         let environment = TestEnvironment::new();
         let script = environment.temp.path().join("observe");
         let observations = environment.temp.path().join("generations");
         std::fs::write(&script, r#"#!/bin/sh
 test -n "$TAU_BUILD" && test "$TAU_VERSION" = override && test "$TAU_LAST_MODIFIED" = custom && test -z "${TAU_SECRET_TOKEN+x}" || exit 1
+test "$TAU_SESSION_ID" = environment || exit 1
 echo "$$" >> "$1"
 exec "$2" component ext-std-notifications
 "#).expect("write observer");
@@ -554,11 +556,14 @@ exec "$2" component ext-std-notifications
         ])
         .expect("serialize observer argv");
         std::fs::write(environment.config_home.join("tau/harness.yaml"), format!(
-            "extensions:\n  provider-builtin:\n    enable: false\n  core-shell:\n    enable: false\n  std-notifications:\n    command: {argv}\n    require: true\n    tau_runtime_socket_access: ambient\n    secrets:\n      token: {{}}\n"
+            "extension_filesystem_isolation: {isolation}\nextensions:\n  provider-builtin:\n    enable: false\n  core-shell:\n    enable: false\n  std-notifications:\n    command: {argv}\n    require: true\n    tau_runtime_socket_access: ambient\n    secrets:\n      token: {{}}\n"
         )).expect("write harness configuration");
         let mut command = environment.command();
         if serve {
             command.args(["serve", "--session", "environment", "--create"]);
+            if isolation == "external" {
+                command.env("TAU_SESSION_ID", "stale-parent-session");
+            }
         } else {
             command
                 .args(["component", "harness"])
@@ -588,7 +593,7 @@ exec "$2" component ext-std-notifications
         {
             assert!(
                 Instant::now() < deadline,
-                "replacement did not inherit environment (serve={serve})"
+                "replacement did not receive the expected environment (serve={serve}, isolation={isolation})"
             );
             std::thread::sleep(Duration::from_millis(10));
         }

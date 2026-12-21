@@ -15,7 +15,7 @@ use tau_config::settings::InvalidExtensionName;
 #[cfg(not(test))]
 use tau_config::settings::{TauRuntimeSocketAccess, TauStateAccess};
 use tau_core::ConnectionOrigin;
-use tau_proto::ClientKind;
+use tau_proto::{ClientKind, SessionId};
 
 use crate::error::{ExtensionSpawnError, HarnessError};
 use crate::event::{
@@ -551,6 +551,7 @@ fn create_private_state_tree(root: &Path, relative: &Path) -> Result<(), Harness
 pub(crate) fn spawn_supervised(
     config: &ExtensionConfig,
     kind: ClientKind,
+    session_id: &SessionId,
     stderr_log_path: Option<PathBuf>,
     tx: &Sender<HarnessEvent>,
     ingress_tx: &ComponentIngressSender,
@@ -572,6 +573,7 @@ pub(crate) fn spawn_supervised(
     command.env_remove(crate::EXPLICIT_AGENTS_DIRS_ONLY_ENV);
     command.env_remove(tau_config::settings::TAU_EXTENSION_TAU_STATE_ACCESS_ENV);
     configure_shared_data(&mut command);
+    command.env("TAU_SESSION_ID", session_id.as_str());
     let mut child = command.spawn().map_err(|source| {
         HarnessError::ExtensionSpawn(ExtensionSpawnError::new(
             &config.name,

@@ -976,6 +976,7 @@ fn builtin_spawn_failure_is_contextual_and_secret_safe() {
     let error = match spawn_supervised(
         &config,
         ClientKind::Provider,
+        &SessionId::parse("test").expect("valid session ID"),
         None,
         &tx,
         &ingress_tx,
@@ -1032,6 +1033,7 @@ fn custom_spawn_failure_includes_only_relevant_bounded_context() {
     let error = match spawn_supervised(
         &config,
         ClientKind::Tool,
+        &SessionId::parse("test").expect("valid session ID"),
         None,
         &tx,
         &ingress_tx,

@@ -877,6 +877,7 @@ fn expired_optional_pending_extension_is_disabled_without_blocking_later_ready()
     let spawned = spawn_supervised(
         &config,
         tau_proto::ClientKind::Tool,
+        &h.session_runtime.current_session_id,
         None,
         &h.runtime_io.tx,
         &h.runtime_io.component_ingress_tx,
