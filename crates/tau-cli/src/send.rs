@@ -1,5 +1,6 @@
 //! Headless command submission client.
 
+use std::collections::HashSet;
 use std::io as path_std_io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -453,7 +454,7 @@ fn resolve_main(
             live_selectors: Vec::new(),
         }),
     )?;
-    let mut unavailable = std::collections::HashSet::new();
+    let mut unavailable = HashSet::new();
     while Instant::now() < deadline {
         match reader.read_message().map_err(path_std_io::Error::other)? {
             Some(HarnessOutputMessage::Deliver(delivery)) => match delivery.into_event() {

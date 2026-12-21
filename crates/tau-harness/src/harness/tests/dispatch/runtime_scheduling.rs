@@ -2881,7 +2881,7 @@ fn prospective_input_wait_arbitrates_at_one_cut() {
                     .pending_message_wakes
                     .push_back(crate::agent::PendingMessageWake {
                         ui_context_item: None,
-                        source: crate::agent::PendingMessageWakeSource::ExtensionOutput {
+                        source: path_crate_agent::PendingMessageWakeSource::ExtensionOutput {
                             durable_event_seq: tau_core::PersistedAgentEventSeq::new(seq),
                         },
                         node_id: None,
