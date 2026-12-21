@@ -30,6 +30,55 @@ pub(super) enum Pending {
     Lane(Controller, SessionPeerLaneChanged, Option<u64>),
 }
 
+/// Bound retained continuations even when publications stall after socket I/O.
+const MAX_PEER_CONTROLS: usize = 64;
+
+/// Consent changes can invalidate every lane for a peer. A lane write
+/// reserves one source, including the session default (no actor).
+enum Scope<'a> {
+    Inspect,
+    Consent,
+    Lane(Option<&'a AgentId>),
+}
+
+impl Pending {
+    fn publishes_consent(&self, change: &SessionPeerConsentChanged) -> bool {
+        matches!(self, Self::Publication(_, expected) if expected == change)
+    }
+
+    fn publishes_lane(&self, change: &SessionPeerLaneChanged) -> bool {
+        matches!(self, Self::Lane(_, expected, _) if expected == change)
+    }
+
+    fn conflicts(
+        &self,
+        peer: &tau_proto::SessionId,
+        scope: &Scope<'_>,
+        current: Option<u64>,
+    ) -> bool {
+        let (p, existing) = match self {
+            Self::Lookup(_, Operation::Inspect, ..) => return false,
+            Self::Lookup(p, Operation::Assign(actor, ..), ..) => (p, Scope::Lane(actor.as_ref())),
+            Self::Lookup(p, Operation::Offer | Operation::Accept, ..) | Self::Publication(p, _) => {
+                (p, Scope::Consent)
+            }
+            Self::Lane(p, change, _) => (p, Scope::Lane(change.lane().actor())),
+        };
+        if &p.peer != peer {
+            return false;
+        }
+        match (scope, existing) {
+            (Scope::Inspect, _) => false,
+            // A forward of the same input can select either the exact
+            // actor or the session default, but must not install both.
+            (Scope::Lane(a), Scope::Lane(b)) => {
+                *a == b || (current.is_some() && current == p.current)
+            }
+            _ => true,
+        }
+    }
+}
+
 /// One tool continuation, independent of which asynchronous step owns it.
 pub(super) struct Controller {
     /// Local inbound occurrence, never sent to the peer.
@@ -77,21 +126,45 @@ enum LookupOutcome {
 }
 
 impl Harness {
+    fn take_peer_control(&mut self, matches: impl Fn(&Pending) -> bool) -> Option<Pending> {
+        let controls = &mut self.peer_messaging.consent_controls;
+        let index = controls.iter().position(matches)?;
+        Some(controls.swap_remove(index))
+    }
+
+    fn check_peer_control(
+        &self,
+        peer: &tau_proto::SessionId,
+        scope: Scope<'_>,
+        current: Option<u64>,
+    ) -> Result<(), &'static str> {
+        let controls = &self.peer_messaging.consent_controls;
+        if controls.len() >= MAX_PEER_CONTROLS {
+            return Err("too many peer controls in progress");
+        }
+        if controls.iter().any(|p| p.conflicts(peer, &scope, current)) {
+            return Err("a conflicting peer control is in progress");
+        }
+        Ok(())
+    }
+
     /// Even a denial must revalidate its target at publication, but only
     /// forwarding lanes need a live target after commit.
     pub(super) fn has_peer_lane_obligation(&self, id: &AgentId) -> bool {
         self.peer_lanes()
             .iter()
             .any(|lane| !lane.denied() && &lane.assignment.target.agent == id)
-            || match &self.peer_messaging.consent_control {
-                Some(Pending::Lookup(_, Operation::Assign(_, target, ..), ..)) => {
-                    &target.agent == id
-                }
-                Some(Pending::Lane(_, SessionPeerLaneChanged::Assign(lane), _)) => {
-                    &lane.assignment.target.agent == id
-                }
-                _ => false,
-            }
+            || self
+                .peer_messaging
+                .consent_controls
+                .iter()
+                .any(|pending| match pending {
+                    Pending::Lookup(_, Operation::Assign(_, target, ..), ..) => &target.agent == id,
+                    Pending::Lane(_, SessionPeerLaneChanged::Assign(lane), _) => {
+                        &lane.assignment.target.agent == id
+                    }
+                    _ => false,
+                })
     }
 
     pub(super) fn peer_intents(&self) -> &[PeerConsent] {
@@ -197,9 +270,12 @@ impl Harness {
         if peer == self.session_runtime.current_session_id {
             return Err("a peer must be a different session");
         }
-        if self.peer_messaging.consent_control.is_some() {
-            return Err("another peer consent operation is in progress");
-        }
+        let scope = if operation == Some(Operation::Inspect) {
+            Scope::Inspect
+        } else {
+            Scope::Consent
+        };
+        self.check_peer_control(&peer, scope, None)?;
         let pending = Controller {
             display: display.clone(),
             current: None,
@@ -264,8 +340,12 @@ impl Harness {
         let tx = self.runtime_io.tx.clone();
         let policy = self.peer_access(PeerDirections::Either);
         let cancel = Arc::new(AtomicBool::new(false));
-        self.peer_messaging.consent_control =
-            Some(Pending::Lookup(pending, operation, request, cancel.clone()));
+        self.peer_messaging.consent_controls.push(Pending::Lookup(
+            pending,
+            operation,
+            request,
+            cancel.clone(),
+        ));
         std::thread::spawn(move || {
             let _permit = permit;
             let result = super::peer_consent_io::query(
@@ -300,13 +380,10 @@ impl Harness {
         id: tau_proto::ObservationId,
         result: Result<PeerConsentSnapshot, &'static str>,
     ) {
-        if !matches!(&self.peer_messaging.consent_control, Some(Pending::Lookup(_, _, request, _)) if *request == id)
-        {
+        let Some(Pending::Lookup(p, operation, ..)) = self.take_peer_control(
+            |pending| matches!(pending, Pending::Lookup(_, _, request, _) if *request == id),
+        ) else {
             return;
-        }
-        let Some(Pending::Lookup(p, operation, _, _)) = self.peer_messaging.consent_control.take()
-        else {
-            unreachable!("matching query")
         };
         if !self.pending_consent_live(&p) {
             self.resolve_peer_control(p, Err("caller unavailable"));
@@ -409,7 +486,9 @@ impl Harness {
                 .map(Forwarding::peer)
                 .collect();
         }
-        self.peer_messaging.consent_control = Some(Pending::Publication(p, change.clone()));
+        self.peer_messaging
+            .consent_controls
+            .push(Pending::Publication(p, change.clone()));
         self.publish_event(
             Some(super::harness_connection_id()),
             Event::SessionPeerConsentChanged(Box::new(change)),
@@ -418,7 +497,15 @@ impl Harness {
 
     /// Verify the tool continuation again at the ordinary publication cut.
     pub(super) fn admit_peer_consent(&self, change: &SessionPeerConsentChanged) -> bool {
-        matches!(&self.peer_messaging.consent_control, Some(Pending::Publication(p, expected)) if expected == change && self.pending_consent_live(p))
+        let Some(Pending::Publication(p, _)) = self
+            .peer_messaging
+            .consent_controls
+            .iter()
+            .find(|pending| pending.publishes_consent(change))
+        else {
+            return false;
+        };
+        self.pending_consent_live(p)
     }
 
     /// Report only an actual local fold; publishing never transmits peer data.
@@ -427,12 +514,10 @@ impl Harness {
         change: &SessionPeerConsentChanged,
         admitted: bool,
     ) {
-        if !matches!(&self.peer_messaging.consent_control, Some(Pending::Publication(_, expected)) if expected == change)
-        {
+        let Some(Pending::Publication(p, _)) =
+            self.take_peer_control(|pending| pending.publishes_consent(change))
+        else {
             return;
-        }
-        let Some(Pending::Publication(p, _)) = self.peer_messaging.consent_control.take() else {
-            unreachable!("matching mutation")
         };
         let actual = self
             .peer_intents()

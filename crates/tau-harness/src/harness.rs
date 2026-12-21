@@ -3055,10 +3055,10 @@ impl Harness {
         }
         self.peer_messaging.selecting.clear();
         self.peer_messaging.pending_external_message_auth.clear();
-        if let Some(peer_consent_control::Pending::Lookup(_, _, _, cancel)) =
-            &self.peer_messaging.consent_control
-        {
-            cancel.store(true, Ordering::Release);
+        for pending in &self.peer_messaging.consent_controls {
+            if let peer_consent_control::Pending::Lookup(_, _, _, cancel) = pending {
+                cancel.store(true, Ordering::Release);
+            }
         }
         if !self.session_runtime.shutdown_published {
             self.fail_start_operations_for_session_shutdown();

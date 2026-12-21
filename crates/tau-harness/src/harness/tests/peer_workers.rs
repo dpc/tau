@@ -265,31 +265,11 @@ fn receiver_offer_fences_direct_worker_ingress_and_deferred_receive() {
         &b.owner.main.agent,
         serde_json::json!({"operation":"offer","peer":"&side-a"}),
     );
-    let Some(Pending::Lookup(_, _, id, _)) = &b.h.peer_messaging.consent_control else {
+    let Some(Pending::Lookup(_, _, id, _)) = b.h.peer_messaging.consent_controls.first() else {
         panic!("offer lookup")
     };
     let id = *id;
-    let gate = connect_test_tool(&mut b.h, "gate");
-    b.h.handle_extension_event(
-        "gate",
-        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
-            selectors: vec![EventSelector::Exact(tau_proto::EventName::UI_PROMPT_DRAFT)],
-            priority: InterceptionPriority::new(0),
-        })),
-    )
-    .expect("interceptor");
-    b.h.publish_event(
-        None,
-        Event::UiPromptDraft(UiPromptDraft {
-            session_id: b.owner.session.clone(),
-            target_agent_id: None,
-            text: Some("park".into()),
-        }),
-    );
-    assert!(matches!(
-        intercepted_payload(&gate).0,
-        Event::UiPromptDraft(_)
-    ));
+    park_peer_publications(&mut b.h);
     // Supply the lookup response before pumping any socket completions.
     b.h.peer_consent_observed(
         id,
@@ -303,7 +283,7 @@ fn receiver_offer_fences_direct_worker_ingress_and_deferred_receive() {
         }),
     );
     assert!(matches!(
-        b.h.peer_messaging.consent_control,
+        b.h.peer_messaging.consent_controls.first(),
         Some(Pending::Publication(..))
     ));
     assert!(
@@ -370,4 +350,29 @@ fn receiver_offer_fences_direct_worker_ingress_and_deferred_receive() {
     );
     a.h.shutdown().expect("shutdown");
     b.h.shutdown().expect("shutdown");
+}
+
+/// Hold local mutations behind one unrelated publication until the gate passes.
+pub(super) fn park_peer_publications(h: &mut Harness) {
+    let gate = connect_test_tool(h, "gate");
+    h.handle_extension_event(
+        "gate",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(tau_proto::EventName::UI_PROMPT_DRAFT)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("interceptor");
+    h.publish_event(
+        None,
+        Event::UiPromptDraft(UiPromptDraft {
+            session_id: h.session_runtime.current_session_id.clone(),
+            target_agent_id: None,
+            text: Some("park".into()),
+        }),
+    );
+    assert!(matches!(
+        intercepted_payload(&gate).0,
+        Event::UiPromptDraft(_)
+    ));
 }

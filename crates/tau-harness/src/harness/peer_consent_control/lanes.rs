@@ -41,9 +41,6 @@ impl Harness {
             let owner = self
                 .live_consent_owner(caller)
                 .ok_or("only the current main can assign a peer lane")?;
-            if self.peer_messaging.consent_control.is_some() {
-                return Err("another peer control is in progress");
-            }
             let controller = |peer| Controller {
                 display: display.clone(),
                 current,
@@ -58,6 +55,7 @@ impl Harness {
                     let deny = operation == "deny";
 
                     let (peer, actor) = parse_peer_source(s)?;
+                    self.check_peer_control(&peer, Scope::Lane(actor.as_ref()), current)?;
                     if deny && target.is_some() && actor.is_none() {
                         return Err("targeted denial requires an exact peer actor");
                     }
@@ -98,6 +96,7 @@ impl Harness {
                 }
                 ("delete", Some(s), None, generation, _) => {
                     let (peer, actor) = parse_peer_source(s)?;
+                    self.check_peer_control(&peer, Scope::Lane(actor.as_ref()), current)?;
                     let lane = self
                         .peer_lanes()
                         .iter()
@@ -118,6 +117,7 @@ impl Harness {
                     );
                 }
                 ("clear", None, None, Some(_), Some(lane)) => {
+                    self.check_peer_control(&lane.peer, Scope::Lane(lane.actor()), None)?;
                     self.publish_peer_lane(
                         controller(lane.peer.clone()),
                         SessionPeerLaneChanged::Clear(lane),
@@ -227,7 +227,9 @@ impl Harness {
                 .find(|l| l.same_key(lane))
                 .map(Forwarding::peer),
         );
-        self.peer_messaging.consent_control = Some(Pending::Lane(p, change.clone(), load));
+        self.peer_messaging
+            .consent_controls
+            .push(Pending::Lane(p, change.clone(), load));
         self.publish_event(
             Some(super::harness_connection_id()),
             Event::SessionPeerLaneChanged(Box::new(change)),
@@ -235,11 +237,15 @@ impl Harness {
     }
 
     pub(in crate::harness) fn admit_peer_lane(&self, change: &SessionPeerLaneChanged) -> bool {
-        let Some(Pending::Lane(p, expected, load)) = &self.peer_messaging.consent_control else {
+        let Some(Pending::Lane(p, _, load)) = self
+            .peer_messaging
+            .consent_controls
+            .iter()
+            .find(|pending| pending.publishes_lane(change))
+        else {
             return false;
         };
-        expected == change
-            && self.pending_consent_live(p)
+        self.pending_consent_live(p)
             && match change {
                 SessionPeerLaneChanged::Clear(l) => self.peer_lanes().contains(l),
                 SessionPeerLaneChanged::Assign(l) => {
@@ -258,12 +264,10 @@ impl Harness {
         change: &SessionPeerLaneChanged,
         admitted: bool,
     ) {
-        if !matches!(&self.peer_messaging.consent_control, Some(Pending::Lane(_,expected,_)) if change==expected)
-        {
+        let Some(Pending::Lane(mut p, ..)) =
+            self.take_peer_control(|pending| pending.publishes_lane(change))
+        else {
             return;
-        }
-        let Some(Pending::Lane(mut p, ..)) = self.peer_messaging.consent_control.take() else {
-            unreachable!("exact lane")
         };
         let result = match change {
             SessionPeerLaneChanged::Assign(l) if admitted && self.peer_lanes().contains(l) => {

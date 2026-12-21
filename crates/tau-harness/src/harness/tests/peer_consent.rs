@@ -3,12 +3,15 @@
 
 use std::sync::atomic::AtomicBool;
 
+use serde_json::json;
 use tau_proto::channel_route::RouteMember;
 use tau_proto::peer_consent::*;
 
+use super::channel_route::control;
 use super::*;
+use crate::harness::peer_consent_control::Pending;
 
-pub(super) fn connect(h: &mut Harness, caller: &AgentId, args: serde_json::Value) {
+pub(super) fn connect(h: &mut Harness, caller: &AgentId, args: serde_json::Value) -> ToolCallId {
     let call = AgentToolCall {
         call_ref: None,
         id: tau_proto::ObservationId::random().to_string().into(),
@@ -28,6 +31,7 @@ pub(super) fn connect(h: &mut Harness, caller: &AgentId, args: serde_json::Value
         invocation_policy: Default::default(),
     };
     assert!(crate::InternalToolHost::new(h).try_handle_channel_route(&started));
+    call.id
 }
 
 #[test]
@@ -158,5 +162,176 @@ fn peer_probe_callback_checks_operation_and_consumes_the_live_request() {
             assert!(!result.incomplete);
         }
     }
+    h.shutdown().expect("shutdown");
+}
+
+fn lookup(h: &Harness) -> tau_proto::ObservationId {
+    let Some(Pending::Lookup(_, _, request, _)) = h.peer_messaging.consent_controls.last() else {
+        panic!("expected a new lookup")
+    };
+    *request
+}
+
+fn observe(h: &mut Harness, request: tau_proto::ObservationId, peer: &str, actor: Option<&str>) {
+    let member = |name: &str| RouteMember {
+        agent: name.parse().expect("actor"),
+        creation: tau_proto::ObservationId::random(),
+    };
+    h.peer_consent_observed(
+        request,
+        Ok(PeerConsentSnapshot {
+            request,
+            endpoint: Some(PeerEndpoint {
+                session: peer.parse().expect("peer"),
+                main: member("owner"),
+            }),
+            consent: None,
+            member: actor.map(member),
+            selection: None,
+            worker_selection: None,
+        }),
+    );
+}
+
+fn rejected(h: &Harness, call: &ToolCallId) -> bool {
+    event_log_events(h)
+        .iter()
+        .any(|e| matches!(e, Event::ToolError(error) if &error.call_id == call))
+}
+
+#[test]
+fn independent_peer_controls_complete_out_of_order() {
+    let dir = TempDir::new().expect("dir");
+    let mut h = quiet_provider_harness(dir.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+
+    // Leave the real socket completions queued and supply observations in
+    // reverse.
+    let offer = json!({"operation":"offer","peer":"&other"});
+    let first = connect(&mut h, &main, offer.clone());
+    let other = lookup(&h);
+    let duplicate = connect(&mut h, &main, offer);
+    assert!(rejected(&h, &duplicate));
+    connect(
+        &mut h,
+        &main,
+        json!({"operation":"offer","peer":"&reports"}),
+    );
+    let reports = lookup(&h);
+    connect(
+        &mut h,
+        &main,
+        json!({"operation":"inspect","peer":"&reports"}),
+    );
+    let inspect = lookup(&h);
+    assert_eq!(h.peer_messaging.consent_controls.len(), 3);
+    observe(&mut h, inspect, "reports", None);
+    observe(&mut h, reports, "reports", None);
+    h.peer_consent_observed(reports, Err("duplicate"));
+    assert_eq!(h.live_route_control_owner(&first), Some(&main));
+    let generation = h.peer_intents()[0].local.generation;
+    let revoke = json!({"operation":"revoke","peer":"&reports","generation":generation});
+    let forward = |actor: &str| json!({"operation":"forward","source":format!("&reports/@{actor}"),"target":worker,"purpose":"Handle reports"});
+    control(&mut h, &main, forward("alice"));
+    let alice = lookup(&h);
+    control(&mut h, &main, forward("bob"));
+    let bob = lookup(&h);
+    assert_eq!(h.peer_messaging.consent_controls.len(), 3);
+    assert!(h.has_peer_lane_obligation(&worker));
+    let conflict = control(
+        &mut h,
+        &main,
+        json!({"operation":"deny","source":"&reports/@alice"}),
+    );
+    assert!(rejected(&h, &conflict));
+    let blocked = connect(&mut h, &main, revoke.clone());
+    assert!(rejected(&h, &blocked));
+    control(
+        &mut h,
+        &main,
+        json!({"operation":"deny","source":"&reports/@carol"}),
+    );
+    observe(&mut h, bob, "reports", Some("bob"));
+    observe(&mut h, bob, "reports", Some("bob"));
+    observe(&mut h, alice, "reports", Some("alice"));
+    assert_eq!(h.peer_lanes().len(), 3);
+    connect(&mut h, &main, revoke);
+    assert!(h.peer_intents().is_empty());
+    observe(&mut h, other, "other", None);
+    assert_eq!(h.peer_intents()[0].local.peer.session.as_str(), "other");
+    assert!(h.peer_messaging.consent_controls.is_empty());
+    assert_eq!(h.live_route_control_owner(&first), None);
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn shutdown_cancels_all_peer_lookups_and_fences_late_observations() {
+    let dir = TempDir::new().expect("dir");
+    let mut h = quiet_provider_harness(dir.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let lookups = ["one", "two"].map(|peer| {
+        connect(&mut h, &main, json!({"operation":"offer","peer":peer}));
+        let Some(Pending::Lookup(_, _, request, cancel)) = h.peer_messaging.consent_controls.last()
+        else {
+            panic!("expected lookup")
+        };
+        (peer, *request, cancel.clone())
+    });
+    h.shutdown().expect("shutdown");
+    for (peer, request, cancel) in lookups {
+        assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+        observe(&mut h, request, peer, None);
+    }
+    assert!(h.peer_intents().is_empty());
+}
+
+#[test]
+fn parked_peer_publications_hold_only_their_own_reservations_up_to_the_limit() {
+    let dir = TempDir::new().expect("dir");
+    let mut h = quiet_provider_harness(dir.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    super::peer_workers::park_peer_publications(&mut h);
+    for peer in ["first", "second"] {
+        connect(&mut h, &main, json!({"operation":"offer","peer":peer}));
+        let id = lookup(&h);
+        observe(&mut h, id, peer, None);
+    }
+    let deny = |h: &mut Harness, source: &str| {
+        control(h, &main, json!({"operation":"deny","source":source}))
+    };
+    let consent_conflict = deny(&mut h, "&second");
+    let retired = deny(&mut h, "&reports/@retired");
+    let lane_conflict = deny(&mut h, "&reports/@retired");
+    for i in 0..61 {
+        deny(&mut h, &format!("&reports/@actor-{i}"));
+    }
+    let overflow = deny(&mut h, "&extra");
+    assert_eq!(h.peer_messaging.consent_controls.len(), 64);
+    assert!(h.peer_intents().is_empty());
+    assert!(h.peer_lanes().is_empty());
+
+    // Retire one caller between selection and commit. Its queued mutation
+    // must fail revalidation without consuming any other continuation.
+    h.tool_routing.tool_runtime.tool_agents.remove(&retired);
+    h.handle_extension_event(
+        "gate",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("unpark");
+    assert!(h.peer_messaging.consent_controls.is_empty());
+    for call in [consent_conflict, lane_conflict, overflow] {
+        assert!(rejected(&h, &call));
+    }
+    assert_eq!(h.peer_intents().len(), 2);
+    assert_eq!(h.peer_lanes().len(), 61);
+    deny(&mut h, "&extra");
+    assert_eq!(h.peer_lanes().len(), 62);
     h.shutdown().expect("shutdown");
 }

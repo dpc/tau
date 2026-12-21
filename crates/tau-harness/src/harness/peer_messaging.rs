@@ -29,8 +29,8 @@ pub(super) struct PeerMessagingState {
     pub(super) lane_binding: std::sync::OnceLock<tau_proto::ObservationId>,
     /// Body and authority stay local until a content-free selection succeeds.
     pub(super) selecting: HashMap<tau_proto::ObservationId, super::peer_send::Selection>,
-    /// One canonical-main intent operation, bound to its exact live tool call.
-    pub(super) consent_control: Option<super::peer_consent_control::Pending>,
+    /// Pending canonical-main operations, each bound to its exact live tool call.
+    pub(super) consent_controls: Vec<super::peer_consent_control::Pending>,
     /// Live tool continuations for committed review decisions; never replayed.
     pub(super) reviews:
         HashMap<tau_proto::PeerMessageReviewReference, super::peer_review::PendingReview>,
