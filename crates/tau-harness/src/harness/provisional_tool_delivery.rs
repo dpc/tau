@@ -72,12 +72,14 @@ impl Harness {
 
     /// Reuse branch, passive-input and wait-mask rules for early sealing.
     fn provisional_has_ready_input(&self, cid: &AgentId) -> bool {
-        self.has_pending_wait_preempting_prompt_filtered(
+        self.pending_wait_preemption_at(
             cid,
             &HashSet::new(),
             self.provisional_notification_kind(cid),
             false,
+            Instant::now(),
         )
+        .is_some()
     }
 
     /// A ready input can select the eligibility cut; otherwise the oldest

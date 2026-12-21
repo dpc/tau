@@ -476,12 +476,20 @@ pub(super) fn next_agent_message_id(sender_id: &AgentId) -> tau_proto::AgentMess
     )
 }
 
+/// Ready input preempts a wait even when its activation lacks durable
+/// correlation.
+pub(super) struct WaitPreemption {
+    /// Observation used to attribute the interruption, when available.
+    pub(super) activation: Option<tau_proto::ObservationId>,
+}
+
 fn is_wait_preempting_prompt(
     prompt: &crate::agent::PendingPrompt,
     consumable_completions: &HashSet<(ToolCallRef, tau_proto::ObservationId)>,
     deadline_kind: crate::agent::DeliveryDeadlineKind,
+    now: Instant,
 ) -> bool {
-    prompt.is_runnable_at(deadline_kind, Instant::now())
+    prompt.is_runnable_at(deadline_kind, now)
         && (!prompt.is_activating_background_completion()
             || prompt
                 .background_completion
@@ -3579,20 +3587,27 @@ impl Harness {
         call: &AgentToolCall,
         visible_tool_name: ToolName,
     ) -> Result<(), HarnessError> {
-        self.handle_wait_tool_call_at(agent_id, call, visible_tool_name, Instant::now())
+        self.handle_wait_tool_call_with_clock(agent_id, call, visible_tool_name, Instant::now)
     }
 
-    /// Handle the harness-owned `wait` tool call at one supplied monotonic
-    /// time.
-    ///
-    /// Production supplies [`Instant::now`]; deterministic scheduler tests
-    /// supply a fixed clock value.
+    /// Handle a wait with a fixed scheduler time for deterministic tests.
+    #[cfg(test)]
     pub(crate) fn handle_wait_tool_call_at(
         &mut self,
         agent_id: &AgentId,
         call: &AgentToolCall,
         visible_tool_name: ToolName,
         now: Instant,
+    ) -> Result<(), HarnessError> {
+        self.handle_wait_tool_call_with_clock(agent_id, call, visible_tool_name, || now)
+    }
+
+    fn handle_wait_tool_call_with_clock(
+        &mut self,
+        agent_id: &AgentId,
+        call: &AgentToolCall,
+        visible_tool_name: ToolName,
+        clock: impl FnOnce() -> Instant,
     ) -> Result<(), HarnessError> {
         let call_id: ToolCallId = call.id.clone();
         if let Some(call_ref) = call.call_ref {
@@ -3730,20 +3745,18 @@ impl Harness {
             wait_observation,
             registration: None,
         };
+        // Sample after the observation append so time spent publishing it does
+        // not hide newly ready input from the registration decision.
+        let now = clock();
         if wait_can_be_preempted
-            && self.has_pending_wait_preempting_prompt_filtered(
+            && let Some(WaitPreemption { activation }) = self.pending_wait_preemption_at(
                 agent_id,
                 &consumable_completions,
                 prospective_kind,
                 complete_only,
+                now,
             )
         {
-            let activation = self.pending_wait_preempting_activation_filtered(
-                agent_id,
-                &consumable_completions,
-                prospective_kind,
-                complete_only,
-            );
             let settlement_outcome = activation.map(|activation| match &parsed {
                 Ok(WaitTarget::AnyInput(_)) => {
                     tau_proto::ToolWaitOutcome::InputAvailable { activation }
@@ -3861,58 +3874,41 @@ impl Harness {
         Ok(())
     }
 
-    /// Prospective wait registration uses the same cause filter as live
-    /// updates.
-    pub(super) fn has_pending_wait_preempting_prompt_filtered(
+    /// Check queue-before-register readiness and select attribution at one cut.
+    pub(super) fn pending_wait_preemption_at(
         &self,
         agent_id: &AgentId,
         consumable_completions: &HashSet<(ToolCallRef, tau_proto::ObservationId)>,
         deadline_kind: crate::agent::DeliveryDeadlineKind,
         complete_only: bool,
-    ) -> bool {
-        if self
-            .wait_preempting_wake(agent_id, deadline_kind, complete_only)
-            .is_some()
-        {
-            return true;
-        }
-        self.agent_runtime
+        now: Instant,
+    ) -> Option<WaitPreemption> {
+        let dispatch = &self
+            .agent_runtime
             .agent_registry
             .agents
-            .get(agent_id)
-            .is_some_and(|agent| {
-                // Accepted activation wakes active waits at queue time. This
-                // level-triggered guard closes queue-before-register. A
-                // completion prompt is ignored only when this
-                // exact/bare invocation can consume
-                // that prompt's call, preserving completion arbitration without
-                // hiding activating notices for other completed calls.
-                agent.dispatch.pending_replay_activation
-                    || agent.dispatch.pending_prompts.iter().any(|prompt| {
-                        is_wait_preempting_prompt(prompt, consumable_completions, deadline_kind)
-                    })
-            })
-    }
-
-    /// Select the first eligible identity, never an update suppressed by this
-    /// wait.
-    pub(super) fn pending_wait_preempting_activation_filtered(
-        &self,
-        agent_id: &AgentId,
-        consumable_completions: &HashSet<(ToolCallRef, tau_proto::ObservationId)>,
-        deadline_kind: crate::agent::DeliveryDeadlineKind,
-        complete_only: bool,
-    ) -> Option<tau_proto::ObservationId> {
-        let agent = self.agent_runtime.agent_registry.agents.get(agent_id)?;
-        self.wait_preempting_wake(agent_id, deadline_kind, complete_only)
-            .and_then(|wake| wake.activation_observation)
-            .or_else(|| {
-                agent.dispatch.pending_prompts.iter().find_map(|prompt| {
-                    is_wait_preempting_prompt(prompt, consumable_completions, deadline_kind)
-                        .then_some(prompt.activation_observation)
-                        .flatten()
-                })
-            })
+            .get(agent_id)?
+            .dispatch;
+        let wake = self.wait_preempting_wake_at(agent_id, deadline_kind, complete_only, now);
+        if let Some(activation) = wake.and_then(|wake| wake.activation_observation) {
+            return Some(WaitPreemption {
+                activation: Some(activation),
+            });
+        }
+        // An unobserved first wake falls back to prompt attribution, not to a
+        // later wake. Replay and unobserved input still preempt by themselves.
+        let mut ready = wake.is_some() || dispatch.pending_replay_activation;
+        for prompt in &dispatch.pending_prompts {
+            if is_wait_preempting_prompt(prompt, consumable_completions, deadline_kind, now) {
+                if let Some(activation) = prompt.activation_observation {
+                    return Some(WaitPreemption {
+                        activation: Some(activation),
+                    });
+                }
+                ready = true;
+            }
+        }
+        ready.then_some(WaitPreemption { activation: None })
     }
 
     pub(crate) fn ensure_harness_owned_tool_tracking(

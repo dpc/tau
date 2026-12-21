@@ -140,8 +140,13 @@ fn activating_context_append_replays_one_uncovered_wake() {
         .expect("append");
     }
     assert!(
-        h.wait_preempting_wake(&cid, crate::agent::DeliveryDeadlineKind::WaitTool, true)
-            .is_some(),
+        h.wait_preempting_wake_at(
+            &cid,
+            crate::agent::DeliveryDeadlineKind::WaitTool,
+            true,
+            Instant::now(),
+        )
+        .is_some(),
         "operator input can preempt a complete-only wait"
     );
     let records = h

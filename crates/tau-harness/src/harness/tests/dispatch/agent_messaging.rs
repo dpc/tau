@@ -5720,7 +5720,7 @@ fn wait_start_cites_selected_branch_activation_after_off_branch_wake() {
         )]),
     };
     assert_eq!(
-        h.wait_preempting_wake(&cid, DeliveryDeadlineKind::WaitTool, false)
+        h.wait_preempting_wake_at(&cid, DeliveryDeadlineKind::WaitTool, false, Instant::now())
             .and_then(|wake| wake.activation_observation),
         Some(selected_activation),
         "the earlier dormant sibling cannot own wait settlement correlation"

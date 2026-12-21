@@ -692,11 +692,12 @@ impl Harness {
     }
 
     /// Apply the prospective and installed wait filters to wake causes only.
-    pub(super) fn wait_preempting_wake(
+    pub(super) fn wait_preempting_wake_at(
         &self,
         cid: &AgentId,
         deadline_kind: crate::agent::DeliveryDeadlineKind,
         complete_only: bool,
+        now: Instant,
     ) -> Option<&crate::agent::PendingMessageWake> {
         let complete_only = complete_only || self.suppresses_tool_update_wakes(cid);
         let selected_nodes = self.notification_selected_branch_nodes(cid);
@@ -722,7 +723,7 @@ impl Harness {
                     && wake
                         .delivery_schedule
                         .as_ref()
-                        .is_none_or(|schedule| schedule.is_ready_at(deadline_kind, Instant::now()))
+                        .is_none_or(|schedule| schedule.is_ready_at(deadline_kind, now))
             })
     }
 

@@ -4452,36 +4452,30 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
                 },
                 tau_proto::ObservationId::from_bytes([117; 16]),
             )]);
-            assert!(h.has_pending_wait_preempting_prompt_filtered(
-                &cid,
-                &current_identity,
-                DeliveryDeadlineKind::WaitTool,
-                false,
-            ));
             assert_eq!(
-                h.pending_wait_preempting_activation_filtered(
+                h.pending_wait_preemption_at(
                     &cid,
                     &current_identity,
                     DeliveryDeadlineKind::WaitTool,
                     false,
-                ),
+                    Instant::now(),
+                )
+                .expect("ready input")
+                .activation,
                 Some(old_activation),
                 "exact-current wait is preempted by the older generation's notice"
             );
             let old_identity = HashSet::from([(old_call_ref, old_terminal)]);
-            assert!(h.has_pending_wait_preempting_prompt_filtered(
-                &cid,
-                &old_identity,
-                DeliveryDeadlineKind::WaitAny,
-                false,
-            ));
             assert_eq!(
-                h.pending_wait_preempting_activation_filtered(
+                h.pending_wait_preemption_at(
                     &cid,
                     &old_identity,
                     DeliveryDeadlineKind::WaitAny,
                     false,
-                ),
+                    Instant::now(),
+                )
+                .expect("ready input")
+                .activation,
                 Some(current_activation),
                 "bare-oldest wait is preempted by the newer generation's notice"
             );

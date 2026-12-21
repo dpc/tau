@@ -2813,6 +2813,151 @@ fn input_wait_timeout_completes_once_inside_running_turn() {
     h.shutdown().expect("shutdown");
 }
 
+/// A prospective wait uses the same cut for readiness and attribution across
+/// both queues, including when replay or a wake has no observation.
+#[test]
+fn prospective_input_wait_arbitrates_at_one_cut() {
+    let wake_id = tau_proto::ObservationId::from_bytes([10; 16]);
+    let later_wake_id = tau_proto::ObservationId::from_bytes([11; 16]);
+    let prompt_id = tau_proto::ObservationId::from_bytes([20; 16]);
+    // Offsets from a synthetic receipt time: the first wake is due at 10 ms,
+    // followed by both prompts at 20 ms.
+    for (case, cut, first_wake, replay, available, expected) in [
+        ("early", 9, Some(Some(wake_id)), false, false, None),
+        (
+            "wake_at_equality",
+            10,
+            Some(Some(wake_id)),
+            false,
+            true,
+            Some(wake_id),
+        ),
+        (
+            "wake_precedes_prompt",
+            20,
+            Some(Some(wake_id)),
+            false,
+            true,
+            Some(wake_id),
+        ),
+        ("unobserved_wake", 10, Some(None), false, true, None),
+        (
+            "prompt_fallback",
+            20,
+            Some(None),
+            false,
+            true,
+            Some(prompt_id),
+        ),
+        ("prompt_only", 20, None, false, true, Some(prompt_id)),
+        ("unobserved_prompt", 20, None, false, true, None),
+        ("replay_only", 9, None, true, true, None),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        seed_assistant_tool_round(&mut h, &cid, &[(case, "wait"), ("sibling", "slow")]);
+        let base = Instant::now() + Duration::from_secs(3600);
+        let schedule = |ms| {
+            DeliverySchedule::new(
+                base,
+                NotificationDeliveryPolicy::from_millis(ms, ms, ms).expect("policy"),
+            )
+            .expect("schedule")
+        };
+        let dispatch = &mut h
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(&cid)
+            .expect("agent")
+            .dispatch;
+        dispatch.pending_replay_activation = replay;
+        if let Some(observation) = first_wake {
+            // Even when the second wake is ready and correlated, only the
+            // first ready wake can supply wake attribution.
+            for (seq, activation_observation) in [(0, observation), (1, Some(later_wake_id))] {
+                dispatch
+                    .pending_message_wakes
+                    .push_back(crate::agent::PendingMessageWake {
+                        ui_context_item: None,
+                        source: crate::agent::PendingMessageWakeSource::ExtensionOutput {
+                            durable_event_seq: tau_core::PersistedAgentEventSeq::new(seq),
+                        },
+                        node_id: None,
+                        activation_observation,
+                        source_observation: None,
+                        delivery_schedule: Some(schedule(10)),
+                    });
+            }
+        }
+        for activation_observation in [None, (case != "unobserved_prompt").then_some(prompt_id)] {
+            let mut prompt = PendingPrompt::user("scheduled input".to_owned());
+            prompt.activation_observation = activation_observation;
+            prompt.delivery_schedule = Some(schedule(20));
+            dispatch.pending_prompts.push_back(prompt);
+        }
+
+        let mut call = wait_input_call(case);
+        let call_ref = h
+            .persisted_tool_call_ref(&cid, &call.id)
+            .expect("durable wait declaration");
+        call.call_ref = Some(call_ref);
+        h.handle_wait_tool_call_at(
+            &cid,
+            &call,
+            ToolName::new("wait"),
+            base + Duration::from_millis(cut),
+        )
+        .expect("check prospective input wait");
+
+        assert_eq!(h.input_wait_pending_for(&cid), !available, "{case}");
+        assert_eq!(
+            tool_result_count(&h, case),
+            usize::from(available),
+            "{case}"
+        );
+        if available {
+            assert!(
+                event_log_contains_any_source(&h, |event| matches!(
+                    event,
+                    Event::ToolResult(result)
+                        if result.call_id == call.id
+                            && result.result == CborValue::Map(vec![(
+                                CborValue::Text("input_available".to_owned()),
+                                CborValue::Bool(true),
+                            )])
+                )),
+                "{case}"
+            );
+        }
+        let agent_id = durable_agent_id_for_conversation(&h, &cid);
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(&agent_id)
+            .expect("agent records");
+        let settlements: Vec<_> = records
+            .into_iter()
+            .filter_map(|record| match record.event {
+                Event::AgentToolWaitSettled(settled) if settled.wait_call == call_ref => {
+                    Some(settled.outcome)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            settlements,
+            expected
+                .map(|activation| tau_proto::ToolWaitOutcome::InputAvailable { activation })
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "{case}"
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// Production timeout publication adds one advisory on the third consecutive
 /// activating-input timeout even without a declared status tool, and leaves
 /// later timeouts in that run unadorned.
@@ -4298,94 +4443,4 @@ fn exact_wait_preemption_distinguishes_cancelled_wait_from_consumed_source() {
         |event| matches!(event, Event::ToolResult(result)
         if result.call_id.as_str() == "interrupt" && tau_proto::ToolResponse::from_cbor(&result.result).headers.iter().any(|header| header.key == "interrupted"))
     ));
-}
-
-#[test]
-fn wait_preemption_separates_readiness_from_observed_identity() {
-    use crate::agent::{DeliveryDeadlineKind, PendingMessageWake, PendingMessageWakeSource};
-    let td = TempDir::new().expect("tempdir");
-    let mut h = echo_harness(td.path()).expect("start");
-    let cid = ensure_test_user_agent(&mut h);
-    let check = |h: &Harness, ready, identity| {
-        let kind = DeliveryDeadlineKind::WaitTool;
-        assert_eq!(
-            h.has_pending_wait_preempting_prompt_filtered(&cid, &HashSet::new(), kind, false),
-            ready
-        );
-        assert_eq!(
-            h.pending_wait_preempting_activation_filtered(&cid, &HashSet::new(), kind, false),
-            identity
-        );
-    };
-    let future = || {
-        Some(
-            DeliverySchedule::new(
-                Instant::now() + Duration::from_secs(3600),
-                NotificationDeliveryPolicy::from_millis(0, 10, 10).expect("policy"),
-            )
-            .expect("schedule"),
-        )
-    };
-    let mut prompt = PendingPrompt::internal("later".into());
-    prompt.delivery_schedule = future();
-    prompt.activation_observation = Some(tau_proto::ObservationId::random());
-    let dispatch = &mut h
-        .agent_runtime
-        .agent_registry
-        .agents
-        .get_mut(&cid)
-        .expect("agent")
-        .dispatch;
-    dispatch.pending_prompts.push_back(prompt);
-    let wake = |activation_observation, delivery_schedule| PendingMessageWake {
-        ui_context_item: None,
-        source: PendingMessageWakeSource::MessageFact {
-            durable_event_seq: tau_core::PersistedAgentEventSeq::new(1),
-            identity: None,
-        },
-        node_id: None,
-        activation_observation,
-        source_observation: None,
-        delivery_schedule,
-    };
-    dispatch
-        .pending_message_wakes
-        .push_back(wake(Some(tau_proto::ObservationId::random()), future()));
-    check(&h, false, None);
-    h.agent_runtime
-        .agent_registry
-        .agents
-        .get_mut(&cid)
-        .expect("agent")
-        .dispatch
-        .pending_replay_activation = true;
-    check(&h, true, None);
-    let dispatch = &mut h
-        .agent_runtime
-        .agent_registry
-        .agents
-        .get_mut(&cid)
-        .expect("agent")
-        .dispatch;
-    dispatch.pending_replay_activation = false;
-    dispatch
-        .pending_prompts
-        .push_back(PendingPrompt::user("unobserved".into()));
-    check(&h, true, None);
-    let dispatch = &mut h
-        .agent_runtime
-        .agent_registry
-        .agents
-        .get_mut(&cid)
-        .expect("agent")
-        .dispatch;
-    dispatch.pending_message_wakes.push_back(wake(None, None));
-    dispatch
-        .pending_message_wakes
-        .push_back(wake(Some(tau_proto::ObservationId::random()), None));
-    let mut prompt = PendingPrompt::user("observed".into());
-    let observation = tau_proto::ObservationId::random();
-    prompt.activation_observation = Some(observation);
-    dispatch.pending_prompts.push_back(prompt);
-    check(&h, true, Some(observation));
 }
