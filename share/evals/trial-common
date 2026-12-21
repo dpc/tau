@@ -1,6 +1,17 @@
 # shellcheck shell=bash
 # Shared options, config, and artifacts for the eval trial drivers.
 
+# Check host tools before dispatch without running the tools or probing the provider.
+eval_require_commands() {
+    local dependency executable
+    for dependency; do
+        if ! executable=$(type -P -- "$dependency") || [[ ! -f $executable || ! -x $executable ]]; then
+            printf 'Missing required command: %s\n' "$dependency" >&2
+            return 2
+        fi
+    done
+}
+
 eval_parse_options() {
     local allow_scope=$1
     shift

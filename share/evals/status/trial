@@ -20,6 +20,10 @@ eval_parse_options true "$@" || usage
 [[ ${#eval_positionals[@]} == 1 ]] || usage
 variant=${eval_positionals[0]}
 case "$variant" in base|hint|adjacent) ;; *) usage ;; esac
+eval_require_commands jq cmp tee
+if [[ $eval_scope == true ]]; then
+    eval_require_commands curl sleep
+fi
 candidate=$(eval_resolve_binary "$candidate" "$eval_mode") || exit 2
 
 unset TAU_MODEL_ALIASES
@@ -29,8 +33,6 @@ if [[ ! -r $forwarded/$profile ]]; then
     echo "Forwarded profile not readable: $forwarded/$profile" >&2
     exit 2
 fi
-command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
-
 trial=$(mktemp -d)
 trial=$(CDPATH='' cd -- "$trial" && pwd -P)
 printf 'private trial: %s\n' "$trial"

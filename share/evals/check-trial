@@ -13,6 +13,7 @@ export SCOPE_LOG=$scratch/scope.log
 export METRICS_LOG=$scratch/metrics.log
 export UNEXPECTED_CURL_LOG=$scratch/unexpected-curl.log
 export TAU_EVAL_TEST_SCRIPT=$scratch/mock-tau
+export TAU_EVAL_TEST_BASH=$BASH
 mkdir -p "$TMPDIR" "$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin" "$scratch/bin" "$scratch/mock"
 printf '%s\n' '{"unix_socket":"/unused.sock"}' >"$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/mock.json"
 route='mock/a "quoted" model'
@@ -20,6 +21,9 @@ route='mock/a "quoted" model'
 cat >"$TAU_EVAL_TEST_SCRIPT" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n ${DISPATCH_LOG:-} ]]; then
+    printf '%s\n' "$*" >>"$DISPATCH_LOG"
+fi
 if [[ ${1:-} == agent && -n ${TEST_ARTIFACT_CASE:-} ]]; then
     [[ $2 == trace && $3 == artifact-test ]]
     tool=exec_command
@@ -88,11 +92,11 @@ EOF
 int main(int argc, char **argv) {
     char **args = calloc((size_t)argc + 2, sizeof(char *));
     if (!args) return 99;
-    args[0] = "bash";
+    args[0] = getenv("TAU_EVAL_TEST_BASH");
     args[1] = getenv("TAU_EVAL_TEST_SCRIPT");
-    if (!args[1]) return 99;
+    if (!args[0] || !args[1]) return 99;
     for (int i = 1; i < argc; i++) args[i + 1] = argv[i];
-    execvp(args[0], args);
+    execv(args[0], args);
     return 99;
 }
 EOF
@@ -193,6 +197,51 @@ check_trial() {
     ' "$trial/run.json" >/dev/null
     last_fixture_hash=$(jq -er .fixture_sha256 "$trial/run.json")
 }
+
+# Build a restricted PATH so these tests work even when the omitted command
+# is installed on the host. Keep enough real tools to reach the fake Tau.
+without_tool() {
+    local missing=$1 path=$scratch/without-$1 dep executable
+    shift
+    if [[ ! -d $path ]]; then
+        mkdir "$path"
+        for dep in awk bash cat chmod cmp cp curl date diff dirname git grep head jq mkdir \
+            mktemp mv od python3 realpath rm sed sha256sum sleep sort tar tee timeout touch tr; do
+            [[ $dep != "$missing" ]] || continue
+            executable=$(type -P "$dep")
+            ln -s "$executable" "$path/$dep"
+        done
+    fi
+    PATH=$path "$@"
+}
+
+reject_missing_tool() {
+    local missing=$1 suite=$2 rc=0
+    shift 2
+    DISPATCH_LOG=$scratch/dispatched without_tool "$missing" \
+        "$BASH" "$fixtures/$suite/trial" "$scratch/tau" "$route" "$@" >"$scratch/output" 2>&1 || rc=$?
+    if [[ $rc != 2 || -e $scratch/dispatched ]] ||
+        ! grep -Fxq "Missing required command: $missing" "$scratch/output" ||
+        grep -q '^private trial' "$scratch/output"; then
+        cat "$scratch/output" >&2
+        echo "Missing $missing did not stop $suite $* before dispatch (rc=$rc)" >&2
+        exit 1
+    fi
+}
+
+reject_missing_tool python3 coding repair
+reject_missing_tool python3 coding roundtrip
+without_tool python3 check_trial coding review '"hybrid"' 0.5 120s false review
+without_tool python3 check_trial coding rebase '"hybrid"' 0.5 120s false rebase
+reject_missing_tool bash parallel export
+reject_missing_tool cmp parallel export
+reject_missing_tool bash parallel/wait quick
+reject_missing_tool timeout parallel/wait interrupt
+reject_missing_tool timeout parallel/wait
+reject_missing_tool curl status base --scope
+without_tool curl check_trial status base false null 60s false base --metrics-url http://renference.test/metrics
+[[ ! -e $last_trial/metrics-before.prom && ! -e $last_trial/metrics-after.prom ]]
+reject_missing_tool cargo team bat --codemode false
 
 check_trial coding repair '"hybrid"' 0.5 120s false repair
 check_trial parallel skills '"hybrid"' 0.5 120s false

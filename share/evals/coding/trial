@@ -17,6 +17,15 @@ shift 2
 eval_parse_options false "$@" || usage
 [[ ${#eval_positionals[@]} == 1 ]] || usage
 case_name=${eval_positionals[0]}
+eval_require_commands jq cat rm tee
+case $case_name in
+    repair|ack|itinerary|replica|digest|flight)
+        eval_require_commands python3 timeout grep mkdir ;;
+    roundtrip) eval_require_commands python3 timeout grep mkdir cmp sed ;;
+    review) eval_require_commands diff ;;
+    rebase) eval_require_commands git cmp ;;
+    *) usage ;;
+esac
 mode=${eval_mode:-hybrid}
 candidate=$(eval_resolve_binary "$candidate" "$mode") || exit 2
 : "${TAU_FORWARDED_CONFIG_DIR:?Run in a shell with a forwarded Tau provider}"

@@ -18,6 +18,14 @@ eval_parse_options false "$@" || usage
 [[ ${#eval_positionals[@]} == 0 ||
     ( ${#eval_positionals[@]} == 1 && ${eval_positionals[0]} =~ ^(incident|cascade|pages|ledger|export)$ ) ]] || usage
 case_name=${eval_positionals[0]:-skills}
+eval_require_commands bash jq tee
+case $case_name in
+    skills) eval_require_commands awk date diff grep rm sleep sort ;;
+    incident|cascade) eval_require_commands awk cmp date diff sleep sort ;;
+    pages) eval_require_commands awk cmp date sort ;;
+    ledger) eval_require_commands awk cmp ;;
+    export) eval_require_commands cmp ;;
+esac
 mode=${eval_mode:-hybrid}
 candidate=$(eval_resolve_binary "$candidate" "$mode") || exit 2
 : "${TAU_FORWARDED_CONFIG_DIR:?Run in a shell with a forwarded Tau provider}"

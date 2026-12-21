@@ -10,6 +10,7 @@ usage() {
 [[ $# == 5 && $1 == /* && $2 == */* && $4 == --codemode && ( $5 == true || $5 == false ) ]] || usage
 route=$2
 mode=$5
+eval_require_commands jq cargo rustc diff env rm tee timeout
 candidate=$(eval_resolve_binary "$1" "$mode")
 forwarded=$(cd "${TAU_FORWARDED_CONFIG_DIR:?Expected forwarded provider}" && pwd -P)
 timeout=${TEAM_TIMEOUT:-1200s}
@@ -41,6 +42,11 @@ if [[ -n ${TEAM_LAUNCHER:-} ]]; then
     launcher=("$TEAM_LAUNCHER" "$trial")
 fi
 cd "$trial/work"
+grader=()
+if [[ -n ${TEAM_GRADER_LAUNCHER:-} ]]; then
+    eval_require_commands "$TEAM_GRADER_LAUNCHER"
+    grader=("$TEAM_GRADER_LAUNCHER" "$trial")
+fi
 status=0
 ticks
 start=$tick
@@ -52,9 +58,5 @@ ticks
 echo "$(((tick-start)*10))" >"$trial/wall-ms"
 echo "$status" >"$trial/tau-exit-status"
 bash "$fixture/summary" "$trial"
-grader=()
-if [[ -n ${TEAM_GRADER_LAUNCHER:-} ]]; then
-    grader=("$TEAM_GRADER_LAUNCHER" "$trial")
-fi
 "${grader[@]}" bash "$fixture/grade" "$trial" || exit 1
 exit "$status"
