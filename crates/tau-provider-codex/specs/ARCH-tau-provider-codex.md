@@ -366,6 +366,12 @@ omits image detail. It sends the Lite marker in an HTTP header or in
 per-request WebSocket metadata. Retries, reconnect, replay, and previous-response
 chaining retain the selected mode without fallback.
 
+Lite advertises `tools:incremental`. Full replay declares the current tools.
+A matching socket chain prepends a developer `additional_tools` item to the
+suffix for added or changed declarations only. Removal uses the harness notice;
+re-adding a removed name declares it again. VCR recording uses full replay
+when the catalog changes because replay lacks the socket's previous catalog.
+
 Both modes suppress provider-inline `context_management` for this set of models.
 GPT-5.6 and GPT-6 Astra use native standalone compaction in either mode, with a
 945,000-token default threshold (90 percent of the shared raw-window default).

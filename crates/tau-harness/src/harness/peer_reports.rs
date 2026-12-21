@@ -2603,31 +2603,11 @@ impl Harness {
                 return;
             }
         } else {
-            let visible_name = self
-                .tool_routing
-                .registry
-                .providers_for(unregister.tool_name.as_str())
-                .into_iter()
-                .find(|provider| provider.connection_id == *source_id)
-                .filter(|provider| !provider.tool.is_direct_message_backing())
-                .map(|provider| self.tool_model_visible_name(&provider.tool).clone());
             let removed = self
                 .tool_routing
                 .registry
                 .unregister(source_id, unregister.tool_name.as_str());
             if removed {
-                if let Some(visible_name) = visible_name
-                    && self
-                        .tool_routing
-                        .registry
-                        .providers_for(unregister.tool_name.as_str())
-                        .is_empty()
-                {
-                    self.mark_tool_unavailable_for_notice(
-                        unregister.tool_name.clone(),
-                        visible_name,
-                    );
-                }
                 self.publish_event(
                     Some(crate::harness::harness_connection_id()),
                     Event::ToolUnregister(tau_proto::ToolUnregister {

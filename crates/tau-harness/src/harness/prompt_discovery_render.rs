@@ -6,6 +6,8 @@ use super::*;
 /// materialization.
 #[derive(Clone)]
 pub(super) struct PromptModelMetadata {
+    /// Window baseline for both initial and deferred discovery rendering.
+    pub(super) exec_catalog: Option<String>,
     /// Model tags from the declaration that owned the original render.
     pub(super) tags: Vec<tau_proto::ModelTag>,
     /// Whether the original route allowed batched tool calls.
@@ -13,9 +15,17 @@ pub(super) struct PromptModelMetadata {
 }
 
 impl PromptModelMetadata {
+    /// Can a provider declare new tools without replacing its prefix?
+    pub(super) fn incremental_tools(&self) -> bool {
+        self.tags
+            .iter()
+            .any(|tag| tag.as_str() == "tools:incremental")
+    }
+
     /// Capture metadata for an effective or provisional route.
     pub(super) fn capture(info: Option<&ProviderModelInfo>) -> Self {
         Self {
+            exec_catalog: None,
             tags: info.map_or_else(Vec::new, |info| info.tags.clone()),
             parallel_tool_calls: info.is_none_or(|info| info.supports_parallel_tool_calls),
         }

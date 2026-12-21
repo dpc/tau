@@ -333,6 +333,7 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
+        "tools:incremental",
         "tools:background-images",
         "web:standalone-search"
       ],
@@ -398,7 +399,7 @@
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
-      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images", "web:standalone-search"],
+      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:incremental", "tools:background-images", "web:standalone-search"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": ["text", "image"],
       "verbosities": ["medium"]
@@ -451,7 +452,7 @@
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
-      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images", "web:standalone-search"],
+      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:incremental", "tools:background-images", "web:standalone-search"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": ["text", "image"],
       "verbosities": ["medium"]
@@ -533,6 +534,7 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
+        "tools:incremental",
         "tools:background-images",
         "web:standalone-search"
       ],
@@ -629,6 +631,7 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
+        "tools:incremental",
         "tools:background-images",
         "web:standalone-search"
       ],
@@ -727,6 +730,7 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
+        "tools:incremental",
         "tools:background-images",
         "web:standalone-search"
       ],
@@ -825,6 +829,7 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
+        "tools:incremental",
         "tools:background-images",
         "web:standalone-search"
       ],
@@ -916,6 +921,7 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
+        "tools:incremental",
         "tools:background-images",
         "web:standalone-search"
       ],
@@ -990,6 +996,7 @@
         "backend:codex",
         "shell:chatgpt",
         "tools:custom-text",
+        "tools:incremental",
         "tools:background-images",
         "web:standalone-search"
       ],
@@ -1047,7 +1054,7 @@
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
-      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images", "web:standalone-search"],
+      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:incremental", "tools:background-images", "web:standalone-search"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": ["text", "image"],
       "verbosities": ["medium"]
@@ -1098,7 +1105,7 @@
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
-      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:background-images", "tools:audio-results", "web:standalone-search"],
+      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text", "tools:incremental", "tools:background-images", "tools:audio-results", "web:standalone-search"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": ["text", "image"],
       "verbosities": ["medium"]

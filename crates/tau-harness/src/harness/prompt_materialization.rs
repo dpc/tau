@@ -5,6 +5,7 @@
 
 use tau_config::settings::{Codemode, CodemodeSelection, Interpreter};
 
+use super::catalog_window::CatalogWindow;
 use super::prompt_discovery_render::PromptModelMetadata;
 #[cfg(test)]
 use super::prompt_materialization_timing::note_count_work;
@@ -235,6 +236,8 @@ fn hosted_web_search_collides(
 
 /// Fully compiled provider-visible prompt surface.
 pub(super) struct MaterializedPromptSurface {
+    /// Effective nested declarations before applying the window baseline.
+    exec_catalog: super::catalog_window::ExecCatalog,
     /// Original render inputs retained without repeating one-shot accounting.
     pub(super) discovery_render: super::prompt_discovery_render::PromptDiscoveryRender,
     /// Selected grant identities for live outbound checks only; never frozen.
@@ -264,6 +267,8 @@ pub(super) struct MaterializedPromptSurface {
 /// System prompt and advisory alerts rendered from one exact template-input
 /// snapshot.
 struct RenderedRolePrompt {
+    /// Effective nested declarations before applying the window baseline.
+    exec_catalog: super::catalog_window::ExecCatalog,
     /// Complete rendered system prompt.
     system_prompt: String,
     /// Optional reusable prefix in that same render.
@@ -1580,13 +1585,6 @@ impl Harness {
                         tau_proto::AgentHead::Node(inline.node),
                     )
         );
-        if compaction_transaction.is_some() || live_inline {
-            context.blocks.push(tau_proto::ContextBlock::UserInput(
-                tau_proto::UserInputBlock {
-                    items: vec![ContextItem::CompactionTrigger],
-                },
-            ));
-        }
         if let Some(timing) = timing {
             timing.record(
                 MaterializationStage::BranchContext,
@@ -1597,6 +1595,30 @@ impl Harness {
         }
         let operation = owned_operation;
         let durable_agent_id = agent_id_for_tree.clone();
+        let route = (
+            role_name.clone(),
+            model.clone(),
+            self.codemode_selection(Some(&model)),
+        );
+        let through = standalone_window.map_or_else(
+            || head.map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
+            |(_, cut)| cut,
+        );
+        // A schema-guided activation must see the actual tool surface:
+        // pinning a formerly nonempty set would suppress its decoding hint,
+        // and pinning an empty one could allow the hint alongside new tools.
+        let schema_requested = conv
+            .dispatch
+            .next_prompt
+            .as_ref()
+            .is_some_and(|next| next.response_schema.is_some());
+        let previous = conv.dispatch.catalog.as_ref().filter(|window| {
+            !schema_requested
+                && window.route == route
+                && tree
+                    .is_some_and(|tree| tree.active_provider_window_contains(through, window.head))
+        });
+
         let surface = match self.prepare_prompt_surface_for_dispatch_timed(
             &role_name,
             durable_agent_id.as_ref(),
@@ -1604,6 +1626,7 @@ impl Harness {
             &model,
             is_non_tool_ext_query,
             contains_payload_envelope_provenance_projection,
+            previous,
             timing,
         ) {
             Ok(surface) => surface,
@@ -1632,18 +1655,66 @@ impl Harness {
             }
         };
         let MaterializedPromptSurface {
+            exec_catalog,
             mut discovery_render,
             route_backings,
             status_enabled,
             attention_enabled,
             tool_specs,
-            tool_definitions: tools,
+            tool_definitions: mut tools,
             hosted_tools,
             invocation_policies: tool_invocation_policies,
             system_prompt,
             reusable_system_prompt_bytes,
             context_size_alerts,
         } = surface;
+        if !is_non_tool_ext_query {
+            // Compact requests can use an earlier cut and never advance the
+            // live agent's catalog. Ordinary turns update it in place.
+            let slot = &mut self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get_mut(cid)
+                .expect("known agent")
+                .dispatch
+                .catalog;
+            let mut compact_copy;
+            let catalog = if operation.is_inference() {
+                slot
+            } else {
+                compact_copy = slot.clone();
+                &mut compact_copy
+            };
+            let metadata = &mut discovery_render.model_metadata;
+            if let Some(window) = catalog.as_mut().filter(|_| metadata.exec_catalog.is_some()) {
+                window.project(through, &mut context, &mut tools, exec_catalog);
+            } else {
+                let mut lines = exec_catalog
+                    .values()
+                    .map(|entry| entry.0.as_str())
+                    .collect::<Vec<_>>();
+                lines.sort_unstable();
+                let baseline = lines.join("\n");
+                metadata.exec_catalog = Some(baseline.clone());
+                *catalog = Some(CatalogWindow::new(
+                    route,
+                    (through, context.blocks.len()),
+                    baseline,
+                    hosted_tools.clone(),
+                    metadata.incremental_tools(),
+                    &tools,
+                    exec_catalog,
+                ));
+            }
+        }
+        if compaction_transaction.is_some() || live_inline {
+            context.blocks.push(tau_proto::ContextBlock::UserInput(
+                tau_proto::UserInputBlock {
+                    items: vec![ContextItem::CompactionTrigger],
+                },
+            ));
+        }
         discovery_render.history_provenance = history_provenance;
         let durable_agent_id = agent_id_for_tree.as_deref().unwrap_or(cid.as_ref());
         let agent_prompt_id = reserved_compact_prompt_id
@@ -2079,6 +2150,7 @@ impl Harness {
             is_non_tool_ext_query,
             contains_payload_envelope_provenance_projection,
             None,
+            None,
         ) {
             Ok(_) => true,
             Err(error) => {
@@ -2292,6 +2364,7 @@ impl Harness {
     pub(super) fn begin_new_agent_context(&mut self, cid: &AgentId) {
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             agent.identity.context_model.get_mut().take();
+            agent.dispatch.catalog = None;
         }
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) {
             let _ = self.model_for_agent_role(agent);
@@ -2426,6 +2499,7 @@ impl Harness {
             hide_tool_capabilities,
             contains_payload_envelope_provenance_projection,
             None,
+            None,
         )?;
         Ok((
             surface.tool_specs,
@@ -2457,6 +2531,7 @@ impl Harness {
             false,
             false,
             None,
+            None,
         )
         .map(MaterializedPromptSurface::into_tool_surface)
     }
@@ -2472,6 +2547,7 @@ impl Harness {
         model: &ModelId,
         hide_tool_capabilities: bool,
         contains_payload_envelope_provenance_projection: bool,
+        previous: Option<&CatalogWindow>,
         timing: Option<&PromptMaterializationTiming>,
     ) -> Result<MaterializedPromptSurface, PromptSurfaceError> {
         let stage_started = stage_start(timing);
@@ -2587,8 +2663,14 @@ impl Harness {
                     .elapsed(),
             );
         }
-        let model_metadata =
+        let mut model_metadata =
             PromptModelMetadata::capture(self.provider_runtime.model_info.get(model));
+        model_metadata.exec_catalog = previous
+            .filter(|window| {
+                window.hosted == hosted_tools
+                    && window.incremental == model_metadata.incremental_tools()
+            })
+            .map(|window| window.baseline.clone());
         let rendered = self
             .try_build_system_prompt_for_role_and_agent_with_snapshot_timed(
                 role_name,
@@ -2605,6 +2687,7 @@ impl Harness {
             )
             .map_err(PromptSurfaceError::Render)?;
         Ok(MaterializedPromptSurface {
+            exec_catalog: rendered.exec_catalog,
             route_backings,
             discovery_render: super::prompt_discovery_render::PromptDiscoveryRender {
                 revision: context_agent_id
@@ -2683,6 +2766,7 @@ impl Harness {
             model,
             false,
             false,
+            None,
             None,
         )
     }
@@ -2853,6 +2937,7 @@ impl Harness {
         // During discovery refresh the snapshot is frozen, but catalog
         // eligibility still consults the live registry. Record actual owners.
         let mut catalog_shell_owners = HashMap::new();
+        let mut exec_catalog = BTreeMap::new();
         capabilities.tools.exec_only = mode == Codemode::ExecOnly;
         if effective_tool_names.contains(&ToolName::new(crate::codemode::NAME)) {
             capabilities.tools.exec_scheme = selection.interpreter == Interpreter::Scheme;
@@ -2912,11 +2997,24 @@ impl Harness {
                             shell_example = Some((alias, command_arg));
                         }
                     }
-                    Some(self.exec_signature(alias, spec, projection.suffix, selection.interpreter))
+                    let signature =
+                        self.exec_signature(alias, spec, projection.suffix, selection.interpreter);
+                    exec_catalog.insert(
+                        alias.to_string(),
+                        (
+                            signature.clone(),
+                            provider.connection_id.clone(),
+                            spec.clone(),
+                        ),
+                    );
+                    Some(signature)
                 })
                 .collect();
             catalog.sort_unstable();
-            capabilities.tools.exec_catalog = catalog.join("\n");
+            capabilities.tools.exec_catalog = model_metadata
+                .exec_catalog
+                .clone()
+                .unwrap_or_else(|| catalog.join("\n"));
             capabilities.tools.exec_bare_tools.sort_unstable();
             capabilities.tools.exec_shell_bare = shell_example.is_some_and(|(alias, _)| {
                 capabilities
@@ -3008,6 +3106,7 @@ impl Harness {
                 }
             }
             RenderedRolePrompt {
+                exec_catalog,
                 system_prompt,
                 reusable_system_prompt_bytes: rendered.reusable_system_prompt_bytes,
                 context_size_alerts,
@@ -4298,6 +4397,7 @@ impl Harness {
                 &model,
                 false,
                 false,
+                None,
                 None,
             )
             .ok()?;

@@ -49,7 +49,7 @@ descendants, remain outside this recovery path.
 Prompt capability conditionals use one turn-local materialized surface. Tau
 resolves the actual agent model, filters provider-supported and policy-effective
 ordinary tool specs, and separately selects provider-hosted definitions. The
-same surface supplies provider definitions, authorization, fragments, and
+same surface supplies current declarations, authorization, fragments, and
 template capabilities. Enabled configuration and Ready extension runtimes are
 captured at that boundary. Later registration/restart or model declarations
 affect only later turns; raw capability context is not persisted.
@@ -144,8 +144,19 @@ model. Provider tool calls are validated against that prompt-owned snapshot, not
 against mutable current role/model state after the user switches roles or models
 mid-turn. Staged tool registration can never expand a prompt snapshot after it
 was sent. Developer tool previews use the same model-aware effective selection
-and render aliases as provider-visible names, so their output matches the tool
-definitions delivered to the model.
+and show the current public catalog as on a fresh dispatch.
+
+Within one live agent window, preserve the initial `exec` catalog and append
+changes as chronological System `tool_availability` notices on the next
+inference. Registration alone never wakes an agent. Direct tools use the same
+notices. Providers advertising `tools:incremental` receive current declarations
+for incremental lowering; others keep the initial definitions for cache reuse,
+so new or changed calls are best effort. A fresh window, including after
+compaction or restart, starts with current definitions. A schema-guided
+activation also rebuilds so only tool-free prompts get decoding hints.
+Neither the cached prefix nor the notices grant access. Other template inputs
+stay live: changes to bare aliases, shell examples or fragments can still
+change the system prompt.
 
 Policy-exclusive registrations may share a model-visible alias, but snapshot
 construction rejects an effective surface containing two enabled tools with the

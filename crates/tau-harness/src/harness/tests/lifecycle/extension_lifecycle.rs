@@ -7655,15 +7655,22 @@ fn provider_ready_coalesces_staged_absence_to_captured_route_dispatch() {
 }
 
 #[test]
-fn tool_unregister_removes_tool_from_future_prompt() {
+fn incremental_tool_unregister_removes_tool_from_future_prompt() {
     // Regression: an explicit ToolUnregistrationDeclared must update the live
     // registry used for future prompt assembly while leaving old prompt
     // snapshots intact.
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = echo_harness(&sp).expect("start");
-    h.config.selected_model = Some("test/model".into());
-
+    let (id, info) = h
+        .provider_runtime
+        .model_info
+        .iter_mut()
+        .next()
+        .expect("echo model");
+    h.config.selected_model = Some(id.clone());
+    info.tags
+        .push(tau_proto::ModelTag::new("tools:incremental"));
     append_user_message_via_event(&mut h, "s1", "before unregister");
     let before_spid = h.send_prompt_to_agent("s1");
     let before_prompt = read_prompt_created(&h, &before_spid);
@@ -8486,142 +8493,82 @@ fn old_prompt_call_gets_tau_internal_unavailable_error() {
 }
 
 #[test]
-fn unregister_queues_unavailable_notice_for_next_user_prompt_only() {
-    // Availability notices are hidden context for the next real user turn, not
-    // standalone internal prompts dispatched at unregister time.
+fn catalog_notices_follow_effective_tools_without_waking_or_changing_declarations() {
     let td = TempDir::new().expect("tempdir");
-    let sp = td.path().join("state");
-    let mut h = echo_harness(&sp).expect("start");
+    let mut h = echo_harness(td.path().join("state")).expect("start");
     h.config.selected_model = Some("test/model".into());
-
-    let notice = tool_unavailable_notice_prompt(&ToolName::new("shell"));
-    unregister_shell(&mut h);
-
-    assert!(
-        !event_log_events(&h)
-            .iter()
-            .any(|event| matches!(event, Event::AgentPromptCreated(_)))
-    );
-    assert_eq!(agent_prompt_text_count(&h, &notice), 0);
-
     let cid = ensure_test_user_agent(&mut h);
-    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("after unregister".to_owned()))
-        .expect("dispatch user prompt");
-
-    let prompt = read_nth_prompt_created(&h, 0);
-    let notice_pos = prompt
-        .context
-        .flatten()
-        .iter()
-        .position(|item| {
-            context_text(item).map(without_context_time).as_deref()
-                == Some(
-                    tau_proto::SemanticEnvelope::ToolAvailability
-                        .render(&notice)
-                        .as_str(),
-                )
-        })
-        .expect("availability notice in prompt");
-    let user_pos = prompt
-        .context
-        .flatten()
-        .iter()
-        .position(|item| context_text(item) == Some("after unregister"))
-        .expect("user prompt in prompt");
-    assert!(notice_pos < user_pos);
-    assert_eq!(agent_prompt_text_count(&h, &notice), 1);
-
-    h.shutdown().expect("shutdown");
-}
-
-#[test]
-fn reregister_before_notice_delivery_dequeues_unavailable_notice() {
-    // A quick unregister/register pair should be invisible to the model.
-    let td = TempDir::new().expect("tempdir");
-    let sp = td.path().join("state");
-    let mut h = echo_harness(&sp).expect("start");
-    h.config.selected_model = Some("test/model".into());
-
-    let spec = shell_tool_spec(&h);
-    let notice = tool_unavailable_notice_prompt(&ToolName::new("shell"));
+    let submit = |h: &mut Harness, index| {
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user(format!("turn {index}")))
+            .expect("submit");
+        read_nth_prompt_created(h, index)
+    };
+    let finish = |h: &mut Harness, prompt: &AgentPromptCreated| {
+        h.handle_provider_response_finished(provider_text_response(
+            &prompt.agent_prompt_id,
+            prompt.agent_id.clone(),
+            "ok",
+        ))
+        .expect("finish");
+    };
+    let mut spec = shell_tool_spec(&h);
+    let first = submit(&mut h, 0);
+    assert!(prompt_has_tool(&first, "shell"));
+    finish(&mut h, &first);
     unregister_shell(&mut h);
-    reregister_shell(&mut h, spec);
-
-    let cid = ensure_test_user_agent(&mut h);
-    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("after reconnect".to_owned()))
-        .expect("dispatch user prompt");
-
-    let prompt = read_nth_prompt_created(&h, 0);
-    assert_eq!(context_text_count(&prompt, &notice), 0);
-    assert_eq!(agent_prompt_text_count(&h, &notice), 0);
-    assert!(prompt_has_tool(&prompt, "shell"));
-
-    h.shutdown().expect("shutdown");
-}
-
-#[test]
-fn reregister_after_notice_delivery_queues_available_again_notice() {
-    // Once the model has been told a tool disappeared, the matching
-    // re-registration needs a hidden available-again notice on the next user
-    // turn so the model can trust the refreshed tool list.
-    let td = TempDir::new().expect("tempdir");
-    let sp = td.path().join("state");
-    let mut h = echo_harness(&sp).expect("start");
-    h.config.selected_model = Some("test/model".into());
-
-    let spec = shell_tool_spec(&h);
-    let unavailable = tool_unavailable_notice_prompt(&ToolName::new("shell"));
-    let available = tool_available_again_notice_prompt(&ToolName::new("shell"));
+    reregister_shell(&mut h, spec.clone());
+    let steady = submit(&mut h, 1);
+    assert!(!prompt_context_contains(&steady, "<tool_availability"));
+    finish(&mut h, &steady);
     unregister_shell(&mut h);
-
-    let cid = ensure_test_user_agent(&mut h);
-    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("after unregister".to_owned()))
-        .expect("dispatch unavailable prompt");
-    let first_prompt = read_nth_prompt_created(&h, 0);
     assert_eq!(
-        context_text_count(
-            &first_prompt,
-            &tau_proto::SemanticEnvelope::ToolAvailability.render(&unavailable)
-        ),
-        1
+        event_log_events(&h)
+            .iter()
+            .filter(|event| matches!(event, Event::AgentPromptCreated(_)))
+            .count(),
+        2
     );
-    h.handle_provider_response_finished(provider_text_response(
-        &first_prompt.agent_prompt_id,
-        first_prompt.agent_id.clone(),
-        "acknowledged",
-    ))
-    .expect("finish first checkpointed prompt");
-
+    let absent = submit(&mut h, 2);
+    let loss = "Direct tool `shell` is no longer available.";
+    let notice = tau_proto::SemanticEnvelope::ToolAvailability.render(loss);
+    assert!(
+        absent
+            .context
+            .flatten()
+            .iter()
+            .filter_map(context_text)
+            .any(|text| text == notice)
+    );
+    assert_eq!(agent_prompt_text_count(&h, loss), 0);
+    assert_eq!(first.tools, absent.tools);
+    assert!(
+        h.resolve_enabled_tool_spec_for_prompt(&ToolName::new("shell"), &absent.agent_prompt_id)
+            .is_none()
+    );
+    finish(&mut h, &absent);
+    spec.description = Some("New shell description".into());
     reregister_shell(&mut h, spec);
-    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("after reregister".to_owned()))
-        .expect("dispatch available prompt");
-
-    let second_prompt = read_nth_prompt_created(&h, 1);
-    let available_pos = second_prompt
-        .context
-        .flatten()
-        .iter()
-        .position(|item| {
-            context_text(item).map(without_context_time).as_deref()
-                == Some(
-                    tau_proto::SemanticEnvelope::ToolAvailability
-                        .render(&available)
-                        .as_str(),
-                )
-        })
-        .expect("available-again notice in prompt");
-    let user_pos = second_prompt
-        .context
-        .flatten()
-        .iter()
-        .position(|item| context_text(item) == Some("after reregister"))
-        .expect("user prompt in prompt");
-    assert!(available_pos < user_pos);
-    assert_eq!(agent_prompt_text_count(&h, &available), 1);
-    assert!(prompt_has_tool(&second_prompt, "shell"));
-
+    let back = submit(&mut h, 3);
+    assert_eq!(back.tools, first.tools);
+    assert!(back.context.blocks.starts_with(&absent.context.blocks));
+    assert!(prompt_context_contains(&back, "New shell description"));
+    assert!(
+        h.resolve_enabled_tool_spec_for_prompt(&ToolName::new("shell"), &back.agent_prompt_id)
+            .is_some()
+    );
+    finish(&mut h, &back);
+    h.begin_new_agent_context(&cid);
+    let rebuilt = submit(&mut h, 4);
+    assert!(!prompt_context_contains(&rebuilt, "<tool_availability"));
+    assert!(
+        rebuilt
+            .tools
+            .iter()
+            .any(|tool| tool.description.as_deref() == Some("New shell description"))
+    );
     h.shutdown().expect("shutdown");
 }
+
 #[test]
 fn harness_failure_notice_is_mandatory_warning() {
     let td = TempDir::new().expect("tempdir");

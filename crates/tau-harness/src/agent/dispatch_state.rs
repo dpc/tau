@@ -6,11 +6,14 @@ use std::time::{Duration, Instant};
 use tau_proto::AgentPromptId;
 
 use super::{ActivationDispatchState, PendingCancel, PendingMessageWake, PendingPrompt};
+use crate::harness::catalog_window::CatalogWindow;
 use crate::prompt::provider_switch_warning::ProviderSwitchWarning;
 
 /// Queued work and provider-prompt dispatch bookkeeping for one agent.
 #[derive(Debug)]
 pub(crate) struct AgentDispatchState {
+    /// Runtime-only provider presentation of changing effective catalogs.
+    pub(crate) catalog: Option<CatalogWindow>,
     /// Live pacing deadline, consumed by the scheduler rather than by input
     /// arrivals.
     pub(crate) turn_not_before: Option<Instant>,

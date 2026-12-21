@@ -1671,7 +1671,6 @@ fn duplicate_provider_is_rejected_without_ambiguous_fallback() {
         .registry
         .register(&crate::test_connection_id("conn-duplicate-shell"), spec);
     assert!(!report.errors.is_empty());
-    let notice = tool_unavailable_notice_prompt(&ToolName::new("shell"));
 
     unregister_shell(&mut h);
     assert!(h.tool_routing.registry.providers_for("shell").is_empty());
@@ -1684,14 +1683,7 @@ fn duplicate_provider_is_rejected_without_ambiguous_fallback() {
     .expect("dispatch user prompt");
 
     let prompt = read_nth_prompt_created(&h, 0);
-    assert_eq!(
-        context_text_count(
-            &prompt,
-            &tau_proto::SemanticEnvelope::ToolAvailability.render(&notice)
-        ),
-        1
-    );
-    assert_eq!(agent_prompt_text_count(&h, &notice), 1);
+    assert!(!prompt_context_contains(&prompt, "<tool_availability"));
     assert!(!prompt_has_tool(&prompt, "shell"));
 
     h.shutdown().expect("shutdown");

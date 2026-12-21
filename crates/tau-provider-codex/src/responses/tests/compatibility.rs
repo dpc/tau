@@ -316,6 +316,7 @@ fn raw_tool_grammars_in_standard_and_lite_websocket_requests() {
         let lite = mode.is_lite_compatibility();
         let config = ResponsesConfig {
             mode,
+            supports_prompt_cache_key: true,
             model_id: "gpt-5.6-sol".to_owned(),
             ..chain_test_config()
         };
@@ -351,7 +352,8 @@ fn raw_tool_grammars_in_standard_and_lite_websocket_requests() {
         assert_eq!(wire_tools, &serde_json::json!(expected[range]));
 
         if lite {
-            let anchor = response_anchor_from_context(&request, "resp_parent").expect("anchor");
+            let mut anchor = response_anchor_from_context(&request, "resp_parent").expect("anchor");
+            anchor.lite_tools = build_request(&config, &request, None).lite_tools;
             let chained =
                 serde_json::to_value(build_ws_envelope(&config, &request, Some(&anchor), None))
                     .expect("serialize chained response.create");
@@ -364,6 +366,48 @@ fn raw_tool_grammars_in_standard_and_lite_websocket_requests() {
                     .iter()
                     .all(|item| item["type"] != "additional_tools")
             );
+            let expanded = PromptPayload {
+                tools: &tools,
+                ..request
+            };
+            let mut next = build_ws_envelope(&config, &expanded, Some(&anchor), None);
+            let delta = serde_json::to_value(&next).expect("serialize delta");
+            assert_eq!(delta["previous_response_id"], "resp_parent");
+            assert_eq!(delta["input"][0]["tools"], serde_json::json!([expected[0]]));
+            let thread = delta["prompt_cache_key"].as_str().expect("thread");
+            let grants = [tau_proto::ModelName::new(&config.model_id)];
+            assert_eq!(
+                super::super::relay::create_model(&delta.to_string(), thread, &grants),
+                Some(config.model_id.as_str())
+            );
+            let mut hosted = delta.clone();
+            hosted["input"][0]["tools"][0]["type"] = "web_search".into();
+            assert!(
+                super::super::relay::create_model(&hosted.to_string(), thread, &grants).is_none()
+            );
+
+            anchor.lite_tools = next.body.lite_tools.take();
+            let mut changed = tools.clone();
+            changed[1].description = Some("replacement".to_owned());
+            let changed_request = PromptPayload {
+                tools: &changed[1..],
+                ..expanded
+            };
+            let replacement = build_request(&config, &changed_request, Some(&anchor));
+            let body = serde_json::to_value(&replacement).expect("serialize replacement");
+            assert_eq!(
+                body["input"][0]["tools"].as_array().expect("tools").len(),
+                1
+            );
+            assert_eq!(body["input"][0]["tools"][0]["description"], "replacement");
+            anchor.lite_tools = replacement.lite_tools;
+            let restored = PromptPayload {
+                tools: &changed,
+                ..changed_request
+            };
+            let body = serde_json::to_value(build_request(&config, &restored, Some(&anchor)))
+                .expect("restored");
+            assert_eq!(body["input"][0]["tools"], serde_json::json!([expected[0]]));
         }
     }
 }

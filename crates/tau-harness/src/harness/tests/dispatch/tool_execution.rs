@@ -1835,14 +1835,9 @@ fn tool_calls_stop_reason_without_tool_items_does_not_wedge_turn() {
     h.shutdown().expect("shutdown");
 }
 
-/// A tool registering mid-conversation must bust the chain — the
-/// upstream stored its reasoning state against the *previous* tools
-/// list, and chaining a request whose `tools` field grew (or shrank)
-/// would silently mix new affordances into reasoning that never saw
-/// them. Realistic trigger: an extension hot-registers a tool while
-/// the user is mid-task.
+/// A new tool must not change pinned schemas or displace the user task.
 #[test]
-fn tools_drift_invalidates_chain_anchor() {
+fn tools_drift_preserves_declarations_and_announces_new_tools() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = echo_harness(&sp).expect("start");
@@ -1896,10 +1891,6 @@ fn tools_drift_invalidates_chain_anchor() {
     })
     .expect("finish first");
 
-    // A new tool appears between turns — same shape as an extension
-    // hot-registering. `gather_tool_definitions` reads from the
-    // registry on every send, so the next prompt's `tools` field
-    // grows by one.
     h.tool_routing.registry.register(
         &crate::test_connection_id("test-ext"),
         ToolSpec {
@@ -1923,6 +1914,15 @@ fn tools_drift_invalidates_chain_anchor() {
         .expect("submit second");
     let prompt2 = read_nth_prompt_created(&h, 1);
 
+    assert_eq!(prompt1.tools, prompt2.tools);
+    assert!(
+        prompt2
+            .context
+            .flatten()
+            .iter()
+            .filter_map(text_part)
+            .any(|text| text.contains("late_tool") && text.contains("appeared between turns"))
+    );
     assert_eq!(
         prompt2.context.flatten().last().and_then(text_part),
         Some("second")

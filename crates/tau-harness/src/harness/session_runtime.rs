@@ -915,115 +915,6 @@ impl Harness {
         }
     }
 
-    pub(super) fn mark_tool_unavailable_for_notice(
-        &mut self,
-        internal_name: ToolName,
-        visible_name: ToolName,
-    ) {
-        let internal_name = internal_name.into_string();
-        if matches!(
-            self.prompt_coordination
-                .pending_notices
-                .tool_availability
-                .get(&internal_name),
-            Some(PendingToolAvailabilityNotice::Unavailable { .. })
-        ) {
-            return;
-        }
-        if matches!(
-            self.prompt_coordination
-                .pending_notices
-                .tool_availability
-                .get(&internal_name),
-            Some(PendingToolAvailabilityNotice::AvailableAgain { .. })
-        ) {
-            self.prompt_coordination
-                .pending_notices
-                .tool_availability
-                .remove(&internal_name);
-            return;
-        }
-        if self
-            .prompt_coordination
-            .pending_notices
-            .unavailable_tools_delivered
-            .contains_key(&internal_name)
-        {
-            return;
-        }
-        self.prompt_coordination
-            .pending_notices
-            .tool_availability
-            .insert(
-                internal_name,
-                PendingToolAvailabilityNotice::Unavailable { visible_name },
-            );
-    }
-
-    pub(super) fn mark_tool_available_for_notice(
-        &mut self,
-        internal_name: ToolName,
-        visible_name: ToolName,
-    ) {
-        let internal_name = internal_name.into_string();
-        if matches!(
-            self.prompt_coordination
-                .pending_notices
-                .tool_availability
-                .get(&internal_name),
-            Some(PendingToolAvailabilityNotice::Unavailable { .. })
-        ) {
-            self.prompt_coordination
-                .pending_notices
-                .tool_availability
-                .remove(&internal_name);
-            return;
-        }
-        if self
-            .prompt_coordination
-            .pending_notices
-            .unavailable_tools_delivered
-            .contains_key(&internal_name)
-        {
-            self.prompt_coordination
-                .pending_notices
-                .tool_availability
-                .insert(
-                    internal_name,
-                    PendingToolAvailabilityNotice::AvailableAgain { visible_name },
-                );
-        }
-    }
-
-    pub(super) fn take_pending_tool_availability_prompts_for_user_prompt(
-        &mut self,
-    ) -> Vec<PendingPrompt> {
-        let pending =
-            std::mem::take(&mut self.prompt_coordination.pending_notices.tool_availability);
-        let mut prompts = Vec::new();
-        for (internal_name, notice) in pending {
-            match &notice {
-                PendingToolAvailabilityNotice::Unavailable { visible_name } => {
-                    self.prompt_coordination
-                        .pending_notices
-                        .unavailable_tools_delivered
-                        .insert(internal_name, visible_name.clone());
-                }
-                PendingToolAvailabilityNotice::AvailableAgain { .. } => {
-                    self.prompt_coordination
-                        .pending_notices
-                        .unavailable_tools_delivered
-                        .remove(&internal_name);
-                }
-            }
-            prompts.push(PendingPrompt::semantic(
-                notice.prompt_text(),
-                tau_proto::SemanticEnvelope::ToolAvailability,
-            ));
-        }
-        prompts
-    }
-
     /// Consume pending internal notices before the next real user prompt on the
     /// current session.
     pub(crate) fn take_pending_restore_prompts_for_user_prompt(
@@ -1090,7 +981,7 @@ impl Harness {
                 tau_proto::SemanticEnvelope::SessionNotice,
             ));
         }
-        prompts.extend(self.take_pending_tool_availability_prompts_for_user_prompt());
+
         prompts
     }
 

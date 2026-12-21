@@ -861,6 +861,15 @@ impl WsConn {
         let anchor_was_available =
             self.cached_response_anchor.is_some() || self.prewarm_baseline.is_some();
         let mut envelope = self.live_envelope(config, request, response_mode);
+        // VCR matches exact request bytes without socket-local catalog
+        // history. Record a reproducible full replay across Lite changes.
+        if recording_stream.is_some()
+            && envelope.body.previous_response_id.is_some()
+            && let Some(anchor) = self.cached_response_anchor.as_ref()
+            && anchor.lite_tools != envelope.body.lite_tools
+        {
+            envelope = build_ws_envelope(config, request, None, None);
+        }
         omit_oversized_media(&mut envelope)?;
         if let (Some(trace), Some(started)) = (private_trace.as_mut(), lowering_started) {
             trace.lowering_finished_from(started);
@@ -1014,6 +1023,7 @@ impl WsConn {
                     state.input_tokens,
                 )?;
                 anchor.compact_shape = envelope.body.compact_shape;
+                anchor.lite_tools = envelope.body.lite_tools.take();
                 Some(Box::new(anchor))
             });
         Ok(WsTurnResult {

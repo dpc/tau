@@ -1965,6 +1965,9 @@ fn model_info(
         ModelTag::new("shell:chatgpt"),
         ModelTag::new("tools:custom-text"),
     ];
+    if mode.is_lite_compatibility() {
+        tags.push(ModelTag::new("tools:incremental"));
+    }
     if supports_image_tool_results(model) {
         tags.push(ModelTag::new(tau_proto::BACKGROUND_IMAGES_TAG));
     }

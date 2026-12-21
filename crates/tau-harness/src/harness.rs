@@ -167,7 +167,7 @@ use crate::harness::interception::{
 };
 use crate::harness::output_length_continuation_reducer::CommittedOutputLengthContinuation;
 use crate::harness::peer_messaging::PeerMessagingState;
-use crate::harness::pending_notices::{PendingPromptNoticeState, PendingToolAvailabilityNotice};
+use crate::harness::pending_notices::PendingPromptNoticeState;
 use crate::harness::prompt_runtime_state::PromptRuntimeState;
 use crate::harness::provider_runtime_state::ProviderRuntimeState;
 mod provider_usage_writer;
@@ -750,17 +750,6 @@ pub(crate) fn disabled_tool_error_message(tool_name: &ToolName) -> String {
 
 pub(crate) fn prompt_snapshot_tool_error_message(tool_name: &ToolName) -> String {
     format!("Tool `{tool_name}` was not in the tool set advertised for this prompt.")
-}
-
-/// Hidden prompt text used to tell the model a tool left the live registry.
-pub(crate) fn tool_unavailable_notice_prompt(tool_name: &ToolName) -> String {
-    format!("Tool `{tool_name}` is temporarily no longer available.")
-}
-
-/// Hidden prompt text used to tell the model a previously missing tool
-/// returned.
-pub(crate) fn tool_available_again_notice_prompt(tool_name: &ToolName) -> String {
-    format!("Tool `{tool_name}` is available again.")
 }
 
 fn load_system_prompt_templates(
@@ -1776,6 +1765,7 @@ mod peer_lane_probe;
 mod peer_lane_selection;
 mod peer_send;
 pub(crate) use peer_send::ObservedPeer;
+pub(crate) mod catalog_window;
 mod message_routing;
 mod peer_messaging;
 mod peer_reports;

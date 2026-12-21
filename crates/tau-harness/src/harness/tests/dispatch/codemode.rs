@@ -995,6 +995,13 @@ fn unhinted_extension_alias_routes_kwargs_progress_and_result() {
             tau_proto::ClientKind::Tool,
         );
         let owner = crate::test_connection_id("lookup");
+        let first = start_exec_prompt(&mut h, true);
+        h.handle_provider_response_finished(provider_text_response(
+            &first.agent_prompt_id,
+            first.agent_id.clone(),
+            "ready",
+        ))
+        .expect("finish first prompt");
         let mut tool = shared_test_tool_spec("lookup_impl");
         tool.model_visible_name = Some(ToolName::new("find_item"));
         tool.parameters = Some(serde_json::json!({
@@ -1010,16 +1017,27 @@ fn unhinted_extension_alias_routes_kwargs_progress_and_result() {
             }),
         )
         .expect("register");
-        let prompt = start_exec_prompt(&mut h, true);
-        assert_eq!(
-            prompt.tools.iter().any(|tool| tool
-                .model_visible_name
-                .as_ref()
-                .is_some_and(|name| name.as_str() == "find_item")),
-            mode == Codemode::Hybrid
-        );
+        h.dispatch_prompt_for_agent(
+            &first.agent_id,
+            PendingPrompt::user("use the new tool".into()),
+        )
+        .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 1);
+        assert_eq!(prompt.system_prompt, first.system_prompt);
+        assert_eq!(prompt.tools, first.tools);
         let line = "find_item(*, key: str) -> object";
-        assert!(prompt.system_prompt.lines().any(|l| l == line));
+        let updates = prompt
+            .context
+            .flatten()
+            .iter()
+            .filter_map(text_part)
+            .filter(|text| text.contains("<tool_availability"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert_eq!(updates.len(), 1);
+        assert!(updates[0].contains(line));
+        assert!(!updates[0].contains("lookup_impl"));
+        assert_eq!(updates[0].contains("direct tool"), mode == Codemode::Hybrid);
         let code = format!(
             r#"
 f = tools.find_item

@@ -366,7 +366,7 @@ fn chatgpt_chain(lite_grant: bool) {
         assert_eq!(sample["totals"]["output_tokens"], 3 * (3 - i));
     }
     check_lite_rejections(&endpoints[1], lite_grant);
-    exercise_native_pair(&listener, &endpoints);
+    exercise_native_pair(&listener, &endpoints, lite_grant);
     cancel_blocked_create(&listener, &endpoints[0]);
     // Remove only the scripted socket: already-open pairs still work, but a
     // fresh admission through both publishers must fail without TCP fallback.
@@ -546,9 +546,10 @@ fn check_lite_rejections(endpoint: &str, lite_grant: bool) {
         assert_eq!(request(endpoint, invalid)["status"], 400);
     }
     body["previous_response_id"] = json!("resp");
+    body["input"][0]["tools"][0]["type"] = json!("web_search");
     assert_eq!(request(endpoint, body)["status"], 400);
 }
-fn exercise_native_pair(listener: &UnixListener, endpoints: &[String]) {
+fn exercise_native_pair(listener: &UnixListener, endpoints: &[String], lite_grant: bool) {
     let inner = &endpoints[1];
     for (field, value) in [
         ("service_tier", json!("fast")),
@@ -566,6 +567,11 @@ fn exercise_native_pair(listener: &UnixListener, endpoints: &[String]) {
     let mut ws = probe(inner);
     let mut warm = probe_body();
     warm["generate"] = json!(false);
+    if lite_grant {
+        warm["parallel_tool_calls"] = json!(false);
+        warm["client_metadata"][LITE_MARKER] = json!("true");
+        warm["input"] = json!([{"type":"additional_tools","role":"developer","tools":[{"type":"custom","name":"exec"}]}]);
+    }
     event(&mut ws, warm.clone());
     let (mut upstream, key) = accept(listener);
     assert_eq!(key, "probe");
@@ -576,8 +582,15 @@ fn exercise_native_pair(listener: &UnixListener, endpoints: &[String]) {
     );
     complete(&mut upstream, "warm");
     assert_eq!(read_json(&mut ws)["response"]["id"], "warm");
-    event(&mut ws, probe_body());
-    assert_eq!(create(&mut upstream, &key), probe_body());
+    let mut next = probe_body();
+    if lite_grant {
+        next["previous_response_id"] = json!("warm");
+        next["parallel_tool_calls"] = json!(false);
+        next["client_metadata"][LITE_MARKER] = json!("true");
+        next["input"] = json!([{"type":"additional_tools","role":"developer","tools":[{"type":"function","name":"logs","parameters":{"type":"object"}}]}]);
+    }
+    event(&mut ws, next.clone());
+    assert_eq!(create(&mut upstream, &key), next);
     event(
         &mut upstream,
         json!({"type":"response.failed","response":{"id":"failed","usage":{"input_tokens":5},"error":{"code":"previous_response_not_found","message":"private","headers":{"private":"private","Retry-After":"12"}}}}),

@@ -941,10 +941,6 @@ await tools.message(recipient_id=room,message="body",options={"reply_to":"ts"})
             }),
         )
         .expect("unregister");
-        assert!(
-            h.take_pending_tool_availability_prompts_for_user_prompt()
-                .is_empty()
-        );
         h.shutdown().expect("shutdown");
     }
 }

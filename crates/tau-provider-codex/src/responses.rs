@@ -2436,6 +2436,10 @@ fn bounded_remote_text(value: &str, max_chars: usize) -> String {
 
 #[derive(Serialize)]
 struct ResponsesRequest {
+    /// Converted Lite declarations to install with a successful socket anchor.
+    #[serde(skip)]
+    lite_tools: Option<Vec<serde_json::Value>>,
+
     /// Compatibility of the lowered controls, including Lite's in-input tools.
     #[serde(skip)]
     compact_shape: Option<blake3::Hash>,
@@ -2719,6 +2723,10 @@ fn borrowed_context_items<'a>(
 /// Connection-local response id plus proof of the exact context it represents.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CachedResponseAnchor {
+    /// Last live effective catalog. Transcript-only VCR anchors lack this
+    /// proof.
+    lite_tools: Option<Vec<serde_json::Value>>,
+
     /// Present only on live ordinary chains with consistent controls.
     compact_shape: Option<blake3::Hash>,
     /// Provider response id valid on the socket that produced it.
@@ -2776,6 +2784,7 @@ impl CachedResponseAnchor {
     ) -> Option<Self> {
         Some(Self {
             response_id,
+            lite_tools: None,
             compact_shape: None,
             represented_prefix_fingerprint: Self::fingerprint_items(
                 system_prompt,
@@ -3017,6 +3026,26 @@ fn build_request(
         input.splice(0..0, prefix);
     }
 
+    if previous_response_id.is_some()
+        && responses_lite
+        && let Some(previous) = cached_response_anchor.and_then(|a| a.lite_tools.as_ref())
+    {
+        // Removals are announced by the harness; the next anchor forgets
+        // them so a later re-addition is declared again.
+        let added = tools
+            .iter()
+            .filter(|tool| !previous.contains(tool))
+            .collect::<Vec<_>>();
+        if !added.is_empty() {
+            input.insert(
+                0,
+                ResponsesInputItem::json(serde_json::json!({
+                    "type": "additional_tools", "role": "developer", "tools": added,
+                })),
+            );
+        }
+    }
+
     let effort = if config.supports_reasoning_effort {
         request
             .params
@@ -3095,11 +3124,8 @@ fn build_request(
     )
     .ok()
     .map(|()| shape.finalize());
-    if responses_lite {
-        tools.clear();
-    }
-
     ResponsesRequest {
+        lite_tools: responses_lite.then(|| std::mem::take(&mut tools)),
         compact_shape,
         model: config.model_id.clone(),
         input,

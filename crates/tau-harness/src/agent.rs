@@ -997,6 +997,7 @@ impl Agent {
                 activation_dispatch: ActivationDispatchState::None,
                 pending_cancel: None,
                 last_prompt_id: None,
+                catalog: None,
                 next_prompt_index: 0,
                 prompt_index_initialized: false,
                 inline_compaction_generation: 0,

@@ -315,13 +315,6 @@ impl Harness {
         registration: ToolRegistrationDeclared,
     ) {
         self.clear_cache_refreshes(tau_proto::ProviderCacheRefreshCancelReason::ToolsChanged);
-        let internal_name = registration.tool.name.clone();
-        let visible_name = self.tool_model_visible_name(&registration.tool).clone();
-        let was_available = !self
-            .tool_routing
-            .registry
-            .providers_for(internal_name.as_str())
-            .is_empty();
         let report = self.tool_routing.registry.register_with_prompt_fragment(
             source_id,
             tau_core::ToolRegistration {
@@ -348,9 +341,6 @@ impl Harness {
             return;
         }
         self.ensure_tool_started_subscription(source_id);
-        if !was_available && !registration.tool.is_direct_message_backing() {
-            self.mark_tool_available_for_notice(internal_name, visible_name);
-        }
         self.publish_event(
             Some(crate::harness::harness_connection_id()),
             Event::ToolRegister(ToolRegister {

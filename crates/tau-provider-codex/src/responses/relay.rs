@@ -86,7 +86,7 @@ fn lite_marker<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool
     }
 }
 
-/// Only a full Lite replay can introduce a new developer tool catalog.
+/// Lite may prepend a full catalog or a chained declaration delta.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AdditionalTools<'a> {
@@ -112,7 +112,11 @@ impl Create<'_> {
             {
                 return None;
             }
-            if self.previous_response_id.is_none() {
+            let declares = history.clone().next().is_some_and(|first| {
+                serde_json::from_str::<Kind<'_>>(first.get())
+                    .is_ok_and(|item| item.kind == Some("additional_tools"))
+            });
+            if self.previous_response_id.is_none() || declares {
                 let prefix: AdditionalTools<'_> =
                     serde_json::from_str(history.next()?.get()).ok()?;
                 if prefix.kind != "additional_tools"

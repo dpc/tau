@@ -594,41 +594,10 @@ impl Harness {
             .cache_residency
             .release_connection(connection_id);
         self.clear_cache_refreshes(tau_proto::ProviderCacheRefreshCancelReason::ProviderRotated);
-        let removing_tools: Vec<(ToolName, ToolName)> = self
-            .tool_routing
-            .registry
-            .all_tool_names()
-            .into_iter()
-            .filter_map(|tool_name| {
-                self.tool_routing
-                    .registry
-                    .providers_for(tool_name.as_str())
-                    .into_iter()
-                    .find(|provider| provider.connection_id == *connection_id)
-                    .filter(|provider| !provider.tool.is_direct_message_backing())
-                    .map(|provider| {
-                        (
-                            tool_name.clone(),
-                            self.tool_model_visible_name(&provider.tool).clone(),
-                        )
-                    })
-            })
-            .collect();
-
         let _ = self
             .tool_routing
             .registry
             .unregister_connection(connection_id);
-        for (internal_name, visible_name) in removing_tools {
-            if self
-                .tool_routing
-                .registry
-                .providers_for(internal_name.as_str())
-                .is_empty()
-            {
-                self.mark_tool_unavailable_for_notice(internal_name, visible_name);
-            }
-        }
     }
 
     /// The reader and writer can independently report the same loss. Retained

@@ -26,8 +26,7 @@ use crate::harness::{
     ClientWriterFailure, HarnessSessionLaunch, HarnessStartupInputs,
     MAX_EXTENSION_RESTART_ATTEMPTS, MAX_EXTENSION_RESTART_NOTICE_BYTES, PendingTool,
     extension_disconnected_tool_call_error_message, extension_restart_disabled_notice,
-    prompt_snapshot_tool_error_message, tool_available_again_notice_prompt,
-    tool_unavailable_notice_prompt, unavailable_tool_error_message,
+    prompt_snapshot_tool_error_message, unavailable_tool_error_message,
     validate_protocol_version_against,
 };
 use crate::settings::{Config, ExtensionConfig, ExtensionStartupDiagnosticKind};
@@ -89,17 +88,6 @@ fn context_text(item: &ContextItem) -> Option<&str> {
 
 fn prompt_has_tool(prompt: &AgentPromptCreated, name: &str) -> bool {
     prompt.tools.iter().any(|tool| tool.name == name)
-}
-
-fn context_text_count(prompt: &AgentPromptCreated, text: &str) -> usize {
-    prompt
-        .context
-        .flatten()
-        .iter()
-        .filter(|item| {
-            context_text(item).is_some_and(|candidate| without_context_time(candidate) == text)
-        })
-        .count()
 }
 
 fn agent_prompt_text_count(h: &Harness, text: &str) -> usize {
