@@ -653,13 +653,94 @@ fn empty_extra_env_removes_child_variable() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
 
     let output = config
-        .spawn_isolated("printf \"${HOME+set}\"", None, false, false)
+        .spawn_isolated(
+            "printf \"${HOME+set}\"",
+            ShellCommandOrigin::Agent,
+            None,
+            false,
+            false,
+        )
         .expect("spawn isolated shell")
         .child
         .wait_with_output()
         .expect("wait shell");
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
+/// Exercises the child environment with controlled parents and no global env
+/// edits.
+#[test]
+fn shell_agent_hint_follows_command_origin_and_environment() {
+    for inherited in [None, Some(""), Some("outer-agent")] {
+        let mut probe = Command::new(std::env::current_exe().expect("current test executable"));
+        probe.args([
+            "--exact",
+            "config::tests::shell_agent_hint_subprocess",
+            "--ignored",
+            "--nocapture",
+        ]);
+        match inherited {
+            Some(value) => probe.env("AI_AGENT", value),
+            None => probe.env_remove("AI_AGENT"),
+        };
+        let output = probe.output().expect("run shell agent hint probe");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("shell agent hint verified"),
+            "inherited AI_AGENT={inherited:?}: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// Runs the shared shell spawn with each command origin and override.
+#[test]
+#[ignore = "subprocess fixture for controlled inherited AI_AGENT"]
+fn shell_agent_hint_subprocess() {
+    let inherited = std::env::var("AI_AGENT").ok();
+    let agent_default = inherited
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .unwrap_or("tau");
+    for (origin, configured, expected) in [
+        (ShellCommandOrigin::Agent, None, agent_default),
+        (
+            ShellCommandOrigin::User,
+            None,
+            inherited.as_deref().unwrap_or("unset"),
+        ),
+        (
+            ShellCommandOrigin::Agent,
+            Some("configured-agent"),
+            "configured-agent",
+        ),
+        (ShellCommandOrigin::Agent, Some(""), "unset"),
+    ] {
+        let mut config = ShellConfig::default();
+        config
+            .extra_env
+            .insert("TAU_TEST_EXPECTED".to_owned(), expected.to_owned());
+        if let Some(value) = configured {
+            config
+                .extra_env
+                .insert("AI_AGENT".to_owned(), value.to_owned());
+        }
+        let status = config
+            .spawn_isolated(
+                r#"sh -c 'test "${AI_AGENT-unset}" = "$TAU_TEST_EXPECTED"'"#,
+                origin,
+                None,
+                false,
+                false,
+            )
+            .expect("spawn shell environment probe")
+            .child
+            .wait()
+            .expect("wait for shell environment probe");
+        assert!(status.success(), "expected AI_AGENT={expected:?}");
+    }
+    println!("shell agent hint verified");
 }
 
 /// Ensures the protected overlay wins over both inherited and ordinary
@@ -686,7 +767,7 @@ fn non_interactive_pager_overlay_has_final_precedence_and_narrow_scope() {
     command
         .env("PAGER", "inherited-pager")
         .env("GIT_PAGER", "inherited-git-pager");
-    config.apply_environment(&mut command);
+    config.apply_environment(&mut command, ShellCommandOrigin::Agent);
 
     let output = command.output().expect("run environment probe");
     assert!(output.status.success());
@@ -704,7 +785,7 @@ fn shell_isolation_preserves_inherited_term_by_default() {
     let mut command = config.command_for("printf '%s' \"$TERM\"");
     command.env("TERM", "inherited-test-term");
     apply_command_isolation(&mut command);
-    config.apply_environment(&mut command);
+    config.apply_environment(&mut command, ShellCommandOrigin::Agent);
 
     let output = command.output().expect("run inherited TERM probe");
     assert!(output.status.success());
@@ -728,7 +809,7 @@ fn non_interactive_pager_opt_out_preserves_configured_environment() {
     }))
     .expect("parse shell config");
     let mut command = config.command_for("printf '%s\\n' \"$PAGER\" \"$GIT_PAGER\" \"$TERM\"");
-    config.apply_environment(&mut command);
+    config.apply_environment(&mut command, ShellCommandOrigin::Agent);
 
     let output = command.output().expect("run opt-out probe");
     assert!(output.status.success());

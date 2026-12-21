@@ -84,6 +84,14 @@ output-bound behavior through the PTY path. Terminal output newline translation
 must not rewrite the command's original bytes. Other implementations retain
 their platform pipe behavior.
 
+Run `cargo nextest run -p dpc-tau-ext-shell shell_agent_hint_follows_command_origin_and_environment`
+to check the shared spawn helper's `AI_AGENT` default, inheritance, and
+`shell.extra_env` override and removal.
+For a live probe, start Tau with `AI_AGENT` unset and no `AI_AGENT` override,
+then run `printf '%s\n' "${AI_AGENT-unset}"` through `shell`, `exec_command`,
+`!`, and `!!`. Expect `tau` in both agent tool calls and `unset` in both
+user commands.
+
 For both model shell calls and user `!`/`!!` commands, verify the default
 protected overlay wins over inherited values and `shell.extra_env` by exposing
 `PAGER=cat`, `GIT_PAGER=cat`, `GH_PAGER=cat`, `JJ_PAGER=cat`, and

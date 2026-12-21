@@ -45,7 +45,11 @@ Cancellation before the shared effect-start transition prevents spawn
 and reports one cancelled terminal; once effect start wins, cancellation retains
 the platform behavior above and does not promise rollback.
 Before spawning either a model or user shell command, the shared boundary
-normally applies the protected non-interactive pager environment. After applying
+normally applies the protected non-interactive pager environment. Agent-issued
+commands default \`AI_AGENT\` to \`tau\` when the inherited value is absent or
+empty. User-issued \`!\` and \`!!\` commands do not get this default, even when
+their output enters the agent context. On both paths, \`shell.extra_env\` can
+override or remove the hint. It carries no authority. After applying
 ordinary environment overrides, the shared boundary sets
 `TAU_FORWARDED_CONFIG_DIR` only for the live shell's own provider projection and
 clears it otherwise. Independently, the shared boundary sets

@@ -29,6 +29,14 @@ const NON_INTERACTIVE_PAGER_ENV: [(&str, &str); 5] = [
     ("SYSTEMD_PAGER", "cat"),
 ];
 
+/// Identifies who submitted the command, regardless of where its output goes.
+pub(crate) enum ShellCommandOrigin {
+    /// An agent requested a shell tool call.
+    Agent,
+    /// A person submitted a user-shell command.
+    User,
+}
+
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ExtConfig {
@@ -251,9 +259,14 @@ impl ShellConfig {
         child_cmd
     }
 
-    /// Applies ordinary configured environment followed by the protected pager
-    /// overlay, unless the user explicitly opted out.
-    fn apply_environment(&self, child_cmd: &mut Command) {
+    /// Applies agent defaults, configured overrides, and protected environment.
+    fn apply_environment(&self, child_cmd: &mut Command, origin: ShellCommandOrigin) {
+        const AI_AGENT: &str = "AI_AGENT";
+        if matches!(origin, ShellCommandOrigin::Agent)
+            && std::env::var_os(AI_AGENT).is_none_or(|value| value.is_empty())
+        {
+            child_cmd.env(AI_AGENT, "tau");
+        }
         for (key, value) in &self.extra_env {
             if value.is_empty() {
                 child_cmd.env_remove(key);
@@ -285,6 +298,7 @@ impl ShellConfig {
     pub(crate) fn spawn_isolated(
         &self,
         command: &str,
+        origin: ShellCommandOrigin,
         cwd: Option<&Path>,
         read_only_cwd: bool,
         enforce_ro_bind: bool,
@@ -306,7 +320,7 @@ impl ShellConfig {
         } else {
             None
         };
-        self.apply_environment(&mut child_cmd);
+        self.apply_environment(&mut child_cmd, origin);
         let child = ShellProcess::spawn(&mut child_cmd);
         if let Some(read_only_warning) = read_only_warning {
             read_only_warning.log_after_spawn();

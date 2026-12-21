@@ -28,7 +28,7 @@ use tracing::{debug, trace};
 
 use crate::Output;
 use crate::argument::{argument_text, optional_argument_bool, optional_argument_text};
-use crate::config::ShellConfig;
+use crate::config::{ShellCommandOrigin, ShellConfig};
 use crate::display::{ToolFailure, ToolOutput, ok_display, text_stats};
 use crate::shell_output_spool::{MAX_SAVED_OUTPUT_BYTES, SavedArtifact};
 use crate::shell_process::{ShellProcess, ShellStderr, ShellStdout};
@@ -424,6 +424,7 @@ fn run_command_live_for_surface_with_authorized_cwd(
     let child = shell_config
         .spawn_isolated(
             &command,
+            ShellCommandOrigin::Agent,
             cwd.as_deref(),
             command_mode.access() == ShellAccessMode::ReadOnly,
             enforce_ro_bind,
@@ -785,7 +786,13 @@ pub(crate) fn dispatch_user_shell_command(
             return;
         }
     };
-    let child = match shell_config.spawn_isolated(&cmd.command, Some(&cwd), false, false) {
+    let child = match shell_config.spawn_isolated(
+        &cmd.command,
+        ShellCommandOrigin::User,
+        Some(&cwd),
+        false,
+        false,
+    ) {
         Ok(child) => child,
         Err(err) => {
             send_user_shell_finished(
