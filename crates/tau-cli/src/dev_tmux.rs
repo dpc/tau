@@ -365,8 +365,7 @@ fn validate_start_socket_paths(root: &Path) -> Result<(), CliError> {
         ))
     })?;
 
-    // Session keys are fixed-width hashes. Match the path passed by the shell
-    // command.
+    // Check the shortest socket candidate in the child runtime directory.
     let session_id = tau_proto::SessionId::parse("dev-tmux-preflight").expect("valid session ID");
     let runtime = PathBuf::from(scratch_runtime_dir(root).to_string_lossy().into_owned());
     let socket = runtime_dir::session_socket_path_with_xdg(runtime.clone(), &session_id);

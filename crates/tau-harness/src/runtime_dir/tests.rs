@@ -214,7 +214,7 @@ fn session_keyed_paths_are_deterministic_and_short() {
             .file_name()
             .and_then(|name| name.to_str())
             .map(str::len),
-        Some(64)
+        Some(4)
     );
     let expected_digest = blake3::hash(id.as_str().as_bytes()).to_hex().to_string();
     assert_eq!(
@@ -223,7 +223,7 @@ fn session_keyed_paths_are_deterministic_and_short() {
             .join("tau")
             .join("harnesses")
             .join("sockets")
-            .join(expected_digest)
+            .join(&expected_digest[..4])
     );
 }
 
@@ -248,7 +248,7 @@ fn session_keyed_paths_accept_pid_containing_runtime_parent() {
             .join("tau")
             .join("harnesses")
             .join("sockets")
-            .join(expected_digest)
+            .join(&expected_digest[..4])
     );
 }
 
@@ -368,6 +368,8 @@ fn claim_owner_reclaims_only_stale_socket() {
     let claim = claim_session(root.path(), &id).expect("claim session");
     let stale = UnixListener::bind(claim.socket_path()).expect("create stale socket");
     drop(stale);
+    fs2::FileExt::unlock(&claim.file).expect("simulate crash");
+    let claim = claim_session(root.path(), &id).expect("restart claimant");
     claim.reclaim_stale_socket().expect("reclaim stale socket");
     assert!(!claim.socket_path().exists());
     std::fs::write(claim.socket_path(), b"not a socket").expect("blocking file");
@@ -375,6 +377,54 @@ fn claim_owner_reclaims_only_stale_socket() {
         .reclaim_stale_socket()
         .expect_err("non-socket must fail");
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+}
+
+/// Two live sessions with a shared prefix must resolve independently. A
+/// crash before publication must not strand the longer socket when the
+/// shorter reservation disappears first.
+#[test]
+fn colliding_sessions_resolve_and_recover_their_own_sockets() {
+    let _serial = TEST_DISCOVERY_SERIAL.lock().expect("discovery serial lock");
+    let root = bounded_runtime_root();
+    let _override = override_runtime_dir(root.path());
+    let mut seen = HashMap::new();
+    let (a, b) = (0..=65536)
+        .find_map(|n| {
+            let id = session(&format!("collision-{n}"));
+            seen.insert(harness_path_for_session(&id), id.clone())
+                .map(|other| (other, id))
+        })
+        .expect("four-digit collision");
+    let first = claim_session(root.path(), &a).expect("claim first");
+    // The creator pauses before flock. A competing opener wins the lock,
+    // binds at five digits, then crashes before publication.
+    let claim_path = claim_path(&b);
+    let creator = OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(&claim_path)
+        .expect("create claim without locking");
+    let (second, daemon) = spawn_exact_probe_daemon(&root, b.as_str(), ExactProbeReply::Correlated);
+    let path = second.socket_path().to_owned();
+    assert_eq!(path.file_stem().expect("socket stem").len(), 5);
+    let resolved = find_harness_for_session(b.as_str())
+        .expect("lookup")
+        .expect("found second");
+    assert_eq!(socket_path(&resolved), path);
+    daemon.join().expect("exact daemon");
+
+    drop(first);
+    second.file.set_len(0).expect("clear record");
+    fs2::FileExt::unlock(&second.file).expect("simulate crash");
+    let restarted = lock_session(creator, claim_path, root.path(), &b).expect("resume creator");
+    assert_eq!(restarted.socket_path(), path);
+    restarted.reclaim_stale_socket().expect("reclaim socket");
+    assert!(!path.exists());
+    drop(restarted);
+    drop(second);
+    assert!(std::fs::symlink_metadata(path.with_extension("owner")).is_err());
 }
 
 /// Pathname replacement cannot trick claim retirement into deleting a file the
@@ -673,6 +723,7 @@ fn peer_discovery_bounds_each_candidate_before_later_healthy_peer() {
 fn peer_discovery_prioritizes_current_session_before_sorted_peers() {
     let record = |session_id: &str| ClaimRecord {
         version: CLAIM_VERSION,
+        socket_prefix_len: MIN_PREFIX,
         session_id: session(session_id),
         project_root: PathBuf::from("/project"),
         peer_entrypoint: true,
@@ -1800,9 +1851,15 @@ fn strict_claim_listing_reports_safe_read_and_decode_causes() {
         .remove("session_id");
     let mut invalid_identity = base.clone();
     invalid_identity["session_id"] = serde_json::json!("private/identity-sentinel");
+    let mut invalid_len = base.clone();
+    invalid_len["socket_prefix_len"] = serde_json::json!(65);
     let mut version = base.clone();
     version["version"] = serde_json::json!(CLAIM_VERSION + 1);
     let cases = [
+        (
+            tau_proto::encode_message_to_vec(&invalid_len).expect("encode invalid length"),
+            ClaimReadFailure::TypedData,
+        ),
         (vec![0x1c], ClaimReadFailure::CborSyntax),
         (vec![0xa1], ClaimReadFailure::CborIncomplete),
         (

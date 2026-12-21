@@ -329,7 +329,7 @@ pub(crate) fn connect_daemon_ui_client_with_timeout(
             admission_timeout,
         )
     } else {
-        connect_ui_client(&daemon.socket_path(), client_name, expected_session_id)
+        connect_ui_client(&daemon.socket_path()?, client_name, expected_session_id)
     }
 }
 

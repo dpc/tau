@@ -665,7 +665,7 @@ durable session-wide message index.
 
 `tau session list` traverses bounded session-keyed lifetime claims. Each locked
 claim must have a digest-matching basename and an exact admitted responder at
-the deterministic session socket; the responder returns its immutable session id
+the socket named by the claim. The responder returns its immutable session id
 and canonical startup project root through a directed local control RPC. PIDs and
 diagnostic claim contents never decide routing or liveness. Bare output
 sorts, deduplicates, and escapes ids into line- and ANSI-control-safe records.

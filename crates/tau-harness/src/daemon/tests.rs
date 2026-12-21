@@ -154,39 +154,31 @@ fn claimed_listener_retains_session_ownership_until_caller_releases_it() {
     });
 }
 
-/// Stale non-socket refusal must preserve its direct I/O error and leave the
-/// startup-notification stream untouched, while releasing the failed claim.
+/// Occupied paths force a longer prefix without removing unrelated entries.
 #[test]
-fn claimed_listener_preserves_reclamation_error_and_notification_ownership() {
-    let root = tempfile::Builder::new()
-        .prefix("c")
-        .tempdir()
-        .expect("runtime root");
+fn claimed_listener_skips_occupied_paths() {
+    let root = tempfile::tempdir().expect("runtime root");
     runtime_dir::with_runtime_dir(Some(root.path()), || {
         runtime_dir::prepare_harnesses_dir().expect("runtime directories");
-        let session_id = tau_proto::SessionId::parse("refused-listener").expect("session id");
-        let socket = runtime_dir::socket_path(&runtime_dir::harness_path_for_session(&session_id));
-        std::fs::write(&socket, b"not a socket").expect("non-socket obstruction");
-        let (harness_end, _ui_end) = UnixStream::pair().expect("stream pair");
-        let mut output = Some(InitialClientStartupErrorOutput::Stream(harness_end));
-        let result = claim_session_listener(root.path(), &session_id, &mut output);
-        assert!(matches!(result, Err(HarnessError::Io(error))
-        if error.kind() == std::io::ErrorKind::PermissionDenied
-            && error.to_string() == format!(
-                "refusing to replace non-owned socket path `{}`", socket.display()
-            )));
-        assert!(
-            output.is_some(),
-            "reclamation must not consume the error stream"
+        let id = tau_proto::SessionId::parse("occupied-listener").expect("session id");
+        let key = blake3::hash(id.as_str().as_bytes()).to_hex();
+        let path = runtime_dir::socket_path(&runtime_dir::harness_path_for_session(&id));
+        std::fs::write(&path, b"occupied").expect("write obstruction");
+        let second = path.with_file_name(format!("{}.sock", &key[..5]));
+        let _other = std::os::unix::net::UnixListener::bind(&second).expect("bind other listener");
+        let (mut claim, _listener) =
+            claim_session_listener(root.path(), &id, &mut None).expect("bind longer socket");
+        claim.publish(false).expect("publish claim");
+        assert_eq!(
+            claim.socket_path(),
+            path.with_file_name(format!("{}.sock", &key[..6]))
         );
         assert_eq!(
-            std::fs::read(&socket).expect("preserved obstruction"),
-            b"not a socket"
+            runtime_dir::admitted_session_socket(&id).expect("resolve owned socket"),
+            claim.socket_path()
         );
-        assert!(
-            runtime_dir::claim_session(root.path(), &session_id).is_ok(),
-            "the failed setup must release its claim",
-        );
+        assert_eq!(std::fs::read(&path).expect("read obstruction"), b"occupied");
+        UnixStream::connect(second).expect("other listener survives");
     });
 }
 

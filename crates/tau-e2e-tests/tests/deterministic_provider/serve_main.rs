@@ -35,7 +35,7 @@ fn deterministic_serve_main_default_is_promptless_and_retains_identity()
     let socket = fixture
         .runtime_dir()
         .join("tau/harnesses/sockets")
-        .join(blake3::hash(SESSION.as_bytes()).to_hex().to_string())
+        .join(&blake3::hash(SESSION.as_bytes()).to_hex()[..4])
         .with_extension("sock");
     let serve = || spawn_serve(&fixture, &socket, SESSION, cli(&fixture));
     let stop = |daemon: DaemonGuard| -> Result<(), Box<dyn std::error::Error>> {
@@ -60,7 +60,10 @@ fn deterministic_serve_main_default_is_promptless_and_retains_identity()
     stop(daemon)?;
 
     let fresh = "serve-main-fresh";
-    let fresh_socket = socket.with_file_name(format!("{}.sock", blake3::hash(fresh.as_bytes())));
+    let fresh_socket = socket.with_file_name(format!(
+        "{}.sock",
+        &blake3::hash(fresh.as_bytes()).to_hex()[..4]
+    ));
     let daemon = spawn_serve(&fixture, &fresh_socket, fresh, cli(&fixture))?;
     assert_eq!(observe_main(&fresh_socket, fresh)?, None);
     stop(daemon)?;
@@ -210,7 +213,10 @@ fn deterministic_explicit_harness_config_file() -> Result<(), Box<dyn std::error
     let socket = fixture
         .runtime_dir()
         .join("tau/harnesses/sockets")
-        .join(format!("{}.sock", blake3::hash(SESSION.as_bytes())));
+        .join(format!(
+            "{}.sock",
+            &blake3::hash(SESSION.as_bytes()).to_hex()[..4]
+        ));
     let daemon = spawn_serve(&fixture, &socket, SESSION, explicit_cli())?;
     let main = observe_main(&socket, SESSION)?.expect("explicit config should create main");
     kill(Pid::from_raw(daemon.pid().try_into()?), Signal::SIGTERM)?;

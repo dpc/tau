@@ -96,7 +96,7 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
     let socket = fixture
         .runtime_dir()
         .join("tau/harnesses/sockets")
-        .join(blake3::hash(SESSION.as_bytes()).to_hex().to_string())
+        .join(&blake3::hash(SESSION.as_bytes()).to_hex()[..4])
         .with_extension("sock");
     let daemon = spawn_daemon_inner_with_cli_override(
         &fixture,

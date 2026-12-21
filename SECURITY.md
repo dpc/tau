@@ -1233,9 +1233,10 @@ features must not be expanded into slowloris, connection-flood, or sandbox
 hardening without an approved threat-model design.
 
 Runtime discovery is non-destructive under the cooperative local boundary.
-Each durable session maps to one deterministic full-BLAKE3 lock basename and
-socket basename. The daemon holds the lifetime `flock` before binding the socket
-and keeps it through transport and durable-store teardown. The lock winner may
+Each session uses its full BLAKE3 session key as the lock basename. The lock
+record gives the length of the reserved session-key prefix used for the socket.
+The daemon acquires the lifetime `flock` before binding the socket and holds it
+through transport and durable-store teardown. The lock winner may
 reclaim that session's stale socket; scanners never unlink it. PIDs are
 diagnostic only and do not participate in lookup, routing, or liveness.
 Targeted lookup bounds raw traversal and total time and fails closed when an

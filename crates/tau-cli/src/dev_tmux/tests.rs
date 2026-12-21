@@ -104,7 +104,7 @@ fn generated_scratch_root_is_private_unique_and_fits_tau_socket() {
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn start_rejects_overlong_tau_socket_before_creating_an_explicit_root() {
     let parent = tempfile::tempdir_in("/tmp").expect("test directory");
-    let root = parent.path().join("x".repeat(32));
+    let root = parent.path().join("x".repeat(65));
     let error = start(DevTmuxStartArgs {
         common: common(&root),
         tau_bin: None,

@@ -90,6 +90,29 @@ fn preview_at(home: &Path, environment: Option<&str>, args: &[&str]) -> Output {
     command.output().expect("run tau preview")
 }
 
+/// Preview startup uses the explicit runtime root and checks the shortest
+/// possible socket before launching the child.
+#[test]
+fn preview_socket_uses_short_names_and_reports_overlong_runtime_root() {
+    let home = tempfile::tempdir_in("/tmp").expect("preview home");
+    let run = |len| {
+        isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path())
+            .env("TAU_HARNESS_RUNTIME_DIR", home.path().join("r".repeat(len)))
+            .args(["--role", "engineer", "dev", "print-prompt"])
+            .output()
+            .expect("run preview")
+    };
+    let short = run(45);
+    assert!(
+        short.status.success(),
+        "{}",
+        String::from_utf8_lossy(&short.stderr)
+    );
+    let long = run(100);
+    assert!(!long.status.success());
+    assert!(String::from_utf8_lossy(&long.stderr).contains("shorter TAU_HARNESS_RUNTIME_DIR"));
+}
+
 /// Ensures a render subprocess applies profile main priorities before startup
 /// selection, rather than falling back to navigation ordering.
 #[test]

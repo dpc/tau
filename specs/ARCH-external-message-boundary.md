@@ -93,11 +93,12 @@ recipient based on the authenticated sender. The original sender's live callback
 confirms the sender's identity and authority and binds both to the full original
 message and selected recipient.
 
-Runtime routing derives one lifetime claim and socket from the
-exact immutable session id. PIDs, process generations, and a global catalog are
-not authority. An absent or safely unlocked claim is not running; a contended
-claim must admit the exact expected session or resolution fails incomplete.
-Only the claim owner may reclaim or retire the deterministic socket. Bounded
+For runtime routing, the harness derives one lifetime claim from the exact
+immutable session id and reads the reserved socket prefix length from it. PIDs,
+process generations, and a global catalog are not authority. An absent or safely
+unlocked claim is not running. A contended claim must admit the exact expected
+session or resolution fails incomplete.
+Only the claim owner may reclaim or retire the reserved socket. Bounded
 listing scans claims, but targeted routing never scans unrelated daemons.
 The receiver follows local assignments for bare session and exact main
 addresses. If an assignment exists, an exact worker address must match the

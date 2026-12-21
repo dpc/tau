@@ -1764,7 +1764,7 @@ fn failed_owned_daemon_exit_is_not_successful_termination() {
     child.wait().expect("reap isolated child");
     let daemon = DaemonHandle::Owned {
         child: Some(child),
-        harness_path: PathBuf::from("unused-test-harness"),
+        session_id: tau_proto::SessionId::parse("unused").expect("session id"),
         initial_ui: None,
     };
     assert_eq!(

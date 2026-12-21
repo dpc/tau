@@ -44,6 +44,8 @@ pub(super) struct SideObserver {
 struct RuntimeMetadata {
     /// Session advertised by this private daemon.
     session_id: SessionId,
+    /// Published socket stem length.
+    socket_prefix_len: usize,
 }
 
 impl SideObserver {
@@ -472,7 +474,13 @@ pub(super) fn discover_daemon(
                 };
                 if expected_session.is_none_or(|expected| expected == &metadata.session_id) {
                     let socket = sockets
-                        .join(path.file_stem().expect("runtime claim key"))
+                        .join(
+                            &path
+                                .file_stem()
+                                .expect("claim key")
+                                .to_str()
+                                .expect("hex key")[..metadata.socket_prefix_len],
+                        )
                         .with_extension("sock");
                     if socket.exists() {
                         matches.push((socket, metadata.session_id));

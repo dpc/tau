@@ -295,10 +295,10 @@ exactly-once guarantee.
 
 Cross-harness `message` tool delivery uses a dedicated
 `external_agent_message` / `external_agent_message_result` RPC instead of
-generic `emit`. The sending harness resolves the target's session-keyed claim, opens its
-deterministic socket, and completes an exact-session `hello` before sending
-`external_agent_message` with `request_id`,
-`message_id`, a sender-minted per-message capability, sender session/agent
+generic `emit`. The sending harness resolves the target's session-keyed claim,
+connects to the reserved socket, and completes an exact-session `hello` before
+sending `external_agent_message` with `request_id`, `message_id`, a
+sender-minted per-message capability, sender session/agent
 identity, recipient session/agent identity, kind, and message body.
 
 The receiving harness accepts this RPC only from peers that completed that

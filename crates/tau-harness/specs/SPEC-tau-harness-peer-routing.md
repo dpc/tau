@@ -108,9 +108,10 @@ misrouting and unintended spend; it is not an ACL against malicious same-user
 processes. Peer text remains escaped agent-authored model input, never a
 harness/system instruction.
 
-Targeted runtime lookup derives one full-BLAKE3 claim and socket pair directly
-from the exact session id. An absent or safely unlocked claim linearizes as not
-running. A contended claim must contain the exact session identity and its socket
+Targeted lookup derives one full-BLAKE3 claim from the exact session id.
+The claim specifies how many leading hex digits of the session key to use in
+the socket name. An absent or safely unlocked claim linearizes as not running.
+A contended claim must contain the exact session identity and its socket
 must complete exact-session admission; unavailable, malformed, or mismatched
 contended state is incomplete and never falls back to PID or catalog scanning.
 Only a daemon holding the session claim may reclaim its stale socket. Listing

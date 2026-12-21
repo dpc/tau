@@ -1,7 +1,7 @@
 //! Session-keyed daemon runtime claims and socket discovery.
 //!
 //! One daemon incarnation owns one lifetime `flock` under
-//! `<runtime>/tau/harnesses/claims/` and one deterministic Unix socket under
+//! `<runtime>/tau/harnesses/claims/` and one reserved Unix socket under
 //! `<runtime>/tau/harnesses/sockets/`. The validated session identity, never a
 //! PID or process-generation token, is the routing authority.
 
@@ -39,7 +39,9 @@ const CLAIMS_DIR: &str = "claims";
 const SOCKETS_DIR: &str = "sockets";
 const CLAIM_EXTENSION: &str = "lock";
 const SOCKET_EXTENSION: &str = "sock";
-const CLAIM_VERSION: u32 = 0;
+const CLAIM_VERSION: u32 = 1;
+const MIN_PREFIX: usize = 4;
+const MAX_PREFIX: usize = 64;
 const MAX_CLAIM_BYTES: u64 = 16 * 1024;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -240,6 +242,8 @@ struct ClaimRecord {
     session_id: tau_proto::SessionId,
     /// Canonical startup project root.
     project_root: PathBuf,
+    /// Hex digits of the session key reserved for the socket.
+    socket_prefix_len: usize,
     /// Whether the daemon accepts inter-harness peer traffic.
     peer_entrypoint: bool,
 }
@@ -337,7 +341,7 @@ pub(crate) struct PermittedMessageTarget {
     pub(crate) project_root: PathBuf,
     /// Exact immutable session identity.
     session_id: tau_proto::SessionId,
-    /// Deterministic socket stem.
+    /// Reserved socket stem.
     harness_path: PathBuf,
     /// Exact claim pathname used for local revalidation.
     claim_path: PathBuf,
@@ -360,7 +364,7 @@ pub(crate) enum MessageTargetLookup {
 struct PeerDiscoveryTarget {
     /// Stable live claim record.
     record: ClaimRecord,
-    /// Deterministic socket stem.
+    /// Reserved socket stem.
     harness_path: PathBuf,
     /// Exact claim pathname used for local revalidation.
     claim_path: PathBuf,
@@ -369,7 +373,7 @@ struct PeerDiscoveryTarget {
 }
 
 impl PermittedMessageTarget {
-    /// Returns the deterministic socket stem for connection.
+    /// Returns the reserved socket stem for connection.
     #[must_use]
     pub(crate) fn harness_path(&self) -> &Path {
         &self.harness_path
@@ -393,14 +397,16 @@ pub struct SessionClaim {
     identity: FileIdentity,
     /// Exact claim pathname.
     claim_path: PathBuf,
-    /// Deterministic socket pathname.
+    /// Reserved socket pathname.
     socket_path: PathBuf,
+    /// Only a reservation inherited under the lifetime lock permits unlink.
+    inherited: bool,
     /// Diagnostic record written only while the lock is held.
     record: ClaimRecord,
 }
 
 impl SessionClaim {
-    /// Returns the deterministic socket pathname protected by this claim.
+    /// Returns the reserved socket pathname protected by this claim.
     pub fn socket_path(&self) -> &Path {
         &self.socket_path
     }
@@ -421,6 +427,52 @@ impl SessionClaim {
         self.file.flush()
     }
 
+    // Only the full-key lock winner can inherit this reservation. Check all
+    // bounded prefixes: a shorter name may have become free since a crash,
+    // and a crash before publication may have left an empty claim.
+    fn reserve_socket(&mut self) -> io::Result<()> {
+        let dir = sockets_dir();
+        let key = session_key(&self.record.session_id);
+        if let Some((path, len)) = reserved_socket(&dir, &key) {
+            self.inherited = true;
+            self.socket_path = path;
+            self.record.socket_prefix_len = len;
+            return validate_socket_path(&self.socket_path);
+        }
+        for len in MIN_PREFIX..=MAX_PREFIX {
+            let path = socket_path(&dir.join(&key[..len]));
+            validate_socket_path(&path)?;
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            // The symlink is an atomic name reservation, never followed.
+            match std::os::unix::fs::symlink(self.owner_target(), path.with_extension("owner")) {
+                Ok(()) => {
+                    self.socket_path = path;
+                    self.record.socket_prefix_len = len;
+                    return Ok(());
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "all session socket prefixes are occupied",
+        ))
+    }
+
+    fn owner_target(&self) -> PathBuf {
+        Path::new("../claims").join(self.claim_path.file_name().expect("claim basename"))
+    }
+
+    fn owns_reservation(&self, path: &Path) -> bool {
+        std::fs::read_link(path.with_extension("owner"))
+            .is_ok_and(|target| target == self.owner_target())
+    }
+
     /// Reclaims only the exact stale socket while holding the session lock.
     pub fn reclaim_stale_socket(&self) -> io::Result<()> {
         let metadata = match std::fs::symlink_metadata(&self.socket_path) {
@@ -428,7 +480,11 @@ impl SessionClaim {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
-        if !metadata.file_type().is_socket() || metadata.uid() != current_euid() {
+        if !self.inherited
+            || !self.owns_reservation(&self.socket_path)
+            || !metadata.file_type().is_socket()
+            || metadata.uid() != current_euid()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
@@ -452,6 +508,10 @@ impl SessionClaim {
             Err(error) => return Err(error),
         };
         if FileIdentity::from_metadata(&metadata) == self.identity {
+            if !self.socket_path.as_os_str().is_empty() && self.owns_reservation(&self.socket_path)
+            {
+                std::fs::remove_file(self.socket_path.with_extension("owner"))?;
+            }
             std::fs::remove_file(&self.claim_path)?;
         }
         Ok(())
@@ -606,13 +666,45 @@ fn claim_path(session_id: &tau_proto::SessionId) -> PathBuf {
         .with_extension(CLAIM_EXTENSION)
 }
 
-/// Returns the deterministic runtime path stem for one session.
-#[must_use]
-pub fn harness_path_for_session(session_id: &tau_proto::SessionId) -> PathBuf {
-    sockets_dir().join(session_key(session_id))
+impl ClaimRecord {
+    fn stem(&self, dir: &Path) -> PathBuf {
+        dir.join(&session_key(&self.session_id)[..self.socket_prefix_len])
+    }
 }
 
-/// Returns the socket pathname for a deterministic session stem.
+fn reserved_socket(dir: &Path, key: &str) -> Option<(PathBuf, usize)> {
+    let owner = Path::new("../claims")
+        .join(key)
+        .with_extension(CLAIM_EXTENSION);
+    (MIN_PREFIX..=MAX_PREFIX).find_map(|len| {
+        let stem = dir.join(&key[..len]);
+        std::fs::read_link(stem.with_extension("owner"))
+            .is_ok_and(|target| target == owner)
+            .then(|| (socket_path(&stem), len))
+    })
+}
+
+/// Finds an owned daemon's reserved socket after initial stdio admission.
+/// Stdio can be admitted before discovery publication. Socket clients still
+/// require exact session admission; this locator never establishes liveness.
+pub fn admitted_session_socket(session_id: &tau_proto::SessionId) -> io::Result<PathBuf> {
+    reserved_socket(&sockets_dir(), &session_key(session_id))
+        .map(|(path, _)| path)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "session socket reservation disappeared",
+            )
+        })
+}
+
+/// Returns the shortest candidate stem for preflight, before reservation.
+#[must_use]
+pub fn harness_path_for_session(session_id: &tau_proto::SessionId) -> PathBuf {
+    sockets_dir().join(&session_key(session_id)[..MIN_PREFIX])
+}
+
+/// Returns the socket pathname for a session stem.
 #[must_use]
 pub fn socket_path(harness_path: &Path) -> PathBuf {
     harness_path.with_extension(SOCKET_EXTENSION)
@@ -626,7 +718,7 @@ pub fn session_socket_path_with_xdg(
     session_id: &tau_proto::SessionId,
 ) -> PathBuf {
     let root = runtime_root_from_xdg(Some(xdg_runtime_dir));
-    socket_path(&sockets_dir_in_runtime_root(&root).join(session_key(session_id)))
+    socket_path(&sockets_dir_in_runtime_root(&root).join(&session_key(session_id)[..MIN_PREFIX]))
 }
 
 /// Acquires lifetime runtime ownership for one exact session.
@@ -648,6 +740,15 @@ pub fn claim_session(
     let file = options
         .open(&claim_path)
         .map_err(|source| runtime_path_io_error("open session claim", &claim_path, source))?;
+    lock_session(file, claim_path, project_root, session_id)
+}
+
+fn lock_session(
+    file: File,
+    claim_path: PathBuf,
+    project_root: &Path,
+    session_id: &tau_proto::SessionId,
+) -> io::Result<SessionClaim> {
     validate_claim_file(&file, &claim_path)?;
     fs2::FileExt::try_lock_exclusive(&file)
         .map_err(|source| runtime_path_io_error("lock session claim", &claim_path, source))?;
@@ -656,18 +757,25 @@ pub fn claim_session(
         .map_err(|source| runtime_path_io_error("inspect session claim", &claim_path, source))?;
     let identity = FileIdentity::from_metadata(&metadata);
     validate_path_identity(&claim_path, identity)?;
-    Ok(SessionClaim {
+    let mut claim = SessionClaim {
         file,
         identity,
         claim_path,
-        socket_path: socket_path(&harness_path_for_session(session_id)),
+        socket_path: PathBuf::new(),
+        inherited: false,
         record: ClaimRecord {
             version: CLAIM_VERSION,
+            socket_prefix_len: MIN_PREFIX,
             session_id: session_id.clone(),
             project_root: project_root.to_path_buf(),
             peer_entrypoint: false,
         },
-    })
+    };
+    claim.file.set_len(0)?;
+    // Even the creator of this inode may have lost the first flock to
+    // another starter that crashed before we acquired it.
+    claim.reserve_socket()?;
+    Ok(claim)
 }
 
 /// Acquires a session claim under an explicit runtime parent.
@@ -692,7 +800,7 @@ pub fn validate_socket_path(path: &Path) -> io::Result<()> {
         .map_err(|source| {
             io::Error::new(
                 source.kind(),
-                format!("invalid runtime socket path `{}`: {source}", path.display()),
+                format!("invalid runtime socket path `{}`: {source}; choose a shorter TAU_HARNESS_RUNTIME_DIR", path.display()),
             )
         })
 }
@@ -881,6 +989,9 @@ fn read_claim(file: &mut File) -> Result<ClaimRecord, ClaimReadFailure> {
     if record.version != CLAIM_VERSION {
         return Err(ClaimReadFailure::UnsupportedVersion);
     }
+    if !(MIN_PREFIX..=MAX_PREFIX).contains(&record.socket_prefix_len) {
+        return Err(ClaimReadFailure::TypedData);
+    }
     Ok(record)
 }
 
@@ -919,7 +1030,7 @@ fn read_contended_claim_until(
     }
 }
 
-/// Resolves one exact running session to its deterministic socket stem.
+/// Resolves one exact running session to its reserved socket stem.
 pub fn find_harness_for_session(
     session_id: &str,
 ) -> Result<Option<PathBuf>, FindHarnessForSessionError> {
@@ -1107,6 +1218,14 @@ fn stable_claim_and_socket_raw(
     let Some(before) = read_exact_claim(claim_path, session_id)? else {
         return Ok(None);
     };
+    if before.stem(
+        harness_path
+            .parent()
+            .ok_or_else(|| incomplete(session_id.as_str()))?,
+    ) != harness_path
+    {
+        return Err(incomplete(session_id.as_str()));
+    }
     let socket_path = socket_path(harness_path);
     let metadata =
         std::fs::symlink_metadata(&socket_path).map_err(|_| incomplete(session_id.as_str()))?;
@@ -1144,6 +1263,11 @@ fn read_exact_claim(
             .map_err(|_| incomplete(session_id.as_str()))?,
     );
     validate_path_identity(path, identity).map_err(|_| incomplete(session_id.as_str()))?;
+    match fs2::FileExt::try_lock_exclusive(&file) {
+        Ok(()) => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+        Err(_) => return Err(incomplete(session_id.as_str())),
+    }
     let record = read_claim(&mut file).map_err(|_| incomplete(session_id.as_str()))?;
     if record.session_id != *session_id {
         return Err(incomplete(session_id.as_str()));
@@ -1226,7 +1350,7 @@ fn find_harness_for_session_with_timing(
             if policy.is_some_and(|policy| !policy.allows(&record.project_root)) {
                 return Ok(None);
             }
-            let stem = harness_path_for_session(&parsed);
+            let stem = record.stem(&sockets_dir());
             let session = probe_exact_session(&stem, &parsed, deadline, cancelled, probe_timing)
                 .ok_or_else(|| incomplete(session_id))?;
             Ok(Some((stem, session)))
@@ -1400,7 +1524,7 @@ pub fn list_running_sessions() -> io::Result<Vec<RunningSession>> {
     let records = receive_claim_scan(scan_rx, deadline, &cancelled)?;
     let mut sessions = Vec::with_capacity(records.len());
     for record in records {
-        let stem = harness_path_for_session(&record.session_id);
+        let stem = record.stem(&sockets_dir());
         let running = probe_exact_session(
             &stem,
             &record.session_id,
@@ -1450,7 +1574,7 @@ pub fn list_running_sessions_tolerant() -> io::Result<RunningSessionSnapshot> {
         records
             .into_iter()
             .map(|record| {
-                let stem = socket_dir.join(session_key(&record.session_id));
+                let stem = record.stem(&socket_dir);
                 (record, stem)
             })
             .collect::<std::collections::VecDeque<_>>(),
@@ -1580,7 +1704,7 @@ pub(crate) fn discover_peer_sessions_with_policy(
                         || policy.allows(&record.project_root))
             })
             .map(|record| {
-                let harness_path = socket_dir.join(session_key(&record.session_id));
+                let harness_path = record.stem(&socket_dir);
                 let claim_path = claim_dir_for_capture
                     .join(session_key(&record.session_id))
                     .with_extension(CLAIM_EXTENSION);

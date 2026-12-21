@@ -783,7 +783,7 @@ fn wait_for_live_session(ui: &mut SocketPeer, session: &SessionId) -> Result<(),
 fn socket_path(runtime: &Path, session: &str) -> PathBuf {
     runtime
         .join("tau/harnesses/sockets")
-        .join(blake3::hash(session.as_bytes()).to_hex().to_string())
+        .join(&blake3::hash(session.as_bytes()).to_hex()[..4])
         .with_extension("sock")
 }
 

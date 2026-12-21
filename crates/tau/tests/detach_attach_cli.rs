@@ -149,11 +149,23 @@ impl TestEnvironment {
         }
     }
 
-    /// Derives the deterministic socket paired with one runtime claim.
+    /// Reads the socket prefix length published in the runtime claim.
     fn socket_for_claim(&self, claim: &Path) -> PathBuf {
+        let metadata: serde_json::Value =
+            tau_proto::decode_message_from_slice(&std::fs::read(claim).expect("read claim"))
+                .expect("decode claim");
+        let len = metadata["socket_prefix_len"]
+            .as_u64()
+            .expect("socket prefix length") as usize;
         self.runtime_dir
             .join("tau/harnesses/sockets")
-            .join(claim.file_stem().expect("claim key"))
+            .join(
+                &claim
+                    .file_stem()
+                    .expect("claim key")
+                    .to_str()
+                    .expect("hex key")[..len],
+            )
             .with_extension("sock")
     }
 

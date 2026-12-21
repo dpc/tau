@@ -104,7 +104,7 @@ fn deterministic_native_draft_requires_explicit_retry() -> Result<(), Error> {
     let socket = fixture
         .runtime_dir()
         .join("tau/harnesses/sockets")
-        .join(blake3::hash(SESSION.as_bytes()).to_hex().to_string())
+        .join(&blake3::hash(SESSION.as_bytes()).to_hex()[..4])
         .with_extension("sock");
     let mut command = cli(&fixture);
     command

@@ -55,9 +55,9 @@ or `--profile` to use discovery instead of the file named by
 - Cache: `~/.cache/tau/` — extension caches and the OpenRouter model list.
 - Runtime: `${XDG_RUNTIME_DIR}/tau/harnesses/` or `/tmp/tau-<uid>/harnesses/`.
 
-  - `sockets/<session-key>.sock` — deterministic socket for one immutable session.
-  - `claims/<session-key>.lock` — lifetime claim for that session; diagnostic CBOR
-    inside the lock is not routing authority.
+  - `sockets/<prefix>.sock`: `socket_prefix_len` leading hex digits of the session key.
+  - `claims/<session-key>.lock`: lifetime claim for that session. The CBOR record
+    supplies `socket_prefix_len`; diagnostic fields do not determine routing.
 
 Extension stderr under `sessions/<session_id>/logs/` follows whole-session
 retention (disabled by default). The default 30-day diagnostic cleanup applies to

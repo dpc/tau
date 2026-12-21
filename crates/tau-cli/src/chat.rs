@@ -341,7 +341,7 @@ fn connect_ui_transport(
         });
     }
 
-    let socket_path = daemon.socket_path();
+    let socket_path = daemon.socket_path()?;
     tracing::debug!(target: "tau_cli::startup", socket_path = %socket_path.display(), "connecting to harness daemon socket");
     let stream = UnixStream::connect(&socket_path)?;
     tracing::debug!(target: "tau_cli::startup", elapsed_ms = startup_started_at.elapsed().as_millis(), "connected to harness daemon socket");
@@ -1283,7 +1283,6 @@ pub(crate) fn run_chat(
         cli_overrides,
         ephemeral,
     )?;
-    let harness_socket_path = daemon.socket_path();
     let ui_io_meter = UiIoMeter::with_diagnostics();
     let UiConnection {
         mut read_stream,
@@ -1308,6 +1307,7 @@ pub(crate) fn run_chat(
         UI_SESSION_ADMISSION_TIMEOUT,
     )?;
     let socket_reader_input = admission.reader;
+    let harness_socket_path = daemon.socket_path()?;
     tracing::debug!(target: "tau_cli::startup", elapsed_ms = startup_started_at.elapsed().as_millis(), "verified UI session admission");
     send_frame(&writer, &HarnessInputMessage::UiEnsureMainAgent)?;
     send_frame(&writer, &crate::ui_client::chat_subscribe_message())?;

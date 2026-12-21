@@ -169,7 +169,7 @@ fn deterministic_exact_saved_agent_unload_command() -> Result<(), Box<dyn std::e
     let socket = fixture
         .runtime_dir()
         .join("tau/harnesses/sockets")
-        .join(blake3::hash(b"tau-zulip-bot").to_hex().to_string())
+        .join(&blake3::hash(b"tau-zulip-bot").to_hex()[..4])
         .with_extension("sock");
     let mut daemon = spawn_daemon_for_cli_unload(&fixture, &socket);
     let mut ui = connect_ui(&socket)?;

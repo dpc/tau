@@ -60,7 +60,7 @@ fn one_shot_reaper_waits_past_extension_watchdog() -> io::Result<()> {
 
     DaemonHandle::Owned {
         child: Some(child),
-        harness_path: PathBuf::new(),
+        session_id: tau_proto::SessionId::parse("unused").expect("session id"),
         initial_ui: None,
     }
     .reap_one_shot(true)

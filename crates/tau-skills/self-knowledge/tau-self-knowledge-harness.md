@@ -46,8 +46,9 @@ Runtime daemons hold
 `${XDG_RUNTIME_DIR}/tau/harnesses/claims/<session-key>.lock` (fallback:
 `/tmp/tau-$USER/harnesses/`) while owning storage and transport. The claim
 winner reclaims only its session's stale socket and binds
-`sockets/<session-key>.sock`. Clients verify the exact session on admission;
-PIDs are diagnostic, not routing or liveness authority.
+`sockets/<prefix>.sock`. It publishes `socket_prefix_len` in the claim. Clients
+verify the exact session on admission. PIDs are diagnostic, not routing or
+liveness authority.
 
 CLI-spawned harnesses use `tau component harness --initial-ui-stdio`:
 stdin/stdout carry the initial UI protocol, and extension/session startup waits

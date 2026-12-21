@@ -775,10 +775,13 @@ fragments. See
 
 The harness daemon listener is cooperative same-user local IPC. Each shared
 runtime daemon first acquires one exclusive lifetime `flock` at a full-BLAKE3
-session key, reclaims only that session's stale socket, then binds the matching
-deterministic socket before taking the separate durable store lock. The daemon
-holds the claim until listener retirement, transport shutdown, and all session
-storage authority have ended. PIDs and process generations never participate in
+session key. To reserve a socket prefix, it atomically creates an `.owner`
+symlink to the claim. It starts with four hex digits and adds one on each
+collision. The daemon can reclaim a stale socket only if the reservation
+matches. It binds the socket before taking the separate durable store lock and
+publishes the prefix length in the claim when ready. It holds the claim until
+listener retirement, transport shutdown, and the end of all session storage
+authority. PIDs and process generations never participate in
 routing or liveness decisions.
 
 Exact lookup opens only the requested claim. An absent or safely unlocked claim

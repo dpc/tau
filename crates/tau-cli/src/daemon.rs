@@ -44,11 +44,11 @@ pub(crate) enum DaemonHandle {
     /// `child` is `Some` until [`leak`] pulls it out.
     Owned {
         child: Option<std::process::Child>,
-        harness_path: PathBuf,
+        session_id: tau_proto::SessionId,
         initial_ui: Option<InitialUiStdio>,
     },
     Attached {
-        /// Deterministic socket stem of the selected harness.
+        /// Reserved socket stem of the selected harness.
         harness_path: PathBuf,
         /// Canonical startup project root reported by the selected harness.
         project_root: PathBuf,
@@ -56,8 +56,11 @@ pub(crate) enum DaemonHandle {
 }
 
 impl DaemonHandle {
-    pub(crate) fn socket_path(&self) -> PathBuf {
-        runtime_dir::socket_path(self.harness_path())
+    pub(crate) fn socket_path(&self) -> io::Result<PathBuf> {
+        match self {
+            Self::Owned { session_id, .. } => runtime_dir::admitted_session_socket(session_id),
+            Self::Attached { harness_path, .. } => Ok(runtime_dir::socket_path(harness_path)),
+        }
     }
 
     /// Transfers the initial transport to a connected client.
@@ -69,12 +72,6 @@ impl DaemonHandle {
         match self {
             Self::Owned { initial_ui, .. } => initial_ui.take(),
             Self::Attached { .. } => None,
-        }
-    }
-
-    fn harness_path(&self) -> &Path {
-        match self {
-            Self::Owned { harness_path, .. } | Self::Attached { harness_path, .. } => harness_path,
         }
     }
 
@@ -607,14 +604,16 @@ fn start_daemon(
     if private_process_group {
         command.process_group(0);
     }
+    let session_id = tau_proto::SessionId::parse(session_id)
+        .map_err(|error| CliError::Participant(error.to_string()))?;
+    runtime_dir::validate_socket_path(&runtime_dir::socket_path(
+        &runtime_dir::harness_path_for_session(&session_id),
+    ))?;
     let spawn_result = command.spawn();
 
     let mut child = spawn_result?;
 
     tracing::debug!(target: "tau_cli::startup", pid = child.id(), "harness daemon spawned");
-    let session_id = tau_proto::SessionId::parse(session_id)
-        .map_err(|error| CliError::Participant(error.to_string()))?;
-    let harness_path = runtime_dir::harness_path_for_session(&session_id);
     if let Some(harness_log) = deferred_harness_log {
         let stderr = child
             .stderr
@@ -624,7 +623,7 @@ fn start_daemon(
     }
     Ok(DaemonHandle::Owned {
         child: Some(child),
-        harness_path,
+        session_id,
         initial_ui: Some(InitialUiStdio {
             stdin: Box::new(stdin_parent),
             stdout: Box::new(stdout_parent),
