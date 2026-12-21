@@ -765,7 +765,7 @@ impl DirLockManager {
     where
         F: FnOnce(),
     {
-        self.acquire_manual_snapshot(call_id, owner, dir, |_| on_wait(), policy, None)
+        self.acquire_manual_snapshot(call_id, owner, dir, |_| on_wait(), || {}, (policy, None))
             .map(|_| ())
     }
 
@@ -776,8 +776,8 @@ impl DirLockManager {
         owner: AgentId,
         dir: PathBuf,
         on_wait: F,
-        policy: LockWaitPolicy,
-        lifecycle: Option<&ToolLifecycle>,
+        on_grant: impl FnOnce(),
+        (policy, lifecycle): (LockWaitPolicy, Option<&ToolLifecycle>),
     ) -> Result<tau_proto::ObservationId, ManualLockAcquireError>
     where
         F: FnOnce(Option<WaitBlocker>),
@@ -799,6 +799,7 @@ impl DirLockManager {
                     dir,
                 },
                 on_wait,
+                on_grant,
                 policy,
                 admission_guard,
             );
@@ -817,7 +818,10 @@ impl DirLockManager {
             state.add_manual(grant, owner, dirs, Instant::now());
             state.record_wake();
             self.inner.changed.notify_all();
-            drop(admission_guard);
+            drop(state);
+            // Publish the receipt before automatic cleanup can sweep this
+            // grant.
+            on_grant();
             return Ok(grant);
         }
 
@@ -870,6 +874,8 @@ impl DirLockManager {
                 state.add_manual(grant, queued.owner, queued.dirs, Instant::now());
                 state.record_wake();
                 self.inner.changed.notify_all();
+                drop(state);
+                on_grant();
                 return Ok(grant);
             }
             drop(admission.take());
@@ -1029,24 +1035,26 @@ impl DirLockManager {
         Ok(removed)
     }
 
-    /// Release all manual locks owned by an unloaded agent.
-    pub(crate) fn release_agent(&self, owner: &AgentId) -> usize {
+    /// Release an agent's manual locks, returning the directories actually
+    /// released.
+    pub(crate) fn release_agent(&self, owner: &AgentId) -> Vec<PathBuf> {
         let _admission = self.backend_admission_gate();
         if let Some(backend) = self.fs_backend() {
             let (removed, cancelled) = backend.release_agent(owner);
-            if 0 < removed + cancelled {
+            if !removed.is_empty() || cancelled != 0 {
                 self.notify_lock_waiters();
             }
             return removed;
         }
         let mut state = self.inner.state.lock().expect("dir lock state poisoned");
-        let before_manual = state.manual.len();
         let before_waiters = state.waiters.len();
-        state.manual.retain(|lock| &lock.owner != owner);
+        let removed: Vec<_> = state
+            .manual
+            .extract_if(.., |lock| &lock.owner == owner)
+            .map(|lock| lock.dir)
+            .collect();
         state.waiters.retain(|waiter| &waiter.owner != owner);
-        let removed = before_manual - state.manual.len();
-        let cancelled = before_waiters - state.waiters.len();
-        if 0 < removed + cancelled {
+        if !removed.is_empty() || state.waiters.len() != before_waiters {
             state.record_wake();
             self.inner.changed.notify_all();
         }
@@ -1538,16 +1546,17 @@ fn dispatch_dir_lock_update(
                     wait_manager.cancel_waiting_call(&wait_call_id);
                 }
             },
-            LockWaitPolicy::default(),
-            Some(&lifecycle),
+            || {
+                if let Some(writer) = &tx.grant_writer {
+                    writer.acquired(tx, &request.dir);
+                }
+            },
+            (LockWaitPolicy::default(), Some(&lifecycle)),
         )
     });
 
     match acquire_result {
         Ok(grant) => {
-            if let Some(writer) = &tx.grant_writer {
-                writer.acquired(tx, &request.dir);
-            }
             send_dir_lock_result(
                 &invoke,
                 tx,

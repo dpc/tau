@@ -172,6 +172,12 @@ model/user denial privacy. VCR coverage requires authorization before replay.
 
 ## Processes, locking, and scheduling
 
+`failed_delegate_sees_released_lock_on_same_loaded_followup` has a tracked
+delegate acquire a real shell lock and then encounter a provider failure.
+The test checks that cleanup releases the lock and that the notice does not
+start a prompt. It also checks that the next prompt to the same loaded
+delegate contains exactly one lock-loss notice naming the directory.
+
 The `response_barriers` tests pause real workers at manual and automatic lock
 handoffs. They cover parallel sibling calls and consecutive regions, plus
 rejected and canceled barriers, ordinary errors, replacement grants, and

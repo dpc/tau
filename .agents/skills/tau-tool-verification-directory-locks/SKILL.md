@@ -163,6 +163,12 @@ complete the call; cancellation after effect start does not roll back changes.
 
 Start a delegate that calls `dir_lock update root/a`, reports that it acquired the lock, and then exits without unlocking. After the delegate returns its final answer, a different agent should be able to lock or mutate `root/a` without waiting forever, even if Tau keeps the delegate's session agent loaded for history. If the lock remains stuck after the delegate start result, record it as a lifecycle cleanup bug. If a later `SessionAgentUnloaded` event is visible, it should also release any remaining manual locks for that agent.
 
+Repeat with a tracked delegate that fails while holding the lock. Wait for
+cleanup and the passive append to finish, and check that the notice did not
+start a turn. Prompt the same loaded delegate again. Check that the prompt
+contains exactly one lock-loss notice naming the canonical directory. If the
+delegate still needs the lock, it must acquire a new one.
+
 Also test session shutdown if practical: locks from the old session must not affect a fresh session.
 
 #### Phase 8: abandoned-lock liveness

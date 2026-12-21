@@ -160,3 +160,49 @@ fn unconfirmed_lock_notice_releases_readiness_and_preserves_retry_identity() {
     }
     assert_eq!(requests[0], requests[1]);
 }
+
+/// Losing the live append acknowledgement leaves the receipt available to
+/// retry after owner reload, with the same identity and bytes.
+#[test]
+fn live_release_and_reload_append_the_same_notice() {
+    let (out, rx) = mpsc::channel();
+    let tx = Output::channel(out);
+    let mut state = LockReceipts::default();
+    let instance = "shell".parse().expect("valid fixture ID");
+    let ready = ExtensionContextReady {
+        agent_id: "owner".parse().expect("valid fixture ID"),
+        session_id: "test".parse().expect("valid fixture ID"),
+        agent_initialization_id: "load".parse().expect("valid fixture ID"),
+    };
+    let path = Path::new("/test/project");
+    state
+        .writer(&instance, &ready.session_id, &ready.agent_id)
+        .acquired(&tx, path);
+    let [Event::AgentMetadataSetRequest(set)]: [Event; 1] =
+        drain(&rx).try_into().expect("exactly one receipt")
+    else {
+        panic!("receipt");
+    };
+    state.lost(
+        &tx,
+        &instance,
+        &ready.session_id,
+        &ready.agent_id,
+        vec![path.to_owned()],
+    );
+    let [Event::ExtPassiveContextAppendRequest(live)]: [Event; 1] =
+        drain(&rx).try_into().expect("exactly one live append")
+    else {
+        panic!("live append");
+    };
+
+    state.unload(&ready.agent_id);
+    state.restore(&instance, &set);
+    state.ready(&tx, &instance, ready).expect("replay receipt");
+    let [Event::ExtPassiveContextAppendRequest(replay)]: [Event; 1] =
+        drain(&rx).try_into().expect("exactly one replay append")
+    else {
+        panic!("replay append");
+    };
+    assert_eq!(live, replay);
+}

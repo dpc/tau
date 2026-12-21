@@ -1,5 +1,4 @@
-//! Cold automatic continuation with a real shell extension and an exact crash
-//! cut.
+//! Directory lock loss across cold recovery and live delegate cleanup.
 use super::*;
 
 pub(super) fn boot_locking_shell(state: &Path, reason: tau_proto::SessionStartReason) -> Harness {
@@ -214,4 +213,123 @@ fn lost_lock_reaches_first_automatic_shell_repair_prompt() {
         1
     );
     h.shutdown().expect("stop final harness");
+}
+
+#[test]
+fn failed_delegate_sees_released_lock_on_same_loaded_followup() {
+    let td = TempDir::new().expect("private fixture root");
+    let mut h = boot_locking_shell(td.path(), tau_proto::SessionStartReason::Initial);
+    let parent = ensure_test_user_agent(&mut h);
+    let mut query = ext_query("lock-loss-delegate");
+    let call_id = ToolCallId::new("delegate-call");
+    h.tool_routing
+        .tool_runtime
+        .tool_agents
+        .insert(call_id.clone(), parent);
+    query.tool_call_id = Some(call_id);
+    h.handle_start_agent_request(crate::harness::harness_connection_id(), query)
+        .expect("start tracked delegate");
+    let delegate = ext_query_cid(&h, "lock-loss-delegate").expect("delegate route");
+    pump_until(&mut h, |h| {
+        event_log_contains_any_source(h, |event| matches!(event, Event::AgentPromptCreated(_)))
+    });
+    let first = read_nth_prompt_created(&h, 0);
+    let dir_args = |command| {
+        tau_proto::json_to_cbor(&serde_json::json!({"command": command, "directory": "."}))
+    };
+    let mut grant =
+        provider_tool_response(&first, "delegate-grant", "dir_lock", dir_args("update"));
+    grant.originator = first.originator.clone();
+    h.handle_provider_response_finished(grant)
+        .expect("request manual grant");
+    pump_until(&mut h, |h| {
+        event_log_contains_any_source(h, |event| {
+            matches!(
+                event, Event::ProviderToolResult(result) if result.call_id.as_str() == "delegate-grant"
+            )
+        })
+    });
+    let after_grant = read_nth_prompt_created(&h, 1);
+    let mut failed = provider_text_response(
+        &after_grant.agent_prompt_id,
+        after_grant.agent_id.clone(),
+        "",
+    );
+    failed.originator = after_grant.originator.clone();
+    failed.output_items.clear();
+    failed.stop_reason = tau_proto::ProviderStopReason::Error;
+    failed.error = Some("test provider error".to_owned());
+    h.handle_provider_response_finished(failed)
+        .expect("finish delegate with a provider error");
+    assert!(event_log_contains_any_source(&h, |event| matches!(
+        event, Event::StartAgentResult(result)
+            if result.query_id == "lock-loss-delegate" && result.error.is_some()
+    )));
+    pump_until(&mut h, |h| {
+        event_log_contains_any_source(h, |event| {
+            matches!(
+                event, Event::AgentPassiveContextAppended(appended)
+                    if appended.agent_id == first.agent_id
+                        && appended.kind == tau_proto::PassiveContextKind::DirectoryLockLost
+                        && !appended.inference_activation
+            )
+        })
+    });
+    assert_eq!(
+        h.agent_runtime
+            .agent_registry
+            .agent_routes
+            .get(&first.agent_id),
+        Some(&delegate)
+    );
+    assert!(
+        !event_log_contains_any_source(&h, |event| matches!(
+            event, Event::AgentPromptCreated(prompt)
+                if prompt.agent_prompt_id != first.agent_prompt_id
+                    && prompt.agent_prompt_id != after_grant.agent_prompt_id
+        )),
+        "the notice must not start a prompt"
+    );
+
+    h.dispatch_prompt_for_agent(&delegate, PendingPrompt::user("follow up".to_owned()))
+        .expect("prompt the same loaded delegate");
+    let followup = read_nth_prompt_created(&h, 2);
+    assert_eq!(followup.agent_id, first.agent_id);
+    let warnings = lock_warnings(&followup);
+    assert_eq!(warnings.len(), 1);
+    assert!(tau_proto::DIRECTORY_LOCK_LOST_PAYLOAD_ENVELOPE.matches_whole(&warnings[0]));
+    assert!(warnings[0].contains(&td.path().join("test-project").display().to_string()));
+
+    let mut unlock = provider_tool_response(
+        &followup,
+        "delegate-unlock-after-loss",
+        "dir_lock",
+        dir_args("unlock"),
+    );
+    unlock.originator = followup.originator.clone();
+    h.handle_provider_response_finished(unlock)
+        .expect("try to unlock the released directory");
+    pump_until(&mut h, |h| {
+        event_log_contains_any_source(h, |event| {
+            matches!(
+                event, Event::ProviderToolError(error)
+                    if error.call_id.as_str() == "delegate-unlock-after-loss"
+            )
+        })
+    });
+    assert!(event_log_contains_any_source(&h, |event| {
+        if let Event::ProviderToolError(error) = event
+            && error.call_id.as_str() == "delegate-unlock-after-loss"
+        {
+            assert!(
+                error.captured_output.as_ref().is_some_and(|output| {
+                    output.text.contains("does not hold a directory lock")
+                }),
+                "{error:?}"
+            );
+            return true;
+        }
+        false
+    }));
+    h.shutdown().expect("stop harness");
 }

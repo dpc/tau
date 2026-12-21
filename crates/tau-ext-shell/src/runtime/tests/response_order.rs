@@ -162,7 +162,7 @@ fn response_barriers_allow_overlap_but_join_before_unlock_and_reacquisition() {
         std::fs::read_to_string(b.dir.path().join("fixture")).expect("read fixture"),
         "new"
     );
-    assert_eq!(b.runtime.lock_manager.release_agent(&owner), 0);
+    assert!(b.runtime.lock_manager.release_agent(&owner).is_empty());
 }
 
 #[test]
@@ -292,7 +292,7 @@ fn response_barriers_disable_before_waiter_registration() {
     resume.send(()).expect("resume");
     b.expect("update", "cancel");
     b.expect("edit", "error");
-    assert_eq!(b.runtime.lock_manager.release_agent(&b.owner), 0);
+    assert!(b.runtime.lock_manager.release_agent(&b.owner).is_empty());
 }
 
 impl Batch {
@@ -476,7 +476,7 @@ fn unphased_manual_admission_cannot_restore_retired_ownership() {
         b.retire(reason);
         resume.send(()).expect("resume");
         b.expect("manual", "cancel");
-        assert_eq!(b.runtime.lock_manager.release_agent(&b.owner), 0);
+        assert!(b.runtime.lock_manager.release_agent(&b.owner).is_empty());
     });
 }
 
@@ -519,7 +519,7 @@ fn queued_manual_cannot_grant_between_retirement_and_sweep() {
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 assert!(done(), "worker stranded before sweep");
-                assert_eq!(locks.release_agent(&owner), 0);
+                assert!(locks.release_agent(&owner).is_empty());
             });
         b.retire(reason);
         b.expect("manual", "cancel");

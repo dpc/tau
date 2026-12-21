@@ -122,12 +122,17 @@ An automatic waiter that registers
 after cancellation or retirement removes itself without submitting wait
 progress. This orders local submissions, not wire delivery across lanes.
 
-On cold resume or owner reload, the shell uses outstanding receipts from this
-session and configured shell to advise the owner before ordinary continuation.
-It aims to notify the owner once per manual grant. The notice names the original
-canonical directory so the owner can reacquire the lock if needed. UI reattach,
-live owner replay, and restart after normal unlock do not trigger a notice. The
-shell does not recover the lock.
+When tracked-start cleanup releases a loaded owner's manual lock, the shell
+tries to append a passive `DirectoryLockLost` notice naming the canonical
+directory. The owner sees the notice in its next prompt after the append commits.
+The notice neither wakes the owner nor reacquires the lock.
+
+On cold resume or owner reload, the configured shell uses outstanding receipts
+from the session to advise the owner before ordinary continuation. Cleanup and
+recovery use the same operation identity and payload for each grant, so replay
+after an unconfirmed append does not duplicate a committed notice. UI reattach,
+replay of a still-held grant, and restart after normal unlock do not trigger a
+notice.
 
 The shell records receipts as it grants locks. Delivery is best effort: an
 interrupted receipt write can leave no notice, and a force release or interrupted

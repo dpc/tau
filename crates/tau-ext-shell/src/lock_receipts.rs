@@ -52,6 +52,32 @@ fn retire(tx: &Output, agent_id: AgentId, key: AgentMetadataKey) {
     );
 }
 
+/// Send the same append for a live release and for any later replay of its
+/// receipt.
+fn send_loss(
+    tx: &Output,
+    session: &SessionId,
+    agent: &AgentId,
+    id: &str,
+    path: &str,
+) -> Option<String> {
+    let operation_id = format!("lock-loss:{id}");
+    emit(
+        tx,
+        Event::ExtPassiveContextAppendRequest(tau_proto::ExtPassiveContextAppendRequest {
+            kind: tau_proto::PassiveContextKind::DirectoryLockLost,
+            inference_activation: false,
+            session_id: session.clone(),
+            agent_id: agent.clone(),
+            operation_id: operation_id.clone(),
+            body: format!(
+                "Your previous directory update lock for {path:?} is no longer valid. Reacquire it if this work still needs it."
+            ),
+        }),
+    )
+    .then_some(operation_id)
+}
+
 impl GrantWriter {
     /// Record a successful manual grant before the tool reports success.
     pub(crate) fn acquired(&self, tx: &Output, path: &Path) {
@@ -101,12 +127,14 @@ pub(crate) struct LockReceipts {
     owners: HashMap<AgentId, OwnerGrants>,
     /// Snapshot and replay metadata, folded until the per-agent boundary.
     replay: HashMap<AgentId, BTreeMap<AgentMetadataKey, String>>,
-    /// Readiness withheld while awaiting passive context acknowledgements.
+    /// Passive context acknowledgements in flight, optionally holding replay
+    /// readiness.
     pending: HashMap<AgentId, Pending>,
 }
 
 struct Pending {
-    ready: ExtensionContextReady,
+    /// Only replay waits for acknowledgement before initializing context.
+    ready: Option<ExtensionContextReady>,
     keys: HashMap<String, AgentMetadataKey>,
     deadline: Instant,
 }
@@ -131,6 +159,48 @@ impl LockReceipts {
         self.owners.remove(agent);
         self.replay.remove(agent);
         self.pending.remove(agent);
+    }
+
+    /// Advise a still-loaded owner about manual locks actually removed by
+    /// cleanup.
+    pub(crate) fn lost(
+        &mut self,
+        tx: &Output,
+        instance: &ExtensionName,
+        session: &SessionId,
+        agent: &AgentId,
+        released: Vec<PathBuf>,
+    ) {
+        let Some(owner) = self.owners.get(agent) else {
+            return;
+        };
+        let prefix = prefix(instance, session);
+        let mut grants = owner.0.lock().expect("owner grants");
+        let keys: Vec<_> = released
+            .into_iter()
+            .filter_map(|path| {
+                let key = grants.remove(&path)?;
+                let id = key.as_str().strip_prefix(&prefix)?;
+                let operation_id = send_loss(tx, session, agent, id, &path.display().to_string())?;
+                Some((operation_id, key))
+            })
+            .collect();
+        drop(grants);
+        if !keys.is_empty() {
+            self.pending
+                .entry(agent.clone())
+                .or_insert_with(Self::new_pending)
+                .keys
+                .extend(keys);
+        }
+    }
+
+    fn new_pending() -> Pending {
+        Pending {
+            ready: None,
+            keys: HashMap::new(),
+            deadline: Instant::now() + Duration::from_secs(5),
+        }
     }
 
     /// Collect replayed metadata; check the full session scope at readiness.
@@ -167,7 +237,7 @@ impl LockReceipts {
         if self
             .pending
             .get(agent)
-            .is_some_and(|pending| pending.ready == ready)
+            .is_some_and(|pending| pending.ready.as_ref() == Some(&ready))
         {
             // A synthetic loaded/replay pair may repeat while the append is
             // pending.
@@ -192,34 +262,26 @@ impl LockReceipts {
             }) {
                 continue;
             }
-            let operation_id = format!("lock-loss:{id}");
-            if emit(
-                tx,
-                Event::ExtPassiveContextAppendRequest(tau_proto::ExtPassiveContextAppendRequest {
-                    kind: tau_proto::PassiveContextKind::DirectoryLockLost,
-                    inference_activation: false,
-                    session_id: ready.session_id.clone(),
-                    agent_id: agent.clone(),
-                    operation_id: operation_id.clone(),
-                    body: format!(
-                        "Your previous directory update lock for {path:?} is no longer valid. Reacquire it if this work still needs it."
-                    ),
-                }),
-            ) {
+            if self
+                .pending
+                .get(agent)
+                .is_some_and(|pending| pending.keys.values().any(|in_flight| in_flight == &key))
+            {
+                continue;
+            }
+            if let Some(operation_id) = send_loss(tx, &ready.session_id, agent, id, &path) {
                 keys.insert(operation_id, key);
             }
         }
-        if keys.is_empty() {
+        if keys.is_empty() && !self.pending.contains_key(agent) {
             return Self::send_ready(tx, ready);
         }
-        self.pending.insert(
-            agent.clone(),
-            Pending {
-                ready,
-                keys,
-                deadline: Instant::now() + Duration::from_secs(5),
-            },
-        );
+        let pending = self
+            .pending
+            .entry(agent.clone())
+            .or_insert_with(Self::new_pending);
+        pending.keys.extend(keys);
+        pending.ready = Some(ready);
         Ok(())
     }
 
@@ -245,16 +307,20 @@ impl LockReceipts {
         }
         if pending.keys.is_empty() {
             let pending = self.pending.remove(&result.agent_id).expect("pending");
-            Self::send_ready(tx, pending.ready)?;
+            if let Some(ready) = pending.ready {
+                Self::send_ready(tx, ready)?;
+            }
         }
         Ok(())
     }
 
     /// Let affected owners proceed after an intercepted or missing reply.
     pub(crate) fn expire(&mut self, tx: &Output, now: Instant) -> tau_client::ClientResult<()> {
-        for (_, p) in self.pending.extract_if(|_, p| p.deadline <= now) {
-            tracing::warn!(agent=%p.ready.agent_id,"manual lock advisory unconfirmed; continuing initialization");
-            Self::send_ready(tx, p.ready)?;
+        for (agent, p) in self.pending.extract_if(|_, p| p.deadline <= now) {
+            tracing::warn!(%agent, "manual lock advisory unconfirmed");
+            if let Some(ready) = p.ready {
+                Self::send_ready(tx, ready)?;
+            }
         }
         Ok(())
     }

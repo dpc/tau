@@ -1154,11 +1154,11 @@ impl ShellRuntime {
 
     /// Retire admissions before sweeping: a worker missed by the sweep
     /// must already see retirement when it registers its waiter.
-    fn retire_locks(&self, agent_id: &tau_proto::AgentId) {
+    fn retire_locks(&self, agent_id: &tau_proto::AgentId) -> Vec<PathBuf> {
         self.cancellation.lifecycles.remove_agent(agent_id);
         #[cfg(test)]
         self.cancellation.lifecycles.test_before_lock_sweep();
-        self.lock_manager.release_agent(agent_id);
+        self.lock_manager.release_agent(agent_id)
     }
 
     fn handle_start_agent_result(&mut self, result: tau_proto::StartAgentResult) {
@@ -1166,7 +1166,18 @@ impl ShellRuntime {
             #[cfg(unix)]
             self.cancellation.sockets.retire(&agent_id);
             self.orders.unload(&agent_id);
-            self.retire_locks(&agent_id);
+            let released = self.retire_locks(&agent_id);
+            if !released.is_empty()
+                && let Some(session) = &self.bound_session_id
+            {
+                self.lock_receipts.lost(
+                    &self.tx,
+                    &self.interaction_target.instance,
+                    session,
+                    &agent_id,
+                    released,
+                );
+            }
             if let Some(scheduler) = &self.scheduler {
                 scheduler.cancel_agent(&agent_id);
             }

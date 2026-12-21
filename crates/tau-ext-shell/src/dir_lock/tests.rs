@@ -110,8 +110,8 @@ fn manual_admission_snapshot_survives_holder_release() {
                         }));
                         assert!(manager.cancel_waiting_call(&"waiter".into()));
                     },
-                    LockWaitPolicy::default(),
-                    None,
+                    || {},
+                    (LockWaitPolicy::default(), None),
                 );
                 assert!(matches!(result, Err(ManualLockAcquireError::Cancelled)));
             }
@@ -438,8 +438,8 @@ fn wait_diagnostics_identify_earlier_overlapping_request() {
                 DirLockManager::annotate_blocker(&mut progress, &dirs, Some(&blocker));
                 assert!(manager.cancel_waiting_call(&invoke.call_id));
             },
-            LockWaitPolicy::default(),
-            None,
+            || {},
+            (LockWaitPolicy::default(), None),
         );
         // Always unblock the helper before asserting its diagnostic.
         resume_tx.send(()).expect("resume");
@@ -1167,7 +1167,7 @@ fn release_agent_cancels_queued_waiters() {
     });
     wait_until(|| manager.inner.state.lock().expect("state").waiters.len() == 1);
 
-    assert_eq!(manager.release_agent(&agent_id("agent-b")), 0);
+    assert!(manager.release_agent(&agent_id("agent-b")).is_empty());
     assert_eq!(
         waiter.join().expect("waiter"),
         Err(ManualLockAcquireError::Cancelled)
@@ -1527,7 +1527,7 @@ fn filesystem_backend_release_agent_notifies_queued_only_cancellation() {
     wait_until(|| registry_waiter_count(tempdir.path()).expect("registry") == 1);
     let wake_generation = manager_b.wake_generation();
 
-    assert_eq!(manager_b.release_agent(&agent_id("agent-b")), 0);
+    assert!(manager_b.release_agent(&agent_id("agent-b")).is_empty());
     assert!(
         manager_b.wake_generation() > wake_generation,
         "queued-only filesystem release_agent should notify lock waiters"

@@ -401,6 +401,7 @@ impl FsLockBackend {
         &self,
         request: FsManualAcquireRequest<'_>,
         on_wait: F,
+        on_grant: impl FnOnce(),
         policy: LockWaitPolicy,
         admission_guard: MutexGuard<'_, ()>,
     ) -> Result<tau_proto::ObservationId, ManualLockAcquireError>
@@ -532,7 +533,11 @@ impl FsLockBackend {
                 request.manager.notify_lock_waiters();
             }
             match outcome {
-                FsManualOutcome::Granted => return Ok(grant),
+                FsManualOutcome::Granted => {
+                    // Admission still excludes the local owner sweep.
+                    on_grant();
+                    return Ok(grant);
+                }
                 FsManualOutcome::Cancelled => return Err(ManualLockAcquireError::Cancelled),
                 FsManualOutcome::AlreadyHeld(dir) => {
                     return Err(ManualLockAcquireError::AlreadyHeld { dir });
@@ -664,25 +669,27 @@ impl FsLockBackend {
         })
     }
 
-    pub(super) fn release_agent(&self, agent_id: &AgentId) -> (usize, usize) {
+    pub(super) fn release_agent(&self, agent_id: &AgentId) -> (Vec<PathBuf>, usize) {
         with_registry_lock(&self.state_dir, |registry| {
-            let before_manual = registry.manual.len();
             let before_waiters = registry.waiters.len();
-            registry.manual.retain(|lock| {
-                !(lock.owner.instance_id == self.instance_id && &lock.owner.agent_id == agent_id)
-            });
+            let removed: Vec<_> = registry
+                .manual
+                .extract_if(.., |lock| {
+                    lock.owner.instance_id == self.instance_id && &lock.owner.agent_id == agent_id
+                })
+                .map(|lock| lock.dir)
+                .collect();
             registry.waiters.retain(|waiter| {
                 !(waiter.owner.instance_id == self.instance_id
                     && &waiter.owner.agent_id == agent_id)
             });
-            let removed = before_manual - registry.manual.len();
             let cancelled = before_waiters - registry.waiters.len();
-            if removed + cancelled > 0 {
+            if !removed.is_empty() || cancelled != 0 {
                 registry.bump();
             }
             Ok((removed, cancelled))
         })
-        .unwrap_or((0, 0))
+        .unwrap_or_default()
     }
 
     pub(super) fn shutdown(&self) -> (usize, usize) {
