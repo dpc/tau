@@ -965,30 +965,48 @@ fn agent_trace_command_parses_defaults() {
     ));
 }
 
-/// Conversation export requires one durable agent target and defaults to
-/// Markdown under the ordinary Tau agent journal root.
+/// Conversation export defaults to the ordinary Tau agent journal root and
+/// honors AI_AGENT only when neither format flag is set.
 #[test]
-fn agent_export_chat_parses_markdown_defaults() {
-    let cli = path_super_cli::Cli::parse_from(["tau", "agent", "export", "chat", "agent-root"]);
-
-    assert!(matches!(
-        cli.command,
-        Some(super::super::cli::Command::Agent {
-            command: super::super::cli::AgentCommand::Export(
-                super::super::cli::AgentExportArgs {
-                    command: super::super::cli::AgentExportCommand::Chat(args),
-                },
-            ),
-        })
-            if args.agent_id.as_str() == "agent-root"
-                && !args.toons
-                && !args.markdown
-                && args.agents_dir.is_none()
-    ));
+fn agent_export_chat_resolves_format() {
+    for (flag, ai_agent, expected_toon) in [
+        (None, None, false),
+        (None, Some(""), false),
+        (None, Some("0"), false),
+        (None, Some("false"), false),
+        (None, Some("no"), false),
+        (None, Some("OFF"), false),
+        (None, Some("tau"), true),
+        (None, Some("other-agent"), true),
+        (Some("--markdown"), Some("tau"), false),
+        (Some("--toons"), Some("0"), true),
+    ] {
+        let cli = path_super_cli::Cli::parse_from(
+            ["tau", "agent", "export", "chat", "agent-root"]
+                .into_iter()
+                .chain(flag),
+        );
+        let Some(path_super_cli::Command::Agent {
+            command:
+                path_super_cli::AgentCommand::Export(path_super_cli::AgentExportArgs {
+                    command: path_super_cli::AgentExportCommand::Chat(args),
+                }),
+        }) = cli.command
+        else {
+            panic!("expected agent export chat");
+        };
+        assert_eq!(args.agent_id.as_str(), "agent-root");
+        assert!(args.agents_dir.is_none());
+        assert_eq!(
+            args.use_toon(ai_agent.map(std::ffi::OsStr::new)),
+            expected_toon,
+            "flag={flag:?}, AI_AGENT={ai_agent:?}",
+        );
+    }
 }
 
 /// The literal `--toons` spelling selects TOON and remains mutually exclusive
-/// with the redundant explicit Markdown selector.
+/// with the explicit Markdown selector.
 #[test]
 fn agent_export_chat_accepts_toons_and_rejects_two_formats() {
     let cli = path_super_cli::Cli::parse_from([

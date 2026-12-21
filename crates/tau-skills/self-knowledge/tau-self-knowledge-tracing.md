@@ -59,8 +59,8 @@ Historical identities/timestamps do not change when journals move sessions.
 - `tau session stats --session SESSION_ID`: durable membership/journal summary;
   marks unavailable facts.
 - `tau agent export chat AGENT_ID`: private durable-branch conversation with
-  metadata, prompts, and responses. Markdown by default; `--toons` selects
-  strict TOON.
+  metadata, prompts, and responses. In Tau-issued shell commands, `AI_AGENT=tau`
+  makes strict TOON the default; pass `--markdown` for a human-readable export.
 - Live UI `$self/$subtree`: approximate equivalent-USD for an agent and its
   authenticated same-session creator descendants, including completed children,
   not messaged peers. Ordinary estimates reset on restart. On Resume and

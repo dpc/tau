@@ -112,11 +112,12 @@ per-agent summaries. `--mode full` is invalid for this format.
 See [`docs/agent-trace.md`](../../docs/agent-trace.md) for the output contracts,
 failure behavior, and sensitive-data warning.
 
-`tau agent export chat <agent-id>` emits the selected durable branch as a human
-conversation: metadata followed by authenticated user prompts and assistant
-response text. Markdown is the default; `--toons` selects the existing strict
-TOON serializer, and `--markdown` selects Markdown explicitly. The projection
-omits reasoning, tools, cross-agent messages, and internal prompts.
+`tau agent export chat <agent-id>` emits metadata, authenticated user prompts,
+and assistant responses from the selected durable branch. It defaults to
+Markdown when `AI_AGENT` is unset, empty, or set to `0`, `false`, `no`, or `off`
+(case-insensitive), and otherwise emits strict TOON. Use `--markdown` or
+`--toons` to pin the format. The export omits reasoning, tools, cross-agent
+messages, and internal prompts.
 
 `tau session list` prints one escaped row per distinct current session id
 reported by responsive local harnesses. Runtime paths only locate socket

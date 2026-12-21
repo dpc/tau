@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -492,18 +493,35 @@ pub enum AgentExportCommand {
 
 /// Options for `tau agent export chat`.
 #[derive(Args, Clone)]
+#[command(
+    long_about = "Export user prompts and agent responses from the selected branch.\n\nDefaults to Markdown when AI_AGENT is unset, empty, or set to 0, false, no, or off (case-insensitive); otherwise defaults to TOON."
+)]
 pub struct AgentExportChatArgs {
     /// Durable agent journal to export.
     pub agent_id: tau_proto::AgentId,
-    /// Emit the existing strict TOON serialization instead of Markdown.
+    /// Emit strict TOON regardless of AI_AGENT.
     #[arg(long, conflicts_with = "markdown")]
     pub toons: bool,
-    /// Explicitly select Markdown, which is already the default.
+    /// Emit Markdown regardless of AI_AGENT.
     #[arg(long, conflicts_with = "toons")]
     pub markdown: bool,
     /// Durable agent journal root.
     #[arg(long)]
     pub agents_dir: Option<PathBuf>,
+}
+
+impl AgentExportChatArgs {
+    /// Resolves the output format, giving explicit flags precedence over the
+    /// environment hint.
+    pub(crate) fn use_toon(&self, ai_agent: Option<&OsStr>) -> bool {
+        self.toons
+            || (!self.markdown
+                && ai_agent.is_some_and(|value| {
+                    !["", "0", "false", "no", "off"]
+                        .iter()
+                        .any(|disabled| value.eq_ignore_ascii_case(OsStr::new(disabled)))
+                }))
+    }
 }
 
 /// Offline cache report options shared by agent and session scopes.

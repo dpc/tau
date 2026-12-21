@@ -1566,11 +1566,12 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
                     }),
             }) => {
                 reject_harness_config_overrides(&harness_config_overrides, "agent export chat")?;
+                let use_toon = args.use_toon(std::env::var_os("AI_AGENT").as_deref());
                 let agents_dir = args
                     .agents_dir
                     .unwrap_or_else(tau_session_inspect::default_agents_dir);
                 let chat = tau_session_inspect::load_agent_chat(&agents_dir, &args.agent_id)?;
-                let output = if args.toons {
+                let output = if use_toon {
                     chat.to_toon()?
                 } else {
                     chat.to_markdown()
