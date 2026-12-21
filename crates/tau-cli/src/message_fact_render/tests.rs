@@ -28,18 +28,20 @@ fn equal_text_edit_remains_a_valid_visible_ui_fact() {
     assert!(!rendered.contains("Unprojectable"));
 }
 
-/// Connection hints replace opaque sender endpoints in both UI modes without
-/// changing canonical facts; human labels still win and missing hints fall
-/// back.
+/// Named lanes replace opaque connection handles without posing as senders;
+/// explicit participants still win, and flat handles keep the old fallback.
 #[test]
 fn delivered_connection_heading_precedence_preserves_canonical_fact() {
     let endpoint = "ed25519:0123456789abcdef0123456789abcdef/remote-agent";
-    for (display, connection, expected) in [
-        (Some("Alice"), Some(7), "Alice"),
-        (None, Some(7), "connection:7"),
-        (Some(" \t\n"), Some(7), "connection:7"),
-        (None, None, endpoint),
-        (Some(" \t\n"), None, endpoint),
+    let named = Some("gccp/ren/nix/a1");
+    for (display, connection, source, preposition, expected) in [
+        (Some("Alice"), Some(7), named, "from", "Alice"),
+        (None, Some(7), named, "via", "!gccp/ren/nix/a1"),
+        (Some(" \t\n"), Some(7), named, "via", "!gccp/ren/nix/a1"),
+        (None, Some(7), Some("gccp/conn-7"), "from", "connection:7"),
+        (None, Some(7), None, "from", "connection:7"),
+        (None, None, named, "from", endpoint),
+        (Some(" \t\n"), None, None, "from", endpoint),
     ] {
         let mut event = representative_facts()
             .into_iter()
@@ -48,9 +50,11 @@ fn delivered_connection_heading_precedence_preserves_canonical_fact() {
         let Event::MessageDelivered(fact) = &mut event else {
             unreachable!("first fixture is delivered")
         };
+        fact.publisher_extension_id = MessagePublisherId::parse("gccp").expect("publisher fixture");
         fact.sender.stable_id = endpoint.to_owned();
         fact.sender.display_name = display.map(str::to_owned);
         fact.connection_id = connection.and_then(NonZeroU64::new);
+        fact.source_locator = source.map(|source| source.parse().expect("route fixture"));
         let original = event.clone();
         for verbose in [false, true] {
             let heading = render(&event, MessageFactTargetContext::Implied, verbose)
@@ -61,7 +65,7 @@ fn delivered_connection_heading_precedence_preserves_canonical_fact() {
                 compact_metadata(expected)
             };
             assert!(
-                heading.contains(&format!("from \"{expected}\"")),
+                heading.contains(&format!("{preposition} \"{expected}\"")),
                 "{heading}"
             );
             if connection.is_some() {

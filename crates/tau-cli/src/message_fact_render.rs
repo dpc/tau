@@ -4,6 +4,8 @@
 #[path = "message_fact_render/tests.rs"]
 mod tests;
 
+use std::borrow::Cow;
+
 use tau_proto::{
     AgentId, Event, MessageAgentTarget, MessageConversation, MessageFactRef, MessageParty,
     MessagePublisherId, project_message_fact, visible_escape_metadata,
@@ -109,7 +111,7 @@ impl<'a> UiMessageFact<'a> {
     }
 
     /// Borrow the event-specific participant and its directional preposition.
-    fn party(&self) -> Option<(&'static str, &MessageParty)> {
+    fn party(&self) -> Option<(&'static str, &'a MessageParty)> {
         match self {
             Self::Delivered(fact) => Some(("from", &fact.sender)),
             Self::Edited(fact) => fact.actor.as_ref().map(|party| ("by", party)),
@@ -226,17 +228,13 @@ pub(super) fn render(
         escape(view.publisher().as_str()),
         view.description()
     );
-    let has_party = view.party().is_some();
+    let party_heading = preferred_party_heading(&view);
+    let has_party = party_heading.is_some();
     let has_conversation = view.conversation().is_some();
-    if let Some((preposition, party)) = view.party() {
+    if let Some((preposition, name)) = party_heading {
         output.push(' ');
         output.push_str(preposition);
         output.push_str(" \"");
-        let connection_id = match &view {
-            UiMessageFact::Delivered(fact) => fact.connection_id,
-            _ => None,
-        };
-        let name = preferred_party_name(party, connection_id);
         output.push_str(&if verbose {
             escape_quoted(&name)
         } else {
@@ -317,22 +315,34 @@ fn push_compact_context_value(output: &mut String, value: &str) {
     }
 }
 
-/// Prefer a human label, then a delivered connection handle, then canonical ID.
-fn preferred_party_name(
-    party: &MessageParty,
-    connection_id: Option<std::num::NonZeroU64>,
-) -> std::borrow::Cow<'_, str> {
+/// Prefer a named participant, then a useful connection label, then canonical
+/// ID.
+fn preferred_party_heading<'a>(view: &UiMessageFact<'a>) -> Option<(&'static str, Cow<'a, str>)> {
+    let (preposition, party) = view.party()?;
     if let Some(display) = party
         .display_name
         .as_deref()
         .filter(|display| useful_display(display))
     {
-        return display.into();
+        return Some((preposition, display.into()));
     }
-    if let Some(connection_id) = connection_id {
-        return format!("connection:{connection_id}").into();
+    if let UiMessageFact::Delivered(fact) = view
+        && let Some(connection_id) = fact.connection_id
+    {
+        // A hierarchical source can describe the connection. A single opaque
+        // route segment would just trade one handle for another.
+        if let Some(locator) = &fact.source_locator
+            && locator
+                .segments()
+                .nth(1)
+                .is_some_and(|(_, name)| !name.is_empty())
+        {
+            // The route identifies where the message arrived, not who sent it.
+            return Some(("via", locator.message_address().into()));
+        }
+        return Some((preposition, format!("connection:{connection_id}").into()));
     }
-    party.stable_id.as_str().into()
+    Some((preposition, party.stable_id.as_str().into()))
 }
 
 /// Choose a conversation display, alias, or stable ID in decreasing preference.

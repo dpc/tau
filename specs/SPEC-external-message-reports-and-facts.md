@@ -695,7 +695,10 @@ target when the containing view does not already imply it. Useful
 sender/actor/recipient and conversation display values are primary; their stable
 IDs are presentation fallbacks when useful display metadata is absent. A
 conversation alias may similarly precede its stable ID as a presentation
-fallback. Message IDs and target references are omitted from routine UI, except
+fallback. For a delivery with a connection handle but no sender display, the
+heading shows a hierarchical source locator as \`via\`, distinguishing the route
+from the sender. Without such a locator, it shows \`connection:N\`.
+Message IDs and target references are omitted from routine UI, except
 that an operation with no party or conversation presentation context may show
 its stable target reference as a fallback.
 
