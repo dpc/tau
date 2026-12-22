@@ -644,12 +644,20 @@ impl Harness {
                 started.originator.clone(),
                 tau_proto::ProviderAttempt::ONE,
             );
+            let reported_ceiling = usage.prompt_cache_read_ceiling_tokens;
             report.usage = self.prepare_finished_response_usage(
                 &accounting,
                 Some(usage.prompt_sent_tokens),
                 Some(usage.prompt_cached_tokens),
                 Some(usage.response_received_tokens),
             );
+            if let Some(usage) = &report.usage {
+                Self::warn_invalid_cache_read_ceiling(
+                    &report.agent_prompt_id,
+                    usage,
+                    reported_ceiling,
+                );
+            }
         }
         let mut delay = cadence.next_delay(class, episode_id.as_str(), Duration::from_secs(10));
         if let PromptRetryDisposition::TransportBackoff(backoff) = disposition {

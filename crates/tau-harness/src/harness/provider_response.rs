@@ -542,38 +542,27 @@ impl Harness {
             .usage
             .as_ref()
             .map(|usage| usage.prompt_cached_tokens);
-        let terminal_attempt = if standalone_compaction {
-            self.prompt_coordination
+        response.provider_attempt = if standalone_compaction {
+            let terminal_attempt = self
+                .prompt_coordination
                 .standalone_accounting
                 .highest_retry_attempt
                 .get(&response.agent_prompt_id)
                 .copied()
                 .unwrap_or_default()
                 .checked_add(1)
-                .expect("retry authority reserves the final representable terminal")
+                .expect("retry authority reserves the final representable terminal");
+            tau_proto::ProviderAttempt::new(terminal_attempt)
+                .expect("terminal attempt is one-based")
         } else {
+            // Watch status describes progress, not durable retry lineage.
             self.target_agent_id_for_agent(&cid)
-                .and_then(|agent_id| {
-                    self.agent_runtime
-                        .agent_watch
-                        .provider_status
-                        .get(agent_id.as_str())
+                .and_then(|id| self.session_runtime.agent_store.agent(id.as_str()))
+                .and_then(|tree| tree.provider_retry_state(&response.agent_prompt_id))
+                .map_or(tau_proto::ProviderAttempt::ONE, |failed| {
+                    provider_attempt_admission::attempt_after_failures(failed.retry.failed_attempts)
                 })
-                .filter(|status| status.agent_prompt_id == response.agent_prompt_id)
-                .and_then(|status| match status.state {
-                    tau_proto::AgentWatchProviderState::Retrying { attempt, .. }
-                    | tau_proto::AgentWatchProviderState::RecoveringContext { attempt }
-                    | tau_proto::AgentWatchProviderState::TerminalError { attempt, .. }
-                    | tau_proto::AgentWatchProviderState::TerminalIncomplete { attempt, .. } => {
-                        Some(attempt)
-                    }
-                    tau_proto::AgentWatchProviderState::Blocked { .. }
-                    | tau_proto::AgentWatchProviderState::DispatchUncertain { .. } => None,
-                })
-                .map_or(1, |attempt| attempt.saturating_add(1))
         };
-        response.provider_attempt = tau_proto::ProviderAttempt::new(terminal_attempt)
-            .expect("terminal attempt is one-based");
         response.context_limit_telemetry = self.prepare_finished_response_context_limit(&response);
         let mut terminal_plan = if !standalone_compaction || standalone_success {
             self.classify_reactive_context_recovery(&cid, &response, source)
@@ -3120,6 +3109,26 @@ impl Harness {
         );
     }
 
+    /// Diagnose a rejected ceiling only for an admitted observation.
+    pub(super) fn warn_invalid_cache_read_ceiling(
+        prompt: &AgentPromptId,
+        usage: &ProviderTokenUsage,
+        reported_cache_read_ceiling: Option<u64>,
+    ) {
+        if let Some(rejected_ceiling) = reported_cache_read_ceiling
+            && usage.prompt_cache_read_ceiling_tokens.is_none()
+        {
+            tracing::warn!(
+                target: "tau_harness",
+                agent_prompt_id = %prompt,
+                prompt_sent_tokens = usage.prompt_sent_tokens,
+                prompt_cached_tokens = usage.prompt_cached_tokens,
+                prompt_cache_read_ceiling_tokens = rejected_ceiling,
+                "discarding invalid provider cache-read ceiling"
+            );
+        }
+    }
+
     /// Apply the prepared usage at the original accounting effect boundary.
     pub(super) fn apply_finished_response_usage(
         &mut self,
@@ -3136,18 +3145,11 @@ impl Harness {
             .remove(&response.agent_prompt_id);
         if usage_prepared {
             let usage = response.usage.as_ref().expect("prepared usage is attached");
-            if let Some(rejected_ceiling) = reported_cache_read_ceiling
-                && usage.prompt_cache_read_ceiling_tokens.is_none()
-            {
-                tracing::warn!(
-                    target: "tau_harness",
-                    agent_prompt_id = %response.agent_prompt_id,
-                    prompt_sent_tokens = usage.prompt_sent_tokens,
-                    prompt_cached_tokens = usage.prompt_cached_tokens,
-                    prompt_cache_read_ceiling_tokens = rejected_ceiling,
-                    "discarding invalid provider cache-read ceiling"
-                );
-            }
+            Self::warn_invalid_cache_read_ceiling(
+                &response.agent_prompt_id,
+                usage,
+                reported_cache_read_ceiling,
+            );
             if update_live_totals {
                 let model = usage
                     .model
@@ -3186,7 +3188,7 @@ impl Harness {
             return None;
         }
         let sent_tokens = input_tokens.unwrap_or(0);
-        let cached_tokens = cached_tokens.unwrap_or(0);
+        let cached_tokens = cached_tokens.unwrap_or(0).min(sent_tokens);
         let received_tokens = output_tokens.unwrap_or(0);
         let cache = response
             .usage
@@ -3195,7 +3197,7 @@ impl Harness {
             .map(|cache| {
                 let mut cache = *cache;
                 cache.read_tokens = Some(cache.read_tokens.unwrap_or(cached_tokens));
-                Box::new(cache)
+                Box::new(cache.normalized(sent_tokens))
             });
         let cached_tokens = cache
             .as_deref()

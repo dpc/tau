@@ -5,6 +5,12 @@ mod cooldown;
 
 pub(super) use cooldown::PreparedProviderProbe;
 
+/// Convert cumulative episode failures to the next finite transport ordinal.
+pub(super) fn attempt_after_failures(failures: u64) -> tau_proto::ProviderAttempt {
+    tau_proto::ProviderAttempt::new(u32::try_from(failures.saturating_add(1)).unwrap_or(u32::MAX))
+        .expect("retry attempt is nonzero")
+}
+
 /// Process-local preparation ownership; durable retry obligations live in
 /// trees.
 #[derive(Default)]
@@ -396,10 +402,7 @@ impl Harness {
         };
         if let Some((previous_agent_prompt_id, plan)) = retry_plan {
             request.episode_id = plan.episode_id;
-            request.attempt = tau_proto::ProviderAttempt::new(
-                u32::try_from(plan.failed_attempts.saturating_add(1)).unwrap_or(u32::MAX),
-            )
-            .expect("retry attempt is nonzero");
+            request.attempt = attempt_after_failures(plan.failed_attempts);
             request.mode = if manual_probe {
                 tau_proto::ProviderAttemptPreparationMode::Manual {
                     previous_agent_prompt_id,
@@ -413,10 +416,7 @@ impl Harness {
             };
         } else if let Some((episode_id, failures)) = interrupted_lineage {
             request.episode_id = episode_id;
-            request.attempt = tau_proto::ProviderAttempt::new(
-                u32::try_from(failures.saturating_add(1)).unwrap_or(u32::MAX),
-            )
-            .expect("interrupted attempt is nonzero");
+            request.attempt = attempt_after_failures(failures);
         }
         state.pending.insert(
             cid.clone(),

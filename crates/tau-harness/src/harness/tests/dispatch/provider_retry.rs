@@ -620,6 +620,45 @@ fn provider_retry_restore_preserves_reserved_id_and_rebuilds_fresh_context() {
     h.shutdown().expect("shutdown");
 }
 
+#[test]
+fn provider_retry_terminal_uses_episode_failures() {
+    for (attempt, error) in [(2, false), (3, false), (2, true)] {
+        let temp = TempDir::new().expect("temp");
+        let (mut h, cid, _) = parked_retry_fixture(temp.path());
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        make_retry_due(&mut h, &cid);
+        if attempt == 3 {
+            let second = read_nth_prompt_created(&h, 1);
+            fail_transport(&mut h, id.clone(), &second.agent_prompt_id);
+            make_retry_due(&mut h, &cid);
+        }
+        let prompt = read_nth_prompt_created(&h, attempt - 1).agent_prompt_id;
+        let mut terminal =
+            provider_text_response(&prompt, id.clone(), if error { "" } else { "ok" });
+        if error {
+            terminal.stop_reason = tau_proto::ProviderStopReason::Error;
+            terminal.error = Some("rejected".into());
+            terminal.failure_kind = Some(tau_proto::ProviderFailureKind::RequestRejected);
+        }
+        h.handle_provider_response_finished(terminal)
+            .expect("terminal");
+        assert_eq!(
+            event_log_count(&h, |event| matches!(event,
+                Event::ProviderResponseFinished(response) if response.agent_prompt_id == prompt
+                    && response.provider_attempt.get() as usize == attempt
+            )),
+            1
+        );
+        if error {
+            assert!(matches!(
+                h.agent_runtime.agent_watch.provider_status[id.as_str()].state,
+                tau_proto::AgentWatchProviderState::TerminalError { attempt: 2, .. }
+            ));
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// A failed attempt releases new context without producing an assistant node,
 /// and its retry materializes that context under a fresh exact prompt identity.
 #[test]
@@ -654,7 +693,17 @@ fn provider_retry_rematerializes_new_context_without_failed_assistant() {
             category: tau_proto::ProviderRetryCategory::Transport,
             retry_after_millis: None,
             error: Some("connection lost".to_owned()),
-            usage: None,
+            usage: Some(tau_proto::ProviderTokenUsage {
+                prompt_sent_tokens: 10,
+                prompt_cached_tokens: 2,
+                prompt_cache_read_ceiling_tokens: Some(9),
+                cache: Some(Box::new(tau_proto::ProviderCacheUsage {
+                    read_tokens: Some(17),
+                    write_tokens: Some(4),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }),
             backend: None,
             provider_response_id: Some("failed-response-not-an-anchor".to_owned()),
             ws_pool_delta: None,
@@ -681,6 +730,20 @@ fn provider_retry_rematerializes_new_context_without_failed_assistant() {
             )
         })
         .clone();
+    let usage = failed.usage.as_ref().expect("known failed usage");
+    assert_eq!(usage.prompt_cached_tokens, 10);
+    assert_eq!(usage.prompt_cache_read_ceiling_tokens, None);
+    let cache = usage.cache.as_ref().expect("nested cache");
+    assert_eq!(cache.read_tokens, Some(10));
+    assert_eq!(cache.write_tokens, Some(0));
+    assert_eq!(
+        h.session_runtime
+            .current_session_state
+            .token_usage
+            .total
+            .cached_tokens,
+        10
+    );
     assert!(
         tree.prompt_started(&failed.retry.successor_agent_prompt_id)
             .is_none()

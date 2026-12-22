@@ -1536,7 +1536,7 @@ fn check_reactive_descendant(tool_round: bool, manual: bool, reopen: bool) {
             .provider_status
             .get(public_id.as_str())
             .map(|status| &status.state),
-        Some(tau_proto::AgentWatchProviderState::RecoveringContext { attempt: 4 })
+        Some(tau_proto::AgentWatchProviderState::RecoveringContext { attempt: 1 })
     ));
     let compact = if manual {
         h = restore_failed_reactive(h, &td, &compact);
@@ -1700,7 +1700,7 @@ fn check_reactive_descendant(tool_round: bool, manual: bool, reopen: bool) {
         rejected.output_length_disposition,
         tau_proto::OutputLengthDisposition::None
     );
-    assert_eq!(rejected.provider_attempt.get(), 4);
+    assert_eq!(rejected.provider_attempt.get(), 1);
     assert_eq!(
         responses
             .iter()

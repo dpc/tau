@@ -4547,9 +4547,9 @@ fn provider_retry_categories_map_to_watcher_categories() {
     }
 }
 
-/// The production finished-response path retains the matching retry attempt in
-/// its terminal update, clears retry state after success, and ignores duplicate
-/// or stale terminal responses without exposing raw provider text.
+/// The production finished-response path ignores advisory retry counts in
+/// its terminal ordinal, clears retry state after success, and ignores
+/// duplicate or stale terminal responses without exposing raw provider text.
 #[test]
 fn agent_watch_provider_terminal_ordering_attempt_and_success_cleanup() {
     let td = TempDir::new().expect("tempdir");
@@ -4667,7 +4667,7 @@ fn agent_watch_provider_terminal_ordering_attempt_and_success_cleanup() {
                     .map(|status| &status.state),
                 Some(tau_proto::AgentWatchProviderState::TerminalError {
                     failure_kind: tau_proto::ProviderFailureKind::RequestRejected,
-                    attempt: 18,
+                    attempt: 1,
                 })
             )
         })

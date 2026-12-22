@@ -161,6 +161,19 @@ fn provider_status_update_is_stale(
     ) {
         return true;
     }
+    // Advisory retry progress may report a higher local count than the
+    // durable response that starts recovery or settles this prompt.
+    if matches!(
+        current.state,
+        tau_proto::AgentWatchProviderState::Retrying { .. }
+    ) && matches!(
+        next.state,
+        tau_proto::AgentWatchProviderState::RecoveringContext { .. }
+            | tau_proto::AgentWatchProviderState::TerminalError { .. }
+            | tau_proto::AgentWatchProviderState::TerminalIncomplete { .. }
+    ) {
+        return false;
+    }
     matches!(
         (
             provider_status_attempt(&current.state),

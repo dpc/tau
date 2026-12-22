@@ -135,13 +135,13 @@ fn client_hello_acknowledges_matching_expected_session() {
 #[test]
 fn output_length_attempt_four_restores_late_watcher_terminal_incomplete() {
     let td = TempDir::new().expect("tempdir");
-    let mut h = echo_harness(td.path()).expect("start");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
     h.submit_user_prompt(test_session_id("s1"), "finish twice".to_owned())
         .expect("submit");
     let source = read_nth_prompt_created(&h, 0);
     h.handle_provider_response_finished(reasoning_only_length_response(&source, 11))
         .expect("source length response");
-    let successor = read_nth_prompt_created(&h, 1);
+    let mut successor = read_nth_prompt_created(&h, 1);
     let source_cid = h
         .agent_runtime
         .agent_registry
@@ -173,24 +173,12 @@ fn output_length_attempt_four_restores_late_watcher_terminal_incomplete() {
         .turn_state = AgentTurnState::AgentThinking {
         agent_prompt_id: test_agent_prompt_id("live-late-watcher"),
     };
-    let turn_generation = h.agent_runtime.agent_registry.agents[&source_cid]
-        .turn
-        .turn_generation;
-    h.agent_runtime.agent_watch.provider_status.insert(
-        public_id.to_string(),
-        tau_proto::AgentWatchProviderStatusNotification {
-            session_id: test_session_id("s1"),
-            subscription_id: String::new(),
-            turn_generation,
-            agent_prompt_id: successor.agent_prompt_id.clone(),
-            state: tau_proto::AgentWatchProviderState::Retrying {
-                category: tau_proto::AgentWatchProviderCategory::Transport,
-                attempt: 3,
-                next_retry_delay_secs: 0,
-            },
-            initial: false,
-        },
-    );
+    use super::super::dispatch::provider_retry::{fail_transport, make_retry_due};
+    for index in 2..=4 {
+        fail_transport(&mut h, source.agent_id.clone(), &successor.agent_prompt_id);
+        make_retry_due(&mut h, &source_cid);
+        successor = read_nth_prompt_created(&h, index);
+    }
     let mut successor_response = reasoning_only_length_response(&successor, 13);
     successor_response.provider_attempt =
         tau_proto::ProviderAttempt::new(99).expect("nonzero attempt");
@@ -229,7 +217,7 @@ fn output_length_attempt_four_restores_late_watcher_terminal_incomplete() {
             .iter()
             .filter(|event| matches!(event, Event::AgentPromptCreated(_)))
             .count(),
-        2
+        5
     );
     assert_eq!(
         h.session_runtime
