@@ -198,6 +198,55 @@ impl Harness {
         self.release_ui_main_demands(None);
     }
 
+    /// Undo the provisional runtime before replay can snapshot it. Creation
+    /// committed independently, but there is no membership to unload.
+    pub(super) fn reject_main_candidate_load(
+        &mut self,
+        load: &tau_proto::SessionAgentLoaded,
+        reason: &str,
+    ) {
+        let agent = &load.agent_id;
+        if !load.main
+            || load.session_id != self.session_runtime.current_session_id
+            || self
+                .session_runtime
+                .current_session_state
+                .main_candidate
+                .as_ref()
+                != Some(agent)
+            || self.retained_main_agent_id().is_some()
+            || self
+                .prompt_coordination
+                .context_discovery
+                .pending_agents
+                .get(agent)
+                .is_none_or(|pending| pending.initialization_id != load.agent_initialization_id)
+        {
+            return;
+        }
+
+        self.session_runtime.current_session_state.main_candidate = None;
+        let registry = &mut self.agent_runtime.agent_registry;
+        registry.session_loaded.remove(agent);
+        registry.session_ever_loaded.remove(agent);
+        self.retire_unavailable_main_context(agent);
+        // Live observers can already have seen AgentStarted. Discard the
+        // initial navigation snapshot queued behind membership and retire
+        // the visible runtime without asserting a membership change.
+        self.runtime_io.publication.deferred.retain(|publish| {
+            !matches!(publish.event(), Event::AgentStatsUpdated(stats) if &stats.agent_id == agent)
+        });
+        self.fail_agent_initialization(agent, reason);
+        self.publish_event(
+            None,
+            Event::AgentRuntimeUnavailable(tau_proto::AgentRuntimeUnavailable {
+                session_id: load.session_id.clone(),
+                agent_id: agent.clone(),
+            }),
+        );
+        self.fail_ui_main_demands(reason);
+    }
+
     /// Failure of main selection does not imply failure of replay. Preserve
     /// the bootstrap rejection and notify each requester before catch-up.
     pub(super) fn fail_ui_main_demands(&mut self, error: &str) {

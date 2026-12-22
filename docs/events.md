@@ -239,9 +239,9 @@ membership journal, not a transcript.
   from cold resume. Interceptors cannot drop or rewrite this immutable
   membership fact.
 - **`agent.runtime_unavailable`** — Harness-owned transient notification that a
-  loaded agent cannot provide live runtime context. It removes UI eligibility
-  without changing durable membership. Failed main
-  initialization preserves the canonical session binding.
+  runtime is no longer available. It removes UI eligibility without changing
+  durable membership. A failed first main load can retire a visible runtime
+  before membership commits. A previously bound main keeps its binding.
 - **`session.agent_unloaded`** — Membership fact: a global agent is no longer
   loaded into this session. Like load facts, this is durable for durable agents
   and memory-only for ephemeral agents. Interceptors cannot drop or rewrite this

@@ -3223,12 +3223,12 @@ pub struct SessionAgentUnloaded {
     pub agent_id: AgentId,
 }
 
-/// Transient loss of an agent runtime while its durable membership remains.
+/// Transient loss of an agent runtime without changing durable membership.
 ///
 /// This does not unload, delete, or replace the session's main identity.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentRuntimeUnavailable {
-    /// Session that retains the unavailable agent's membership.
+    /// Session that hosted the runtime, even if its first load failed.
     pub session_id: SessionId,
     /// Agent whose current runtime is no longer usable.
     pub agent_id: AgentId,

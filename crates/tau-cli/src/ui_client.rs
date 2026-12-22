@@ -424,6 +424,7 @@ pub(crate) fn chat_subscription_selectors() -> Vec<EventSelector> {
         EventSelector::Exact(E::AGENT_ATTENTION_REQUESTED),
         EventSelector::Exact(E::AGENT_USER_INTERACTION_RECORDED),
         EventSelector::Exact(E::AGENT_STATS_UPDATED),
+        EventSelector::Exact(E::AGENT_RUNTIME_UNAVAILABLE),
         EventSelector::Exact(E::AGENT_STARTED),
         EventSelector::Exact(E::AGENT_DISPLAY_NAME_SET),
         // Session and provider state rendered by the UI. Provider prompt
@@ -497,6 +498,7 @@ pub(crate) fn chat_subscribe_message() -> HarnessInputMessage {
         EventName::AGENT_PROMPT_FAILED,
         EventName::AGENT_PROMPT_REJECTED,
         EventName::AGENT_PROMPT_RECALLED,
+        EventName::AGENT_RUNTIME_UNAVAILABLE,
         EventName::PROVIDER_PROMPT_SUBMITTED,
         EventName::PROVIDER_RESPONSE_UPDATED,
         EventName::TOOL_PROGRESS,

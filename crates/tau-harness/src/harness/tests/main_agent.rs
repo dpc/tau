@@ -3023,3 +3023,251 @@ fn unavailable_priority_winner_does_not_fall_back_or_promote_worker() {
     assert!(h.agent_runtime.agent_registry.agents.contains_key(&worker));
     h.shutdown().expect("shutdown");
 }
+
+/// Both live-only UI subscriptions need a replay boundary even if canonical
+/// membership fails after the prompt-free creation record has committed.
+#[test]
+fn parked_first_main_settles_both_ui_subscriptions() {
+    for reject in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        configure_main_role(&mut h, "engineer");
+        let worker =
+            h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+        connect_test_tool(&mut h, "load-gate");
+        h.handle_extension_event(
+            "load-gate",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::SESSION_AGENT_LOADED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("intercept main membership");
+
+        let observer = connect_test_client(&mut h, "observer", tau_proto::ClientKind::Ui);
+        h.complete_subscription(
+            &crate::test_connection_id("observer"),
+            vec![],
+            [
+                tau_proto::EventName::AGENT_STARTED,
+                tau_proto::EventName::AGENT_STATS_UPDATED,
+                tau_proto::EventName::AGENT_RUNTIME_UNAVAILABLE,
+            ]
+            .into_iter()
+            .map(EventSelector::Exact)
+            .collect(),
+        )
+        .expect("watch live navigation");
+        let sinks = ["ui-one", "ui-two"].map(|name| {
+            let sink = connect_test_client(&mut h, name, tau_proto::ClientKind::Ui);
+            let id = crate::test_connection_id(name);
+            h.handle_client_message_disposition(&id, HarnessInputMessage::UiEnsureMainAgent)
+                .expect("demand");
+            h.complete_subscription(
+                &id,
+                vec![],
+                vec![EventSelector::Exact(
+                    tau_proto::EventName::SESSION_AGENT_LOADED,
+                )],
+            )
+            .expect("subscribe");
+            assert!(sink.lock().expect("sink").iter().all(|f| !matches!(
+                peel_inner_event(&f.frame),
+                Some(Event::SessionReplayComplete(_))
+            )));
+            sink
+        });
+        assert_eq!(h.ui_runtime.main_demand_clients.len(), 2);
+        let main = h
+            .session_runtime
+            .current_session_state
+            .main_candidate
+            .clone()
+            .expect("one candidate");
+        assert_ne!(worker, main);
+        assert_eq!(h.agent_runtime.agent_registry.agents.len(), 2);
+        assert!(h.main_agent_id().is_none());
+        assert!(
+            h.session_runtime
+                .agent_store
+                .agent_has_committed_identity(&main)
+        );
+        assert!(h.live_consent_owner(&main).is_none());
+        if reject {
+            reject_next_semantic_admission(&h);
+        }
+        h.handle_extension_event(
+            "load-gate",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("resolve main membership");
+
+        let expected = (!reject).then_some(&main);
+        assert_eq!(h.main_agent_id(), expected);
+        let navigation = observer
+            .lock()
+            .expect("observer")
+            .iter()
+            .filter_map(|f| match peel_inner_event(&f.frame)? {
+                Event::AgentStarted(e) if e.agent_id == main => Some("created"),
+                Event::AgentStatsUpdated(e) if e.agent_id == main => Some("stats"),
+                Event::AgentRuntimeUnavailable(e) if e.agent_id == main => Some("retired"),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if reject {
+            assert_eq!(navigation, ["created", "retired"]);
+        } else {
+            assert_eq!(navigation.last(), Some(&"stats"));
+        }
+        let events = event_log_events(&h);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::SessionAgentLoaded(load) if load.main))
+                .count(),
+            usize::from(!reject)
+        );
+        assert!(events.iter().all(|e| !matches!(
+            e,
+            Event::AgentPromptSubmitted(_) | Event::AgentPromptStarted(_)
+        )));
+        for sink in sinks {
+            let frames = sink.lock().expect("sink");
+            let boundaries = frames
+                .iter()
+                .filter_map(|f| match peel_inner_event(&f.frame) {
+                    Some(Event::SessionReplayComplete(done)) => Some(done),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                boundaries.len(),
+                1,
+                "reject={reject}, outstanding={:?}",
+                h.ui_runtime.main_demand_clients
+            );
+            assert_eq!(boundaries[0].main_agent_id.as_ref(), expected);
+            assert!(boundaries[0].error.is_none());
+            if reject {
+                assert!(frames.iter().any(|f| matches!(
+                    peel_inner_event(&f.frame),
+                    Some(Event::HarnessNotice(n)) if n.message.contains("rejected by session store")
+                )));
+            }
+        }
+        assert!(h.ui_runtime.main_demand_clients.is_empty());
+
+        if reject {
+            let registry = &h.agent_runtime.agent_registry;
+            assert!(
+                h.session_runtime
+                    .current_session_state
+                    .main_candidate
+                    .is_none()
+            );
+            assert!(!registry.agent_routes.contains_key(&main));
+            assert_eq!(registry.agents.len(), 1);
+            assert!(registry.session_loaded.contains(&worker));
+            assert!(!registry.session_loaded.contains(&main));
+            assert!(!registry.session_ever_loaded.contains(&main));
+            assert!(!registry.navigation_modes.contains_key(&main));
+            assert!(!h.history_load_is_pending(&main));
+            assert!(
+                events
+                    .iter()
+                    .all(|e| !matches!(e, Event::SessionAgentUnloaded(u) if u.agent_id == main))
+            );
+        }
+
+        let late = connect_test_client(&mut h, "late", tau_proto::ClientKind::Ui);
+        let id = crate::test_connection_id("late");
+        h.handle_client_message_disposition(&id, HarnessInputMessage::UiEnsureMainAgent)
+            .expect("late demand");
+        h.complete_subscription(&id, vec![], vec![])
+            .expect("late subscribe");
+        assert!(late.lock().expect("sink").iter().any(|f| matches!(
+            peel_inner_event(&f.frame),
+            Some(Event::SessionReplayComplete(done))
+                if done.error.is_none() && done.main_agent_id.as_ref() == expected
+        )));
+
+        h.shutdown().expect("shutdown");
+        drop(h);
+        let mut resumed = quiet_provider_harness_with_start_reason(
+            td.path(),
+            tau_proto::SessionStartReason::Resume,
+        )
+        .expect("resume");
+        assert_eq!(resumed.main_agent_id(), expected);
+        configure_main_role(&mut resumed, "engineer");
+        let bound = resumed
+            .ensure_main_agent()
+            .expect("resolve")
+            .expect("bound");
+        assert_ne!(bound, worker);
+        assert_eq!(bound == main, !reject);
+        assert_eq!(resumed.main_agent_id(), Some(&bound));
+        assert!(event_log_events(&resumed).iter().all(|e| !matches!(
+            e,
+            Event::AgentPromptSubmitted(_) | Event::AgentPromptStarted(_)
+        )));
+        resumed.shutdown().expect("shutdown");
+    }
+}
+
+/// A rejection nested inside startup catch-up leaves replay to its caller.
+#[test]
+fn synchronous_main_load_rejection_finishes_startup_replay_once() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let session = h.session_runtime.current_session_id.clone();
+    h.prompt_coordination
+        .context_discovery
+        .initialized_sessions
+        .remove(&session);
+    let sink = connect_test_client(&mut h, "main-ui", tau_proto::ClientKind::Ui);
+    let id = crate::test_connection_id("main-ui");
+    h.handle_client_message_disposition(&id, HarnessInputMessage::UiEnsureMainAgent)
+        .expect("demand");
+    h.complete_subscription(
+        &id,
+        vec![],
+        vec![EventSelector::Exact(
+            tau_proto::EventName::SESSION_AGENT_LOADED,
+        )],
+    )
+    .expect("subscribe");
+    h.prompt_coordination
+        .context_discovery
+        .initialized_sessions
+        .insert(session);
+    h.session_runtime
+        .persistence_owner
+        .as_ref()
+        .expect("owner")
+        .reject_admissions_after_for_test(1, 1);
+    h.catch_up_subscribers_after_session_init();
+    assert!(
+        event_log_events(&h)
+            .iter()
+            .any(|e| matches!(e, Event::AgentRuntimeUnavailable(_)))
+    );
+    assert!(h.agent_runtime.agent_registry.agents.is_empty());
+    let frames = sink.lock().expect("sink");
+    let boundaries = frames
+        .iter()
+        .filter_map(|f| match peel_inner_event(&f.frame) {
+            Some(Event::SessionReplayComplete(done)) => Some(done),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(boundaries.len(), 1);
+    assert!(boundaries[0].main_agent_id.is_none());
+    assert!(boundaries[0].error.is_none());
+}

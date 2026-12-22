@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Treat `agent.runtime_unavailable` as a runtime update, not proof of membership.
+It can follow `agent.started` when the first main load fails before
+`session.agent_loaded`. The wire format is unchanged.
+
 Protocol 30.2 adds `UiRetryExtensionRequest.restart_running`. Set it to
 `false` to keep retrying only exhausted extensions. With a name and `true`,
 a supporting harness can also interrupt a running extension.

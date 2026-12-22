@@ -110,6 +110,7 @@ fn chat_subscription_keeps_runtime_side_effects_live_only() {
     for event in [
         EventName::AGENT_PROMPT_TERMINATED,
         EventName::AGENT_PROMPT_RECALLED,
+        EventName::AGENT_RUNTIME_UNAVAILABLE,
         EventName::PROVIDER_PROMPT_SUBMITTED,
         EventName::PROVIDER_RESPONSE_UPDATED,
         EventName::TOOL_PROGRESS,
