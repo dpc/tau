@@ -335,9 +335,7 @@ pub(super) async fn stream(
         }
         let body = read_capped_error_body(
             response,
-            &websocket_url,
             is_canceled,
-            network,
             deadlines::StreamDeadlines::new(Instant::now()),
         )
         .await

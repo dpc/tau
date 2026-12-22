@@ -2141,12 +2141,11 @@ async fn chat_completions_stream_async(
                     bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
                 }
                 Ok(Ok(None)) => break,
-                Ok(Err(error)) => {
-                    return Err(LlmError::Outbound(network.reqwest_error(
-                        context.url,
-                        tau_provider::OutboundPhase::Body,
-                        &error,
-                    )));
+                Ok(Err(_)) => {
+                    // Keep the status and Retry-After, but never classify a
+                    // partial body.
+                    bytes.clear();
+                    break;
                 }
                 Err(_) => {}
             }

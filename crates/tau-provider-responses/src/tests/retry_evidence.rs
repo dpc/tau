@@ -3,6 +3,16 @@ use super::*;
 /// Exercise the real HTTP error path, including failed WebSocket upgrades,
 /// without an external provider or transport fallback.
 fn rejected_http(transport: Transport, status: u16, body: String, headers: &str) -> AttemptOutcome {
+    rejected_http_with_length(transport, status, body.len(), body, headers)
+}
+
+fn rejected_http_with_length(
+    transport: Transport,
+    status: u16,
+    length: usize,
+    body: String,
+    headers: &str,
+) -> AttemptOutcome {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind rejection server");
     let address = listener.local_addr().expect("rejection server address");
     let headers = headers.to_owned();
@@ -28,8 +38,7 @@ fn rejected_http(transport: Transport, status: u16, body: String, headers: &str)
         }
         write!(
             socket,
-            "HTTP/1.1 {status} Rejected\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n{headers}\r\n{body}",
-            body.len()
+            "HTTP/1.1 {status} Rejected\r\ncontent-type: application/json\r\ncontent-length: {length}\r\nconnection: close\r\n{headers}\r\n{body}",
         ).expect("write rejection");
     });
     let outcome = run_attempt(
@@ -51,6 +60,24 @@ fn rejected_http(transport: Transport, status: u16, body: String, headers: &str)
     );
     join_websocket_peer(server);
     outcome
+}
+
+/// A valid JSON prefix of a truncated body cannot override the HTTP rejection.
+#[test]
+fn truncated_error_body_preserves_retry_after() {
+    for transport in [Transport::Sse, Transport::Websocket] {
+        let AttemptOutcome::Retryable { decision, .. } = rejected_http_with_length(
+            transport,
+            429,
+            100,
+            r#"{"error":{"code":"invalid_request_error"}}"#.to_owned(),
+            "Retry-After: 600\r\n",
+        ) else {
+            panic!("truncated 429 must retry");
+        };
+        assert_eq!(decision.class, RetryClass::Throttle);
+        assert_eq!(decision.retry_after, Some(Duration::from_secs(600)));
+    }
 }
 
 /// Reviewed structured evidence must survive conflicting numeric statuses on

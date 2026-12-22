@@ -2821,9 +2821,7 @@ async fn stream_sse(
         }
         let body = read_capped_error_body(
             response,
-            &url,
             is_canceled,
-            network,
             deadlines::StreamDeadlines::new(Instant::now()),
         )
         .await
@@ -2909,9 +2907,7 @@ async fn stream_sse(
 
 async fn read_capped_error_body(
     mut response: reqwest::Response,
-    url: &str,
     is_canceled: &mut impl FnMut() -> bool,
-    network: &tau_provider::OutboundNetworkPolicy,
     deadlines: deadlines::StreamDeadlines,
 ) -> Result<String, Error> {
     let mut body = Vec::new();
@@ -2919,9 +2915,7 @@ async fn read_capped_error_body(
         let mut next_chunk = Box::pin(response.chunk());
         let chunk = loop {
             tokio::select! {
-                chunk = &mut next_chunk => break chunk.map_err(|error| Error::Outbound(
-                    network.reqwest_error(url, tau_provider::OutboundPhase::Body, &error)
-                ))?,
+                chunk = &mut next_chunk => break chunk,
                 () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadlines.next_deadline())) => {
                     return Err(Error::StreamFailure);
                 }
@@ -2935,7 +2929,19 @@ async fn read_capped_error_body(
                 }
             }
         };
-        let Some(chunk) = chunk else { break };
+        if is_canceled() {
+            return Err(Error::Canceled);
+        }
+        if deadlines.expired(Instant::now()) {
+            return Err(Error::StreamFailure);
+        }
+        let chunk = match chunk {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            // Keep the status and Retry-After, but never classify a partial
+            // body.
+            Err(_) => return Ok(String::new()),
+        };
         let remaining = (MAX_HTTP_ERROR_BODY_BYTES as usize).saturating_sub(body.len());
         body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
     }

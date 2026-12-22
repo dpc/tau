@@ -79,6 +79,39 @@ fn configured_idle_timeout_preserves_semantic_deadline_bounds() {
     assert!(matches!(canceled, Err(LlmError::Canceled)));
 }
 
+/// A valid JSON prefix of a truncated body cannot override the HTTP rejection.
+#[test]
+fn truncated_error_body_preserves_retry_after() {
+    let server = ScriptedTcpServer::spawn(|mut socket| {
+        let mut request = [0_u8; 16 * 1024];
+        let _ = path_std_io::Read::read(&mut socket, &mut request).expect("request");
+        socket
+            .write_all(
+                b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 600\r\n\
+                  Content-Length: 100\r\nConnection: close\r\n\r\n\
+                  {\"error\":{\"code\":\"context_length_exceeded\"}}",
+            )
+            .expect("response");
+    });
+    let mut configured = provider();
+    configured.base_url = format!("http://{}/v1", server.address());
+    let outcome = run_attempt(
+        &prompt(),
+        &resolved_provider(&configured),
+        &configured.models[0],
+        false,
+        &mut |_| {},
+        &mut || false,
+        &tau_provider::OutboundNetworkPolicy::from_environment(BTreeMap::new(), None),
+    );
+    server.finish();
+    let AttemptOutcome::Retryable { decision, .. } = outcome else {
+        panic!("truncated 429 must retry");
+    };
+    assert_eq!(decision.class, RetryClass::Throttle);
+    assert_eq!(decision.retry_after, Some(Duration::from_secs(600)));
+}
+
 /// Production HTTP dispatch honors configured idle seconds while waiting for
 /// headers; advancing only the test clock avoids a ten-minute regression test.
 #[test]

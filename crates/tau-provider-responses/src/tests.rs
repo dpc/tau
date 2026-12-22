@@ -4385,9 +4385,7 @@ fn compressed_error_body_read_is_capped_after_decoding() {
             .expect("response");
         read_capped_error_body(
             response,
-            &url,
             &mut || false,
-            &network,
             deadlines::StreamDeadlines::new(Instant::now()),
         )
         .await
