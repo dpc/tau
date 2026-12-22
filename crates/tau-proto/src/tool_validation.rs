@@ -213,8 +213,10 @@ impl ToolSpec {
 /// Tau tool schemas intentionally use a small JSON Schema subset: object
 /// properties, required fields, closed objects via `additionalProperties:
 /// false`, primitive `type`, `enum`, array `items`, and numeric/string/array
-/// bounds. Unknown schema keywords are ignored so richer third-party schemas do
-/// not become harness errors.
+/// bounds. Length and item bounds accept nonnegative integral schema numbers,
+/// including floating-point spellings such as `1.0` and `-0.0`. Unknown schema
+/// keywords are ignored so richer third-party schemas do not become harness
+/// errors.
 pub fn validate_tool_arguments(
     tool: &ToolSpec,
     arguments: &CborValue,
@@ -1369,22 +1371,16 @@ fn validate_array_schema(
     path: &str,
     work: &mut ValidationWork,
 ) -> Result<(), ToolArgumentValidationError> {
-    if let Some(min_items) = schema
-        .get("minItems")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok())
-        && values.len() < min_items
+    if let Some(min_items) =
+        violated_count_bound(schema.get("minItems"), values.len(), Ordering::Less)
     {
         return Err(ToolArgumentValidationError::new(
             path,
             format!("must contain at least {min_items} item(s)"),
         ));
     }
-    if let Some(max_items) = schema
-        .get("maxItems")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok())
-        && max_items < values.len()
+    if let Some(max_items) =
+        violated_count_bound(schema.get("maxItems"), values.len(), Ordering::Greater)
     {
         return Err(ToolArgumentValidationError::new(
             path,
@@ -1408,29 +1404,40 @@ fn validate_string_schema(
     path: &str,
 ) -> Result<(), ToolArgumentValidationError> {
     let len = text.chars().count();
-    if let Some(min_len) = schema
-        .get("minLength")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok())
-        && len < min_len
-    {
+    if let Some(min_len) = violated_count_bound(schema.get("minLength"), len, Ordering::Less) {
         return Err(ToolArgumentValidationError::new(
             path,
             format!("must contain at least {min_len} character(s)"),
         ));
     }
-    if let Some(max_len) = schema
-        .get("maxLength")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|value| usize::try_from(value).ok())
-        && max_len < len
-    {
+    if let Some(max_len) = violated_count_bound(schema.get("maxLength"), len, Ordering::Greater) {
         return Err(ToolArgumentValidationError::new(
             path,
             format!("must contain at most {max_len} character(s)"),
         ));
     }
     Ok(())
+}
+
+/// Returns a violated nonnegative integral schema count without rounding the
+/// actual count or narrowing the bound to a machine word.
+fn violated_count_bound(
+    bound: Option<&serde_json::Value>,
+    count: usize,
+    violation: Ordering,
+) -> Option<&serde_json::Number> {
+    let bound = bound?.as_number()?;
+    let count = count as u64;
+    let order = if let Some(bound) = bound.as_u64() {
+        count.cmp(&bound)
+    } else {
+        let bound = bound.as_f64()?;
+        if bound < 0.0 || bound.fract() != 0.0 {
+            return None;
+        }
+        compare_float_integer(bound, i128::from(count))?.reverse()
+    };
+    (order == violation).then_some(bound)
 }
 
 /// Checks the numeric domain of values a permissive schema otherwise skips.

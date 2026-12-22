@@ -376,6 +376,103 @@ fn repaired_integer_must_satisfy_float_bound() {
     assert!(validate_tool_arguments(&tool, &over_maximum.arguments).is_err());
 }
 
+/// Enforces integral count keywords even when the schema uses a float
+/// spelling and arrives over the wire.
+#[test]
+fn integral_float_count_bounds_are_enforced_after_wire_roundtrip() {
+    use serde_json::json;
+
+    for (keyword, limit, accepted, rejected, expected) in [
+        (
+            "minLength",
+            json!(1.0),
+            json!("é"),
+            json!(""),
+            "at least 1.0 character(s)",
+        ),
+        (
+            "minLength",
+            json!(1),
+            json!("é"),
+            json!(""),
+            "at least 1 character(s)",
+        ),
+        (
+            "maxLength",
+            json!(1.0),
+            json!("é"),
+            json!("é😀"),
+            "at most 1.0 character(s)",
+        ),
+        (
+            "minItems",
+            json!(1.0),
+            json!([1]),
+            json!([]),
+            "at least 1.0 item(s)",
+        ),
+        (
+            "maxItems",
+            json!(1.0),
+            json!([1]),
+            json!([1, 2]),
+            "at most 1.0 item(s)",
+        ),
+        (
+            "maxItems",
+            json!(1),
+            json!([1]),
+            json!([1, 2]),
+            "at most 1 item(s)",
+        ),
+        (
+            "maxItems",
+            json!(-0.0),
+            json!([]),
+            json!([1]),
+            "at most -0.0 item(s)",
+        ),
+    ] {
+        let tool = strict_tool(json!({ (keyword): limit }));
+        let wire = crate::encode_message_to_vec(&tool).expect("encode count bound schema");
+        let tool: ToolSpec =
+            crate::decode_message_from_slice(&wire).expect("decode count bound schema");
+        assert_eq!(
+            validate_tool_arguments(&tool, &crate::json_to_cbor(&accepted)),
+            Ok(())
+        );
+        let error = validate_tool_arguments(&tool, &crate::json_to_cbor(&rejected))
+            .expect_err("argument violates count bound");
+        assert_eq!(error.to_string(), format!("must contain {expected}"));
+    }
+}
+
+/// Leaves malformed bounds ignored and instance type rules unchanged while
+/// enforcing minima beyond the largest possible argument count.
+#[test]
+fn count_bounds_do_not_narrow_to_the_argument_count_range() {
+    use serde_json::json;
+
+    let empty = CborValue::Array(Vec::new());
+    let one = CborValue::Text("a".to_owned());
+    for (schema, arguments) in [
+        (json!({"minItems": 1.5}), &empty),
+        (json!({"maxLength": -1.0}), &one),
+        (json!({"maxItems": 1e100}), &empty),
+    ] {
+        assert_eq!(validate_argument_schema(&schema, arguments), Ok(()));
+    }
+    assert!(
+        validate_argument_schema(&json!({"minLength": 1e100}), &one)
+            .expect_err("an unreachably large minimum rejects the short string")
+            .message
+            .starts_with("must contain at least ")
+    );
+    let error = validate_argument_schema(&json!({"type": "integer"}), &CborValue::Float(1.0))
+        .expect_err("instance integer types still require a CBOR integer");
+    assert_eq!(error.message, "expected integer, got number");
+}
+
 /// Permissive schema branches reject non-finite values, including in wire
 /// registration examples, without exposing undeclared property names.
 #[test]
