@@ -732,6 +732,13 @@ impl Harness {
                     |agent_id| self.agent_has_idle_preventing_work(cid, agent_id),
                 )
             })
+            // A coordinated start can own work before its child runtime exists.
+            || !self
+                .agent_runtime
+                .agent_registry
+                .start_coordinator
+                .operations
+                .is_empty()
             || !self.ui_runtime.pending_action_invocations.is_empty()
             || !self.ui_runtime.pending_retry_prompts.is_empty()
             || !self.ui_runtime.pending_bootstrap_creates.is_empty()

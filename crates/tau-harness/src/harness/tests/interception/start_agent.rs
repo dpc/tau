@@ -285,6 +285,70 @@ fn dropped_request_has_no_start_agent_effect() {
     }));
 }
 
+/// A headless extension start holds the session open through its terminal,
+/// even when publication is parked before any child runtime exists.
+#[test]
+fn accepted_extension_start_prevents_idle_session_shutdown() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let requester = connect_ready_configured_extension(
+        &mut h,
+        "requester",
+        "requester",
+        tau_proto::ClientKind::Action,
+    );
+    connect_test_tool(&mut h, "creation-interceptor");
+    h.handle_extension_message(
+        &crate::test_connection_id("creation-interceptor"),
+        TestMessage::Intercept(Intercept {
+            selectors: vec![
+                EventSelector::Exact(tau_proto::EventName::AGENT_STARTED),
+                EventSelector::Exact(tau_proto::EventName::AGENT_START_FAILED),
+            ],
+            priority: InterceptionPriority::new(0),
+        }),
+    )
+    .expect("register interceptor");
+
+    let idle_limit = Duration::from_secs(1);
+    h.config.accepted_harness_settings.session_idle_shutdown =
+        Some("1s".parse().expect("positive duration"));
+    h.runtime_io.idle_session = IdleSession::new(Some(idle_limit));
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("requester"),
+        request_event("idle-start", "initial"),
+    )
+    .expect("park creation");
+    assert!(directed_acceptance(&requester, "idle-start").is_some());
+    assert!(directed_result(&requester, "idle-start").is_none());
+    let accepted_at = Instant::now();
+    h.checkpoint_idle_session(accepted_at, true);
+    let delayed = accepted_at + idle_limit * 2;
+    h.checkpoint_idle_session(delayed, false);
+    assert_eq!(h.runtime_io.idle_session.deadline(), None);
+
+    let reply = |h: &mut Harness, action| {
+        h.handle_extension_event(
+            "creation-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+        )
+        .expect("reply to interceptor");
+    };
+    reply(&mut h, InterceptAction::Drop);
+    h.checkpoint_idle_session(delayed + idle_limit, false);
+    assert_eq!(h.runtime_io.idle_session.deadline(), None);
+    assert!(directed_result(&requester, "idle-start").is_none());
+
+    reply(&mut h, InterceptAction::Pass(None));
+    assert!(directed_result(&requester, "idle-start").is_some_and(|result| result.error.is_some()));
+    let settled = delayed + idle_limit * 2;
+    h.checkpoint_idle_session(settled, false);
+    assert_eq!(
+        h.runtime_io.idle_session.deadline(),
+        Some(settled + idle_limit)
+    );
+}
+
 /// Dropping the first post-accept phase closes the accepted obligation exactly
 /// once without exposing creation, membership, prompt, or dispatch.
 #[test]
