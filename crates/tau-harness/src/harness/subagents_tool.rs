@@ -2702,6 +2702,21 @@ impl Harness {
             }
         }
         let recipient_id = crate::parse_agent_id(&recipient_id);
+        // Local delivery reports success immediately; it has no peer ACK to
+        // revalidate after a parked first load. Only coordinated starts own
+        // pending-start input before membership commits.
+        let registry = &self.agent_runtime.agent_registry;
+        if self.history_load_is_pending(&recipient_id)
+            && !registry.roster_ever_loaded.contains(&recipient_id)
+            && !registry
+                .start_coordinator
+                .agents
+                .contains_key(&recipient_id)
+        {
+            return Err(format!(
+                "message recipient is still loading: `{recipient_id}`"
+            ));
+        }
         let message_id = message_id.unwrap_or_else(|| next_agent_message_id(&sender_id));
         if kind == tau_proto::AgentMessageKind::Message {
             self.publish_for_agent_from(

@@ -3022,6 +3022,7 @@ mod compaction_recall;
 mod config_error;
 mod dedup;
 mod dispatch;
+mod first_membership;
 mod history_reader;
 mod idle_session;
 mod image_admission;

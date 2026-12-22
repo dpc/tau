@@ -12,7 +12,7 @@ fn test_session_id(id: &str) -> tau_proto::SessionId {
 }
 
 /// Build one current-session request from the configured test bridge.
-fn resolve(h: &mut Harness, role: Option<&str>, mode: Mode) -> Outcome {
+pub(super) fn resolve(h: &mut Harness, role: Option<&str>, mode: Mode) -> Outcome {
     h.resolve_bridge_receiver(
         &crate::test_connection_id("bridge"),
         &BridgeReceiverRequest {

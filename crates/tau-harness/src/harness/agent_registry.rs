@@ -2000,13 +2000,7 @@ impl Harness {
             .restored_unavailable
             .contains_key(&agent_id);
         if unavailable_delegate {
-            self.prompt_coordination
-                .context_discovery
-                .retire_agent(&agent_id);
-            self.agent_runtime
-                .agent_registry
-                .navigation_modes
-                .remove(&agent_id);
+            self.retire_unavailable_agent_context(&agent_id);
         }
         if unavailable_delegate || !self.unload_agent_from_session_if_loaded(&session_id, &agent_id)
         {
@@ -2085,7 +2079,7 @@ impl Harness {
             // already settled prompt/accounting ownership; let its runtime-only
             // retirement branch finish instead of attempting a forbidden
             // unload.
-            self.retire_unavailable_main_context(&agent_id_proto);
+            self.retire_unavailable_agent_context(&agent_id_proto);
             return false;
         }
         let already_loaded = self
@@ -2893,6 +2887,69 @@ impl Harness {
                     }),
                 );
             }
+        }
+    }
+
+    /// Drops failed runtime discovery without changing membership.
+    fn retire_unavailable_agent_context(&mut self, agent: &AgentId) {
+        self.prompt_coordination
+            .context_discovery
+            .retire_agent(agent);
+        self.agent_runtime
+            .agent_registry
+            .navigation_modes
+            .remove(agent);
+    }
+
+    /// Undo the provisional runtime before replay can snapshot it. Creation
+    /// committed independently, but there is no membership to unload.
+    pub(super) fn reject_first_agent_load(
+        &mut self,
+        load: &tau_proto::SessionAgentLoaded,
+        reason: &str,
+    ) {
+        let agent = &load.agent_id;
+        if load.session_id != self.session_runtime.current_session_id
+            || self
+                .agent_runtime
+                .agent_registry
+                .roster_ever_loaded
+                .contains(agent)
+            || load.main != self.is_main_agent_load(agent)
+            || (load.main && self.retained_main_agent_id().is_some())
+            || self
+                .prompt_coordination
+                .context_discovery
+                .pending_agents
+                .get(agent)
+                .is_none_or(|pending| pending.initialization_id != load.agent_initialization_id)
+        {
+            return;
+        }
+
+        if load.main {
+            self.session_runtime.current_session_state.main_candidate = None;
+        }
+        let registry = &mut self.agent_runtime.agent_registry;
+        registry.session_loaded.remove(agent);
+        registry.session_ever_loaded.remove(agent);
+        self.retire_unavailable_agent_context(agent);
+        // Live observers can already have seen AgentStarted. Discard the
+        // initial navigation snapshot queued behind membership and retire
+        // the visible runtime without asserting a membership change.
+        self.runtime_io.publication.deferred.retain(|publish| {
+            !matches!(publish.event(), Event::AgentStatsUpdated(stats) if &stats.agent_id == agent)
+        });
+        self.fail_agent_initialization(agent, reason);
+        self.publish_event(
+            None,
+            Event::AgentRuntimeUnavailable(tau_proto::AgentRuntimeUnavailable {
+                session_id: load.session_id.clone(),
+                agent_id: agent.clone(),
+            }),
+        );
+        if load.main {
+            self.fail_ui_main_demands(reason);
         }
     }
 

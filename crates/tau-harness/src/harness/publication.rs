@@ -3044,8 +3044,11 @@ impl Harness {
                     "dropping event rejected by session store"
                 );
                 let reason = format!("event {} rejected by session store: {error}", event.name());
-                if let Event::SessionAgentLoaded(load) = &event {
-                    self.reject_main_candidate_load(load, &reason);
+                if start_owner.is_none()
+                    && peer_context.reload.is_none()
+                    && let Event::SessionAgentLoaded(load) = &event
+                {
+                    self.reject_first_agent_load(load, &reason);
                 }
                 match ui_interaction.take() {
                     Some(owner) if matches!(&event, Event::AgentHeadMoved(_)) => {
