@@ -78,6 +78,10 @@ authoritative and fail closed until an explicit absolute setter repairs them.
 See
 [SPEC-agent-metadata-requests-and-canonical-facts](../../../specs/SPEC-agent-metadata-requests-and-canonical-facts.md).
 
+The initial default write carries a fresh mutation id for that load. A matching
+refusal while readiness still depends on the write ends the connection so the
+harness can release its wait.
+
 If a matching `AgentMetadataSetRejected` arrives before the echo, the setter
 returns an error or honors a pending cancellation. The cwd stays unchanged.
 The rejection must match the agent, key, and mutation id.

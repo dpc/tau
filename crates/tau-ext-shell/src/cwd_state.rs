@@ -30,6 +30,14 @@ pub(crate) enum WorkdirSnapshot {
     ReplayFailed,
 }
 
+/// Correlation retired together on readiness, unload, or a new load.
+struct PendingReady {
+    /// Target of the initial workdir context.
+    initialization: (tau_proto::SessionId, tau_proto::AgentInitializationId),
+    /// Prerequisite metadata write when replay found no cwd.
+    default_write: Option<tau_proto::AgentMetadataMutationId>,
+}
+
 /// One setter awaiting its matching committed metadata event.
 #[derive(Clone)]
 struct PendingWorkdirResult {
@@ -95,11 +103,7 @@ pub(crate) struct CwdState {
     /// Atomic committed value cache; valid and invalid states share one lock.
     workdir_by_agent: Arc<Mutex<HashMap<tau_proto::AgentId, WorkdirValue>>>,
     /// Loaded agents waiting for initial context publication and readiness.
-    pending_ready_by_agent: Arc<
-        Mutex<
-            HashMap<tau_proto::AgentId, (tau_proto::SessionId, tau_proto::AgentInitializationId)>,
-        >,
-    >,
+    pending_ready_by_agent: Arc<Mutex<HashMap<tau_proto::AgentId, PendingReady>>>,
     /// Current loaded initialization correlation retained for later context
     /// updates.
     initialization_by_agent: Arc<
@@ -356,7 +360,13 @@ impl CwdState {
         self.pending_ready_by_agent
             .lock()
             .expect("cwd ready map lock poisoned")
-            .insert(agent_id, (session_id, agent_initialization_id));
+            .insert(
+                agent_id,
+                PendingReady {
+                    initialization: (session_id, agent_initialization_id),
+                    default_write: None,
+                },
+            );
     }
 
     /// Return the current loaded initialization correlation for context
@@ -389,6 +399,7 @@ impl CwdState {
             .lock()
             .expect("cwd ready map lock poisoned")
             .remove(agent_id)
+            .map(|pending| pending.initialization)
     }
 
     /// Read pending context readiness without consuming it.
@@ -400,7 +411,48 @@ impl CwdState {
             .lock()
             .expect("cwd ready map lock poisoned")
             .get(agent_id)
-            .cloned()
+            .map(|pending| pending.initialization.clone())
+    }
+
+    fn new_mutation_id(&self) -> tau_proto::AgentMetadataMutationId {
+        let mut hasher = path_std_collections_hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(self.mutation_id_salt);
+        hasher.write_u64(self.next_mutation_id.fetch_add(1, Ordering::Relaxed));
+        tau_proto::AgentMetadataMutationId::parse(format!(
+            "ext-shell-workdir-{:016x}",
+            hasher.finish()
+        ))
+        .expect("fixed-size mutation id is valid")
+    }
+
+    /// Bind the prerequisite write to this load's readiness wait.
+    pub(crate) fn start_default_write(
+        &self,
+        agent_id: &tau_proto::AgentId,
+    ) -> tau_proto::AgentMetadataMutationId {
+        let id = self.new_mutation_id();
+        self.pending_ready_by_agent
+            .lock()
+            .expect("cwd ready map lock poisoned")
+            .get_mut(agent_id)
+            .expect("replay completed for pending load")
+            .default_write = Some(id.clone());
+        id
+    }
+
+    /// Only a refusal of the current prerequisite can strand readiness.
+    pub(crate) fn rejects_default_write(
+        &self,
+        rejection: &tau_proto::AgentMetadataSetRejected,
+    ) -> bool {
+        rejection.key == self.key()
+            && self
+                .pending_ready_by_agent
+                .lock()
+                .expect("cwd ready map lock poisoned")
+                .get(&rejection.agent_id)
+                .and_then(|pending| pending.default_write.as_ref())
+                == Some(&rejection.mutation_id)
     }
 
     /// Atomically install the sole pending setter transaction for this instance
@@ -424,17 +476,7 @@ impl CwdState {
         pending.insert(
             agent_id,
             PendingWorkdirResult {
-                mutation_id: {
-                    let mut hasher =
-                        path_std_collections_hash_map::RandomState::new().build_hasher();
-                    hasher.write_u64(self.mutation_id_salt);
-                    hasher.write_u64(self.next_mutation_id.fetch_add(1, Ordering::Relaxed));
-                    tau_proto::AgentMetadataMutationId::parse(format!(
-                        "ext-shell-workdir-{:016x}",
-                        hasher.finish()
-                    ))
-                    .expect("fixed-size mutation id is valid")
-                },
+                mutation_id: self.new_mutation_id(),
                 expected_cwd,
                 report_canonical_path,
                 identity,

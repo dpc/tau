@@ -739,12 +739,18 @@ impl ShellRuntime {
         Ok(())
     }
 
-    /// Settle a rejected setter without changing the committed cwd or starting
-    /// discovery.
+    /// Fail the connection for a refused readiness prerequisite; a refused
+    /// explicit setter only fails its own call.
     pub(crate) fn handle_metadata_set_rejected(
         &self,
         rejection: &tau_proto::AgentMetadataSetRejected,
     ) -> tau_client::ClientResult<()> {
+        if self.cwd_state.rejects_default_write(rejection) {
+            return Err(tau_client::ClientError::handler(format!(
+                "initial cwd write rejected for {}: {}",
+                rejection.agent_id, rejection.error
+            )));
+        }
         if let Some(pending) = self.cwd_state.rejected_pending_workdir_result(rejection) {
             self.send_pending_workdir_error(pending, &rejection.error)?;
         }
@@ -876,16 +882,13 @@ impl ShellRuntime {
         };
         self.tx.send_checked(HarnessInputMessage::emit_transient(
             Event::AgentMetadataSetRequest(tau_proto::AgentMetadataSet {
-                agent_id: done.agent_id.clone(),
+                mutation_id: Some(self.cwd_state.start_default_write(&done.agent_id)),
+                agent_id: done.agent_id,
                 key: self.cwd_state.key(),
                 value: CborValue::Text(cwd.display().to_string()),
-                mutation_id: None,
                 inheritable: true,
             }),
-        ))?;
-        self.cwd_state
-            .set_pending_ready(done.agent_id, session_id, initialization_id);
-        Ok(())
+        ))
     }
 
     pub(super) fn accept_catalog(&mut self, id: tau_proto::skill_catalog::CatalogId) {

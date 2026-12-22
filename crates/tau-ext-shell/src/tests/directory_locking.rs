@@ -1072,19 +1072,17 @@ fn live_loaded_existing_agent_uses_replayed_workdir_before_ready() {
     writer.flush().expect("flush");
 }
 
-/// A live load with no replayed cwd still falls back to process-default
-/// metadata after the per-agent replay boundary, preserving new-agent
-/// initialization.
-#[test]
-fn live_loaded_agent_defaults_workdir_after_replay_boundary_without_metadata() {
-    let (mut reader, mut writer) = spawn_extension();
-    drain_startup(&mut reader);
+fn load_without_cwd(
+    reader: &mut TestExtensionReader,
+    writer: &mut TestExtensionWriter,
+    initialization: &str,
+) -> tau_proto::AgentMetadataSet {
     let agent_id = tau_proto::AgentId::parse("agent-live-default-cwd").expect("agent id");
 
     writer
         .write_event(&Event::SessionAgentLoaded(tau_proto::SessionAgentLoaded {
             main: false,
-            agent_initialization_id: tau_proto::AgentInitializationId::parse("test-init")
+            agent_initialization_id: tau_proto::AgentInitializationId::parse(initialization)
                 .expect("test identifier must be valid"),
 
             session_id: "s1"
@@ -1111,18 +1109,121 @@ fn live_loaded_agent_defaults_workdir_after_replay_boundary_without_metadata() {
 
     loop {
         let event = reader.read_event().expect("read").expect("event");
-        if let Event::AgentMetadataSetRequest(metadata) = event
-            && metadata.agent_id == agent_id
-        {
-            assert_eq!(metadata.key.as_str(), "ext_test-extension_cwd");
-            break;
+        match event {
+            Event::AgentMetadataSetRequest(metadata) => {
+                assert_eq!(metadata.agent_id, agent_id);
+                assert_eq!(metadata.key.as_str(), "ext_test-extension_cwd");
+                return metadata;
+            }
+            Event::ExtAgentContextPublish(_) | Event::ExtensionContextReady(_) => {
+                panic!("premature context: {event:?}")
+            }
+            _ => {}
         }
     }
+}
+
+fn default_refusal(set: &tau_proto::AgentMetadataSet) -> tau_proto::AgentMetadataSetRejected {
+    tau_proto::AgentMetadataSetRejected {
+        agent_id: set.agent_id.clone(),
+        key: set.key.clone(),
+        mutation_id: set.mutation_id.clone().expect("correlated prerequisite"),
+        error: "store full".to_owned(),
+    }
+}
+
+/// A refused prerequisite ends the connection rather than waiting for an
+/// impossible echo.
+#[test]
+fn refused_initial_cwd_exits_without_ready() {
+    let (mut reader, mut writer, done) = spawn_extension_with_exit();
+    drain_startup(&mut reader);
+    let set = load_without_cwd(&mut reader, &mut writer, "first");
+    writer
+        .write_frame(&HarnessOutputMessage::AgentMetadataSetRejected(
+            default_refusal(&set),
+        ))
+        .expect("refuse");
+    writer.flush().expect("flush");
+    let error = done
+        .recv_timeout(Duration::from_secs(5))
+        .expect("extension exit")
+        .expect_err("failed prerequisite");
+    assert!(
+        error.contains("initial cwd write rejected") && error.contains("store full"),
+        "{error}"
+    );
+    // The in-process fixture's detached input reader still holds a socket
+    // clone.
+    reader
+        .deadline
+        .as_ref()
+        .expect("socket")
+        .stream
+        .shutdown(Shutdown::Write)
+        .expect("close input");
+    assert!(reader.read_event().expect("read").is_none());
+}
+
+/// Only the current load's exact refusal matters, and only until the canonical
+/// echo.
+#[test]
+fn live_loaded_agent_defaults_workdir_after_replay_boundary_without_metadata() {
+    let (mut reader, mut writer, done) = spawn_extension_with_exit();
+    drain_startup(&mut reader);
+    let old = load_without_cwd(&mut reader, &mut writer, "first");
+    writer
+        .write_event(&Event::SessionAgentUnloaded(
+            tau_proto::SessionAgentUnloaded {
+                session_id: "s1".parse().expect("session"),
+                agent_id: old.agent_id.clone(),
+            },
+        ))
+        .expect("unload");
+    writer
+        .write_frame(&HarnessOutputMessage::AgentMetadataSetRejected(
+            default_refusal(&old),
+        ))
+        .expect("refusal after unload");
+    let set = load_without_cwd(&mut reader, &mut writer, "second");
+    let refusal = default_refusal(&set);
+    for unrelated in [
+        default_refusal(&old),
+        tau_proto::AgentMetadataSetRejected {
+            key: tau_proto::AgentMetadataKey::new("ext_other_cwd"),
+            ..refusal.clone()
+        },
+        tau_proto::AgentMetadataSetRejected {
+            agent_id: tau_proto::AgentId::parse("other").expect("agent"),
+            ..refusal.clone()
+        },
+    ] {
+        writer
+            .write_frame(&HarnessOutputMessage::AgentMetadataSetRejected(unrelated))
+            .expect("unrelated refusal");
+    }
+    writer
+        .write_event(&Event::AgentMetadataSet(set))
+        .expect("commit");
+    writer
+        .write_frame(&HarnessOutputMessage::AgentMetadataSetRejected(refusal))
+        .expect("late refusal");
+    writer.flush().expect("flush");
+    assert!(matches!(
+        reader.read_event().expect("context"),
+        Some(Event::ExtAgentContextPublish(_))
+    ));
+    assert!(
+        matches!(reader.read_event().expect("ready"), Some(Event::ExtensionContextReady(ready)) if ready.agent_initialization_id.as_str() == "second")
+    );
 
     writer
         .write_frame(&disconnect_frame(None))
         .expect("disconnect");
     writer.flush().expect("flush");
+    done.recv_timeout(Duration::from_secs(5))
+        .expect("extension exit")
+        .expect("normal exit");
 }
 
 /// An errored per-agent replay boundary must fail closed: shell must not invent
