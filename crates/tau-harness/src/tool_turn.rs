@@ -196,13 +196,16 @@ fn largest_text_ptr(value: &tau_proto::CborValue) -> usize {
     largest_text(value).map_or(0, |text| text.as_ptr() as usize)
 }
 
-/// Pure queue and in-flight state for tool dispatch during agent turns.
+/// Pure queue, in-flight, and activity state for tool calls during agent turns.
 #[derive(Debug, Default)]
 pub(crate) struct ToolTurnMachine {
     /// Tool invocations waiting for dispatch.
     pending_tool_invocations: VecDeque<PendingToolInvocation>,
     /// Tool calls selected for dispatch and still actually running.
     in_flight_tool_invocations: HashMap<ToolCallId, InFlightToolInvocation>,
+    /// Live exec children contribute activity without joining a scheduling
+    /// round.
+    nested_call_activity: HashMap<ToolCallId, (AgentId, ToolTurnCategories)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -334,8 +337,23 @@ impl ToolTurnMachine {
         );
     }
 
-    /// Remove a call from the in-flight set after its real result arrives.
+    /// Include a live exec child in presentation only.
+    pub(crate) fn record_nested_call_activity(
+        &mut self,
+        conversation_id: AgentId,
+        call_id: ToolCallId,
+        turn_categories: ToolTurnCategories,
+    ) {
+        self.nested_call_activity.insert(
+            call_id,
+            (conversation_id, turn_categories.normalized_call()),
+        );
+    }
+
+    /// Retire activity on the real terminal, reporting whether the scheduler
+    /// tracked the call.
     pub(crate) fn mark_complete(&mut self, call_id: &ToolCallId) -> bool {
+        self.nested_call_activity.remove(call_id);
         self.in_flight_tool_invocations.remove(call_id).is_some()
     }
 
@@ -600,11 +618,17 @@ impl ToolTurnMachine {
     pub(crate) fn active_categories_for(&self, conversation_id: &AgentId) -> ToolTurnCategories {
         self.in_flight_tool_invocations
             .values()
-            .filter(|invocation| &invocation.conversation_id == conversation_id)
+            .map(|invocation| (&invocation.conversation_id, &invocation.turn_categories))
+            .chain(
+                self.nested_call_activity
+                    .values()
+                    .map(|(owner, categories)| (owner, categories)),
+            )
+            .filter(|(owner, _)| *owner == conversation_id)
             .fold(
                 ToolTurnCategories::default(),
-                |mut aggregate, invocation| {
-                    aggregate.combine(invocation.turn_categories);
+                |mut aggregate, (_, categories)| {
+                    aggregate.combine(*categories);
                     aggregate
                 },
             )

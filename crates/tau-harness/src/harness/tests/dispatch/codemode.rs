@@ -2094,6 +2094,129 @@ fn same_vm_followups_wait_for_the_snippet_not_the_nested_call() {
 }
 
 #[test]
+fn detached_nested_calls_keep_live_and_catchup_stats_active_until_settled() {
+    use tau_proto::AgentTurnActivity::{Fetching, Idle, Manipulating};
+
+    let td = TempDir::new().expect("test directory");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_worker(&mut h, Codemode::Hybrid);
+    connect_ready_configured_extension(
+        &mut h,
+        "nested-owner",
+        "nested-owner",
+        tau_proto::ClientKind::Tool,
+    );
+    let owner = crate::test_connection_id("nested-owner");
+    h.tool_routing
+        .registry
+        .register(&owner, shared_test_tool_spec("change_fixture"));
+    let mut fetch = shared_test_tool_spec("fetch_fixture");
+    fetch
+        .tags
+        .push(tau_proto::ToolTag::new(tau_proto::TURN_DATA_FETCH_TOOL_TAG));
+    h.tool_routing.registry.register(&owner, fetch);
+    let live_name = "detached-stats";
+    let live = connect_test_tool(&mut h, live_name);
+    let selector = EventSelector::Exact(tau_proto::EventName::AGENT_STATS_UPDATED);
+    h.complete_subscription(
+        &crate::test_connection_id(live_name),
+        Vec::new(),
+        vec![selector.clone()],
+    )
+    .expect("live subscription");
+    let prompt = start_exec_prompt(&mut h, true);
+    let cid = ensure_test_user_agent(&mut h);
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "launch",
+            "main",
+            "change = tools.change_fixture()\nfetch = tools.fetch_fixture()\n'detached'",
+        )],
+    );
+    assert_eq!(
+        snippet_result_for(&mut h, "launch").as_text(),
+        Some("detached")
+    );
+    let [change]: [ToolCallId; 1] = nested_calls(&h, "launch", "change_fixture")
+        .try_into()
+        .expect("change call");
+    assert_eq!(nested_calls(&h, "launch", "fetch_fixture").len(), 1);
+    let continuation = read_nth_prompt_created(&h, 1);
+    drain_stats_updated(&live);
+    h.handle_provider_response_finished(provider_text_response(
+        &continuation.agent_prompt_id,
+        continuation.agent_id,
+        "finished launching",
+    ))
+    .expect("finish provider response while both producers are pending");
+    assert!(!h.agent_has_open_foreground_tool_round(&cid));
+    let assert_stats = |h: &Harness, count, activity| {
+        let current = h.agent_stats_snapshot(&cid).expect("current stats");
+        let delivered = drain_stats_updated(&live).pop().expect("live stats");
+        let roster = h
+            .build_session_agent_list(
+                &h.session_runtime.current_session_id,
+                tau_proto::SessionAgentListScope::Current,
+            )
+            .expect("live roster");
+        assert_eq!(
+            (current.tools.in_flight, current.turn_activity),
+            (count, activity)
+        );
+        assert_eq!(
+            (delivered.tools.in_flight, delivered.turn_activity),
+            (count, activity)
+        );
+        assert_eq!(
+            roster
+                .iter()
+                .find(|entry| entry.agent_id == prompt.agent_id)
+                .and_then(|entry| entry.turn_activity),
+            Some(activity)
+        );
+    };
+    assert_stats(&h, 2, Manipulating);
+
+    // VM retirement does not settle calls held open by extension producers.
+    h.runtime_io.codemode.retire_agent(&cid);
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ToolResultReported(final_tool_result(
+            change.as_str(),
+            "change_fixture",
+            "changed",
+        )),
+    )
+    .expect("settle first producer after VM retirement");
+    assert_stats(&h, 1, Fetching);
+
+    let late_name = "detached-stats-late";
+    let late = connect_test_tool(&mut h, late_name);
+    h.complete_subscription(
+        &crate::test_connection_id(late_name),
+        vec![selector.clone()],
+        vec![selector],
+    )
+    .expect("late subscription");
+    drive_harness_until_history_complete(&mut h);
+    let caught_up = drain_stats_updated(&late).pop().expect("catch-up stats");
+    assert_eq!(
+        (caught_up.tools.in_flight, caught_up.turn_activity),
+        (1, Fetching)
+    );
+
+    h.handle_disconnect(&owner);
+    assert_stats(&h, 0, Idle);
+    let settled = drain_stats_updated(&late)
+        .pop()
+        .expect("terminal stats after catch-up");
+    assert_eq!((settled.tools.in_flight, settled.turn_activity), (0, Idle));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
 fn nested_capacity_returns_immediate_failures_without_starting_excess_calls() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);

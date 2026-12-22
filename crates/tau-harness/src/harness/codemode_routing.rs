@@ -12,6 +12,7 @@ use super::*;
 use crate::codemode::{Admission, AdmitError, Intent, OutputMode};
 use crate::message_tool_display::MESSAGE_TOOL_NAME;
 use crate::self_info_tool::SELF_INFO_TOOL_NAME;
+use crate::tool_turn::ToolTurnCategories;
 use crate::trace_export::{NAME as TRACE_EXPORT, SUMMARY as TRACE_SUMMARY};
 
 const SKILL_TOOL_NAME: &str = "skill";
@@ -935,6 +936,8 @@ impl Harness {
         } else {
             self.exec_target(intent.owner(), intent.outer(), &intent.visible)?
         };
+        // Use the prompt-frozen spec before message retargeting can replace it.
+        let turn_categories = ToolTurnCategories::from_tags(&target.spec.tags);
         self.exec_message_target(intent.owner(), &mut target, request)?;
         if target.connection != intent.connection {
             return Err("tool backing changed".into());
@@ -1012,6 +1015,11 @@ impl Harness {
                 prompt: target.prompt,
                 parent_call_id: intent.outer().clone(),
             },
+        );
+        runtime.tool_turn.record_nested_call_activity(
+            intent.owner().clone(),
+            request.call_id.clone(),
+            turn_categories,
         );
         runtime
             .tombstones
