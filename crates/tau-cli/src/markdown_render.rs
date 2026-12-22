@@ -1328,7 +1328,7 @@ impl<'text> InlineScanner<'text> {
             work.inspect();
             end -= 1;
         }
-        (end > body_start).then_some(end - start)
+        (body_start < end).then_some(end - start)
     }
 
     fn closing_sequence(

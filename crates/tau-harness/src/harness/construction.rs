@@ -972,7 +972,7 @@ impl Harness {
             project_root,
         })?;
         if let Some(mut pending) = startup_log {
-            use std::io::Seek as _;
+            use std::io::{Error, Seek as _};
 
             // Only this child knows that Create succeeded. Keep the final
             // descriptor in the daemon so logging survives UI detachment.
@@ -980,7 +980,7 @@ impl Harness {
             std::fs::create_dir_all(path.parent().expect("session log parent"))?;
             let mut log = OpenOptions::new().create(true).append(true).open(path)?;
             let _stderr = std::io::stderr().lock();
-            rustix::stdio::dup2_stderr(&log).map_err(std::io::Error::from)?;
+            rustix::stdio::dup2_stderr(&log).map_err(Error::from)?;
             pending.rewind()?;
             std::io::copy(&mut pending, &mut log)?;
         }
