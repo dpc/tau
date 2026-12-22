@@ -179,17 +179,50 @@ fn initial_binding_waits_for_both_provider_and_latest_scan() {
         let mut h = setup(&tmp);
         let id = load(&mut h);
         write_metadata(&mut h, &id, "ext_one_cwd");
-        bind(&mut h, &id, &tmp);
+        let malformed = |dir: &str| tau_proto::DiscoveryAgentsFile {
+            scope: tau_proto::DiscoveryScope::Other,
+            display_path: None,
+            file_path: tmp.path().join(dir).join("AGENTS.md"),
+            content: "---\nonly-roles: engineer\n---\nbody".into(),
+        };
+        h.apply_fixture_agent(
+            &crate::test_connection_id("one"),
+            tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+                catalog: None,
+                session_id: h.session_runtime.current_session_id.clone(),
+                agent_id: id.clone(),
+                agent_initialization_id: h.prompt_coordination.context_discovery.pending_agents
+                    [&id]
+                    .initialization_id
+                    .clone(),
+                workdir_binding: Some(tau_proto::DiscoveryWorkdirBinding {
+                    metadata_key: tau_proto::AgentMetadataKey::new("ext_one_cwd"),
+                    user_skills: vec![],
+                    user_candidates: vec![],
+                    retained_user_state: vec![],
+                    user_agents_files: vec![],
+                }),
+                refresh_id: None,
+                discovery_error: None,
+                frontmatter_diagnostics: vec![tau_proto::DiscoveryFrontmatterDiagnostic {
+                    file_path: tmp.path().join("old/SKILL.md"),
+                    message: "invalid only-roles".into(),
+                }],
+                skills: vec![skill(&tmp.path().join("old.md"), "old", None)],
+                agents_files: vec![malformed("old")],
+            },
+        );
         let revision = h.prompt_coordination.context_discovery.pending_agents[&id].revision;
         assert!(event_log_events(&h).iter().any(|e| matches!(e, Event::HarnessAgentDiscoveryRefreshRequested(r)
             if !r.full_refresh && r.metadata_value == Some(tau_proto::CborValue::Text("/latest".into())))));
         let reply = |h: &mut Harness| {
-            refresh_reply(
+            refresh_reply_with_agents(
                 h,
                 &id,
                 "one",
                 revision,
                 vec![skill(&tmp.path().join("new.md"), "new", None)],
+                vec![malformed("new")],
             )
         };
         if ready_first {
@@ -209,6 +242,26 @@ fn initial_binding_waits_for_both_provider_and_latest_scan() {
         let frozen = &h.prompt_coordination.context_discovery.frozen_agents[&id];
         assert!(frozen.skills.contains_key("new"));
         assert!(!frozen.skills.contains_key("old"));
+        let sink = connect_test_client(&mut h, "late-ui", tau_proto::ClientKind::Ui);
+        h.handle_client_event(
+            "late-ui",
+            TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Exact(
+                tau_proto::EventName::HARNESS_NOTICE,
+            )])),
+        )
+        .expect("subscribe");
+        drive_harness_until_history_complete(&mut h);
+        let notices = sink.lock().expect("sink");
+        let alerted = |path: &str| {
+            notices.iter().any(|frame| matches!(
+            peel_inner_event(&frame.frame),
+            Some(Event::HarnessNotice(notice))
+                if notice.purpose == tau_proto::NoticePurpose::Alert && notice.message.contains(path)
+        ))
+        };
+        assert!(alerted("new/AGENTS.md"));
+        assert!(!alerted("old/AGENTS.md"));
+        assert!(!alerted("old/SKILL.md"));
     }
 }
 

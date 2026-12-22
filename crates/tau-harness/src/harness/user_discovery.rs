@@ -9,6 +9,7 @@ use tau_skills::instructions::user_agents_roots;
 use tau_skills::owned_catalog::OwnedCatalog;
 
 use super::discovery_refresh::{DISCOVERY_FRESHNESS, DISCOVERY_REFRESH_TIMEOUT};
+use super::extension_activation::InstructionBudget;
 use super::*;
 
 #[derive(Default)]
@@ -94,8 +95,7 @@ impl UserScan {
         let files = super::extension_activation::validated_instruction_files(
             harness_connection_id(),
             files,
-            0,
-            0,
+            InstructionBudget::Stream,
             |path, text| notices.push((path.map(Path::to_owned), text)),
         );
         notices.extend(selector_warnings);

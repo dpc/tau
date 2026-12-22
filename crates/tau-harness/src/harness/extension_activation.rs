@@ -450,14 +450,12 @@ impl Harness {
         &mut self,
         source_id: &tau_proto::ConnectionId,
         files: impl Iterator<Item = tau_proto::DiscoveryAgentsFile>,
-        accepted_items: usize,
-        accepted_bytes: usize,
+        budget: InstructionBudget,
     ) -> Vec<DiscoveredAgentsFile> {
         validated_instruction_files(
             source_id,
             files.map(|file| (file, None)),
-            accepted_items,
-            accepted_bytes,
+            budget,
             |path, text| {
                 if let Some(path) = path {
                     self.emit_context_frontmatter_warning(path, &text);
@@ -494,16 +492,16 @@ impl Harness {
             session_id: snapshot.session_id.clone(),
         };
         let catalog_id = snapshot.catalog.as_ref().map(|catalog| catalog.id);
-        let Some((skills, agents_files)) = self.peer_catalog_inputs(
+        if !self.valid_peer_catalog(source_id, target, snapshot.catalog.as_deref()) {
+            return;
+        }
+        let (skills, agents_files) = self.peer_catalog_inputs(
             source_id,
-            target,
             snapshot.catalog,
             snapshot.skills,
             snapshot.agents_files,
             snapshot.frontmatter_diagnostics,
-        ) else {
-            return;
-        };
+        );
         if let Some(id) = catalog_id {
             let _ = self.runtime_io.bus.send_to(
                 source_id,
@@ -612,16 +610,9 @@ impl Harness {
             None
         };
         let catalog_id = snapshot.catalog.as_ref().map(|catalog| catalog.id);
-        let Some((mut skills, mut agents_files)) = self.peer_catalog_inputs(
-            source_id,
-            target,
-            snapshot.catalog,
-            snapshot.skills,
-            snapshot.agents_files,
-            snapshot.frontmatter_diagnostics,
-        ) else {
+        if !self.valid_peer_catalog(source_id, target, snapshot.catalog.as_deref()) {
             return;
-        };
+        }
         let Some(pending) = self
             .prompt_coordination
             .context_discovery
@@ -666,10 +657,25 @@ impl Harness {
                 return;
             }
         }
-        if snapshot.discovery_error.is_some() {
-            skills.clear();
-            agents_files.clear();
-        }
+        let (skills, agents_files) = if snapshot.discovery_error.is_some() {
+            (Vec::new(), Vec::new())
+        } else {
+            self.peer_catalog_inputs(
+                source_id,
+                snapshot.catalog,
+                snapshot.skills,
+                snapshot.agents_files,
+                snapshot.frontmatter_diagnostics,
+            )
+        };
+        let Some(pending) = self
+            .prompt_coordination
+            .context_discovery
+            .pending_agents
+            .get_mut(&snapshot.agent_id)
+        else {
+            return;
+        };
         pending.catalog_ids.remove(source_id);
         if let Some(id) = catalog_id {
             pending.catalog_ids.insert(source_id.clone(), id);
@@ -2060,18 +2066,28 @@ impl Harness {
     }
 }
 
+/// Where the instruction item limit and frontmatter warnings are handled.
+#[derive(Clone, Copy)]
+pub(super) enum InstructionBudget {
+    /// Bound and diagnose files as they arrive.
+    Stream,
+    /// The size-checked catalog already reserved diagnostics and limited
+    /// inventory.
+    Catalog,
+}
+
 /// Bound streamed instructions at the owner, including during off-loop scans.
 /// Only the harness's user capture supplies a resolved directory selector.
 pub(super) fn validated_instruction_files(
     source_id: &tau_proto::ConnectionId,
     files: impl Iterator<Item = (tau_proto::DiscoveryAgentsFile, Option<PathBuf>)>,
-    mut accepted_items: usize,
-    mut accepted_bytes: usize,
+    budget: InstructionBudget,
     mut notice: impl FnMut(Option<&Path>, String),
 ) -> Vec<DiscoveredAgentsFile> {
     let mut seen_paths = HashSet::new();
     let mut validated_files = Vec::new();
-    for (file, applies_to) in files {
+    let mut accepted_bytes: usize = 0;
+    for (accepted_items, (file, applies_to)) in files.enumerate() {
         if accepted_items == MAX_DISCOVERY_SNAPSHOT_ITEMS {
             notice(
                 None,
@@ -2082,7 +2098,6 @@ pub(super) fn validated_instruction_files(
             );
             break;
         }
-        accepted_items += 1;
         let item_bytes = file
             .file_path
             .as_os_str()
@@ -2137,8 +2152,9 @@ pub(super) fn validated_instruction_files(
             );
             continue;
         }
-        let parsed = tau_skills::parse_context_frontmatter(&file.content);
-        if let Some(warning) = parsed.warning {
+        if matches!(budget, InstructionBudget::Stream)
+            && let Some(warning) = tau_skills::parse_context_frontmatter(&file.content).warning
+        {
             notice(Some(&path), warning);
         }
         validated_files.push(DiscoveredAgentsFile {

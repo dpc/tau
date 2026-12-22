@@ -1922,10 +1922,20 @@ fn workdir_refresh_cold_resume_preserves_required_role_and_allows_repair() {
             }),
             refresh_id: None,
             discovery_error: Some("restored project unavailable".to_owned()),
-            frontmatter_diagnostics: Vec::new(),
+            frontmatter_diagnostics: vec![tau_proto::DiscoveryFrontmatterDiagnostic {
+                file_path: tmp.path().join("discarded/SKILL.md"),
+                message: "invalid only-roles".into(),
+            }],
             skills: Vec::new(),
             agents_files: Vec::new(),
         },
+    );
+    assert!(
+        !resumed
+            .runtime_io
+            .replayable_harness_notices
+            .iter()
+            .any(|notice| notice.message.contains("discarded/SKILL.md"))
     );
     resumed
         .handle_extension_event_inner(

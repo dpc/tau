@@ -463,7 +463,12 @@ fn context_frontmatter_diagnostics_cannot_be_starved_by_inventory() {
     let candidate = skill(&tmp.path().join("ordinary.md"), "ordinary", None);
     let mut declared = snapshot(
         vec![candidate; crate::harness::MAX_DISCOVERY_SNAPSHOT_ITEMS + 1],
-        Vec::new(),
+        vec![tau_proto::DiscoveryAgentsFile {
+            scope: tau_proto::DiscoveryScope::Other,
+            display_path: None,
+            file_path: tmp.path().join("AGENTS.md"),
+            content: "---\nonly-roles: engineer\n---\nbody".into(),
+        }],
     );
     declared
         .frontmatter_diagnostics
@@ -479,6 +484,20 @@ fn context_frontmatter_diagnostics_cannot_be_starved_by_inventory() {
             .any(|notice| notice.message.contains("bad.md")
                 && notice.message.contains("reserved mandatory warning")
                 && notice.purpose == tau_proto::NoticePurpose::Alert)
+    );
+    assert!(
+        h.runtime_io
+            .replayable_harness_notices
+            .iter()
+            .any(|notice| notice.message.contains("AGENTS.md")
+                && notice.message.contains("only-roles")
+                && notice.purpose == tau_proto::NoticePurpose::Alert)
+    );
+    assert!(
+        h.prompt_coordination
+            .context_discovery
+            .agents_files
+            .is_empty()
     );
 }
 

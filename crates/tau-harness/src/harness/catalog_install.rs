@@ -2,26 +2,19 @@
 
 use tau_proto::skill_catalog::{CatalogTarget, SkillCatalog};
 
+use super::extension_activation::InstructionBudget;
 use super::*;
 use crate::discovery::SkillAddress;
 
 impl Harness {
     /// The outer declaration owns lifecycle correlation. Do not consume an
     /// inner declaration with another installation target or ambiguous slots.
-    pub(super) fn peer_catalog_inputs(
+    pub(super) fn valid_peer_catalog(
         &mut self,
         source: &tau_proto::ConnectionId,
         target: CatalogTarget,
-        catalog: Option<Box<SkillCatalog>>,
-        legacy: Vec<tau_proto::DiscoverySkillCandidate>,
-        files: Vec<tau_proto::DiscoveryAgentsFile>,
-        diagnostics: Vec<tau_proto::DiscoveryFrontmatterDiagnostic>,
-    ) -> Option<ValidatedDiscoverySnapshot> {
-        if !legacy.is_empty() {
-            self.emit_info_important(&format!(
-                "ignored path-only skills from {source}; update its skill producer"
-            ));
-        }
+        catalog: Option<&SkillCatalog>,
+    ) -> bool {
         if let Some(catalog) = catalog {
             if !tau_proto::skill_catalog::supported_by(self.runtime_io.bus.protocol_version(source))
                 || catalog.target != target
@@ -30,7 +23,7 @@ impl Harness {
                 self.emit_info_important(&format!(
                     "rejected unbound discovery catalog from {source}"
                 ));
-                return None;
+                return false;
             }
             let mut entries = HashSet::new();
             if catalog
@@ -41,25 +34,43 @@ impl Harness {
                 self.emit_info_important(&format!(
                     "rejected duplicate discovery slot from {source}"
                 ));
-                return None;
+                return false;
             }
-            return Some(self.catalog_inputs(source, *catalog, false));
+        }
+        true
+    }
+
+    /// Publish diagnostics only for the inventory being installed.
+    pub(super) fn peer_catalog_inputs(
+        &mut self,
+        source: &tau_proto::ConnectionId,
+        catalog: Option<Box<SkillCatalog>>,
+        legacy: Vec<tau_proto::DiscoverySkillCandidate>,
+        files: Vec<tau_proto::DiscoveryAgentsFile>,
+        diagnostics: Vec<tau_proto::DiscoveryFrontmatterDiagnostic>,
+    ) -> ValidatedDiscoverySnapshot {
+        if !legacy.is_empty() {
+            self.emit_info_important(&format!(
+                "ignored path-only skills from {source}; update its skill producer"
+            ));
+        }
+        if let Some(catalog) = catalog {
+            return self.catalog_inputs(source, *catalog, false);
         }
         // Old peers can still supply captured project instructions, not skills.
         for diagnostic in diagnostics.into_iter().take(MAX_DISCOVERY_SNAPSHOT_ITEMS) {
             self.emit_context_frontmatter_warning(&diagnostic.file_path, &diagnostic.message);
         }
-        Some((
+        (
             Vec::new(),
             self.validate_instruction_files(
                 source,
                 files
                     .into_iter()
                     .filter(|file| file.scope == tau_proto::DiscoveryScope::Other),
-                0,
-                0,
+                InstructionBudget::Stream,
             ),
-        ))
+        )
     }
 
     pub(super) fn catalog_inputs(
@@ -74,12 +85,28 @@ impl Harness {
             tau_proto::DiscoveryScope::Other
         };
         let owner_name = self.authenticated_source_name(owner);
-        let diagnostics = catalog
+        let mut diagnostics = catalog
             .frontmatter_diagnostics
             .len()
             .min(MAX_DISCOVERY_SNAPSHOT_ITEMS);
         for diagnostic in catalog.frontmatter_diagnostics.iter().take(diagnostics) {
             self.emit_context_frontmatter_warning(&diagnostic.file_path, &diagnostic.message);
+        }
+        // Unlike skills, captured instructions carry the raw headers. Scan
+        // the byte-bounded catalog before assigning any inventory slots.
+        let mut seen = HashSet::new();
+        for file in &catalog.instructions {
+            if diagnostics == MAX_DISCOVERY_SNAPSHOT_ITEMS {
+                break;
+            }
+            if file.reference_path.is_absolute()
+                && file.content.len() <= MAX_DISCOVERY_AGENTS_FILE_BYTES
+                && seen.insert(&file.reference_path)
+                && let Some(warning) = tau_skills::parse_context_frontmatter(&file.content).warning
+            {
+                self.emit_context_frontmatter_warning(&file.reference_path, &warning);
+                diagnostics += 1;
+            }
         }
         let mut skills = Vec::new();
         if diagnostics + catalog.skills.len() + catalog.instructions.len()
@@ -138,7 +165,11 @@ impl Harness {
                 display_path: Some(file.display_path),
                 content: file.content,
             });
-        let files = self.validate_instruction_files(owner, files, diagnostics + skill_count, 0);
+        let files = self.validate_instruction_files(
+            owner,
+            files.take(MAX_DISCOVERY_SNAPSHOT_ITEMS - diagnostics - skill_count),
+            InstructionBudget::Catalog,
+        );
         (skills, files)
     }
 }
