@@ -200,17 +200,7 @@ impl Harness {
         agents: Vec<tau_proto::AgentId>,
         historical: Vec<tau_proto::EventSelector>,
         live: Vec<tau_proto::EventSelector>,
-    ) -> bool {
-        if !self
-            .runtime_io
-            .bus
-            .connections()
-            .iter()
-            .any(|meta| &meta.id == connection)
-        {
-            // Let the ordinary operation report its existing route error.
-            return false;
-        }
+    ) -> Result<bool, tau_core::RouteError> {
         if self
             .session_runtime
             .history
@@ -222,13 +212,18 @@ impl Harness {
             // No second uncorrelated ReplayComplete while the original
             // subscription still owns its eventual completion.
             self.send_replay_error(connection, message);
-            return true;
+            return Ok(true);
         }
-        self.defer_owned_history_operation(
+        // Only the original request handler can reply with Disconnect and
+        // close the socket. Keep existing live routes until replay is ready.
+        self.runtime_io
+            .bus
+            .validate_subscriptions(connection, &historical, &live)?;
+        Ok(self.defer_owned_history_operation(
             Some(connection),
             agents,
             HistoryOperation::Subscribe { historical, live },
-        )
+        ))
     }
 
     /// Shares reader admission and suffix accounting with lifecycle-owned

@@ -564,6 +564,28 @@ impl EventBus {
             .collect()
     }
 
+    /// Checks both selector sets without changing live routes or catch-up
+    /// state.
+    pub fn validate_subscriptions(
+        &self,
+        connection_id: &ConnectionId,
+        historical_selectors: &[EventSelector],
+        live_selectors: &[EventSelector],
+    ) -> Result<(), RouteError> {
+        let entry =
+            self.connections
+                .get(connection_id)
+                .ok_or_else(|| RouteError::UnknownConnection {
+                    connection_id: connection_id.clone(),
+                })?;
+        validate_socket_subscription(&entry.metadata, historical_selectors)
+            .and_then(|()| validate_socket_subscription(&entry.metadata, live_selectors))
+            .map_err(|reason| RouteError::SubscriptionDenied {
+                connection_id: connection_id.clone(),
+                reason: reason.to_owned(),
+            })
+    }
+
     /// Replaces the historical and live subscription selectors for one
     /// connection.
     ///
@@ -581,25 +603,7 @@ impl EventBus {
         historical_selectors: Vec<EventSelector>,
         live_selectors: Vec<EventSelector>,
     ) -> Result<(), RouteError> {
-        let metadata = self
-            .connections
-            .get(connection_id)
-            .map(|entry| entry.metadata.clone())
-            .ok_or_else(|| RouteError::UnknownConnection {
-                connection_id: connection_id.clone(),
-            })?;
-        let mut selectors = historical_selectors.clone();
-        for selector in &live_selectors {
-            if !selectors.contains(selector) {
-                selectors.push(selector.clone());
-            }
-        }
-        validate_socket_subscription(&metadata, &selectors).map_err(|reason| {
-            RouteError::SubscriptionDenied {
-                connection_id: connection_id.clone(),
-                reason: reason.to_owned(),
-            }
-        })?;
+        self.validate_subscriptions(connection_id, &historical_selectors, &live_selectors)?;
         let entry = self.connections.get_mut(connection_id).ok_or_else(|| {
             RouteError::UnknownConnection {
                 connection_id: connection_id.clone(),

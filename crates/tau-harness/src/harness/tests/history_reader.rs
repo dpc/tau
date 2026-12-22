@@ -2055,3 +2055,101 @@ fn cold_history_busy_load_releases_initialization_without_dispatch() {
     );
     assert!(h.runtime_io.publication.pending_error.is_none());
 }
+
+#[test]
+fn cold_history_denied_socket_subscription_matches_resident() {
+    assert_socket_subscription_denied(false);
+}
+
+#[test]
+fn cold_history_denied_socket_replacement_matches_resident() {
+    assert_socket_subscription_denied(true);
+}
+
+/// Initial and replacement requests must get a terminal reply even when
+/// replay would need an off-loop history read.
+fn assert_socket_subscription_denied(replace: bool) {
+    for cold in [false, true] {
+        let td = TempDir::new().expect("root");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        if cold {
+            cold_agent(&mut h);
+        } else {
+            prepared_roster_agent(&mut h, "cold-history");
+        }
+        let (peer, mut reader) = super::lifecycle::connect_pending_socket(&mut h);
+        assert!(
+            h.handle_client_message(
+                &peer,
+                HarnessInputMessage::Hello(tau_proto::Hello {
+                    declaration_inspection: false,
+                    build_identity: None,
+                    protocol_version: tau_proto::PROTOCOL_VERSION,
+                    client_name: crate::test_extension_name("non-ui-online-peer"),
+                    client_kind: tau_proto::ClientKind::External,
+                    expected_session_id: Some("s1".parse().expect("session")),
+                    capabilities: Vec::new(),
+                })
+            )
+            .expect("hello")
+        );
+        assert!(matches!(
+            reader.read_message().expect("admission"),
+            Some(HarnessOutputMessage::SessionAccepted(_))
+        ));
+        if replace {
+            assert!(
+                h.handle_client_message(
+                    &peer,
+                    HarnessInputMessage::Subscribe(Subscribe {
+                        historical_selectors: vec![],
+                        live_selectors: selectors()
+                    })
+                )
+                .expect("live subscription")
+            );
+            let mut boundary = || {
+                reader
+                    .read_message()
+                    .expect("live handoff")
+                    .expect("boundary")
+            };
+            assert!(matches!(
+                boundary().delivered_event(),
+                Some(Event::AgentReplayComplete(_))
+            ));
+            assert!(matches!(
+                boundary().delivered_event(),
+                Some(Event::SessionReplayComplete(_))
+            ));
+        }
+        let denied = vec![EventSelector::Prefix("unknown.".to_owned())];
+        let (historical_selectors, live_selectors) = if replace {
+            (selectors(), denied)
+        } else {
+            (denied, selectors())
+        };
+        let disposition = h
+            .handle_client_message_disposition(
+                &peer,
+                HarnessInputMessage::Subscribe(Subscribe {
+                    historical_selectors,
+                    live_selectors,
+                }),
+            )
+            .expect("denial");
+        assert!(
+            matches!(
+                disposition,
+                super::super::ClientMessageDisposition::CloseAfterReply
+            ),
+            "cold={cold} replace={replace}"
+        );
+        assert!(matches!(
+            reader.read_message().expect("reply"),
+            Some(HarnessOutputMessage::Disconnect(denial))
+                if denial.reason.as_deref().is_some_and(|s| s.starts_with("subscription denied:"))
+        ));
+        assert!(!h.session_runtime.history.has_pending());
+    }
+}

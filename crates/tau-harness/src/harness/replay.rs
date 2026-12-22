@@ -116,7 +116,7 @@ impl Harness {
                 agents,
                 historical_selectors.clone(),
                 live_selectors.clone(),
-            ) {
+            )? {
                 return Ok(());
             }
         }
