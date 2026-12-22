@@ -36,11 +36,10 @@ impl PromptRetryState {
             self.current = base_millis;
             self.current
         } else {
-            let value = self.previous;
             let next = self.previous.saturating_add(self.current);
             self.previous = self.current;
             self.current = next;
-            value
+            self.previous
         };
         let ceiling: u64 = class
             .generated_delay_ceiling()

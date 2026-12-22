@@ -3,6 +3,22 @@
 
 use super::*;
 
+/// A new transport burst restarts the cadence even with cumulative failures.
+#[test]
+fn generated_retry_delays_follow_fibonacci_within_each_burst() {
+    for attempts in [0, 5] {
+        let mut state = PromptRetryState {
+            attempts,
+            ..Default::default()
+        };
+        for seconds in [10, 10, 20, 30] {
+            let delay = state.next_delay(RetryClass::Transport, "episode", Duration::from_secs(10));
+            let base = Duration::from_secs(seconds);
+            assert!((base..=base + base / 5).contains(&delay), "{delay:?}");
+        }
+    }
+}
+
 /// Sustained failures cap delay without exhausting ordinary inference retries.
 #[test]
 fn generated_retry_delay_caps_without_exhausting_attempts() {
