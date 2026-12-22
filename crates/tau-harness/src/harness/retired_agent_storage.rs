@@ -55,7 +55,7 @@ struct Slot {
     lease: Option<PersistenceLease>,
     /// Immutable sequence-zero occurrence selected on actual unload.
     creation: Option<tau_proto::ObservationId>,
-    /// Cold-start membership alone never permits late historical writes.
+    /// Cold-start membership permits metadata, but no other late facts.
     retired_here: bool,
     /// Logical phase; the active worker ticket qualifies in-flight
     /// releases/opens.
@@ -149,10 +149,37 @@ impl Harness {
                 .is_none_or(|(active, _)| active != id)
     }
 
+    /// Historical membership proves identity without taking a journal lock.
+    pub(super) fn is_unloaded_metadata_target(&self, id: &AgentId) -> bool {
+        let registry = &self.agent_runtime.agent_registry;
+        registry.roster_durable_ever_loaded.contains(id)
+            && registry.roster_ever_loaded.contains(id)
+            && !registry.roster_loaded.contains(id)
+            && !self
+                .session_runtime
+                .agent_store
+                .has_managed_persistence_lease(id)
+    }
+
+    /// A transient writer for a historical member does not establish sender
+    /// journal affinity. Keep the session fallback until membership commits.
+    pub(super) fn historical_sender_without_membership(&self, id: &AgentId) -> bool {
+        self.session_runtime
+            .retired_storage
+            .slots
+            .get(id)
+            .is_some_and(|slot| !slot.retired_here)
+    }
+
     /// Retain journal affinity only for publications permitted on an
     /// unavailable target.
     pub(super) fn retired_publication_target(&self, event: &Event) -> Option<AgentId> {
         let id = match event {
+            Event::AgentMessageSent(sent)
+                if self.historical_sender_without_membership(&sent.sender_id) =>
+            {
+                return None;
+            }
             Event::AgentMessageSent(sent) => &sent.sender_id,
             Event::AgentMetadataSet(set) => &set.agent_id,
             Event::AgentMetadataUnset(unset) => &unset.agent_id,
@@ -168,11 +195,12 @@ impl Harness {
                     .then_some(parsed);
             }
         };
-        self.session_runtime
-            .retired_storage
-            .slots
-            .contains_key(id)
-            .then(|| id.clone())
+        (self.session_runtime.retired_storage.slots.contains_key(id)
+            || (matches!(
+                event,
+                Event::AgentMetadataSet(_) | Event::AgentMetadataUnset(_)
+            ) && self.is_unloaded_metadata_target(id)))
+        .then(|| id.clone())
     }
 
     /// The RPC answers at route retirement, independent of physical lock
@@ -218,8 +246,33 @@ impl Harness {
         self.drive_retired_storage();
     }
 
+    /// Share one FIFO with explicit reload. After the first cold recovery,
+    /// pin subsequent opens to the creation retained by the store.
+    fn ensure_historical_slot(&mut self, id: &AgentId) {
+        let store = &self.session_runtime.agent_store;
+        self.session_runtime
+            .retired_storage
+            .slots
+            .entry(id.clone())
+            .or_insert_with(|| Slot {
+                phase: Phase::Cold,
+                lease: None,
+                creation: store
+                    .loaded_agent_creation_record(id)
+                    .map(|record| record.observation_id),
+                retired_here: false,
+                pending: VecDeque::new(),
+                handoff: None,
+            });
+    }
+
     pub(super) fn defer_retired_publication(&mut self, id: AgentId, publish: RetiredPublication) {
-        if !self.session_runtime.retired_storage.slots[&id].retired_here {
+        if matches!(
+            publish.event(),
+            Event::AgentMetadataSet(_) | Event::AgentMetadataUnset(_)
+        ) {
+            self.ensure_historical_slot(&id);
+        } else if !self.session_runtime.retired_storage.slots[&id].retired_here {
             publish.reject(self, "agent membership has not committed");
             return;
         }

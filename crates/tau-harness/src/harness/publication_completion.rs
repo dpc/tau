@@ -6075,10 +6075,11 @@ impl Harness {
             return Ok(None);
         };
         if matches!(event, Event::AgentMessageSent(_))
-            && !self
-                .session_runtime
-                .agent_store
-                .has_managed_persistence_lease(&agent_id)
+            && (self.historical_sender_without_membership(&agent_id)
+                || !self
+                    .session_runtime
+                    .agent_store
+                    .has_managed_persistence_lease(&agent_id))
         {
             self.session_runtime
                 .store

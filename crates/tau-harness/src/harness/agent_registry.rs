@@ -520,6 +520,7 @@ impl Harness {
         agent_id: &tau_proto::AgentId,
     ) -> Result<(), String> {
         if self.has_retired_agent(agent_id)
+            || self.is_unloaded_metadata_target(agent_id)
             || self
                 .agent_runtime
                 .agent_registry

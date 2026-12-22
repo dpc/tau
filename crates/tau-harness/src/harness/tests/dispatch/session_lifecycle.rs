@@ -2192,7 +2192,7 @@ use tau_proto::LoadSessionAgentOutcome as Loaded;
 
 use super::super::agent_unload::{directed_outcome, request};
 use super::super::agent_unload_storage::{
-    await_cold_storage, connect_operator, drive_storage_until, request_unload,
+    await_cold_storage, connect_operator, drive_storage_until, observe_facts, request_unload,
 };
 
 fn request_load(h: &mut Harness, id: &AgentId, key: &str) {
@@ -2279,6 +2279,82 @@ fn operator_reload_starts_fresh_catalog_even_with_matching_response_history() {
         h.resolve_enabled_tool_spec_for_prompt(&shutdown, &next.agent_prompt_id)
             .is_none()
     );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn resumed_metadata_requests_share_the_operator_reload_writer() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let id = completed_delegate(&mut h);
+    let frames = connect_operator(&mut h);
+    let unload = request(id.clone());
+    request_unload(&mut h, &unload);
+    assert_eq!(
+        directed_outcome(&frames, &unload),
+        Some(tau_proto::UnloadSessionAgentOutcome::Unloaded)
+    );
+    h.shutdown().expect("shutdown");
+    drop(h);
+
+    let mut h =
+        echo_harness_with_start_reason("s1", td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    let frames = connect_operator(&mut h);
+    let writer = crate::test_connection_id("writer");
+    let _writer_frames =
+        connect_ready_configured_extension(&mut h, "writer", "writer", tau_proto::ClientKind::Tool);
+    let unset = |key: &str| tau_proto::AgentMetadataUnset {
+        agent_id: id.clone(),
+        key: tau_proto::AgentMetadataKey::new(key),
+    };
+    h.handle_extension_event_inner(&writer, Event::AgentMetadataUnsetRequest(unset("")))
+        .expect("invalid request");
+    assert!(
+        !h.session_runtime
+            .agent_store
+            .has_managed_persistence_lease(&id)
+    );
+
+    let set = tau_proto::AgentMetadataSet {
+        agent_id: id.clone(),
+        key: tau_proto::AgentMetadataKey::new("test"),
+        value: CborValue::Text("before load".into()),
+        mutation_id: None,
+        inheritable: false,
+    };
+    let observer = observe_facts(
+        &mut h,
+        vec![
+            EventSelector::Exact(tau_proto::EventName::AGENT_METADATA_SET),
+            EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_LOADED),
+            EventSelector::Exact(tau_proto::EventName::AGENT_METADATA_UNSET),
+        ],
+    );
+    h.handle_extension_event_inner(&writer, Event::AgentMetadataSetRequest(set.clone()))
+        .expect("set");
+    request_load(&mut h, &id, "load");
+    h.handle_extension_event_inner(&writer, Event::AgentMetadataUnsetRequest(unset("test")))
+        .expect("unset");
+    drive_storage_until(&mut h, |h| {
+        load_result(&frames, "load").is_some() && !h.has_queued_retired_work(&id)
+    });
+    assert_eq!(load_result(&frames, "load"), Some(Loaded::Loaded));
+    let delivered: Vec<_> = observer
+        .lock()
+        .expect("frames")
+        .iter()
+        .filter_map(|frame| match &frame.frame {
+            HarnessOutputMessage::Deliver(delivery) => match delivery.event() {
+                Event::AgentMetadataSet(first) if first == &set => Some("set"),
+                Event::SessionAgentLoaded(load) if load.agent_id == id => Some("load"),
+                Event::AgentMetadataUnset(last) if last == &unset("test") => Some("unset"),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(delivered, ["set", "load", "unset"]);
     h.shutdown().expect("shutdown");
 }
 

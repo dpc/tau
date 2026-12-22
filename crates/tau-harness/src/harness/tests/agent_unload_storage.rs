@@ -267,7 +267,10 @@ pub(super) fn connect_operator(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> 
     )
 }
 
-fn observe_facts(h: &mut Harness, selectors: Vec<EventSelector>) -> Arc<Mutex<Vec<RoutedFrame>>> {
+pub(super) fn observe_facts(
+    h: &mut Harness,
+    selectors: Vec<EventSelector>,
+) -> Arc<Mutex<Vec<RoutedFrame>>> {
     let frames = connect_test_client_with_origin(
         h,
         "observer",
@@ -679,16 +682,7 @@ fn committed_unload_closes_only_target_and_late_messages_replay_cold() {
     );
     assert!(!session.iter().any(|record| facts.contains(&record.event)));
     assert_agent_stays_unloaded(&h, &agent);
-    let sent = Event::AgentMessageSent(tau_proto::AgentMessageSent {
-        peer_address: None,
-        review_recipient: None,
-        message_id: "late-sent".parse().expect("valid message ID"),
-        sender_id: agent.clone(),
-        recipient: tau_proto::AgentMessageRecipient::Agent { agent_id: other },
-        kind: tau_proto::AgentMessageKind::Message,
-        sender_notice: None,
-        message: "sender projection".to_owned().into(),
-    });
+    let sent = sender_fact(&agent, other);
     h.publish_event(Some(source), sent.clone());
     let agents_dir = h.session_runtime.agent_store.agents_dir().to_owned();
     h.shutdown().expect("shutdown");
@@ -704,6 +698,19 @@ fn committed_unload_closes_only_target_and_late_messages_replay_cold() {
         1,
         "shutdown settles a resolved sender projection in its original journal"
     );
+}
+
+fn sender_fact(agent: &AgentId, other: AgentId) -> Event {
+    Event::AgentMessageSent(tau_proto::AgentMessageSent {
+        peer_address: None,
+        review_recipient: None,
+        message_id: "late-sent".parse().expect("valid message ID"),
+        sender_id: agent.clone(),
+        recipient: tau_proto::AgentMessageRecipient::Agent { agent_id: other },
+        kind: tau_proto::AgentMessageKind::Message,
+        sender_notice: None,
+        message: "sender projection".to_owned().into(),
+    })
 }
 
 fn metadata_set(agent: &AgentId, key: &str) -> Event {
@@ -727,6 +734,15 @@ fn metadata_unset(agent: &AgentId, key: &str) -> Event {
 /// rejected at commit; only a malformed rewrite falls back to the original.
 #[test]
 fn locked_retired_metadata_target_rejects_direct_and_retargeted_facts() {
+    check_locked_metadata_target(false);
+}
+
+#[test]
+fn resumed_locked_metadata_target_rejects_direct_and_retargeted_facts() {
+    check_locked_metadata_target(true);
+}
+
+fn check_locked_metadata_target(resume: bool) {
     let temp = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(temp.path()).expect("managed harness");
     let live = create_saved_agent(&mut h);
@@ -739,6 +755,20 @@ fn locked_retired_metadata_target_rejects_direct_and_retargeted_facts() {
         Some(UnloadSessionAgentOutcome::Unloaded)
     );
     await_cold_storage(&mut h, &retired);
+    if resume {
+        h.shutdown().expect("shutdown");
+        drop(h);
+        h = quiet_provider_harness_with_start_reason(
+            temp.path(),
+            tau_proto::SessionStartReason::Resume,
+        )
+        .expect("resume");
+    }
+    let settle = |h: &mut Harness| {
+        drive_storage_until(h, |h| {
+            !h.has_retired_agent(&retired) || h.retired_agent_storage_is_cold(&retired)
+        });
+    };
     let observer = observe_facts(
         &mut h,
         vec![
@@ -769,7 +799,7 @@ fn locked_retired_metadata_target_rejects_direct_and_retargeted_facts() {
         Event::AgentMetadataSetRequest(set),
     )
     .expect("request");
-    await_cold_storage(&mut h, &retired);
+    settle(&mut h);
     assert!(sender.lock().expect("frames").iter().any(|item| matches!(&item.frame,
         HarnessOutputMessage::AgentMetadataSetRejected(r) if r.agent_id == retired && r.mutation_id.as_str() == "locked" && r.error.contains("failed to access unloaded agent"))));
 
@@ -796,7 +826,7 @@ fn locked_retired_metadata_target_rejects_direct_and_retargeted_facts() {
         reply(&mut h, Some(replacement));
     }
 
-    await_cold_storage(&mut h, &retired);
+    settle(&mut h);
     assert!(live_facts(&observer).is_empty());
     await_durability(&h);
     assert_eq!(
@@ -834,7 +864,20 @@ fn locked_retired_metadata_target_rejects_direct_and_retargeted_facts() {
     for event in &accepted {
         h.publish_event(None, event.clone());
     }
-    await_cold_storage(&mut h, &retired);
+    if resume {
+        // A pending metadata write cannot claim unrelated sender facts.
+        let sent = sender_fact(&retired, live.clone());
+        h.publish_event(None, sent.clone());
+        assert!(
+            h.session_runtime
+                .store
+                .session_events("s1")
+                .expect("session history")
+                .iter()
+                .any(|record| record.event == sent)
+        );
+    }
+    settle(&mut h);
     assert_eq!(&live_facts(&observer)[1..], accepted.as_slice());
     await_durability(&h);
     let replay = AgentStore::open_lazy(h.session_runtime.agent_store.agents_dir())

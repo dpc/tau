@@ -79,18 +79,7 @@ impl Harness {
         } else {
             let bytes = tau_proto::encode_message_to_vec(&operator.request)
                 .map_or(usize::MAX, |encoded| encoded.len());
-            self.session_runtime
-                .retired_storage
-                .slots
-                .entry(id.clone())
-                .or_insert_with(|| Slot {
-                    phase: Phase::Cold,
-                    lease: None,
-                    creation: None,
-                    retired_here: false,
-                    pending: VecDeque::new(),
-                    handoff: None,
-                });
+            self.ensure_historical_slot(id);
             self.queue_retired_demand(id.clone(), bytes, Demand::Operator(operator));
             return;
         };
