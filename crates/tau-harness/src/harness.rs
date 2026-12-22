@@ -1938,7 +1938,9 @@ enum ClientWriterFailure {
 
 /// Initial UI transport owned by the harness process during startup.
 pub(crate) enum InitialClient {
-    Stdio,
+    /// Initial CLI streams and optional pre-claim diagnostics for a fresh
+    /// session.
+    Stdio { startup_log: Option<std::fs::File> },
     /// Test-only full-duplex transport for daemon startup orchestration.
     #[cfg(test)]
     Stream(UnixStream),

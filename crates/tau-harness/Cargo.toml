@@ -53,6 +53,7 @@ rustix = { version = "0.38", default-features = false, features = [
   "fs",
   "process",
   "std",
+  "stdio",
 ] }
 serde.workspace = true
 serde_json.workspace = true

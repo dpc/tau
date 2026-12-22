@@ -43,7 +43,7 @@ impl Harness {
             return Ok(None);
         };
         let client_id = match initial_client {
-            InitialClient::Stdio => self.accept_stdio_client()?,
+            InitialClient::Stdio { .. } => self.accept_stdio_client()?,
             #[cfg(test)]
             InitialClient::Stream(stream) => self.accept_client(stream)?,
         };

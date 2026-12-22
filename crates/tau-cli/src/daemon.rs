@@ -492,18 +492,11 @@ fn daemon_output_for_session_in(
             private_process_group: false,
         });
     }
-    // New-session logs can precede managed store preparation.
+    // The child buffers stderr privately until it has exclusively created
+    // the session. Prepare only the shared private storage roots here.
     tau_harness::create_state_directory(sessions_dir)?;
-    if let Some(parent) = harness_log.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let stderr = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&harness_log)
-        .map(Stdio::from)?;
     Ok(DaemonOutput {
-        stderr,
+        stderr: Stdio::null(),
         deferred_harness_log: None,
         introduction_notice_eligible: false,
         private_process_group: false,
@@ -740,7 +733,13 @@ fn build_daemon_command(spec: DaemonCommandSpec<'_>) -> Command {
     cmd.arg("component")
         .arg("harness")
         .env("TAU_SESSION_ID", spec.session_id)
-        .env("TAU_SESSION_STATUS", spec.session_status.as_str())
+        .env(
+            "TAU_SESSION_STATUS",
+            match (spec.session_status, spec.storage_mode) {
+                (SessionLaunchStatus::New, HarnessStorageMode::Durable) => "create",
+                (status, _) => status.as_str(),
+            },
+        )
         // TAU_VERSION/TAU_BUILD/TAU_LAST_MODIFIED used to be forwarded
         // here; the harness child now reads its own `built` snapshot
         // (see `tau_harness::version::export_to_env`) and publishes

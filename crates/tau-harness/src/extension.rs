@@ -276,10 +276,8 @@ pub(crate) fn extension_stderr_log_path(
 }
 
 /// Path of the per-session harness daemon log:
-/// `<sessions_dir>/<session_id>/logs/tau-harness.log`. The CLI points
-/// the daemon's stderr at this file when spawning it, so the daemon's
-/// tracing output (which writes to stderr via `init_stderr_from_env`)
-/// lands alongside the per-extension logs.
+/// `<sessions_dir>/<session_id>/logs/tau-harness.log`. The CLI and daemon
+/// route stderr here so tracing lands alongside the per-extension logs.
 pub fn harness_log_path(sessions_dir: &Path, session_id: &str) -> PathBuf {
     session_logs_dir(sessions_dir, session_id).join("tau-harness.log")
 }

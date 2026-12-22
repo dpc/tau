@@ -31,6 +31,8 @@ fn blob_socket(enabled: bool) -> Result<Option<PathBuf>, HarnessError> {
 /// Immutable construction inputs shared across configured harness startup
 /// stages.
 struct HarnessConstructionInputs {
+    /// Pre-claim stderr to publish after durable session creation.
+    startup_log: Option<std::fs::File>,
     /// Initial session reason and persistence policy.
     launch: HarnessSessionLaunch,
     /// Owned startup sources; absent when user discovery is also suppressed.
@@ -725,7 +727,7 @@ impl Harness {
         let HarnessStartupInputs {
             admission,
             exit_on_disconnect,
-            initial_client,
+            mut initial_client,
             internal_tool_handlers,
             environment,
             extra_agents_dirs,
@@ -741,6 +743,10 @@ impl Harness {
             dirs,
             eager_session_id,
             HarnessConstructionInputs {
+                startup_log: match &mut initial_client {
+                    Some(InitialClient::Stdio { startup_log }) => startup_log.take(),
+                    _ => None,
+                },
                 launch,
                 environment: environment.transpose()?,
                 extra_agents_dirs,
@@ -883,6 +889,7 @@ impl Harness {
         HarnessError,
     > {
         let HarnessConstructionInputs {
+            startup_log,
             launch,
             environment,
             extra_agents_dirs,
@@ -964,6 +971,19 @@ impl Harness {
             roles,
             project_root,
         })?;
+        if let Some(mut pending) = startup_log {
+            use std::io::Seek as _;
+
+            // Only this child knows that Create succeeded. Keep the final
+            // descriptor in the daemon so logging survives UI detachment.
+            let path = crate::harness_log_path(&sessions_dir, eager_session_id);
+            std::fs::create_dir_all(path.parent().expect("session log parent"))?;
+            let mut log = OpenOptions::new().create(true).append(true).open(path)?;
+            let _stderr = std::io::stderr().lock();
+            rustix::stdio::dup2_stderr(&log).map_err(std::io::Error::from)?;
+            pending.rewind()?;
+            std::io::copy(&mut pending, &mut log)?;
+        }
         if let Some(plan) = sharing {
             harness.runtime_io.sharing =
                 Some(plan.join(&retention_state_dir, config.harness_settings.blob_limits)?);

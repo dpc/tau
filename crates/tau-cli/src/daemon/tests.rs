@@ -66,9 +66,7 @@ fn one_shot_reaper_waits_past_extension_watchdog() -> io::Result<()> {
     .reap_one_shot(true)
 }
 
-/// Fresh headless logging must prepare private state and sessions roots
-/// before the child opens the managed stores.
-#[cfg(unix)]
+/// Prepare private roots but leave session creation entirely to the daemon.
 #[test]
 fn fresh_daemon_logs_prepare_private_store_ancestors() -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt as _;
@@ -84,7 +82,7 @@ fn fresh_daemon_logs_prepare_private_store_ancestors() -> Result<(), Box<dyn std
     for dir in [&state, &sessions] {
         assert_eq!(dir.metadata()?.permissions().mode() & 0o777, 0o700);
     }
-    assert!(tau_harness::harness_log_path(&sessions, "session-1").is_file());
+    assert!(!sessions.join("session-1").exists());
     Ok(())
 }
 

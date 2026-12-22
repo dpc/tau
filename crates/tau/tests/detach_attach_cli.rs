@@ -3093,6 +3093,53 @@ fn existing_session_server_rejects_invalid_modes_and_strict_state_failures() {
     malformed.assert_runtime_discovery_empty();
 }
 
+/// Plain startup must atomically claim its minted ID before publishing logs.
+#[test]
+fn plain_startup_claims_minted_session_exclusively() {
+    let environment = TestEnvironment::new();
+    let launch = |id: &str| {
+        let mut command = environment.command();
+        command.arg(format!("--harness-config=session_id_template={id}"));
+        PtyChild::spawn(command)
+    };
+    let sessions = environment.state_home.join("tau/sessions");
+    let fresh = sessions.join("fresh");
+    let mut owner = launch("fresh");
+    let claim = environment.wait_for_metadata();
+    let socket = environment.socket_for_claim(&claim);
+    environment.wait_for_ready_uis(1);
+    owner.line(":quit");
+    owner.wait_success(&environment.state_home);
+    environment.wait_for_runtime_pair_gone(&claim, &socket);
+    let snapshot = || {
+        [
+            "meta.json",
+            "events.cbor",
+            "restore-events.cbor",
+            "logs/tau-harness.log",
+        ]
+        .map(|name| std::fs::read(fresh.join(name)).expect("session artifact"))
+    };
+    let before = snapshot();
+    assert!(String::from_utf8_lossy(&before[3]).contains("harness component starting"));
+    let diagnostics = sessions.join("diagnostic");
+    std::fs::create_dir_all(diagnostics.join("logs")).expect("diagnostic directory");
+    let existing = diagnostics.join("logs/extension.log");
+    std::fs::write(&existing, b"original").expect("diagnostic log");
+
+    for id in ["fresh", "diagnostic"] {
+        let mut rejected = launch(id);
+        rejected.wait_for_text("session directory already exists");
+        assert!(!rejected.child.wait().expect("collision exit").success());
+        environment.assert_runtime_discovery_empty();
+    }
+    assert_eq!(snapshot(), before);
+    assert_eq!(std::fs::read(existing).expect("original log"), b"original");
+    assert!(!diagnostics.join("logs/tau-harness.log").exists());
+    assert!(!diagnostics.join("lock").exists());
+    assert!(!diagnostics.join("meta.json").exists());
+}
+
 /// Create mode rejects a valid existing session and preserves its canonical
 /// manifest byte for byte without publishing runtime discovery.
 #[test]

@@ -2373,17 +2373,26 @@ fn run_component_with_internal_tools_and_initial_client(
     config_file: Option<&Path>,
     extra_agents_dirs: Vec<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let initial_client = launch
+    let mut initial_client_error_output = launch
         .uses_spawned_transport()
-        .then_some(InitialClient::Stdio);
-    let mut initial_client_error_output = initial_client.as_ref().map(|client| match client {
-        InitialClient::Stdio => InitialClientStartupErrorOutput::Stdout,
-        #[cfg(test)]
-        InitialClient::Stream(_) => {
-            unreachable!("component launch never constructs the test-only stream transport")
-        }
-    });
+        .then_some(InitialClientStartupErrorOutput::Stdout);
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let status = std::env::var("TAU_SESSION_STATUS");
+        let create = launch.uses_spawned_transport() && status.as_deref() == Ok("create");
+        let initial_client = if launch.uses_spawned_transport() {
+            let startup_log = if create {
+                // Keep early tracing off the session path until Create
+                // succeeds.
+                let file = tempfile::tempfile_in(tau_session_inspect::default_sessions_dir())?;
+                rustix::stdio::dup2_stderr(&file)?;
+                Some(file)
+            } else {
+                None
+            };
+            Some(InitialClient::Stdio { startup_log })
+        } else {
+            None
+        };
         // Components historically terminate on their first SIGINT/SIGTERM.
         // Relay solely for diagnostics; do not turn this into graceful
         // shutdown.
@@ -2414,7 +2423,7 @@ fn run_component_with_internal_tools_and_initial_client(
         // launched without a CLI in front of it.
         let eager_session_id = std::env::var("TAU_SESSION_ID")
             .unwrap_or_else(|_| tau_session_inspect::default_session_id().to_owned());
-        let session_status = match std::env::var("TAU_SESSION_STATUS").as_deref() {
+        let session_status = match status.as_deref() {
             Ok("resumed") => path_crate_daemon::SessionLaunchStatus::Resumed,
             _ => path_crate_daemon::SessionLaunchStatus::New,
         };
@@ -2435,7 +2444,11 @@ fn run_component_with_internal_tools_and_initial_client(
                 storage_mode,
                 ..Default::default()
             },
-            HarnessSessionLaunchMode::from_status(session_status),
+            if create {
+                HarnessSessionLaunchMode::Create
+            } else {
+                HarnessSessionLaunchMode::from_status(session_status)
+            },
             internal_tool_handlers,
             RuntimeHarnessLaunch {
                 environment,
