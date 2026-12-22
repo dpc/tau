@@ -321,58 +321,6 @@ fn assert_settled_on_restart(
     restored.shutdown().expect("shutdown");
 }
 
-/// Rewinding outside the failed branch retires its old successor and releases
-/// any prepared grant instead of retaining an impossible publication.
-#[test]
-fn provider_retry_branch_change_retires_unclaimed_successor() {
-    let temp = TempDir::new().expect("temp");
-    let (mut h, cid, failed) = parked_retry_fixture(temp.path());
-    let agent_id = durable_agent_id_for_conversation(&h, &cid);
-    h.publish_event(
-        None,
-        Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
-            agent_id: agent_id.clone(),
-            head: tau_proto::AgentHead::Root,
-        }),
-    );
-    make_retry_due(&mut h, &cid);
-    assert!(
-        !h.prompt_coordination
-            .provider_admission
-            .retries
-            .contains_key(&cid)
-    );
-    assert!(
-        !h.prompt_coordination
-            .provider_admission
-            .pending
-            .contains_key(&cid)
-    );
-    assert!(
-        h.prompt_coordination
-            .provider_admission
-            .deadlines
-            .is_empty()
-    );
-    assert!(
-        !h.prompt_coordination
-            .prompt_runtime
-            .pending_publish_completions
-            .contains_key(&cid)
-    );
-    assert_eq!(
-        event_log_count(&h, |event| matches!(event, Event::AgentPromptCreated(_))),
-        1
-    );
-    assert_eq!(
-        event_log_count(&h, |event| matches!(
-            event, Event::AgentPromptTerminated(terminated) if terminated.agent_prompt_id == failed
-        )),
-        1
-    );
-    h.shutdown().expect("shutdown");
-}
-
 /// Delivers one exact provider admission stage through normal report authority.
 pub(super) fn report_admission(
     h: &mut Harness,
@@ -425,6 +373,22 @@ fn parked_retry_fixture_for(
     root: &std::path::Path,
     site: FailureSite,
 ) -> (Harness, AgentId, AgentPromptId) {
+    let (mut h, cid, prompt) = active_attempt_fixture(root, site);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    fail_transport(&mut h, agent_id, &prompt);
+    assert!(
+        h.prompt_coordination
+            .provider_admission
+            .retries
+            .contains_key(&cid)
+    );
+    (h, cid, prompt)
+}
+
+fn active_attempt_fixture(
+    root: &std::path::Path,
+    site: FailureSite,
+) -> (Harness, AgentId, AgentPromptId) {
     let mut h = quiet_provider_harness(root).expect("harness");
     connect_ready_configured_extension(
         &mut h,
@@ -467,14 +431,6 @@ fn parked_retry_fixture_for(
         prompt = read_nth_prompt_created(&h, 2).agent_prompt_id;
         observer.assert_start(&prompt, true);
     }
-    let agent_id = durable_agent_id_for_conversation(&h, &cid);
-    fail_transport(&mut h, agent_id, &prompt);
-    assert!(
-        h.prompt_coordination
-            .provider_admission
-            .retries
-            .contains_key(&cid)
-    );
     (h, cid, prompt)
 }
 

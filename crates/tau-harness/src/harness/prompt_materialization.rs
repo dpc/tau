@@ -1253,7 +1253,10 @@ impl Harness {
                 cid,
                 None,
                 failure,
-                Some(AgentPublishCompletion::LocalDispatchFailure { agent_prompt_id }),
+                Some(AgentPublishCompletion::LocalDispatchFailure {
+                    agent_prompt_id,
+                    abandoned_retry: false,
+                }),
                 false,
             );
         }

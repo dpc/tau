@@ -800,6 +800,9 @@ pub(crate) enum AgentPublishCompletion {
     LocalDispatchFailure {
         /// Exact prompt whose terminal requires no further provider outcome.
         agent_prompt_id: tau_proto::AgentPromptId,
+        /// Navigation retires only the abandoned retry, even if publication
+        /// waits.
+        abandoned_retry: bool,
     },
     /// Release one exact ordinary uncertain inference only after Stale commits.
     UncertainSupersession {

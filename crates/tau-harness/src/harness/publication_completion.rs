@@ -5191,10 +5191,20 @@ impl Harness {
                 .prompt_runtime
                 .semantic_output
                 .remove(&terminated.agent_prompt_id);
+            let cancel_input = terminated.reason == AgentPromptTerminationReason::Canceled
+                && !matches!(
+                    completion,
+                    Some(AgentPublishCompletion::LocalDispatchFailure {
+                        abandoned_retry: true,
+                        ..
+                    })
+                );
             if terminated.reason == AgentPromptTerminationReason::Canceled {
                 self.prompt_coordination
                     .canceled_prompts
                     .insert(terminated.agent_prompt_id.clone());
+            }
+            if cancel_input {
                 self.fail_pending_initial_prompts(
                     &cid,
                     tau_proto::AgentPromptFailureStage::Canceled,
@@ -5244,7 +5254,7 @@ impl Harness {
                 }
                 agent.dispatch.pending_cancel = None;
                 agent.turn.work_status.clear_working_reminder();
-                if terminated.reason == AgentPromptTerminationReason::Canceled {
+                if cancel_input {
                     agent.dispatch.clear_pending_prompts();
                 }
             }
@@ -5439,6 +5449,7 @@ impl Harness {
             self.reproject_idle_output_length_budget(&cid);
             self.retain_current_capacity_rejection(&cid);
             self.retire_abandoned_response_continuation(&cid);
+            self.retire_abandoned_provider_retry(&cid);
             self.reconcile_preparation_on_navigation(&cid);
             let dormant_repair = self
                 .session_runtime
@@ -5837,13 +5848,7 @@ impl Harness {
         if let Some(retry) = self.prompt_coordination.provider_admission.retries.get(cid)
             && let Some(checkpoint) = retry.checkpoint.as_ref()
         {
-            let valid = self
-                .session_runtime
-                .agent_store
-                .agent(retry.failed.agent_id.as_str())
-                .and_then(tau_core::AgentTree::pending_inference_retry)
-                .is_some_and(|pending| pending.agent_prompt_id == retry.failed.agent_prompt_id);
-            if !valid {
+            if !self.inference_retry_selected(&retry.failed) {
                 return Err(InferenceDispatchSelectionError::OutputLengthBranchInvalid);
             }
             return Ok(InferenceDispatchSelection {

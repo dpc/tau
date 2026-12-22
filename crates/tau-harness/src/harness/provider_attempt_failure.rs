@@ -178,6 +178,34 @@ impl Harness {
         }) {
             return false;
         }
+        self.retire_provider_retry(cid, false);
+        true
+    }
+
+    /// Check the durable branch cut, including input released by failure.
+    pub(super) fn inference_retry_selected(
+        &self,
+        failed: &tau_proto::ProviderAttemptFailed,
+    ) -> bool {
+        self.session_runtime
+            .agent_store
+            .agent(failed.agent_id.as_str())
+            .and_then(tau_core::AgentTree::pending_inference_retry)
+            .is_some_and(|pending| pending.agent_prompt_id == failed.agent_prompt_id)
+    }
+
+    /// Navigation and failure can commit in either order. A parked retry can
+    /// also be waiting for capacity without a preparation or a deadline.
+    pub(super) fn retire_abandoned_provider_retry(&mut self, cid: &AgentId) {
+        if let Some(retry) = self.prompt_coordination.provider_admission.retries.get(cid)
+            && retry.checkpoint.is_some()
+            && !self.inference_retry_selected(&retry.failed)
+        {
+            self.retire_provider_retry(cid, true);
+        }
+    }
+
+    fn retire_provider_retry(&mut self, cid: &AgentId, abandoned_retry: bool) {
         self.release_provider_attempt_for_agent(cid);
         let retry = self
             .prompt_coordination
@@ -192,6 +220,17 @@ impl Harness {
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             agent.dispatch.invalidate_inline_compaction();
         }
+        let snapshots = &mut self.agent_runtime.agent_watch.provider_status;
+        let id = retry.failed.agent_id.as_str();
+        if snapshots.get(id).is_some_and(|status| {
+            status.agent_prompt_id == retry.failed.agent_prompt_id
+                && matches!(
+                    status.state,
+                    tau_proto::AgentWatchProviderState::Retrying { .. }
+                )
+        }) {
+            snapshots.remove(id);
+        }
         // Escape already queued the stop if it arrived during failure
         // publication.
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
@@ -203,7 +242,7 @@ impl Harness {
                 == Some(&retry.failed.agent_prompt_id)
         {
             agent.dispatch.pending_cancel = None;
-        } else {
+        } else if !abandoned_retry {
             self.publish_event(
                 None,
                 Event::UiCancelPrompt(tau_proto::UiCancelPrompt {
@@ -215,7 +254,7 @@ impl Harness {
         }
         if retry.checkpoint.is_none() {
             self.cancel_running_compaction(cid, &retry.failed.retry.successor_agent_prompt_id);
-            return true;
+            return;
         }
         let originator = self
             .session_runtime
@@ -238,10 +277,10 @@ impl Harness {
             }),
             Some(AgentPublishCompletion::LocalDispatchFailure {
                 agent_prompt_id: prompt,
+                abandoned_retry,
             }),
             false,
         );
-        true
     }
 
     /// Only an ordinary selected cancellation ends the captured turn. Unload,
@@ -412,7 +451,9 @@ impl Harness {
                 *active_attempt_id = failed.retry.successor_agent_prompt_id.clone();
             }
         }
-        if let Some(started) = started.as_ref() {
+        if let Some(started) = started.as_ref()
+            && (checkpoint.is_none() || self.inference_retry_selected(&failed))
+        {
             self.publish_committed_retry_status(cid, &failed, status_remaining, started);
         }
         let state = &mut self.prompt_coordination.provider_admission;
@@ -445,6 +486,8 @@ impl Harness {
                 == Some(prompt)
         {
             self.cancel_provider_retry(cid, Some(prompt));
+        } else {
+            self.retire_abandoned_provider_retry(cid);
         }
     }
 

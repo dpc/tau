@@ -5476,11 +5476,11 @@ impl AgentTree {
         let mut owned = self.take_pending_inference_inputs(owner);
         let mut materialized = HashMap::new();
         let mut last = None;
-        let mut selected_seq = None;
         let mut selected_tail = None;
         for input in owned.drain(..) {
-            let advances_selected = input.accepted_real_parent == selected_head
-                || input.virtual_predecessor_seq == selected_seq;
+            // Every link of a virtual chain shares the same real parent.
+            // Materializing an abandoned chain must not reselect it.
+            let advances_selected = input.accepted_real_parent == selected_head;
             let parent = input
                 .virtual_predecessor_seq
                 .and_then(|seq| materialized.get(&seq).copied())
@@ -5493,7 +5493,6 @@ impl AgentTree {
             );
             materialized.insert(input.durable_event_seq, node);
             if advances_selected {
-                selected_seq = Some(input.durable_event_seq);
                 selected_tail = Some(node);
             }
             last = Some(node);

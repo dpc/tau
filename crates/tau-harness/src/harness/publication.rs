@@ -970,6 +970,16 @@ impl Harness {
         let fold_parent = completion
             .as_ref()
             .and_then(|completion| match completion {
+                // A failure closes the original dispatch even if the user
+                // navigated away before its provider reported the outcome.
+                AgentPublishCompletion::ProviderAttemptFailed { agent_prompt_id } => {
+                    let id = agent_id.as_ref()?;
+                    self.session_runtime
+                        .agent_store
+                        .agent(id.as_str())?
+                        .unresolved_inference_through(agent_prompt_id)
+                        .map(tau_core::AgentEventParent::from_head)
+                }
                 AgentPublishCompletion::OutputLengthSteer { batch_parent, .. } => {
                     Some(tau_core::AgentEventParent::from_head(*batch_parent))
                 }
@@ -1413,7 +1423,10 @@ impl Harness {
                         incomplete_response: None,
                     },
                 ),
-                Some(AgentPublishCompletion::LocalDispatchFailure { agent_prompt_id }),
+                Some(AgentPublishCompletion::LocalDispatchFailure {
+                    agent_prompt_id,
+                    abandoned_retry: false,
+                }),
                 false,
             );
             return;

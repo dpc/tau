@@ -27,6 +27,190 @@ fn navigate(h: &mut Harness, cid: &AgentId, head: AgentHead) {
     .expect("navigate");
 }
 
+#[test]
+fn provider_retry_branch_change_retires_unclaimed_successor() {
+    for site in [FailureSite::Initial, FailureSite::OutputLength] {
+        for delayed in [false, true] {
+            let temp = TempDir::new().expect("temp");
+            let (mut h, cid, failed) = parked_retry_fixture_for(temp.path(), site);
+            let retry = &h.prompt_coordination.provider_admission.retries[&cid];
+            let due = retry.due;
+            let reserved = retry.failed.retry.successor_agent_prompt_id.clone();
+            let before = checkpoints(&h).len();
+            if delayed {
+                connect_test_tool(&mut h, "terminal");
+                h.handle_extension_event(
+                    "terminal",
+                    TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                        selectors: vec![EventSelector::Exact(
+                            tau_proto::EventName::AGENT_PROMPT_TERMINATED,
+                        )],
+                        priority: InterceptionPriority::new(0),
+                    })),
+                )
+                .expect("intercept terminal");
+            }
+            let id = durable_agent_id_for_conversation(&h, &cid);
+            assert!(h.agent_watch_provider_status_summary(id.as_str()).is_some());
+            navigate(&mut h, &cid, Root);
+            assert!(h.agent_watch_provider_status_summary(id.as_str()).is_none());
+            h.submit_user_prompt(test_session_id("s1"), "new branch".into())
+                .expect("submit");
+            if delayed {
+                assert!(h.runtime_io.publication.pending_intercept.is_some());
+                h.handle_extension_event(
+                    "terminal",
+                    TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                        action: InterceptAction::Pass(None),
+                    })),
+                )
+                .expect("pass terminal");
+            }
+            assert_eq!(checkpoints(&h).len(), before + 1);
+            assert_ne!(
+                read_nth_prompt_created(&h, before).agent_prompt_id,
+                reserved
+            );
+            let state = &h.prompt_coordination.provider_admission;
+            assert!(!state.retries.contains_key(&cid));
+            assert!(!state.pending.contains_key(&cid));
+            assert!(state.deadlines.is_empty());
+            h.process_provider_retry_deadlines(due);
+            assert_eq!(
+                event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+                before + 1
+            );
+            assert_eq!(
+                event_log_count(
+                    &h,
+                    |e| matches!(e, Event::AgentPromptTerminated(t) if t.agent_prompt_id == failed && t.reason == tau_proto::AgentPromptTerminationReason::Canceled)
+                ),
+                1
+            );
+            assert_eq!(
+                event_log_count(&h, |e| matches!(e, Event::UiCancelPrompt(_))),
+                0
+            );
+            h.shutdown().expect("shutdown");
+        }
+    }
+}
+
+#[test]
+fn navigation_preserves_retry_on_owning_branch() {
+    let temp = TempDir::new().expect("temp");
+    let (mut h, cid, _) = parked_retry_fixture(temp.path());
+    let reserved = h.prompt_coordination.provider_admission.retries[&cid]
+        .failed
+        .retry
+        .successor_agent_prompt_id
+        .clone();
+    let original = head(&h, &cid);
+    navigate(&mut h, &cid, original);
+    append_user_message_via_event(&mut h, "s1", "new input");
+    let descendant = head(&h, &cid);
+    assert_ne!(original, descendant);
+    navigate(&mut h, &cid, original);
+    navigate(&mut h, &cid, descendant);
+    make_retry_due(&mut h, &cid);
+    assert_eq!(read_nth_prompt_created(&h, 1).agent_prompt_id, reserved);
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn failure_after_navigation_retires_retry_before_return_to_original_branch() {
+    let temp = TempDir::new().expect("temp");
+    let (mut h, cid, prompt) = active_attempt_fixture(temp.path(), FailureSite::Initial);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let original = head(&h, &cid);
+    h.publish_for_agent(
+        &cid,
+        Event::AgentUserMessageInjected(tau_proto::AgentUserMessageInjected {
+            agent_id: id.clone(),
+            discovery_context: None,
+            text: "deferred".into(),
+            inference_activation: false,
+            message_class: tau_proto::PromptMessageClass::Internal,
+        }),
+    );
+    let seq = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(id.as_str())
+        .expect("journal")
+        .iter()
+        .rev()
+        .find(
+            |r| matches!(&r.event, Event::AgentUserMessageInjected(msg) if msg.text == "deferred"),
+        )
+        .expect("injected")
+        .seq;
+    assert!(
+        h.session_runtime
+            .agent_store
+            .agent(id.as_str())
+            .expect("agent")
+            .node_for_durable_event_seq(seq)
+            .is_none()
+    );
+    navigate(&mut h, &cid, Root);
+    fail_transport(&mut h, id.clone(), &prompt);
+    assert_eq!(head(&h, &cid), Root);
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(id.as_str())
+        .expect("agent");
+    let tail = Node(
+        tree.node_for_durable_event_seq(seq)
+            .expect("released input"),
+    );
+    assert!(tree.is_ancestor_head(original, tail));
+    assert!(
+        !h.prompt_coordination
+            .provider_admission
+            .retries
+            .contains_key(&cid)
+    );
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::ProviderResponseUpdated(u) if u.status.as_ref().is_some_and(|s| s.retry.is_some()))
+        ),
+        0
+    );
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(id.as_str())
+        .expect("journal");
+    let cold = tau_core::AgentTree::from_events(id.clone(), &records);
+    assert_eq!(cold.head(), None);
+    assert_eq!(cold.node_for_durable_event_seq(seq), tail.as_option());
+    navigate(&mut h, &cid, tail);
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentPromptTerminated(t) if t.agent_prompt_id == prompt)
+        ),
+        1
+    );
+    let mut restored = crash_and_restart(h, temp.path(), &id);
+    let tree = restored
+        .session_runtime
+        .agent_store
+        .agent(id.as_str())
+        .expect("restored");
+    assert_eq!(tree.node_for_durable_event_seq(seq), tail.as_option());
+    assert_eq!(tree.head(), tail.as_option());
+    assert!(tree.pending_inference_retry().is_none());
+    assert_eq!(
+        event_log_count(&restored, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+    restored.shutdown().expect("shutdown");
+}
+
 fn wake(h: &mut Harness, cid: &AgentId, name: &str) -> AgentHead {
     h.publish_for_agent(
         cid,
