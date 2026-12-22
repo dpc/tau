@@ -376,7 +376,8 @@ fn parked_ownerless_error_settles_once_after_canonical_commit() {
         harness
             .tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .iter()
             .filter(|completed| *completed == &call_id)
             .count(),

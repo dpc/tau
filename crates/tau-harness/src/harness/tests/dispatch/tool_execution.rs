@@ -7014,7 +7014,8 @@ fn rejected_side_agent_tool_call_preserves_dispatched_continuation() {
     assert!(
         !h.tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .contains(&parked_call_id)
     );
 
@@ -7046,7 +7047,8 @@ fn rejected_side_agent_tool_call_preserves_dispatched_continuation() {
     assert!(
         h.tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .contains(&parked_call_id)
     );
     assert_eq!(

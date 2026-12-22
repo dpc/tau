@@ -1305,17 +1305,20 @@ impl Harness {
         {
             self.tool_routing
                 .tool_runtime
-                .completed_ephemeral_tool_calls
+                .tombstones
+                .completed_ephemeral_calls
                 .insert(call_id.into());
         }
         self.tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .insert(call_id.into());
         if let Some(owner) = owner {
             self.tool_routing
                 .tool_runtime
-                .completed_tool_agents
+                .tombstones
+                .completed_by_agent
                 .entry(owner.clone())
                 .or_default()
                 .insert(call_id.into());
@@ -1343,9 +1346,10 @@ impl Harness {
             .remove(call_id);
         self.clear_tool_cancellation(call_id);
         self.clear_tool_runtime_reminders(call_id);
-        self.tool_routing.tool_runtime.output_lanes.remove(call_id);
+        self.tool_routing.tool_runtime.output.lanes.remove(call_id);
         self.tool_routing
             .tool_runtime
+            .output
             .pending_placeholders
             .remove(call_id);
         self.tool_routing

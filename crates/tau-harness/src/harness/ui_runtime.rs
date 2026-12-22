@@ -2941,7 +2941,8 @@ impl Harness {
     ) -> bool {
         self.tool_routing
             .tool_runtime
-            .completed_tool_agents
+            .tombstones
+            .completed_by_agent
             .get(conversation_id)
             .is_some_and(|calls| calls.contains(target_call_id))
     }

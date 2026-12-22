@@ -1014,6 +1014,7 @@ impl Harness {
             },
         );
         runtime
+            .tombstones
             .exec_debug_exclusions
             .insert(request.call_id.clone());
         if let ToolRouteTarget::Extension(connection) = route.target {

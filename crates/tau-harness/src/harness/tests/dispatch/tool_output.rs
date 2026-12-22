@@ -1449,8 +1449,8 @@ fn excess_stream_declarations_reject_before_effects_with_tiny_controls() {
         &cid,
         ids.iter().map(|id| (id.as_str(), "streaming")).collect(),
     );
-    assert_eq!(h.tool_routing.tool_runtime.output_lanes.len(), 32);
-    assert_eq!(h.tool_routing.tool_runtime.output_residencies.len(), 32);
+    assert_eq!(h.tool_routing.tool_runtime.output.lanes.len(), 32);
+    assert_eq!(h.tool_routing.tool_runtime.output.residencies.len(), 32);
     let records = h
         .session_runtime
         .agent_store
@@ -1519,10 +1519,10 @@ fn removing_stream_owner_releases_its_output_slots() {
         )),
     )
     .expect("stream final");
-    assert_eq!(h.tool_routing.tool_runtime.output_residencies.len(), 1);
+    assert_eq!(h.tool_routing.tool_runtime.output.residencies.len(), 1);
     h.remove_agent(&cid);
-    assert!(h.tool_routing.tool_runtime.output_residencies.is_empty());
-    assert!(h.tool_routing.tool_runtime.output_lanes.is_empty());
+    assert!(h.tool_routing.tool_runtime.output.residencies.is_empty());
+    assert!(h.tool_routing.tool_runtime.output.lanes.is_empty());
 }
 
 /// A later completion cannot discard an accepted report while its canonical
@@ -1813,7 +1813,7 @@ fn streamed_terminal_holds_residency_until_foreground_sibling_closes() {
     let reference = h
         .persisted_tool_call_ref(&cid, &"stream-call".into())
         .expect("stream declaration");
-    assert_eq!(h.tool_routing.tool_runtime.output_residencies.len(), 1);
+    assert_eq!(h.tool_routing.tool_runtime.output.residencies.len(), 1);
     h.handle_extension_event_inner(
         &connection,
         Event::ToolOutputReported(tau_proto::ToolOutputReport {
@@ -1837,10 +1837,11 @@ fn streamed_terminal_holds_residency_until_foreground_sibling_closes() {
     assert!(
         !h.tool_routing
             .tool_runtime
-            .output_lanes
+            .output
+            .lanes
             .contains_key("stream-call")
     );
-    assert_eq!(h.tool_routing.tool_runtime.output_residencies.len(), 1);
+    assert_eq!(h.tool_routing.tool_runtime.output.residencies.len(), 1);
     let records = h
         .session_runtime
         .agent_store
@@ -1868,10 +1869,10 @@ fn streamed_terminal_holds_residency_until_foreground_sibling_closes() {
         Event::ProviderToolResult(result) if result.captured_output.as_ref()
             .is_some_and(|capture| capture.text.contains("final diagnostic")))));
     // Cold custody blocks new captures without minting slots or processes.
-    h.tool_routing.tool_runtime.output_residencies.clear();
+    h.tool_routing.tool_runtime.output.residencies.clear();
     let session = h.session_runtime.current_session_id.clone();
     h.restore_tool_output_residencies(&session);
-    assert!(h.tool_routing.tool_runtime.output_residencies.is_empty());
+    assert!(h.tool_routing.tool_runtime.output.residencies.is_empty());
     assert!(
         h.agent_runtime.agent_registry.agents[&cid]
             .dispatch
@@ -1886,7 +1887,7 @@ fn streamed_terminal_holds_residency_until_foreground_sibling_closes() {
         )),
     )
     .expect("sibling terminal");
-    assert!(h.tool_routing.tool_runtime.output_residencies.is_empty());
+    assert!(h.tool_routing.tool_runtime.output.residencies.is_empty());
     assert!(
         !h.agent_runtime.agent_registry.agents[&cid]
             .dispatch
@@ -1974,7 +1975,7 @@ fn silent_stream_policy_is_frozen_and_repair_uses_durable_declaration() {
         );
 
         h.tool_routing.registry.unregister_connection(&connection);
-        h.tool_routing.tool_runtime.output_lanes.clear();
+        h.tool_routing.tool_runtime.output.lanes.clear();
         let session = h.session_runtime.current_session_id.clone();
         assert_eq!(h.repair_restored_foreground_tool_calls(&session), 1);
         let records = h
@@ -2126,12 +2127,12 @@ fn assert_stream_drained(h: &Harness, cid: &AgentId, frames: usize, success: boo
         }
     }
     let runtime = &h.tool_routing.tool_runtime;
-    assert!(runtime.pending_placeholders.is_empty());
+    assert!(runtime.output.pending_placeholders.is_empty());
     assert!(runtime.pending_background_completions.is_empty());
     assert!(runtime.pending_terminal_observations.is_empty());
     assert!(runtime.retained_terminals.is_empty());
-    assert!(runtime.output_lanes.is_empty());
-    assert!(runtime.output_residencies.is_empty());
+    assert!(runtime.output.lanes.is_empty());
+    assert!(runtime.output.residencies.is_empty());
     assert!(!runtime.tool_agents.contains_key("stream-call"));
 }
 
@@ -2157,6 +2158,7 @@ fn stream_placeholder_capacity_barrier() {
         assert!(
             h.tool_routing
                 .tool_runtime
+                .output
                 .pending_placeholders
                 .contains_key("stream-call")
         );
@@ -2533,11 +2535,11 @@ fn stream_teardown_retires_held_source() {
         h.handle_publication_capacity_ready();
         h.handle_disconnect(&crate::test_connection_id("stream-worker"));
         let runtime = &h.tool_routing.tool_runtime;
-        assert!(runtime.pending_placeholders.is_empty());
+        assert!(runtime.output.pending_placeholders.is_empty());
         assert!(runtime.pending_background_completions.is_empty());
         assert!(runtime.pending_terminal_observations.is_empty());
-        assert!(runtime.output_lanes.is_empty());
-        assert!(runtime.output_residencies.is_empty());
+        assert!(runtime.output.lanes.is_empty());
+        assert!(runtime.output.residencies.is_empty());
         assert!(!event_log_events(&h).iter().any(|e| matches!(
             e,
             Event::ToolBackgroundResult(_) | Event::ToolBackgroundError(_)
@@ -2568,7 +2570,7 @@ fn stream_restored_placeholder_releases_terminal_without_a_lane() {
         vec![("stream-call", "streaming")],
     );
     let id = ToolCallId::from("stream-call");
-    assert!(h.tool_routing.tool_runtime.output_lanes.is_empty());
+    assert!(h.tool_routing.tool_runtime.output.lanes.is_empty());
     h.tool_routing.tool_runtime.tool_turn.mark_complete(&id);
     h.tool_routing
         .tool_runtime
@@ -2600,6 +2602,7 @@ fn stream_restored_placeholder_releases_terminal_without_a_lane() {
     assert!(
         h.tool_routing
             .tool_runtime
+            .output
             .pending_placeholders
             .contains_key(&id)
     );
@@ -2623,7 +2626,13 @@ fn stream_restored_placeholder_releases_terminal_without_a_lane() {
         .collect::<Vec<_>>();
     assert!(h.runtime_io.publication.pending_intercept.is_none());
     assert_eq!(outcomes, ["ack", "done"]);
-    assert!(h.tool_routing.tool_runtime.pending_placeholders.is_empty());
+    assert!(
+        h.tool_routing
+            .tool_runtime
+            .output
+            .pending_placeholders
+            .is_empty()
+    );
 }
 
 /// Reselecting the same physical head does not restore an inference's
@@ -2721,7 +2730,7 @@ fn deferred_stream_releases_capacity_on_provider_failure() {
         .agent(agent.as_str())
         .expect("tree");
     assert!(tree.tool_output_needs_residency(reference));
-    assert_eq!(h.tool_routing.tool_runtime.output_residencies.len(), 1);
+    assert_eq!(h.tool_routing.tool_runtime.output.residencies.len(), 1);
     super::provider_retry::fail_transport(&mut h, agent.clone(), &prompt);
     let tree = h
         .session_runtime
@@ -2730,7 +2739,7 @@ fn deferred_stream_releases_capacity_on_provider_failure() {
         .expect("tree");
     assert!(tree.pending_inference_retry().is_some());
     assert!(!tree.tool_output_needs_residency(reference));
-    assert!(h.tool_routing.tool_runtime.output_residencies.is_empty());
+    assert!(h.tool_routing.tool_runtime.output.residencies.is_empty());
     assert!(
         h.agent_runtime.agent_registry.agents[&cid]
             .dispatch

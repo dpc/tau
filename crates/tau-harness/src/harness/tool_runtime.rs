@@ -190,14 +190,8 @@ pub(crate) struct ToolRuntimeState {
     /// on-stack. Let that loop continue rather than recursively draining a
     /// round.
     draining_invocations: bool,
-    /// Reserved foreground closures, independent of any eventual terminal.
-    pub(super) pending_placeholders:
-        HashMap<ToolCallId, super::tool_output_runtime::PendingPlaceholder>,
-    /// Ordered output publication custody for opted-in running tools.
-    pub(super) output_lanes: HashMap<ToolCallId, super::tool_output_runtime::ToolOutputLane>,
-    /// Capture/context slots outlive execution while accepted output is
-    /// deferred.
-    pub(super) output_residencies: HashMap<tau_proto::ToolCallRef, AgentId>,
+    /// Publication custody for output lanes and foreground closures.
+    pub(super) output: super::tool_output_runtime::ToolOutputRuntime,
     /// Pending prepared-image I/O and its revocable logical owners.
     pub(super) images: super::image_admission::ImageAdmissionRuntime,
     /// Owning transcript agent for every tool call currently in flight.
@@ -234,9 +228,6 @@ pub(crate) struct ToolRuntimeState {
     /// Runtime-only Python calls and their authenticated outer prompt. Keep
     /// this identity through settlement, even after the outer call retires.
     pub(super) exec_inner_calls: HashMap<ToolCallId, ExecChildOwner>,
-    /// Session-local debug tombstones, starting at admission. Late reports and
-    /// replacement replies can outlive both live routing and the Python VM.
-    pub(super) exec_debug_exclusions: HashSet<ToolCallId>,
     /// Loaded-agent correlation for peer requests routed to internal tools.
     ///
     /// These requests do not own transcript branches, so they must remain
@@ -245,18 +236,8 @@ pub(crate) struct ToolRuntimeState {
     /// First protected foreground terminal in publication for each peer or
     /// exec call. These calls have no journal node to reject a second final.
     pub(super) claimed_peer_terminals: HashSet<ToolCallId>,
-    /// Tool calls known to have reached a terminal state in this session.
-    ///
-    /// This supplies same-session known-id checks after live ownership is gone.
-    pub(super) completed_tool_calls: HashSet<ToolCallId>,
-    /// Completed calls whose ephemeral owners exclude them from durable debug
-    /// logs.
-    pub(super) completed_ephemeral_tool_calls: HashSet<ToolCallId>,
-    /// Known owning agents for completed calls.
-    ///
-    /// Internal tools use this retained authority to scope late cancellation
-    /// diagnostics to the original conversation.
-    pub(super) completed_tool_agents: HashMap<AgentId, HashSet<ToolCallId>>,
+    /// Same-session call identities retained after live routing is gone.
+    pub(super) tombstones: ToolCallTombstones,
     /// Extension connection currently servicing each in-flight call.
     ///
     /// Cancellation must return to this exact selected provider rather than
@@ -273,6 +254,26 @@ pub(crate) struct ToolRuntimeState {
     /// Owning agents for background completions that can outlive a foreground
     /// turn.
     pub(super) background_completion_targets: HashMap<ToolCallId, AgentId>,
+}
+
+/// Same-session call identity retained for duplicate checks and late reports.
+#[derive(Default)]
+pub(super) struct ToolCallTombstones {
+    /// Tool calls known to have reached a terminal state in this session.
+    ///
+    /// This supplies same-session known-id checks after live ownership is gone.
+    pub(super) completed_calls: HashSet<ToolCallId>,
+    /// Completed calls whose ephemeral owners exclude them from durable debug
+    /// logs.
+    pub(super) completed_ephemeral_calls: HashSet<ToolCallId>,
+    /// Known owning agents for completed calls.
+    ///
+    /// Internal tools use this retained authority to scope late cancellation
+    /// diagnostics to the original conversation.
+    pub(super) completed_by_agent: HashMap<AgentId, HashSet<ToolCallId>>,
+    /// Session-local debug tombstones, starting at admission. Late reports and
+    /// replacement replies can outlive both live routing and the Python VM.
+    pub(super) exec_debug_exclusions: HashSet<ToolCallId>,
 }
 
 impl ToolRuntimeState {
@@ -1416,6 +1417,7 @@ impl Harness {
         call_ids.extend(
             self.tool_routing
                 .tool_runtime
+                .output
                 .pending_placeholders
                 .iter()
                 .filter(|(_, pending)| &pending.cid == cid)

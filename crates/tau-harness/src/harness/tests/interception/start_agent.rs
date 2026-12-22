@@ -240,7 +240,7 @@ fn check_failed_start_wait(park_terminal: bool) {
     let runtime = &h.tool_routing.tool_runtime;
     assert!(!runtime.pending_tools.contains_key(&call_id));
     assert!(!runtime.peer_internal_tool_agents.contains_key(&call_id));
-    assert!(runtime.completed_tool_calls.contains(&call_id));
+    assert!(runtime.tombstones.completed_calls.contains(&call_id));
     h.process_input_wait_deadlines(Instant::now() + Duration::from_secs(61));
     let events = event_log_events(&h);
     let terminals = events

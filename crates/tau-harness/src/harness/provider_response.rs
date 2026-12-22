@@ -5029,7 +5029,13 @@ impl Harness {
             .tool_agents
             .keys()
             .chain(self.tool_routing.tool_runtime.pending_tools.keys())
-            .chain(self.tool_routing.tool_runtime.completed_tool_calls.iter())
+            .chain(
+                self.tool_routing
+                    .tool_runtime
+                    .tombstones
+                    .completed_calls
+                    .iter(),
+            )
             .cloned()
             .collect();
         ids.extend(

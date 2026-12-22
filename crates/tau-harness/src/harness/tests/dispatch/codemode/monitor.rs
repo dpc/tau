@@ -308,7 +308,7 @@ fn adjacent_feeds_on_one_vm_do_not_share_monitor_policy() {
             .count(),
         1
     );
-    assert!(h.tool_routing.tool_runtime.output_lanes.is_empty());
+    assert!(h.tool_routing.tool_runtime.output.lanes.is_empty());
     h.shutdown().expect("shutdown");
 }
 
@@ -401,6 +401,6 @@ else:
                 o.text.len() <= 8192 && (o.omitted_bytes != 0) == clipped))
         ));
     }
-    assert!(h.tool_routing.tool_runtime.output_lanes.is_empty());
+    assert!(h.tool_routing.tool_runtime.output.lanes.is_empty());
     h.shutdown().expect("shutdown");
 }

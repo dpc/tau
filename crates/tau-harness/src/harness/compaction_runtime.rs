@@ -1668,6 +1668,7 @@ impl Harness {
                         if let Some(pending) = self
                             .tool_routing
                             .tool_runtime
+                            .output
                             .pending_placeholders
                             .get_mut(id)
                         {

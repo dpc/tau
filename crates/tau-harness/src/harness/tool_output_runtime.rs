@@ -15,6 +15,19 @@ const MAX_OUTPUT_STREAMS_TOTAL: usize = 64;
 const INITIAL_OUTPUT_DELAY: Duration = Duration::from_secs(10);
 const MAX_SHELL_OUTPUT_DELAY: Duration = Duration::from_secs(300);
 
+/// Custody of accepted output and foreground closures pending publication or
+/// context materialization.
+#[derive(Default)]
+pub(super) struct ToolOutputRuntime {
+    /// Reserved foreground closures, independent of any eventual terminal.
+    pub(super) pending_placeholders: HashMap<ToolCallId, PendingPlaceholder>,
+    /// Ordered output publication custody for opted-in running tools.
+    pub(super) lanes: HashMap<ToolCallId, ToolOutputLane>,
+    /// Capture/context slots outlive execution while accepted output is
+    /// deferred.
+    pub(super) residencies: HashMap<tau_proto::ToolCallRef, AgentId>,
+}
+
 /// One opted-in invocation's immutable output publication lane.
 #[derive(Default)]
 pub(super) struct ToolOutputLane {
@@ -85,7 +98,8 @@ impl Harness {
     ) -> Duration {
         self.tool_routing
             .tool_runtime
-            .output_lanes
+            .output
+            .lanes
             .get(id)
             .and_then(|lane| lane.shell_delay)
             .filter(|(owner, _)| *owner == call)
@@ -102,7 +116,8 @@ impl Harness {
             if let Some((owner, delay)) = self
                 .tool_routing
                 .tool_runtime
-                .output_lanes
+                .output
+                .lanes
                 .get_mut(&id)
                 .and_then(|lane| lane.shell_delay.as_mut())
                 && *owner == call
@@ -204,19 +219,20 @@ impl Harness {
         };
         let runtime = &mut self.tool_routing.tool_runtime;
         let owned = runtime
-            .output_residencies
+            .output
+            .residencies
             .values()
             .filter(|owner| *owner == cid)
             .count();
-        if runtime.output_residencies.len() >= MAX_OUTPUT_STREAMS_TOTAL
+        if runtime.output.residencies.len() >= MAX_OUTPUT_STREAMS_TOTAL
             || MAX_OUTPUT_STREAMS_PER_AGENT <= owned
-            || runtime.output_residencies.contains_key(&reference)
-            || runtime.output_lanes.contains_key(call)
+            || runtime.output.residencies.contains_key(&reference)
+            || runtime.output.lanes.contains_key(call)
         {
             return false;
         }
-        runtime.output_residencies.insert(reference, cid.clone());
-        runtime.output_lanes.insert(
+        runtime.output.residencies.insert(reference, cid.clone());
+        runtime.output.lanes.insert(
             call.clone(),
             ToolOutputLane {
                 shell_delay: spec
@@ -245,7 +261,8 @@ impl Harness {
         };
         self.tool_routing
             .tool_runtime
-            .output_residencies
+            .output
+            .residencies
             .retain(|call, owner| owner != cid || tree.tool_output_needs_residency(*call));
         if self
             .agent_runtime
@@ -301,7 +318,8 @@ impl Harness {
         let received_at = self
             .tool_routing
             .tool_runtime
-            .output_lanes
+            .output
+            .lanes
             .get(&update.output.call_id)
             .and_then(|lane| lane.received_at.get(update.output.sequence as usize))
             .copied()
@@ -408,7 +426,7 @@ impl Harness {
             return false;
         }
         let runtime = &self.tool_routing.tool_runtime;
-        let Some(lane) = runtime.output_lanes.get(id) else {
+        let Some(lane) = runtime.output.lanes.get(id) else {
             return false;
         };
         let sequence = lane.reports.len() as u64;
@@ -461,7 +479,8 @@ impl Harness {
         let Some(lane) = self
             .tool_routing
             .tool_runtime
-            .output_lanes
+            .output
+            .lanes
             .get_mut(&report.call_id)
         else {
             return false;
@@ -511,7 +530,7 @@ impl Harness {
 
     /// Remember a blocked continuation even if its producer disconnects.
     pub(super) fn park_tool_output_lane(&mut self, id: &ToolCallId) {
-        if let Some(lane) = self.tool_routing.tool_runtime.output_lanes.get_mut(id) {
+        if let Some(lane) = self.tool_routing.tool_runtime.output.lanes.get_mut(id) {
             lane.parked = true;
         }
     }
@@ -521,7 +540,8 @@ impl Harness {
     pub(super) fn resume_parked_tool_output(&mut self, cid: &AgentId) {
         let runtime = &self.tool_routing.tool_runtime;
         let calls = runtime
-            .output_lanes
+            .output
+            .lanes
             .iter()
             .filter(|(id, lane)| lane.parked && runtime.tool_agents.get(*id) == Some(cid))
             .map(|(id, _)| id.clone())
@@ -548,7 +568,7 @@ impl Harness {
             self.park_tool_output_lane(call_id);
             return;
         }
-        let Some(lane) = self.tool_routing.tool_runtime.output_lanes.get_mut(call_id) else {
+        let Some(lane) = self.tool_routing.tool_runtime.output.lanes.get_mut(call_id) else {
             return;
         };
         lane.parked = false;
@@ -564,6 +584,7 @@ impl Harness {
         } else if !self
             .tool_routing
             .tool_runtime
+            .output
             .pending_placeholders
             .contains_key(call_id)
             && let Some(terminal) = lane.terminal.take()
@@ -590,7 +611,8 @@ impl Harness {
         if let Some(lane) = self
             .tool_routing
             .tool_runtime
-            .output_lanes
+            .output
+            .lanes
             .get_mut(&update.output.call_id)
         {
             lane.publishing = false;
@@ -614,6 +636,7 @@ impl Harness {
             && let Some(pending) = self
                 .tool_routing
                 .tool_runtime
+                .output
                 .pending_placeholders
                 .get_mut(&result.call_id)
         {
@@ -630,6 +653,7 @@ impl Harness {
         let ids = self
             .tool_routing
             .tool_runtime
+            .output
             .pending_placeholders
             .iter()
             .filter(|(_, p)| &p.cid == cid && p.rejected.is_some())
@@ -639,6 +663,7 @@ impl Harness {
             if let Some(approved) = self
                 .tool_routing
                 .tool_runtime
+                .output
                 .pending_placeholders
                 .get_mut(&id)
                 .and_then(|p| p.rejected.take())
@@ -656,6 +681,7 @@ impl Harness {
         let pending = self
             .tool_routing
             .tool_runtime
+            .output
             .pending_placeholders
             .remove(id)?;
         if let Some(terminal) = pending.terminal {
@@ -676,7 +702,8 @@ impl Harness {
         let calls: Vec<_> = self
             .tool_routing
             .tool_runtime
-            .output_lanes
+            .output
+            .lanes
             .keys()
             .filter(|call| self.tool_routing.tool_runtime.tool_agents.get(*call) == Some(cid))
             .cloned()
@@ -712,6 +739,7 @@ impl Harness {
             {
                 self.tool_routing
                     .tool_runtime
+                    .output
                     .pending_placeholders
                     .entry(result.call_id.clone())
                     .or_insert_with(|| PendingPlaceholder {
@@ -791,11 +819,13 @@ impl Harness {
             _ => return false,
         };
         let runtime = &mut self.tool_routing.tool_runtime;
-        let mut lane = runtime.output_lanes.get_mut(call);
+        let mut lane = runtime.output.lanes.get_mut(call);
         if let Some(lane) = &mut lane {
             lane.terminal_started = true;
         }
-        let slot = if background && let Some(pending) = runtime.pending_placeholders.get_mut(call) {
+        let slot = if background
+            && let Some(pending) = runtime.output.pending_placeholders.get_mut(call)
+        {
             &mut pending.terminal
         } else if let Some(lane) = lane
             && !lane.pending.is_empty()
@@ -819,7 +849,8 @@ impl Harness {
     pub(super) fn retained_tool_output_agents(&self) -> impl Iterator<Item = AgentId> + '_ {
         self.tool_routing
             .tool_runtime
-            .output_lanes
+            .output
+            .lanes
             .iter()
             .filter(|(_, lane)| lane.rejected.is_some())
             .filter_map(|(call, _)| {
@@ -833,6 +864,7 @@ impl Harness {
             .chain(
                 self.tool_routing
                     .tool_runtime
+                    .output
                     .pending_placeholders
                     .values()
                     .filter(|p| p.rejected.is_some())
@@ -852,7 +884,7 @@ impl Harness {
         else {
             return;
         };
-        let Some(lane) = self.tool_routing.tool_runtime.output_lanes.get_mut(call_id) else {
+        let Some(lane) = self.tool_routing.tool_runtime.output.lanes.get_mut(call_id) else {
             return;
         };
         if lane.pending.front() != Some(update) {

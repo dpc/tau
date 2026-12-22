@@ -8884,6 +8884,7 @@ fn restored_waiting_request_survives_placeholder_pressure() {
         assert!(
             h.tool_routing
                 .tool_runtime
+                .output
                 .pending_placeholders
                 .contains_key(&id)
         );

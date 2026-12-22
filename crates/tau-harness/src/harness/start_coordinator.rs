@@ -746,7 +746,8 @@ impl Harness {
         self.retire_tools_before_agent_unload(cid);
         self.tool_routing
             .tool_runtime
-            .output_residencies
+            .output
+            .residencies
             .retain(|_, owner| owner != cid);
         self.agent_runtime.agent_registry.agents.remove(cid);
         // No unload reaction is guaranteed. Release the failed load's pins

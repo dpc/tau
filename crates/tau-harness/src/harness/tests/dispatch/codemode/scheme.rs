@@ -385,7 +385,7 @@ fn scheme_neither_offers_nor_accepts_python_monitors() {
         assert!(event_log_contains_any_source(&h, |event| matches!(event,
             Event::ProviderToolError(error) if error.call_id.as_str() == "denied" && error.message.contains("monitor")
         )));
-        assert!(h.tool_routing.tool_runtime.output_lanes.is_empty());
+        assert!(h.tool_routing.tool_runtime.output.lanes.is_empty());
         h.shutdown().expect("shutdown");
     }
 }

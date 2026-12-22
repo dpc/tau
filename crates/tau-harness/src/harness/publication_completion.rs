@@ -5296,7 +5296,8 @@ impl Harness {
                 .remove(&cid);
             self.tool_routing
                 .tool_runtime
-                .output_residencies
+                .output
+                .residencies
                 .retain(|_, owner| owner != &cid);
             self.runtime_io.delegates.remove(&cid);
             self.runtime_io.codemode.retire_agent(&cid);
@@ -6439,6 +6440,7 @@ impl Harness {
         };
         self.tool_routing
             .tool_runtime
+            .tombstones
             .exec_debug_exclusions
             .contains(call_id)
             || self.tool_call_targets_ephemeral_agent(call_id)
@@ -6466,7 +6468,8 @@ impl Harness {
     ) -> bool {
         self.tool_routing
             .tool_runtime
-            .completed_ephemeral_tool_calls
+            .tombstones
+            .completed_ephemeral_calls
             .contains(call_id)
             || self
                 .tool_routing

@@ -213,7 +213,7 @@ fn dropped_ordinary_start_settles_after_provider_error() {
         let rt = &h.tool_routing.tool_runtime;
         assert!(rt.pending_tools.contains_key(call));
         assert_eq!(rt.pending_tool_providers.contains_key(call), name == "slow");
-        assert!(!rt.completed_tool_calls.contains(call));
+        assert!(!rt.tombstones.completed_calls.contains(call));
         assert_eq!(
             h.agent_runtime.agent_registry.agents[&cid]
                 .execution
@@ -245,7 +245,7 @@ fn dropped_ordinary_start_settles_after_provider_error() {
         assert!(!rt.pending_tool_providers.contains_key(call));
         assert!(!rt.peer_internal_tool_agents.contains_key(call));
         assert!(!rt.tool_agents.contains_key(call));
-        assert!(rt.completed_tool_calls.contains(call));
+        assert!(rt.tombstones.completed_calls.contains(call));
         assert_eq!(
             h.agent_runtime.agent_registry.agents[&cid]
                 .execution
@@ -401,7 +401,8 @@ fn ordinary_start_replacement_keeps_route_and_accepts_argument_edits() {
         assert!(
             h.tool_routing
                 .tool_runtime
-                .completed_tool_calls
+                .tombstones
+                .completed_calls
                 .contains("replace-start")
         );
     }
@@ -640,7 +641,8 @@ fn stale_parked_request_commits_without_routing() {
         !harness
             .tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .contains("stale-request")
     );
 }
@@ -751,7 +753,8 @@ fn unavailable_request_closes_with_ordered_harness_outcomes() {
         harness
             .tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .contains("unavailable-request")
     );
     let debug = std::fs::read_to_string(debug_path).expect("read debug log");
@@ -887,7 +890,8 @@ fn unloaded_agent_restore_failure_aborts_request_commit() {
         !harness
             .tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .contains("unloaded-request")
     );
     assert!(!routed.lock().expect("routed events").iter().any(|routed| {
@@ -981,7 +985,8 @@ fn internal_request_publication_does_not_route_as_peer_input() {
         !harness
             .tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .contains("internal-observation")
     );
 }
@@ -1149,7 +1154,8 @@ fn routed_peer_requests_complete_from_terminal_reports() {
             harness
                 .tool_routing
                 .tool_runtime
-                .completed_tool_calls
+                .tombstones
+                .completed_calls
                 .contains(call_id.as_str())
         );
         assert_eq!(
@@ -1229,7 +1235,8 @@ fn routed_peer_request_owner_disconnect_closes_and_cleans_up() {
         harness
             .tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .contains("disconnect-request")
     );
 }
@@ -1625,7 +1632,8 @@ fn peer_request_for_internal_tool_uses_loaded_agent_correlation() {
         harness
             .tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .contains("peer-internal-unload")
     );
 }
@@ -1754,12 +1762,12 @@ fn parked_peer_terminals_survive_preview_teardown_once() {
         );
         let rt = &harness.tool_routing.tool_runtime;
         assert_eq!(rt.peer_internal_tool_agents.get(call), Some(&cid));
-        assert!(!rt.completed_tool_calls.contains(call));
+        assert!(!rt.tombstones.completed_calls.contains(call));
         assert!(harness.tool_call_targets_ephemeral_agent(&call.into()));
         reply_start(&mut harness, InterceptAction::Pass(None));
         let rt = &harness.tool_routing.tool_runtime;
         assert!(!rt.pending_tools.contains_key(call));
-        assert!(rt.completed_tool_calls.contains(call));
+        assert!(rt.tombstones.completed_calls.contains(call));
         assert!(harness.tool_call_targets_ephemeral_agent(&call.into()));
     }
     assert!(harness.runtime_io.publication.pending_intercept.is_none());
@@ -1900,7 +1908,8 @@ fn peer_internal_background_handler_completes_without_transcript_fold() {
         harness
             .tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .contains("peer-internal-background")
     );
     assert!(
@@ -2012,7 +2021,8 @@ fn peer_internal_background_handler_completes_without_transcript_fold() {
         harness
             .tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .contains("peer-internal-background-unload")
     );
 }
@@ -2150,7 +2160,8 @@ fn request_interception_replace_and_drop_control_downstream_work() {
         harness
             .tool_routing
             .tool_runtime
-            .completed_tool_calls
+            .tombstones
+            .completed_calls
             .contains("replace-final")
     );
 

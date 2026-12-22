@@ -1998,7 +1998,8 @@ impl Harness {
                 .remove(cid);
             self.tool_routing
                 .tool_runtime
-                .output_residencies
+                .output
+                .residencies
                 .retain(|_, owner| owner != cid);
             self.agent_runtime.agent_registry.agents.remove(cid);
             if unavailable_delegate || self.main_agent_id() == Some(&agent_id) {

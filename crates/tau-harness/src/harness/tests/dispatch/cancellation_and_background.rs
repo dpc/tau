@@ -7331,7 +7331,8 @@ fn resume_keeps_existing_background_completions() {
         ["finished-bg", "failed-bg"].iter().all(|call_id| {
             h.tool_routing
                 .tool_runtime
-                .completed_tool_calls
+                .tombstones
+                .completed_calls
                 .contains(*call_id)
         }),
         "restored terminals retain same-session completion tombstones"

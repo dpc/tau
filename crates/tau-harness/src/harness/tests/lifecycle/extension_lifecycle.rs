@@ -1177,7 +1177,8 @@ fn reused_prior_tool_call_id_becomes_model_visible_tool_error() {
         .insert(test_agent_prompt_id("sp-y"), cid.clone());
     h.tool_routing
         .tool_runtime
-        .completed_tool_calls
+        .tombstones
+        .completed_calls
         .insert("old-call".into());
 
     h.handle_provider_response_finished(ProviderResponseFinished {
@@ -2512,7 +2513,12 @@ fn extension_tool_request_cannot_reuse_in_flight_agent_call_id() {
         .tool_runtime
         .pending_tool_providers
         .insert(call_id.clone(), crate::test_connection_id("owner-ext"));
-    let completed_before = h.tool_routing.tool_runtime.completed_tool_calls.clone();
+    let completed_before = h
+        .tool_routing
+        .tool_runtime
+        .tombstones
+        .completed_calls
+        .clone();
     let (in_flight_before, total_before) = {
         let agent = &h.agent_runtime.agent_registry.agents[&cid];
         (agent.execution.tools_in_flight, agent.execution.tools_total)
@@ -2555,7 +2561,7 @@ fn extension_tool_request_cannot_reuse_in_flight_agent_call_id() {
         Some("owner-ext")
     );
     assert_eq!(
-        h.tool_routing.tool_runtime.completed_tool_calls,
+        h.tool_routing.tool_runtime.tombstones.completed_calls,
         completed_before
     );
     assert_eq!(

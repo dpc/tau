@@ -39,7 +39,8 @@ impl Harness {
         if self
             .tool_routing
             .tool_runtime
-            .output_lanes
+            .output
+            .lanes
             .contains_key(call_id)
         {
             return None;

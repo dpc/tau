@@ -524,7 +524,8 @@ fn tool_field_preparation_is_read_only_and_matches_attachment() {
         .record_tool_call_prompt("reserved".into(), prior.clone());
     h.tool_routing
         .tool_runtime
-        .completed_tool_calls
+        .tombstones
+        .completed_calls
         .insert("reserved".into());
     let mut raw = reasoning_only_length_response(&source, 7);
     raw.stop_reason = tau_proto::ProviderStopReason::ToolCalls;

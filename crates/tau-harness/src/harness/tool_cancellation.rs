@@ -99,7 +99,8 @@ impl Harness {
             }
         } else if runtime.tool_agents.get(target) != Some(owner) {
             return Err(if runtime
-                .completed_tool_agents
+                .tombstones
+                .completed_by_agent
                 .get(owner)
                 .is_some_and(|calls| calls.contains(target))
             {
