@@ -133,6 +133,8 @@ pub(crate) struct ExtensionRuntimeState {
     pub(super) supervised_writers: HashMap<tau_proto::ConnectionId, SupervisedWriterHandle>,
     /// Absolute watchdog deadlines for disconnected supervised writers.
     pub(super) cleanup_deadlines: HashMap<tau_proto::ConnectionId, Instant>,
+    /// Retiring generations whose restart cycle was requested by an operator.
+    pub(super) operator_restarts: HashSet<tau_proto::ConnectionId>,
     /// Absolute delayed-restart deadlines for disconnected tool extensions.
     pub(super) restart_deadlines: HashMap<tau_proto::ConnectionId, Instant>,
     /// Initial readiness deadlines, recorded at supervised spawn or, for

@@ -1757,13 +1757,17 @@ pub struct UiTreeRequest {
     pub target_agent_id: Option<AgentId>,
 }
 
-/// Dedicated UI input requesting a fresh bounded restart cycle for extensions
-/// disabled only after exhausting their automatic restart budget.
+/// Dedicated UI input requesting a fresh bounded restart cycle for exhausted
+/// extensions or one explicitly named running extension.
 ///
 /// The harness consumes this request directly and replies only to the
 /// requesting UI with a transient notice.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct UiRetryExtensionRequest {
+    /// Also restart a Ready supervised non-provider if explicitly named.
+    /// Legacy retries must not interrupt a process that has recovered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restart_running: bool,
     /// Configured extension name to retry, or every restart-budget-disabled
     /// extension when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]

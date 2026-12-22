@@ -699,7 +699,7 @@ const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         ":extension restart",
-        "Retry all exhausted extensions or select one by configured name",
+        "Restart a named extension (interrupts calls) or retry all exhausted extensions",
     ),
     (
         ":extension stats",

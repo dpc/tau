@@ -522,6 +522,7 @@ impl Harness {
         }
         if MAX_EXTENSION_RESTART_ATTEMPTS <= entry.restart_attempt {
             entry.respawn_allowed = false;
+            self.extensions.operator_restarts.remove(&connection_id);
             self.extensions.restart_deadlines.remove(&connection_id);
             self.extensions
                 .restart_budget_disabled
@@ -537,6 +538,39 @@ impl Harness {
             .restart_deadlines
             .entry(connection_id)
             .or_insert(now + delay);
+    }
+
+    /// Retire one live generation. Writer cleanup still gates replacement.
+    pub(super) fn restart_running_extension(
+        &mut self,
+        name: &tau_proto::ExtensionName,
+        now: Instant,
+    ) -> bool {
+        let Some(entry) = self
+            .extensions
+            .entries
+            .values_mut()
+            .find(|entry| &entry.name == name)
+        else {
+            return false;
+        };
+        if entry.state != ExtensionState::Ready
+            || entry.kind == ClientKind::Provider
+            || entry.supervised_config.is_none()
+            || !entry.respawn_allowed
+            || self
+                .runtime_io
+                .bus
+                .connection(&entry.connection_id)
+                .is_none_or(|meta| meta.origin != ConnectionOrigin::Supervised)
+        {
+            return false;
+        }
+        let id = entry.connection_id.clone();
+        entry.restart_attempt = 0;
+        self.extensions.operator_restarts.insert(id.clone());
+        self.handle_disconnect_at(&id, now);
+        true
     }
 
     /// Starts a fresh bounded restart cycle for the requested exhausted
@@ -575,6 +609,9 @@ impl Harness {
             self.extensions
                 .restart_budget_disabled
                 .remove(&connection_id);
+            self.extensions
+                .operator_restarts
+                .insert(connection_id.clone());
             self.schedule_extension_restart_at(&connection_id, now);
             retried.push(name);
         }
@@ -1099,6 +1136,11 @@ impl Harness {
             return Ok(());
         }
 
+        let reason = if self.extensions.operator_restarts.contains(connection_id) {
+            "operator request"
+        } else {
+            "unexpected disconnect"
+        };
         entry.restart_attempt += 1;
         let attempt = entry.restart_attempt;
         let instance_id = entry.instance_id;
@@ -1114,7 +1156,7 @@ impl Harness {
                 extension_name: name.clone(),
                 pid: None,
                 attempt,
-                reason: Some("unexpected disconnect".to_owned()),
+                reason: Some(reason.to_owned()),
             }),
         );
 
@@ -1192,6 +1234,7 @@ impl Harness {
             supervised_writer: Some(spawned.writer),
             replaces: Some(old_key),
         })?;
+        self.extensions.operator_restarts.remove(connection_id);
         if let Some(startup) = startup {
             self.extensions
                 .startup_deadlines

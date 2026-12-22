@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 30.2 adds optional `restart_running` to `ui_retry_extension_request`.
+Older harnesses ignore it. Older clients omit it. Either way, only extensions
+with exhausted restart budgets are eligible.
+
 Protocol 30.1 adds `ui.prompt_accepted`, a direct notice that confirms
 admission of a correlated visible prompt to an existing agent. Headless UI
 clients that require this confirmation must check for support before

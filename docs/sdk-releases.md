@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Protocol 30.2 adds `UiRetryExtensionRequest.restart_running`. Set it to
+`false` to keep retrying only exhausted extensions. With a name and `true`,
+a supporting harness can also interrupt a running extension.
+
 Protocol 30.1 adds `ui.prompt_accepted`, a direct notice that confirms
 admission of a correlated visible UI prompt to an existing agent. UI clients
 that need admission confirmation can use this notice. Extensions need no

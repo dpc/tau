@@ -34,7 +34,10 @@ pub(crate) fn parse(text: &str) -> Result<Option<HarnessInputMessage>, &'static 
     Ok(Some(match operation {
         Operation::Stats => stats_request(extension_name),
         Operation::Restart => {
-            HarnessInputMessage::UiRetryExtensionRequest(UiRetryExtensionRequest { extension_name })
+            HarnessInputMessage::UiRetryExtensionRequest(UiRetryExtensionRequest {
+                restart_running: extension_name.is_some(),
+                extension_name,
+            })
         }
     }))
 }

@@ -86,9 +86,11 @@ cumulative protocol byte and frame counts in each direction. The overview
 requires protocol 29.4 or newer. You can request the named report on older
 harnesses.
 
-Use `:extension restart <name>` to retry one configured extension after it
-exhausts its automatic restart budget. Omit the name to retry all exhausted
-extensions. Both forms use the same directed harness control. The CLI sends the
+Use `:extension restart <name>` to restart a running supervised non-provider
+or retry one that exhausted its automatic restart budget. Restarting a running
+extension requires protocol 30.2 and can interrupt calls and lose process-local
+state. Omit the name to retry only exhausted extensions.
+Both forms use the same directed harness control. The CLI sends the
 request only if UI admission advertises protocol 4.1 or newer. A protocol 4.0
 acknowledgement omits that signal, so the CLI shows a local upgrade diagnostic.
 Interactive and headless send clients use the same grammar and display the

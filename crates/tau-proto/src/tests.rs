@@ -3127,6 +3127,7 @@ fn representative_input_messages() -> Vec<HarnessInputMessage> {
             target_agent_id: Some(agent_id("agent-1")),
         }),
         HarnessInputMessage::UiRetryExtensionRequest(UiRetryExtensionRequest {
+            restart_running: true,
             extension_name: Some(ExtensionName::parse("tool-a").expect("valid extension name")),
         }),
         HarnessInputMessage::ExtensionDataRequest(ExtensionDataRequest {
@@ -5301,6 +5302,7 @@ fn ui_retry_extension_request_uses_dedicated_input_message() {
         (None, serde_json::json!({})),
     ] {
         let input = HarnessInputMessage::UiRetryExtensionRequest(UiRetryExtensionRequest {
+            restart_running: false,
             extension_name,
         });
         assert_eq!(

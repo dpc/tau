@@ -1727,6 +1727,7 @@ fn retry_extension_request_requires_attached_ui_and_returns_feedback() {
     h.handle_ui_retry_extension_request(
         &denied,
         tau_proto::UiRetryExtensionRequest {
+            restart_running: false,
             extension_name: None,
         },
     );
@@ -1742,6 +1743,7 @@ fn retry_extension_request_requires_attached_ui_and_returns_feedback() {
     h.handle_ui_retry_extension_request(
         &allowed,
         tau_proto::UiRetryExtensionRequest {
+            restart_running: true,
             extension_name: Some(crate::test_extension_name("failed")),
         },
     );
@@ -8729,13 +8731,62 @@ fn nonreading_child_is_reaped_before_delayed_replacement() {
             })),
         )
         .expect("queue blocking frame");
-    let disconnected_at = Instant::now();
+    let ui = crate::test_connection_id("operator");
+    let output = connect_test_client_with_origin(
+        &mut h,
+        ui.as_str(),
+        tau_proto::ClientKind::Ui,
+        ConnectionOrigin::Socket,
+    );
+    let request = tau_proto::UiRetryExtensionRequest {
+        extension_name: Some(crate::test_extension_name("blocked-runtime-tool")),
+        restart_running: true,
+    };
+    // Restart requests during startup must not interrupt the handshake.
+    h.handle_ui_retry_extension_request(&ui, request.clone());
+    assert!(!h.is_retired_extension_connection(&connection_id));
+    h.set_extension_state(&connection_id, ExtensionState::Ready);
+    h.extensions
+        .entries
+        .get_mut(&connection_id)
+        .expect("running tool")
+        .restart_attempt = MAX_EXTENSION_RESTART_ATTEMPTS;
+    let (other, _) = connect_supervised_test_process(
+        &mut h,
+        supervised_test_config("unrelated-tool", "exec sleep 30"),
+        tau_proto::ClientKind::Tool,
+    );
+    h.set_extension_state(&other, ExtensionState::Ready);
+    h.handle_ui_retry_extension_request(
+        &ui,
+        tau_proto::UiRetryExtensionRequest {
+            restart_running: false,
+            ..request.clone()
+        },
+    );
+    h.handle_ui_retry_extension_request(
+        &ui,
+        tau_proto::UiRetryExtensionRequest {
+            extension_name: None,
+            ..request.clone()
+        },
+    );
+    h.handle_ui_retry_extension_request(&other, request.clone());
+    assert_eq!(
+        h.extensions.entries[&connection_id].state,
+        ExtensionState::Ready
+    );
 
-    h.handle_disconnect_at(&connection_id, disconnected_at);
-
+    let requested_at = Instant::now();
+    h.handle_ui_retry_extension_request(&ui, request.clone());
+    assert!(h.is_retired_extension_connection(&connection_id));
+    assert!(h.runtime_io.bus.connection(&connection_id).is_none());
+    let cleanup_at = h.extensions.cleanup_deadlines[&connection_id];
+    assert!(cleanup_at >= requested_at + SUPERVISED_CLEANUP_GRACE);
+    h.handle_ui_retry_extension_request(&ui, request);
+    assert_eq!(h.extensions.cleanup_deadlines[&connection_id], cleanup_at);
     assert!(h.extensions.supervised_writers.contains_key(&connection_id));
     assert!(!h.extensions.restart_deadlines.contains_key(&connection_id));
-    let cleanup_at = disconnected_at + SUPERVISED_CLEANUP_GRACE;
     h.process_runtime_deadlines_at(cleanup_at);
     loop {
         let event = h
@@ -8770,6 +8821,27 @@ fn nonreading_child_is_reaped_before_delayed_replacement() {
         .expect("replacement connection")
         .to_owned();
     assert_ne!(replacement_id, connection_id.as_str());
+    h.handle_supervised_writer_cleanup_complete_at(&connection_id, restart_at)
+        .expect("late cleanup for retired generation");
+    assert!(h.extensions.restart_deadlines.is_empty());
+    assert_eq!(h.extensions.entries[&other].state, ExtensionState::Ready);
+    assert!(h.runtime_io.bus.connection(&other).is_some());
+    assert_eq!(
+        output
+            .lock()
+            .expect("operator output")
+            .iter()
+            .filter(|frame| matches!(
+                &frame.frame, HarnessOutputMessage::Deliver(delivery)
+                if matches!(delivery.event(), Event::HarnessNotice(notice)
+                    if notice.message == "Restarting blocked-runtime-tool.")
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(event_log_events(&h).iter().filter(|event| matches!(
+        event, Event::ExtensionRestarting(restart) if restart.reason.as_deref() == Some("operator request")
+    )).count(), 1);
     assert!(h.extensions.startup_wait_deadline.is_none());
     assert!(
         !h.extensions

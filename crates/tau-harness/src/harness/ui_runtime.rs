@@ -381,7 +381,7 @@ impl Harness {
         );
     }
 
-    /// Applies an attached UI's exhausted-extension recovery request and sends
+    /// Applies an attached UI's extension restart request and sends
     /// only requester-directed transient feedback.
     pub(super) fn handle_ui_retry_extension_request(
         &mut self,
@@ -391,9 +391,19 @@ impl Harness {
         if !self.is_attached_socket_ui(client_id) {
             return;
         }
-        let retried =
-            self.retry_exhausted_extensions(request.extension_name.as_ref(), Instant::now());
+        let now = Instant::now();
+        if request.restart_running
+            && let Some(name) = &request.extension_name
+            && self.restart_running_extension(name, now)
+        {
+            self.send_ui_response(client_id, format!("Restarting {name}."));
+            return;
+        }
+        let retried = self.retry_exhausted_extensions(request.extension_name.as_ref(), now);
         let message = match retried.as_slice() {
+            [] if request.restart_running && request.extension_name.is_some() => {
+                "No matching extension eligible for restart.".to_owned()
+            }
             [] => "No failed extensions to retry.".to_owned(),
             [name] => format!("Retrying {name}."),
             names => format!(

@@ -257,11 +257,10 @@ monotonic inactivity window starts fresh on process launch and after work
 finishes; passive probes and housekeeping do not renew it. Scheduled timers
 alone do not hold the daemon open: their extension-owned, process-local state
 has the same lifetime as on other ordinary shutdown paths.
-The directed `ui_retry_extension_request` similarly selects only tool/core
-extensions disabled by exhausted automatic-restart budgets, resets a fresh
-bounded cycle through the ordinary supervisor and Ready path, and returns
-requester-directed feedback. It does not restart healthy, already-retrying, or
-configuration-disabled peers, and never restores stale declarations.
+The directed `ui_retry_extension_request` retries exhausted extensions or,
+with explicit opt-in, disconnects a named running supervised non-provider.
+Both use a fresh bounded cycle through the ordinary supervisor and Ready
+path and return requester-directed feedback.
 Agent creation accepts `ui.create_agent` only from attached socket UIs and
 returns its terminal admission result directly to the initiating connection
 without publication. Admission ends when durable creation plus initial-prompt

@@ -675,7 +675,7 @@ fn retry_requests_exact_delayed_prompt_release() {
     }
 }
 
-/// Headless send shares the approved named/default-all exhausted-extension
+/// Headless send shares the named restart and bare recovery
 /// command grammar instead of converting it into prompt text.
 #[test]
 fn extension_restart_builds_dedicated_requests() {
@@ -692,6 +692,7 @@ fn extension_restart_builds_dedicated_requests() {
             panic!("expected dedicated retry extension request");
         };
         assert_eq!(request.extension_name, expected);
+        assert_eq!(request.restart_running, expected.is_some());
     }
     for retired in [":retry-extension", ":retry-extension vm"] {
         let error = run_send("definitely-not-running", retired).expect_err("retired command");
