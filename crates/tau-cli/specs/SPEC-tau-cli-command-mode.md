@@ -102,8 +102,11 @@ the normalized text on its own, the active buffer, and the buffer as it would
 look after insertion. If any matches a sensitive command, the UI rejects the
 paste locally, leaves the draft unchanged, and skips the upload. The CLI uses
 the same redacted form in command echo, navigation and search history,
-persistent history, external editor context, and parse diagnostics. Only the active editor, immediate routing stack,
-and selected action owner receive the raw arguments.
+persistent history, external editor context, and parse diagnostics. If editing
+makes a protected submission unrecognizable, retained history entries and the
+external editor's previous prompt use only \`<redacted>\`, even if routing
+refuses the submission. Only the active editor, immediate routing stack, and
+selected action owner receive the raw arguments of a sensitive command.
 A missing provider or schema, a malformed schema, or a parse failure does not
 bypass redaction or turn either command into a model prompt.
 

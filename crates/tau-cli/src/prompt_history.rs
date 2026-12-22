@@ -159,7 +159,7 @@ impl PromptHistoryStore {
     }
 
     #[cfg(test)]
-    fn for_path(path: PathBuf) -> Self {
+    pub(crate) fn for_path(path: PathBuf) -> Self {
         Self::for_optional_path(Some(path))
     }
 
@@ -254,7 +254,7 @@ impl PromptHistoryStore {
     }
 
     #[cfg(test)]
-    fn wait_for_persistence(&self) {
+    pub(crate) fn wait_for_persistence(&self) {
         let Some(persistence_tx) = &self.persistence_tx else {
             panic!("test history store must have a persistence worker");
         };

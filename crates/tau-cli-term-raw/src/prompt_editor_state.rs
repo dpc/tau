@@ -4,6 +4,16 @@ use crate::clipboard_paste::ClipboardPaste;
 use crate::modal::Modal;
 use crate::{CompletionMenu, HistoryNav, PromptDraft, PromptSnapshot, StyledText};
 
+/// Recovery and history metadata captured at the raw submission boundary.
+pub(super) struct LastSubmission {
+    /// Exact post-clear editor revision.
+    pub(super) revision: u64,
+    /// Pre-clear protection to restore if the submission is refused.
+    pub(super) copy_blocked: bool,
+    /// Safe history spelling when the submitted text cannot be kept verbatim.
+    pub(super) history_replacement: Option<String>,
+}
+
 /// Prompt contents, editing history, and prompt-local viewport state.
 pub(super) struct PromptEditorState {
     /// User-gesture clipboard acquisition owner, separate from blob
@@ -41,8 +51,8 @@ pub(super) struct PromptEditorState {
     pub(super) completion_generation: u64,
     /// Interaction in which a preview was asynchronously restored.
     pub(super) retired_preview: Option<u64>,
-    /// Exact post-clear revision and pre-clear protection of the latest line.
-    pub(super) last_submission: Option<(u64, bool)>,
+    /// Recovery and history metadata for the latest line.
+    pub(super) last_submission: Option<LastSubmission>,
     /// Byte offset of the input cursor.
     pub(super) cursor: usize,
     /// Visual column the cursor "wants" to be on for vertical motion
@@ -80,6 +90,12 @@ pub(super) struct PromptEditorState {
 }
 
 impl PromptEditorState {
+    /// Projects a submitted line before any history owner retains it.
+    pub(super) fn submitted_history_replacement(&self) -> Option<String> {
+        let redact = self.sensitive_prompt_redactor?;
+        redact(&self.buffer).or_else(|| self.modal.copy_blocked.then(|| "<redacted>".to_owned()))
+    }
+
     /// Checks both inputs and the effect of inserting the paste at the cursor.
     pub(super) fn is_sensitive_paste(&self, text: &str) -> bool {
         self.sensitive_prompt_redactor.is_some_and(|redact| {

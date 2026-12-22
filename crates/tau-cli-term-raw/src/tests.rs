@@ -1269,7 +1269,7 @@ fn input_history_retention_omits_oversize_stashed_draft() {
         let mut state = handle.lock();
         state.editor.buffer = oversize;
         state.editor.cursor = state.editor.buffer.len();
-        assert!(state.push_current_as_history_entry(true));
+        state.push_current_as_history_entry(None, true);
         assert!(state.editor.input_history.is_empty());
     }
     assert_eq!(handle.get_buffer(), "");

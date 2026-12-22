@@ -1133,6 +1133,13 @@ impl HighTerm {
         if line.is_empty() {
             return;
         }
+        if let Some(safe) = self.handle.last_submitted_history_replacement() {
+            // Raw navigation history already has the safe entry. Leave the
+            // recalled source alone rather than overwriting it with a marker.
+            self.prompt_history.push(safe);
+            self.last_submitted_prompt_retained = true;
+            return;
+        }
         let history_line = canonical_literal_colon_prompt(line).unwrap_or_else(|| line.to_owned());
         self.prompt_history.push(history_line.clone());
         self.last_submitted_prompt_retained = true;

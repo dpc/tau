@@ -3212,8 +3212,9 @@ trait RecordedLineHandlers {
 ///
 /// Implementations may use raw `routing_text` only for command/action ownership
 /// and ephemeral-target routing classification. Presentation and persistence
-/// owners may retain only `presentation_text`.
+/// owners may retain only `history_line`.
 trait SubmittedLineHandlers: RecordedLineHandlers {
+    fn submitted_terminal(&self) -> Option<&tau_cli_term::TermHandle>;
     fn restore_input_if_subscription_blocked(&mut self, _line: &str) -> bool {
         false
     }
@@ -3234,13 +3235,26 @@ trait SubmittedLineHandlers: RecordedLineHandlers {
 
 /// Named text views passed to submitted history and editor recording.
 struct SubmittedLineRecord<'a> {
-    /// Original or literal-canonical history candidate used only when the
-    /// presentation is non-sensitive.
-    history_fallback: &'a str,
     /// Safe text retained by history and editor presentation owners.
-    presentation_text: &'a str,
+    history_line: &'a str,
     /// Raw text limited to ownership and ephemeral-target routing decisions.
     routing_text: &'a str,
+}
+
+impl SubmittedLineRecord<'_> {
+    /// Writes the history projection to the editor context and, when enabled
+    /// for this target, queues the same projection for disk persistence.
+    fn retain(
+        &self,
+        history: Option<&PromptHistoryStore>,
+        editor_context: &Mutex<tau_cli_term::EditorContext>,
+    ) -> Option<PromptHistoryAdmission> {
+        let admission = history.map(|store| store.append(self.history_line));
+        if let Ok(mut context) = editor_context.lock() {
+            context.previous_prompt = Some(self.history_line.to_owned());
+        }
+        admission
+    }
 }
 
 /// Mutable state for one terminal input loop invocation.
@@ -4018,52 +4032,31 @@ impl<'a> TerminalInputSession<'a> {
         )
     }
 
-    fn record_prompt_line_if_persistent_with_routing(
-        &self,
-        line: &str,
-        text: &str,
-        routing_text: &str,
-    ) {
+    fn record_prompt_line_with_routing(&self, record: SubmittedLineRecord<'_>) {
         let started = Instant::now();
-        let history_line = redacted_prompt_history_line(line, text);
-        if self.prompt_line_targets_ephemeral_agent(routing_text) {
-            if let Ok(mut context) = self.ctx.editor_context.lock() {
-                context.previous_prompt = Some(history_line.into_owned());
-            }
-            tracing::trace!(
-                target: "tau_cli::prompt_submission",
-                diagnostic_seq = self.prompt_diagnostic_seq,
-                stage = "chat_history",
-                history_admission = "ephemeral",
-                stage_us = started.elapsed().as_micros(),
-                "content-free prompt-history stage"
-            );
-            return;
-        }
-        let admission = self.ctx.prompt_history.append(&history_line);
+        let store = (!self.prompt_line_targets_ephemeral_agent(record.routing_text))
+            .then_some(&self.ctx.prompt_history);
+        let admission = record.retain(store, &self.ctx.editor_context);
         match admission {
-            PromptHistoryAdmission::Queued | PromptHistoryAdmission::IgnoredEmpty => {}
-            PromptHistoryAdmission::DroppedFull => {
+            None | Some(PromptHistoryAdmission::Queued | PromptHistoryAdmission::IgnoredEmpty) => {}
+            Some(PromptHistoryAdmission::DroppedFull) => {
                 tracing::warn!(
                     target: "tau_cli::ui",
                     "dropped prompt history because the persistence queue is full"
                 );
             }
-            PromptHistoryAdmission::DroppedUnavailable => {
+            Some(PromptHistoryAdmission::DroppedUnavailable) => {
                 tracing::warn!(
                     target: "tau_cli::ui",
                     "dropped prompt history because persistence is unavailable"
                 );
             }
         }
-        if let Ok(mut context) = self.ctx.editor_context.lock() {
-            context.previous_prompt = Some(history_line.into_owned());
-        }
         tracing::trace!(
             target: "tau_cli::prompt_submission",
             diagnostic_seq = self.prompt_diagnostic_seq,
             stage = "chat_history",
-            history_admission = admission.diagnostic_class(),
+            history_admission = admission.map_or("ephemeral", PromptHistoryAdmission::diagnostic_class),
             stage_us = started.elapsed().as_micros(),
             "content-free prompt-history stage"
         );
@@ -5368,6 +5361,10 @@ impl RecordedLineHandlers for TerminalInputSession<'_> {
 }
 
 impl SubmittedLineHandlers for TerminalInputSession<'_> {
+    fn submitted_terminal(&self) -> Option<&tau_cli_term::TermHandle> {
+        Some(self.term.handle())
+    }
+
     fn restore_input_if_subscription_blocked(&mut self, line: &str) -> bool {
         TerminalInputSession::restore_input_if_subscription_blocked(self, line)
     }
@@ -5381,11 +5378,7 @@ impl SubmittedLineHandlers for TerminalInputSession<'_> {
     }
 
     fn record_prompt_line(&mut self, record: SubmittedLineRecord<'_>) {
-        self.record_prompt_line_if_persistent_with_routing(
-            record.history_fallback,
-            record.presentation_text,
-            record.routing_text,
-        );
+        self.record_prompt_line_with_routing(record);
     }
 
     fn is_known_command_or_action(&self, text: &str) -> bool {
@@ -6073,7 +6066,8 @@ fn handle_submitted_line_with_handlers(
 ) -> Result<Option<InputLoopExit>, CliError> {
     let text = line.trim();
     let canonical_line = tau_cli_term::canonical_literal_colon_prompt(line);
-    let redacted = redact_sensitive_action_line(canonical_line.as_deref().unwrap_or(text));
+    let canonical_text = canonical_line.as_deref().map_or(text, str::trim);
+    let redacted = redact_sensitive_action_line(canonical_text);
     if let Some(safe) = &redacted {
         handlers.replace_last_submitted_prompt(safe.clone());
     }
@@ -6097,30 +6091,34 @@ fn handle_submitted_line_with_handlers(
         return Ok(result);
     }
 
-    if let Some(canonical_line) = canonical_line {
-        let canonical_text = canonical_line.trim();
+    // Record history before routing, which may refuse the line and restore
+    // the raw input to the editor.
+    let history_line = handlers
+        .submitted_terminal()
+        .and_then(tau_cli_term::TermHandle::last_submitted_history_replacement)
+        .map_or_else(
+            || {
+                redacted_prompt_history_line(
+                    canonical_line.as_deref().unwrap_or(line),
+                    canonical_text,
+                )
+            },
+            Cow::Owned,
+        );
+    handlers.record_prompt_line(SubmittedLineRecord {
+        history_line: &history_line,
+        routing_text: text,
+    });
+    if canonical_line.is_some() {
         let submitted_text = redacted.map_or(Cow::Borrowed(canonical_text), Cow::Owned);
-        handlers.record_prompt_line(SubmittedLineRecord {
-            history_fallback: &canonical_line,
-            presentation_text: &submitted_text,
-            routing_text: text,
-        });
         let result = handlers.submit_literal_prompt(&submitted_text, submission);
         handlers.finalize_last_submitted_prompt_history();
         return Ok(result);
     }
 
-    // Preserve the original side-effect order: every non-empty line is
-    // recorded before command handling, and local commands are echoed before
-    // they produce validation errors or exit the loop.
-    let presentation_text = redacted_command_echo_line(text);
-    handlers.record_prompt_line(SubmittedLineRecord {
-        history_fallback: line,
-        presentation_text: &presentation_text,
-        routing_text: text,
-    });
+    // Echo local commands before they produce validation errors or exit.
     if handlers.is_known_command_or_action(text) {
-        handlers.command_echo(&presentation_text);
+        handlers.command_echo(&redacted_command_echo_line(text));
     }
     let result = if text.starts_with('!') && handlers.submit_shell(line) {
         Ok(None)

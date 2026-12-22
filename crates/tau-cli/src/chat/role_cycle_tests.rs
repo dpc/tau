@@ -471,10 +471,91 @@ fn empty_submit_in_create_composer_does_not_stage_request() {
     assert!(routing.has_pending_create());
 }
 
-/// Local routing refusals return the text to the editor without publishing it.
+/// Exercises the real submission orchestration, routing and disk history with
+/// a virtual raw terminal instead of a live attachment.
+struct RefusedSubmission<'a> {
+    handle: &'a tau_cli_term::TermHandle,
+    routing: &'a InputRoutingState,
+    session: &'a tau_proto::SessionId,
+    history: PromptHistoryStore,
+    editor: Mutex<tau_cli_term::EditorContext>,
+    refused: Option<String>,
+}
+
+impl RecordedLineHandlers for RefusedSubmission<'_> {
+    fn handle_known_command(&mut self, _: &str) -> Result<CommandOutcome, CliError> {
+        Ok(CommandOutcome::NotHandled)
+    }
+
+    fn handle_dynamic_action(&mut self, _: &str) -> CommandOutcome {
+        CommandOutcome::NotHandled
+    }
+
+    fn submit_prompt(
+        &mut self,
+        text: &str,
+        submission: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit> {
+        assert!(
+            route_prompt_submission(
+                self.routing,
+                self.routing.target(),
+                self.handle,
+                self.session,
+                text,
+                PromptCommandHandling::Interpret,
+                submission,
+            )
+            .is_err()
+        );
+        self.refused = Some(text.to_owned());
+        None
+    }
+
+    fn command_feedback(&mut self, message: &str) {
+        panic!("unexpected command feedback: {message}");
+    }
+}
+
+impl SubmittedLineHandlers for RefusedSubmission<'_> {
+    fn submitted_terminal(&self) -> Option<&tau_cli_term::TermHandle> {
+        Some(self.handle)
+    }
+
+    fn replace_last_submitted_prompt(&mut self, _: String) {
+        panic!("unrecognizable draft already had its terminal history projected");
+    }
+
+    fn finalize_last_submitted_prompt_history(&mut self) {}
+
+    fn record_prompt_line(&mut self, record: SubmittedLineRecord<'_>) {
+        assert_eq!(
+            record.retain(Some(&self.history), &self.editor),
+            Some(PromptHistoryAdmission::Queued)
+        );
+    }
+
+    fn is_known_command_or_action(&self, _: &str) -> bool {
+        false
+    }
+
+    fn command_echo(&mut self, _: &str) {
+        panic!("unexpected command echo");
+    }
+
+    fn submit_literal_prompt(
+        &mut self,
+        _: &str,
+        _: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit> {
+        panic!("unexpected literal prompt");
+    }
+}
+
+/// Local routing refusals return the exact draft but only record its safe form.
 #[test]
 fn local_submission_rejection_keeps_recovered_draft_private() {
-    const SECRET: &str = "PRIVATE_RECOVERED_DRAFT";
+    const SAMPLE: &str = "sample text from a protected draft";
     let (term, handle, _input) = tau_cli_term_raw::Term::new_virtual(
         80,
         24,
@@ -489,6 +570,15 @@ fn local_submission_rejection_keeps_recovered_draft_private() {
         Arc::new(Mutex::new(Default::default())),
     );
     let session: tau_proto::SessionId = "s1".parse().expect("session");
+    let dir = tempfile::tempdir().expect("history directory");
+    let mut handlers = RefusedSubmission {
+        handle: &handle,
+        routing: &routing,
+        session: &session,
+        history: PromptHistoryStore::for_path(dir.path().join("history")),
+        editor: Mutex::default(),
+        refused: None,
+    };
     let slot = (
         Mutex::new(DraftSlot {
             send_content: true,
@@ -511,14 +601,14 @@ fn local_submission_rejection_keeps_recovered_draft_private() {
                 )
                 .expect("pending create");
         }
-        handle.set_buffer(format!(":gccp connect {SECRET}"), 0);
-        handle.set_buffer(SECRET.to_owned(), SECRET.len());
+        handle.set_buffer(format!(":gccp connect {SAMPLE}"), 0);
+        handle.set_buffer(SAMPLE.to_owned(), SAMPLE.len());
         let tau_cli_term_raw::Event::Line(line, submission) =
             term.trigger_submit_or_accept_completion()
         else {
             panic!("expected submitted line");
         };
-        assert_eq!(line, SECRET);
+        assert_eq!(line, SAMPLE);
         assert_eq!(handle.draft_snapshot(), (String::new(), false));
         if target == UiTarget::Creating {
             assert!(
@@ -528,20 +618,20 @@ fn local_submission_rejection_keeps_recovered_draft_private() {
                 .is_err()
             );
         } else {
-            assert!(
-                route_prompt_submission(
-                    &routing,
-                    target,
-                    &handle,
-                    &session,
-                    &line,
-                    PromptCommandHandling::Interpret,
-                    submission,
-                )
-                .is_err()
+            handle_submitted_line_with_handlers(&line, submission, &mut handlers)
+                .expect("handle refused line");
+            assert_eq!(handlers.refused.take().as_deref(), Some(SAMPLE));
+            assert_eq!(
+                handlers
+                    .editor
+                    .lock()
+                    .expect("editor context")
+                    .previous_prompt
+                    .as_deref(),
+                Some("<redacted>")
             );
         }
-        assert_eq!(handle.get_buffer(), SECRET);
+        assert_eq!(handle.get_buffer(), SAMPLE);
         queue_prompt_draft_snapshot(&slot, session.clone(), None, handle.draft_snapshot());
         assert_eq!(
             slot.0
@@ -555,6 +645,11 @@ fn local_submission_rejection_keeps_recovered_draft_private() {
             None
         );
     }
+    handlers.history.wait_for_persistence();
+    assert_eq!(
+        handlers.history.load().expect("persisted history"),
+        ["<redacted>", "<redacted>"]
+    );
 }
 
 /// Production create routing stages the exact post-submit revision, suppresses

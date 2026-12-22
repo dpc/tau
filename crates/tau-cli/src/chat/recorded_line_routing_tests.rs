@@ -286,6 +286,10 @@ impl RecordedLineHandlers for SensitiveSubmissionHandlers {
 }
 
 impl SubmittedLineHandlers for SensitiveSubmissionHandlers {
+    fn submitted_terminal(&self) -> Option<&tau_cli_term::TermHandle> {
+        None
+    }
+
     fn restore_input_if_subscription_blocked(&mut self, line: &str) -> bool {
         if matches!(self.outcome, SensitiveDynamicOutcome::Blocked) {
             assert_eq!(self.replacements, [":gccp connect <redacted>"]);
@@ -303,10 +307,9 @@ impl SubmittedLineHandlers for SensitiveSubmissionHandlers {
     }
 
     fn record_prompt_line(&mut self, record: SubmittedLineRecord<'_>) {
-        self.editor_context = Some(record.presentation_text.to_owned());
+        self.editor_context = Some(record.history_line.to_owned());
         if !self.ephemeral {
-            self.persistent_history
-                .push(record.presentation_text.to_owned());
+            self.persistent_history.push(record.history_line.to_owned());
         }
     }
 

@@ -335,6 +335,56 @@ fn submitted_prompt_replacement_rewrites_every_terminal_history_view() {
     assert_eq!(handle.get_buffer(), "");
 }
 
+/// An edited-away sensitive prefix still protects both histories, even when
+/// the editor had been editing a recalled entry at submission time.
+#[test]
+fn edited_away_protected_submission_uses_safe_terminal_history() {
+    let (mut term, handle, input) = new_test_term(vec![]);
+    handle.set_sensitive_prompt_policy(|line| {
+        line.starts_with(":test ")
+            .then(|| ":test <redacted>".to_owned())
+    });
+    submit(&mut term, &handle, &input, "prior prompt");
+    term.finalize_last_submitted_prompt_history();
+    term.term.trigger_history_step(-1);
+    send_key_with_modifiers(&input, KeyCode::Home, KeyModifiers::NONE);
+    input
+        .send(TestRawEvent::Paste(":test sample text".to_owned()))
+        .expect("edit recalled prompt");
+    send_key_with_modifiers(&input, KeyCode::Home, KeyModifiers::NONE);
+    for _ in 0..":test ".len() {
+        send_key_with_modifiers(&input, KeyCode::Delete, KeyModifiers::NONE);
+    }
+    send_submit(&input);
+    loop {
+        match term.get_next_event().expect("submit edited prompt") {
+            Event::BufferChanged => {}
+            Event::Line(line, _) => {
+                assert_eq!(line, "sample textprior prompt");
+                break;
+            }
+            _ => panic!("expected buffer edit or submitted line"),
+        }
+    }
+    term.finalize_last_submitted_prompt_history();
+    assert_eq!(term.prompt_history, ["prior prompt", "<redacted>"]);
+    assert!(!prompt_history_search_rows(&term.prompt_history).contains("sample text"));
+    term.term.trigger_history_step(-1);
+    assert_eq!(handle.draft_snapshot(), ("<redacted>".to_owned(), false));
+    assert!(!term.term.trigger_undo());
+    term.term.trigger_history_step(-1);
+    assert_eq!(handle.get_buffer(), ":test <redacted>");
+    assert!(!term.term.trigger_undo());
+    term.term.trigger_history_step(1);
+    term.term.trigger_history_step(1);
+    submit(&mut term, &handle, &input, "ordinary next prompt");
+    term.finalize_last_submitted_prompt_history();
+    assert_eq!(
+        term.prompt_history.last().map(String::as_str),
+        Some("ordinary next prompt")
+    );
+}
+
 /// Keeps search history's independent newest suffix bounded, while raw
 /// navigation retains its own unrelated entries and the picker remains newest
 /// first.

@@ -774,16 +774,25 @@ impl SharedState {
     /// fresh empty prompt. An empty prompt does not add an entry, but may
     /// still enforce retention while leaving history navigation. Clears the
     /// sticky column via `write_cursor`.
-    fn push_current_as_history_entry(&mut self, enforce_limit: bool) -> bool {
+    fn push_current_as_history_entry(
+        &mut self,
+        history_replacement: Option<&str>,
+        enforce_limit: bool,
+    ) {
         if self.editor.buffer.is_empty() {
             if enforce_limit {
                 self.limit_input_history();
             }
-            return false;
+            return;
         }
-        let draft = self.take_submitted_draft();
+        let draft = if let Some(safe) = history_replacement {
+            self.editor.current_undo.clear();
+            self.editor.current_redo.clear();
+            PromptDraft::submitted(safe.to_owned())
+        } else {
+            self.take_submitted_draft()
+        };
         self.push_history_entry_and_reset(Some(draft), enforce_limit);
-        true
     }
 
     /// A navigation stash has no submission handler to replace raw history.
@@ -2431,7 +2440,18 @@ impl TermHandle {
         self.lock()
             .editor
             .last_submission
-            .map(|(revision, _)| revision)
+            .as_ref()
+            .map(|submission| submission.revision)
+    }
+
+    /// Returns the safe history spelling captured for the last submitted line,
+    /// independent of edits or recovery of the active buffer since submission.
+    pub fn last_submitted_history_replacement(&self) -> Option<String> {
+        self.lock()
+            .editor
+            .last_submission
+            .as_ref()
+            .and_then(|submission| submission.history_replacement.clone())
     }
 
     /// Replaces the input buffer and cursor position. Also clears
@@ -2478,7 +2498,15 @@ impl TermHandle {
         {
             return false;
         }
-        if restoring_submission && st.editor.last_submission == Some((expected_revision, true)) {
+        if restoring_submission
+            && st
+                .editor
+                .last_submission
+                .as_ref()
+                .is_some_and(|submission| {
+                    submission.revision == expected_revision && submission.copy_blocked
+                })
+        {
             st.editor.modal.copy_blocked = true;
         }
         st.replace_buffer(text, cursor);
@@ -4623,7 +4651,15 @@ impl Term {
             st.editor.history_nav = None;
             let line = st.editor.buffer.clone();
             let copy_blocked = st.editor.modal.copy_blocked;
-            st.push_current_as_history_entry(!self.defer_submitted_input_history_limit);
+            let history_replacement = if line.is_empty() {
+                None
+            } else {
+                st.editor.submitted_history_replacement()
+            };
+            st.push_current_as_history_entry(
+                history_replacement.as_deref(),
+                !self.defer_submitted_input_history_limit,
+            );
             // Empty submissions skip history and retain undo by default. A
             // protected draft must not carry those snapshots across the reset.
             if st.editor.modal.copy_blocked {
@@ -4632,12 +4668,15 @@ impl Term {
                 st.editor.modal.copy_blocked = false;
             }
             st.editor.modal.reset(0, true);
-            st.editor.last_submitted_input_retained = st
-                .editor
-                .input_history
-                .last()
-                .is_some_and(|draft| draft.buffer == line);
-            st.editor.last_submission = Some((st.editor.revision, copy_blocked));
+            st.editor.last_submitted_input_retained =
+                st.editor.input_history.last().is_some_and(|draft| {
+                    draft.buffer == history_replacement.as_deref().unwrap_or(&line)
+                });
+            st.editor.last_submission = Some(prompt_editor_state::LastSubmission {
+                revision: st.editor.revision,
+                copy_blocked,
+                history_replacement,
+            });
             line
         };
         tracing::trace!(
