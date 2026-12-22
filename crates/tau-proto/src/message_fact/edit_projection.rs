@@ -23,6 +23,8 @@ struct Row<'a> {
     tag: ChangeTag,
     /// Exact source line, including its original newline when present.
     text: &'a str,
+    /// Opposite source line in the same replacement, or empty if unpaired.
+    counterpart: &'a str,
 }
 
 /// Render real grouped line hunks within the existing escaped body reservation.
@@ -76,12 +78,27 @@ fn render_group(diff: &TextDiff<'_, '_, '_, str>, group: &[DiffOp], budget: usiz
         first.new_range().start,
         new_count,
     );
+    let old = diff.old_slices();
+    let new = diff.new_slices();
     let rows = group
         .iter()
-        .flat_map(|op| diff.iter_changes(op))
-        .map(|change| Row {
-            tag: change.tag(),
-            text: change.value(),
+        .flat_map(|op| {
+            // The group shares one display budget; only each replacement
+            // shares line ordinals. Pure inserts/deletes have an empty
+            // opposite range.
+            let old_rows = &old[op.old_range()];
+            let new_rows = &new[op.new_range()];
+            op.iter_slices(old, new).flat_map(move |(tag, lines)| {
+                lines.iter().enumerate().map(move |(index, &text)| Row {
+                    tag,
+                    text,
+                    counterpart: match tag {
+                        ChangeTag::Delete => new_rows.get(index).copied().unwrap_or(""),
+                        ChangeTag::Insert => old_rows.get(index).copied().unwrap_or(""),
+                        ChangeTag::Equal => text,
+                    },
+                })
+            })
         })
         .collect::<Vec<_>>();
     let removed = rows
@@ -92,50 +109,31 @@ fn render_group(diff: &TextDiff<'_, '_, '_, str>, group: &[DiffOp], budget: usiz
         .iter()
         .filter(|row| row.tag == ChangeTag::Insert)
         .count();
-    let old_limit = if inserted == 0 { 4 } else { 2 };
-    let new_limit = if removed == 0 { 4 } else { 2 };
-    let selected = removed.min(old_limit) + inserted.min(new_limit);
+    let mut old_remaining = removed.min(if inserted == 0 { 4 } else { 2 });
+    let mut new_remaining = inserted.min(if removed == 0 { 4 } else { 2 });
+    let selected = old_remaining + new_remaining;
     // One gap marker per displayed row plus a final gap, including context.
     let mut available = budget.saturating_sub(output.len() + 192);
     let row_budget = available / selected.max(1);
     let mut rendered = vec![None; rows.len()];
-    let mut old_index = 0;
-    let mut new_index = 0;
     for (index, row) in rows.iter().enumerate() {
-        if row.tag == ChangeTag::Equal {
-            continue;
-        }
-        let (opposite, ordinal) = if row.tag == ChangeTag::Delete {
-            let ordinal = old_index;
-            old_index += 1;
-            (ChangeTag::Insert, ordinal)
-        } else {
-            let ordinal = new_index;
-            new_index += 1;
-            (ChangeTag::Delete, ordinal)
+        let remaining = match row.tag {
+            ChangeTag::Delete => &mut old_remaining,
+            ChangeTag::Insert => &mut new_remaining,
+            ChangeTag::Equal => continue,
         };
-        if ordinal
-            >= if row.tag == ChangeTag::Delete {
-                old_limit
-            } else {
-                new_limit
-            }
-        {
+        if *remaining == 0 {
             continue;
         }
-        let counterpart = rows
-            .iter()
-            .filter(|row| row.tag == opposite)
-            .nth(ordinal)
-            .map_or("", |row| row.text);
-        let text = render_row(row, counterpart, row_budget);
+        *remaining -= 1;
+        let text = render_row(row, row_budget);
         available = available.saturating_sub(text.len());
         rendered[index] = Some(text);
     }
     let mut context = 0;
     for (index, row) in rows.iter().enumerate() {
         if row.tag == ChangeTag::Equal && 96 <= available && context < 2 {
-            let text = render_row(row, row.text, available.min(160));
+            let text = render_row(row, available.min(160));
             available -= text.len();
             rendered[index] = Some(text);
             context += 1;
@@ -171,7 +169,7 @@ fn header(old: usize, old_count: usize, new: usize, new_count: usize) -> String 
 }
 
 /// Keep line endings observable and clip long lines around the first change.
-fn render_row(row: &Row<'_>, counterpart: &str, budget: usize) -> String {
+fn render_row(row: &Row<'_>, budget: usize) -> String {
     let sign = match row.tag {
         ChangeTag::Delete => '-',
         ChangeTag::Insert => '+',
@@ -180,7 +178,7 @@ fn render_row(row: &Row<'_>, counterpart: &str, budget: usize) -> String {
     let source = row.text.strip_suffix('\n').unwrap_or(row.text);
     // Ordinary post bodies often both lack a final LF. Mark the absence only
     // when it distinguishes this row from its paired version.
-    let newline = if !row.text.ends_with('\n') && counterpart.ends_with('\n') {
+    let newline = if !row.text.ends_with('\n') && row.counterpart.ends_with('\n') {
         " [no final newline]"
     } else {
         ""
@@ -192,7 +190,7 @@ fn render_row(row: &Row<'_>, counterpart: &str, budget: usize) -> String {
     } else {
         let shared = source
             .chars()
-            .zip(counterpart.chars())
+            .zip(row.counterpart.chars())
             .take_while(|(a, b)| a == b)
             .map(|(ch, _)| ch.len_utf8())
             .sum::<usize>();
@@ -273,8 +271,8 @@ fn abbreviated(old: &str, new: &str, old_lines: usize, new_lines: usize) -> Stri
             &Row {
                 tag: ChangeTag::Delete,
                 text: first_old,
+                counterpart: first_new,
             },
-            first_new,
             360,
         ));
     }
@@ -283,8 +281,8 @@ fn abbreviated(old: &str, new: &str, old_lines: usize, new_lines: usize) -> Stri
             &Row {
                 tag: ChangeTag::Insert,
                 text: first_new,
+                counterpart: first_old,
             },
-            first_old,
             360,
         ));
     }
@@ -309,8 +307,8 @@ fn abbreviated(old: &str, new: &str, old_lines: usize, new_lines: usize) -> Stri
                 &Row {
                     tag: ChangeTag::Delete,
                     text: last_old,
+                    counterpart: last_new,
                 },
-                last_new,
                 360,
             ));
         }
@@ -319,8 +317,8 @@ fn abbreviated(old: &str, new: &str, old_lines: usize, new_lines: usize) -> Stri
                 &Row {
                     tag: ChangeTag::Insert,
                     text: last_new,
+                    counterpart: last_old,
                 },
-                last_old,
                 360,
             ));
         }

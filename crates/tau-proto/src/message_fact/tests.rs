@@ -340,6 +340,36 @@ fn long_edit_lines_clip_around_the_changed_location() {
     }
 }
 
+/// Nearby insertions or deletions share a hunk with a replacement, but must
+/// not shift which rows are compared to find the changed location.
+#[test]
+fn nearby_line_changes_do_not_displace_replacement_windows() {
+    let prefix = "雪".repeat(500);
+    for context in ["heading\n", "heading\nsubheading\n"] {
+        let before = format!("{context}{prefix}14:00\r\n");
+        let after = format!("note\n{context}{prefix}15:00\n");
+        for (old, new, note) in [(&before, &after, "+ note"), (&after, &before, "- note")] {
+            let rendered = edit_notification(&edit_fact(Some(old), new));
+            assert_eq!(rendered.matches("@@ -").count(), 1, "{rendered}");
+            assert!(rendered.lines().any(|line| line == note), "{rendered}");
+            assert!(rendered.contains("14:00\\u{000D}"), "{rendered}");
+            assert!(rendered.contains("15:00"), "{rendered}");
+        }
+    }
+}
+
+#[test]
+fn nearby_insertion_preserves_final_newline_change() {
+    let before = Some("heading\nsame\n");
+    let removed_newline = edit_notification(&edit_fact(before, "note\nheading\nsame"));
+    assert!(
+        removed_newline.contains("\n- same\n+ same [no final newline]\n"),
+        "{removed_newline}"
+    );
+    let retained_newline = edit_notification(&edit_fact(before, "note\nheading\nsame\n"));
+    assert!(!retained_newline.contains("[no final newline]"));
+}
+
 /// Many unrelated lines use a deterministic linear abbreviated range fallback.
 /// Line-ending-only changes remain real edits, including CRLF and final LF.
 #[test]
