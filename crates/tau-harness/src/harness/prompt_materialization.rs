@@ -1413,14 +1413,15 @@ impl Harness {
             return None;
         };
         if owned_operation == tau_proto::PromptOperation::Inference
+            && conv.identity.model_override.is_none()
             && let path_crate_agent::ActivationDispatchState::DispatchUncertain { .. } =
                 &conv.dispatch.activation_dispatch
         {
             // A resumed accepted checkpoint owns its concrete route even if
             // startup quotas would now prefer another account. Keep subsequent
-            // turns in that same context on the checkpoint's destination.
-            let requested =
-                self.requested_agent_model(&role_name, conv.identity.model_override.as_ref());
+            // turns on that destination for a role alias, but never rewrite
+            // an explicit selection made while the checkpoint was pending.
+            let requested = self.requested_agent_model(&role_name, None);
             if let Some(requested) = requested
                 && requested.model == model.model
                 && self
@@ -2092,6 +2093,13 @@ impl Harness {
         let Some(conv) = self.agent_runtime.agent_registry.agents.get(cid) else {
             return false;
         };
+        // Durable successors already owe a dispatch on a captured model.
+        // Validate them during owned materialization, where an unavailable
+        // route or invalid surface can close the checkpoint and release the
+        // grant. Rejecting them here would strand a claimed retry.
+        if self.captured_inference_model(cid, conv).is_some() {
+            return true;
+        }
         let role_name = self.role_name_for_agent(conv);
         let model = match &conv.turn.output_length_continuation {
             path_crate_agent::OutputLengthContinuationState::Planned(continuation) => {

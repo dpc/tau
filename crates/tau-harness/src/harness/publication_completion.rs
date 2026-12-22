@@ -5838,6 +5838,33 @@ impl Harness {
         )
     }
 
+    /// The model already owed a dispatch, in checkpoint selection order.
+    /// Preflight and compaction pauses must respect this same authority
+    /// before the successor claims its checkpoint.
+    pub(super) fn captured_inference_model<'a>(
+        &'a self,
+        cid: &AgentId,
+        agent: &'a Agent,
+    ) -> Option<&'a tau_proto::ModelId> {
+        if let Some(retry) = self.prompt_coordination.provider_admission.retries.get(cid)
+            && let Some(checkpoint) = &retry.checkpoint
+        {
+            return Some(&checkpoint.model);
+        }
+        if let path_crate_agent::OutputLengthContinuationState::OwnerReady(continuation) =
+            &agent.turn.output_length_continuation
+        {
+            return Some(&continuation.plan.dispatch.model);
+        }
+        let tree = self
+            .session_runtime
+            .agent_store
+            .agent(agent.identity.agent_id.as_deref()?)?;
+        tree.pending_interrupted_inference()
+            .or_else(|| tree.pending_inference_continuation())
+            .map(|source| &source.model)
+    }
+
     /// Selects inference authority using one existing selected-wake projection.
     pub(crate) fn select_inference_dispatch_with_wake_view(
         &self,
@@ -5876,27 +5903,9 @@ impl Harness {
             }
             _ => None,
         };
-        let model = output_length
-            .as_ref()
-            .map(|continuation| continuation.plan.dispatch.model.clone())
-            .or_else(|| {
-                agent
-                    .identity
-                    .agent_id
-                    .as_deref()
-                    .and_then(|id| self.session_runtime.agent_store.agent(id))
-                    .and_then(tau_core::AgentTree::pending_interrupted_inference)
-                    .map(|checkpoint| checkpoint.model.clone())
-            })
-            .or_else(|| {
-                agent
-                    .identity
-                    .agent_id
-                    .as_deref()
-                    .and_then(|id| self.session_runtime.agent_store.agent(id))
-                    .and_then(tau_core::AgentTree::pending_inference_continuation)
-                    .map(|source| source.model.clone())
-            })
+        let model = self
+            .captured_inference_model(cid, agent)
+            .cloned()
             .or_else(|| self.model_for_agent_role(agent))
             .ok_or(InferenceDispatchSelectionError::MissingModel)?;
         let operation = output_length

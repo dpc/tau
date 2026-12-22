@@ -1088,13 +1088,9 @@ impl Harness {
         let agent = self.agent_runtime.agent_registry.agents.get(cid)?;
         let agent_id = agent.identity.agent_id.as_ref()?;
         let selected_model = self.model_for_agent_role(agent);
-        let continuation_model = match &agent.turn.output_length_continuation {
-            path_crate_agent::OutputLengthContinuationState::OwnerReady(continuation) => {
-                Some(&continuation.plan.dispatch.model)
-            }
-            _ => None,
-        };
-        let model = model.or(continuation_model).or(selected_model.as_ref())?;
+        let model = model
+            .or_else(|| self.captured_inference_model(cid, agent))
+            .or(selected_model.as_ref())?;
         let head = agent
             .identity
             .head
