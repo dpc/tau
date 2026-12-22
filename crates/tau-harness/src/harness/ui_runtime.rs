@@ -371,14 +371,10 @@ impl Harness {
         if !self.is_attached_socket_ui(client_id) {
             return;
         }
-        let message = self.tree_request_result(&session_id, target_agent_id.as_deref());
-        self.send_direct_harness_notice(
-            client_id,
-            tau_proto::notice_kind::HARNESS_NOTICE,
-            tau_proto::NoticeLevel::Info,
-            tau_proto::NoticePurpose::Response,
-            message,
-        );
+        match self.tree_request_result(&session_id, target_agent_id.as_deref()) {
+            Ok(message) => self.send_ui_response(client_id, message),
+            Err(message) => self.send_ui_error_response(client_id, message),
+        }
     }
 
     /// Applies an attached UI's extension restart request and sends

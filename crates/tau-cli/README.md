@@ -187,5 +187,8 @@ admission, before any model response is required. If the command loses that
 confirmation, it fails without resending: the harness may have queued the
 prompt.
 
-Bare `:tree` waits for and prints the harness's single requester-directed
-multiline notice.
+`:tree` (including navigation), `:cancel`, and `:retry` target only the
+session's existing main agent. If main is absent or unavailable, attach and
+select an agent instead. Bare `:tree` prints the harness's multiline notice.
+Successful `:retry` confirms admission, not completion. For `:compact`,
+attach and select the agent to compact.

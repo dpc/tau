@@ -54,6 +54,27 @@ fn with_peer(
     ) + Send
     + 'static,
 ) -> Result<(), crate::CliError> {
+    with_socket(version, respond, |socket, session_id| {
+        super::send_prompt(
+            socket,
+            session_id,
+            role,
+            "normal user message".to_owned(),
+            super::PromptCommandHandling::Interpret,
+            path_std_time::Instant::now() + timeout,
+        )
+    })
+}
+
+fn with_socket(
+    version: Option<tau_proto::ProtocolVersion>,
+    respond: impl FnOnce(
+        &mut tau_proto::HarnessInputReader<path_std_os_unix_net::UnixStream>,
+        &mut tau_proto::HarnessOutputWriter<path_std_os_unix_net::UnixStream>,
+    ) + Send
+    + 'static,
+    send: impl FnOnce(&std::path::Path, &tau_proto::SessionId) -> Result<(), crate::CliError>,
+) -> Result<(), crate::CliError> {
     let directory = tempfile::tempdir().expect("socket directory");
     let socket = directory.path().join("harness.sock");
     let listener = path_std_os_unix_net::UnixListener::bind(&socket).expect("listen");
@@ -86,14 +107,7 @@ fn with_peer(
         assert!(input.read_message().expect("client detached").is_none());
         listener
     });
-    let result = super::send_prompt(
-        &socket,
-        &session_id,
-        role,
-        "normal user message".to_owned(),
-        super::PromptCommandHandling::Interpret,
-        path_std_time::Instant::now() + timeout,
-    );
+    let result = send(&socket, &session_id);
     let listener = peer.join().expect("peer");
     listener.set_nonblocking(true).expect("nonblocking");
     assert_eq!(
@@ -133,34 +147,7 @@ fn headless_main_prompt_waits_for_direct_correlated_admission() {
                     input.read_message().expect("ensure main"),
                     Some(HarnessInputMessage::UiEnsureMainAgent)
                 ));
-                assert!(matches!(
-                    input.read_message().expect("subscribe"),
-                    Some(HarnessInputMessage::Subscribe(_))
-                ));
-                let session_id = SESSION_ID.parse::<tau_proto::SessionId>().expect("session");
-                let main = "coordinator-Bgaa"
-                    .parse::<tau_proto::AgentId>()
-                    .expect("agent");
-                if scenario == "unavailable" {
-                    output
-                        .write_message(&HarnessOutputMessage::deliver(
-                            Event::AgentRuntimeUnavailable(tau_proto::AgentRuntimeUnavailable {
-                                session_id: session_id.clone(),
-                                agent_id: main.clone(),
-                            }),
-                        ))
-                        .expect("unavailable");
-                }
-                output
-                    .write_message(&HarnessOutputMessage::deliver(
-                        Event::SessionReplayComplete(tau_proto::SessionReplayComplete {
-                            session_id: session_id.clone(),
-                            main_agent_id: (scenario != "mainless").then_some(main.clone()),
-                            error: None,
-                        }),
-                    ))
-                    .expect("replay boundary");
-                output.flush().expect("flush replay");
+                let (session_id, main) = replay_main(input, output, scenario);
                 if matches!(scenario, "mainless" | "unavailable") {
                     return;
                 }
@@ -215,6 +202,200 @@ fn headless_main_prompt_waits_for_direct_correlated_admission() {
         };
         let error = result.expect_err(scenario);
         assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+fn replay_main(
+    input: &mut tau_proto::HarnessInputReader<path_std_os_unix_net::UnixStream>,
+    output: &mut tau_proto::HarnessOutputWriter<path_std_os_unix_net::UnixStream>,
+    scenario: &str,
+) -> (tau_proto::SessionId, tau_proto::AgentId) {
+    let Some(HarnessInputMessage::Subscribe(subscription)) =
+        input.read_message().expect("subscription")
+    else {
+        panic!("expected only subscription")
+    };
+    assert!(subscription.historical_selectors.is_empty());
+    assert!(subscription.live_selectors.is_empty());
+    let session_id = SESSION_ID.parse::<tau_proto::SessionId>().expect("session");
+    let main = "coordinator-Bgaa"
+        .parse::<tau_proto::AgentId>()
+        .expect("agent");
+    output
+        .write_message(&HarnessOutputMessage::deliver(Event::SessionAgentLoaded(
+            tau_proto::SessionAgentLoaded {
+                main: false,
+                session_id: session_id.clone(),
+                agent_id: "worker-Bgab".parse().expect("worker"),
+                agent_initialization_id: "init".parse().expect("initialization"),
+                ephemeral: false,
+            },
+        )))
+        .expect("worker");
+    if scenario == "unavailable" {
+        output
+            .write_message(&HarnessOutputMessage::deliver(
+                Event::AgentRuntimeUnavailable(tau_proto::AgentRuntimeUnavailable {
+                    session_id: session_id.clone(),
+                    agent_id: main.clone(),
+                }),
+            ))
+            .expect("unavailable");
+    }
+    output
+        .write_message(&HarnessOutputMessage::deliver(
+            Event::SessionReplayComplete(tau_proto::SessionReplayComplete {
+                session_id: session_id.clone(),
+                main_agent_id: (scenario != "mainless").then_some(main.clone()),
+                error: None,
+            }),
+        ))
+        .expect("replay boundary");
+    output.flush().expect("flush replay");
+    (session_id, main)
+}
+
+fn with_command(
+    line: &str,
+    respond: impl FnOnce(
+        &mut tau_proto::HarnessInputReader<path_std_os_unix_net::UnixStream>,
+        &mut tau_proto::HarnessOutputWriter<path_std_os_unix_net::UnixStream>,
+    ) + Send
+    + 'static,
+) -> Result<(), crate::CliError> {
+    with_socket(
+        Some(tau_proto::PROTOCOL_VERSION),
+        respond,
+        |socket, session_id| {
+            super::send_message_to_socket(
+                socket,
+                session_id,
+                message(line).expect("command"),
+                path_std_time::Duration::from_secs(3),
+            )
+        },
+    )
+}
+
+#[test]
+fn headless_controls_require_an_existing_available_main() {
+    for scenario in ["mainless", "unavailable"] {
+        for line in [":tree", ":tree root", ":cancel", ":retry"] {
+            let error = with_command(line, move |input, output| {
+                replay_main(input, output, scenario);
+            })
+            .expect_err("no usable main");
+            assert!(error.to_string().contains("attach and select"), "{error}");
+        }
+    }
+}
+
+fn notice(kind: &str) -> HarnessOutputMessage {
+    HarnessOutputMessage::deliver(Event::HarnessNotice(tau_proto::HarnessNotice::response(
+        kind,
+        "control result",
+        tau_proto::NoticeLevel::Info,
+    )))
+}
+
+#[test]
+fn headless_controls_wait_for_directed_results() {
+    for line in [
+        ":tree",
+        ":tree root",
+        ":cancel",
+        ":model test/model",
+        ":effort reset",
+        ":compact",
+    ] {
+        for accepted in [false, true] {
+            let result = with_command(line, move |input, output| {
+                let expected = matches!(line, ":tree" | ":tree root" | ":cancel")
+                    .then(|| replay_main(input, output, "available").1);
+                let target = match input.read_message().expect("command").expect("sent") {
+                    HarnessInputMessage::UiTreeRequest(req) => req.target_agent_id,
+                    HarnessInputMessage::Emit(emit) => match *emit.event {
+                        Event::UiNavigateTree(req) => req.target_agent_id,
+                        Event::UiCancelPrompt(req) => req.target_agent_id,
+                        Event::UiAgentModelSelect(req) => req.target_agent_id,
+                        Event::UiAgentEffortSelect(req) => req.target_agent_id,
+                        Event::UiCompactRequest(req) => req.target_agent_id,
+                        other => panic!("unexpected {other:?}"),
+                    },
+                    other => panic!("unexpected {other:?}"),
+                };
+                assert_eq!(target, expected);
+                output
+                    .write_message(&notice(if accepted {
+                        tau_proto::notice_kind::HARNESS_NOTICE
+                    } else {
+                        tau_proto::notice_kind::UI_COMMAND_ERROR
+                    }))
+                    .expect("response");
+                output.flush().expect("flush");
+            });
+            if accepted {
+                result.expect("confirmed");
+            } else {
+                let error = result.expect_err(line).to_string();
+                assert!(error.contains("control result"), "{error}");
+                if line == ":compact" {
+                    assert!(error.contains("attach and select"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn headless_retry_requires_matching_typed_acceptance() {
+    use tau_proto::RetryPromptStatus::{Accepted, NotParked};
+    for status in [None, Some(NotParked), Some(Accepted)] {
+        let result = with_command(":retry", move |input, output| {
+            let (_, main) = replay_main(input, output, "available");
+            let Some(HarnessInputMessage::Emit(emit)) = input.read_message().expect("command")
+            else {
+                panic!("expected event")
+            };
+            let Event::UiRetryPrompt(req) = *emit.event else {
+                panic!("expected retry")
+            };
+            assert_eq!(req.target_agent_id.as_ref(), Some(&main));
+            output
+                .write_message(&notice(tau_proto::notice_kind::HARNESS_NOTICE))
+                .expect("other notice");
+            for (request_id, status) in [
+                (
+                    tau_proto::RetryPromptRequestId::parse("0000000000000000")
+                        .expect("other request"),
+                    Some(Accepted),
+                ),
+                (req.request_id, status),
+            ] {
+                output
+                    .write_message(&HarnessOutputMessage::deliver(Event::UiRetryPromptResult(
+                        tau_proto::UiRetryPromptResult {
+                            request_id,
+                            target_agent_id: Some(main.clone()),
+                            target_label: "main".to_owned(),
+                            status,
+                            message: "retry result".to_owned(),
+                        },
+                    )))
+                    .expect("response");
+            }
+            output.flush().expect("flush");
+        });
+        if status == Some(Accepted) {
+            result.expect("accepted");
+        } else {
+            assert!(
+                result
+                    .expect_err("rejection")
+                    .to_string()
+                    .contains("retry result")
+            );
+        }
     }
 }
 
@@ -839,7 +1020,12 @@ fn headless_tree_result_reads_one_multiline_notice() {
         .expect("write tree result");
     harness_writer.flush().expect("flush tree result");
 
-    let result = read_command_response(&mut reader).expect("read tree result");
+    let result = read_command_response(
+        &mut reader,
+        super::CommandReply::Notice,
+        path_std_time::Instant::now() + path_std_time::Duration::from_secs(2),
+    )
+    .expect("read tree result");
     assert_eq!(result, TREE_PREVIEW_PARITY_NOTICE);
     let stdout = command_response_stdout_text(&result);
     assert_eq!(

@@ -660,16 +660,16 @@ impl Harness {
         &self,
         session_id: &SessionId,
         target_agent_id: Option<&str>,
-    ) -> String {
+    ) -> Result<String, String> {
         if session_id != &self.session_runtime.current_session_id {
-            return format!(
+            return Err(format!(
                 "tree request for `{}` ignored; harness is bound to `{}`",
                 session_id.as_str(),
                 self.session_runtime.current_session_id.as_str()
-            );
+            ));
         }
         let Some(cid) = self.runtime_agent_id_for_target_agent(target_agent_id) else {
-            return "tree request ignored: unknown agent".to_owned();
+            return Err("tree request ignored: unknown agent".to_owned());
         };
         let agent_id = self
             .target_agent_id_for_agent(&cid)
@@ -703,10 +703,10 @@ impl Harness {
                 lines
             }
             _ => {
-                return format!("agent `{agent_id}` has no entries yet");
+                return Ok(format!("agent `{agent_id}` has no entries yet"));
             }
         };
-        lines.join("\n")
+        Ok(lines.join("\n"))
     }
 
     /// Validates a `UiNavigateTree` request against the bound session and

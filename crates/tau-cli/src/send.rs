@@ -269,50 +269,83 @@ fn session_socket(session_id: &tau_proto::SessionId) -> Result<PathBuf, CliError
     Ok(tau_harness::runtime_dir::socket_path(&harness_path))
 }
 
+enum CommandReply {
+    Notice,
+    Compact,
+    Retry(tau_proto::RetryPromptRequestId),
+}
+
+/// Resolve only controls that act on the existing canonical main. Model and
+/// effort retain harness-side selection; compaction requires interactive
+/// selection.
+fn prepare_command(
+    message: &mut HarnessInputMessage,
+    main: impl FnOnce() -> Result<tau_proto::AgentId, CliError>,
+) -> Result<Option<CommandReply>, CliError> {
+    let reply = match message {
+        HarnessInputMessage::UiTreeRequest(request) => {
+            request.target_agent_id = Some(main()?);
+            CommandReply::Notice
+        }
+        HarnessInputMessage::UiRetryExtensionRequest(_)
+        | HarnessInputMessage::UiDebugEventStatsRequest(_) => CommandReply::Notice,
+        HarnessInputMessage::Emit(emit) => match emit.event.as_mut() {
+            Event::UiNavigateTree(request) => {
+                request.target_agent_id = Some(main()?);
+                CommandReply::Notice
+            }
+            Event::UiCancelPrompt(request) => {
+                request.target_agent_id = Some(main()?);
+                CommandReply::Notice
+            }
+            Event::UiRetryPrompt(request) => {
+                request.target_agent_id = Some(main()?);
+                CommandReply::Retry(request.request_id.clone())
+            }
+            Event::UiCompactRequest(_) => CommandReply::Compact,
+            Event::UiAgentModelSelect(_) | Event::UiAgentEffortSelect(_) => CommandReply::Notice,
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    Ok(Some(reply))
+}
+
 fn send_message_to_socket(
     socket_path: &Path,
     session_id: &tau_proto::SessionId,
-    message: HarnessInputMessage,
+    mut message: HarnessInputMessage,
     timeout: Duration,
 ) -> Result<(), CliError> {
-    let effort_command = matches!(
-        &message,
-        HarnessInputMessage::Emit(tau_proto::Emit { event, .. })
-            if matches!(event.as_ref(), Event::UiAgentEffortSelect(_))
-    );
-    if effort_command
-        || matches!(
-            message,
-            HarnessInputMessage::UiTreeRequest(_)
-                | HarnessInputMessage::UiRetryExtensionRequest(_)
-                | HarnessInputMessage::UiDebugEventStatsRequest(_)
-        )
+    let deadline = Instant::now() + timeout;
+    let (mut reader, mut writer, version) = crate::ui_client::connect_ui_client_until_with_version(
+        socket_path,
+        "tau-dev-send",
+        session_id,
+        deadline,
+    )?;
+    if let Some(error) = extension_command::support_error(&message, version) {
+        return Err(CliError::Participant(error.to_owned()));
+    }
+    if let HarnessInputMessage::Emit(emit) = &message
+        && matches!(emit.event.as_ref(), Event::UiAgentEffortSelect(_))
+        && let Some(error) = crate::chat::agent_effort_support_error(version)
     {
-        let deadline = Instant::now() + timeout;
-        let (mut reader, mut writer, harness_protocol_version) =
-            crate::ui_client::connect_ui_client_until_with_version(
-                socket_path,
-                "tau-dev-send",
-                session_id,
-                deadline,
-            )?;
-        if let Some(error) = extension_command::support_error(&message, harness_protocol_version) {
-            return Err(CliError::Participant(error.to_owned()));
-        }
-        if effort_command
-            && let Some(error) = crate::chat::agent_effort_support_error(harness_protocol_version)
-        {
-            return Err(CliError::Participant(error.to_owned()));
-        }
-        crate::ui_client::send_message(&mut writer, &message)?;
-        print!(
-            "{}",
-            command_response_stdout_text(&read_command_response(&mut reader)?)
-        );
-    } else {
-        let (_reader, mut writer) =
-            crate::ui_client::connect_ui_client(socket_path, "tau-dev-send", Some(session_id))?;
-        crate::ui_client::send_message(&mut writer, &message)?;
+        return Err(CliError::Participant(error.to_owned()));
+    }
+    let reply = prepare_command(&mut message, || {
+        resolve_main(
+            session_id,
+            &mut reader,
+            &mut writer,
+            deadline,
+            "attach and select an agent",
+        )
+    })?;
+    crate::ui_client::send_message(&mut writer, &message)?;
+    if let Some(reply) = reply {
+        let result = read_command_response(&mut reader, reply, deadline)?;
+        print!("{}", command_response_stdout_text(&result));
     }
     Ok(())
 }
@@ -360,7 +393,14 @@ fn send_prompt(
                     .to_owned(),
             ));
         }
-        let agent_id = resolve_main(session_id, &mut reader, &mut writer, deadline)?;
+        crate::ui_client::send_message(&mut writer, &HarnessInputMessage::UiEnsureMainAgent)?;
+        let agent_id = resolve_main(
+            session_id,
+            &mut reader,
+            &mut writer,
+            deadline,
+            "use --role to create an agent",
+        )?;
         // Each admitted connection carries exactly one submission.
         let ctx_id = format!("dev-send-{}", std::process::id());
         (
@@ -445,8 +485,8 @@ fn resolve_main(
     reader: &mut crate::ui_client::UiInputReader,
     writer: &mut crate::ui_client::UiOutputWriter,
     deadline: Instant,
+    guidance: &str,
 ) -> Result<tau_proto::AgentId, CliError> {
-    crate::ui_client::send_message(writer, &HarnessInputMessage::UiEnsureMainAgent)?;
     crate::ui_client::send_message(
         writer,
         &HarnessInputMessage::Subscribe(tau_proto::Subscribe {
@@ -466,13 +506,11 @@ fn resolve_main(
                         return Err(CliError::Participant(error));
                     }
                     let main = done.main_agent_id.ok_or_else(|| {
-                        CliError::Participant(
-                            "session has no main agent; use --role to create an agent".to_owned(),
-                        )
+                        CliError::Participant(format!("session has no main agent; {guidance}"))
                     })?;
                     if unavailable.contains(&main) {
                         return Err(CliError::Participant(format!(
-                            "session main agent `{main}` is unavailable"
+                            "session main agent `{main}` is unavailable; {guidance}"
                         )));
                     }
                     return Ok(main);
@@ -500,33 +538,37 @@ fn read_prompt_acceptance(
     deadline: Instant,
 ) -> Result<(), CliError> {
     loop {
-        if Instant::now() >= deadline {
-            return Err(unconfirmed_prompt("deadline elapsed"));
+        let event = read_live_event(reader, deadline).map_err(unconfirmed_prompt)?;
+        if let Some(result) = expected.outcome(session_id, event) {
+            return result;
         }
-        let message = reader.read_message().map_err(unconfirmed_prompt)?;
-        // The reader may already have buffered a frame when the deadline
-        // expires.
+    }
+}
+
+/// Ignore replay and enforce the same deadline even for buffered frames.
+fn read_live_event(
+    reader: &mut crate::ui_client::UiInputReader,
+    deadline: Instant,
+) -> Result<Event, String> {
+    while Instant::now() < deadline {
+        let message = reader.read_message().map_err(|error| error.to_string())?;
         if Instant::now() >= deadline {
-            return Err(unconfirmed_prompt("deadline elapsed"));
+            break;
         }
         match message {
             Some(HarnessOutputMessage::Deliver(delivery)) if !delivery.replay => {
-                if let Some(result) = expected.outcome(session_id, delivery.into_event()) {
-                    return result;
-                }
+                return Ok(delivery.into_event());
             }
             Some(HarnessOutputMessage::Disconnect(disconnect)) => {
-                return Err(unconfirmed_prompt(
-                    disconnect
-                        .reason
-                        .as_deref()
-                        .unwrap_or("daemon disconnected"),
-                ));
+                return Err(disconnect
+                    .reason
+                    .unwrap_or_else(|| "daemon disconnected".to_owned()));
             }
-            None => return Err(unconfirmed_prompt("daemon disconnected")),
+            None => return Err("daemon disconnected".to_owned()),
             _ => {}
         }
     }
+    Err("deadline elapsed".to_owned())
 }
 
 fn unconfirmed_prompt(reason: impl std::fmt::Display) -> CliError {
@@ -642,31 +684,44 @@ fn valid_headless_noop(text: &str) -> bool {
     )
 }
 
-fn read_command_response(reader: &mut crate::ui_client::UiInputReader) -> Result<String, CliError> {
+fn read_command_response(
+    reader: &mut crate::ui_client::UiInputReader,
+    reply: CommandReply,
+    deadline: Instant,
+) -> Result<String, CliError> {
     loop {
-        let Some(message) = reader.read_message().map_err(path_std_io::Error::other)? else {
-            return Err(CliError::Participant(
-                "daemon disconnected before returning the command response".to_owned(),
-            ));
-        };
-        match message {
-            HarnessOutputMessage::Deliver(delivery) => {
-                if let Event::HarnessNotice(notice) = delivery.into_event()
-                    && notice.purpose == tau_proto::NoticePurpose::Response
-                {
-                    match notice.kind.as_str() {
-                        tau_proto::notice_kind::HARNESS_NOTICE => return Ok(notice.message),
-                        tau_proto::notice_kind::UI_COMMAND_ERROR => {
-                            return Err(CliError::Participant(notice.message));
-                        }
-                        _ => {}
-                    }
-                }
+        let event = read_live_event(reader, deadline).map_err(|reason| {
+            CliError::Participant(format!(
+                "command outcome unconfirmed: {reason}; command was not retried"
+            ))
+        })?;
+        match event {
+            Event::UiRetryPromptResult(result) if matches!(&reply, CommandReply::Retry(id) if *id == result.request_id) =>
+            {
+                return if result.status == Some(tau_proto::RetryPromptStatus::Accepted) {
+                    Ok(result.message)
+                } else {
+                    Err(CliError::Participant(result.message))
+                };
             }
-            HarnessOutputMessage::Disconnect(disconnect) => {
-                return Err(CliError::Participant(disconnect.reason.unwrap_or_else(
-                    || "daemon disconnected before returning the command response".to_owned(),
-                )));
+            Event::HarnessNotice(notice)
+                if notice.purpose == tau_proto::NoticePurpose::Response =>
+            {
+                match notice.kind.as_str() {
+                    tau_proto::notice_kind::HARNESS_NOTICE
+                        if !matches!(reply, CommandReply::Retry(_)) =>
+                    {
+                        return Ok(notice.message);
+                    }
+                    tau_proto::notice_kind::UI_COMMAND_ERROR => {
+                        let mut message = notice.message;
+                        if matches!(reply, CommandReply::Compact) {
+                            message.push_str("; attach and select an agent to compact");
+                        }
+                        return Err(CliError::Participant(message));
+                    }
+                    _ => {}
+                }
             }
             _ => {}
         }

@@ -883,6 +883,8 @@ fn tree_request_returns_directed_result_during_startup() {
     );
 
     let notice = read_notice(&mut ui);
+    assert_eq!(notice.kind, tau_proto::notice_kind::UI_COMMAND_ERROR);
+    assert_eq!(notice.purpose, tau_proto::NoticePurpose::Response);
     assert_eq!(notice.message, "tree request ignored: unknown agent");
     assert_no_message(&mut ui);
     assert_eq!(h.runtime_io.event_log.next_seq(), baseline_seq);
