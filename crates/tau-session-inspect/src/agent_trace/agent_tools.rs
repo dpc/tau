@@ -257,7 +257,8 @@ enum CallLifecycleRecord {
     },
     /// One fully selected local canonical terminal owns this call.
     Resolved {
-        /// Terminal status derived from the typed cause.
+        /// Terminal status from the cause or a typed cancellation with unknown
+        /// cause.
         status: CallStatus,
         /// Canonical terminal occurrence.
         terminal: ObservationId,
@@ -887,8 +888,10 @@ fn project_keyed_facts(
         let resolved_terminal = selected_terminal
             .filter(|owner| classification_fully_local && owner.agent_id == declaration.agent_id);
         let status = terminal
-            .filter(|_| resolved_terminal.is_some())
-            .map_or(CallStatus::Incomplete, |(_, e)| terminal_status(&e.cause));
+            .zip(resolved_terminal)
+            .map_or(CallStatus::Incomplete, |((_, e), owner)| {
+                terminal_status(&e.cause, &owner.event)
+            });
         let status = if wait_calls.contains(&call_ref) && !wait_settlements.contains_key(&call_ref)
         {
             CallStatus::Incomplete
@@ -1912,11 +1915,21 @@ fn classification_terminal_committed(
         == Some(&declared.call_id)
 }
 
-fn terminal_status(cause: &tau_proto::ToolTerminalCause) -> CallStatus {
+fn terminal_status(cause: &tau_proto::ToolTerminalCause, terminal: &Event) -> CallStatus {
     match cause {
         tau_proto::ToolTerminalCause::Completed => CallStatus::Ok,
         tau_proto::ToolTerminalCause::Cancellation { .. } => CallStatus::Cancelled,
         tau_proto::ToolTerminalCause::ToolError => CallStatus::Error,
+        // The terminal records the cancellation even when no request was
+        // observed.
+        tau_proto::ToolTerminalCause::Unknown => match terminal {
+            Event::ToolCancelled(_)
+            | Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+                outcome: tau_proto::ToolBackgroundErrorOutcome::Cancelled,
+                ..
+            }) => CallStatus::Cancelled,
+            _ => CallStatus::Incomplete,
+        },
         _ => CallStatus::Incomplete,
     }
 }
@@ -2066,6 +2079,7 @@ fn add_owned_output(value: &mut CallProjection, event: &Event, mode: super::Agen
         Event::ToolBackgroundResult(e) => e.captured_output.as_ref(),
         Event::ProviderToolError(e) => e.captured_output.as_ref(),
         Event::ToolBackgroundError(e) => e.captured_output.as_ref(),
+        Event::ToolCancelled(e) => e.captured_output.as_ref(),
         _ => None,
     };
     let rendered = captured

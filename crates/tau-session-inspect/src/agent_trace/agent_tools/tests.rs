@@ -614,6 +614,136 @@ fn cancellation_never_projects_a_shell_outcome() {
     assert!(source.get("shell_outcome").is_none());
 }
 
+fn unsolicited_cancellation(terminal: Event) -> Vec<Fact> {
+    vec![
+        declaration("agent-a", 1, 0, "source"),
+        fact(
+            "agent-a",
+            2,
+            1,
+            2,
+            Event::AgentToolTerminalClassified(tau_proto::AgentToolTerminalClassified {
+                call: call(1),
+                terminal: id(3),
+                cause: tau_proto::ToolTerminalCause::Unknown,
+            }),
+        ),
+        fact("agent-a", 3, 2, 3, terminal),
+    ]
+}
+
+fn foreground_cancelled(captured_output: Option<tau_proto::ToolFinalOutput>) -> Event {
+    Event::ToolCancelled(tau_proto::ToolCancelled {
+        output: None,
+        captured_output,
+        presentation: tau_proto::ToolResultPresentation::NativeCapturedOutput,
+        call_id: "source".into(),
+        tool_name: tau_proto::ToolName::new("test"),
+        tool_type: tau_proto::ToolType::Function,
+        display: None,
+    })
+}
+
+fn json_and_toon_call(
+    facts: Vec<Fact>,
+    mode: path_super_super::AgentTraceMode,
+) -> serde_json::Value {
+    let records = project_facts(facts, mode).expect("projection");
+    let json = serde_json::to_value(&records[0]).expect("JSON call");
+    let agent_id = AgentId::parse("agent-a").expect("agent");
+    let header = Header {
+        schema: SCHEMA,
+        schema_version: 0,
+        record_type: "header",
+        root_agent_id: &agent_id,
+        included_agent_ids: vec![&agent_id],
+        content: mode.label(),
+        time_unit: "microseconds",
+        absolute_time: "unix_epoch_microseconds_at_journal_append_invocation",
+        timing_basis: "producer_wall_clock_at_observation",
+        causality: "explicit_observation_refs_only",
+    };
+    let mut encoded = Vec::new();
+    toon::write(&header, records, &mut encoded).expect("TOON");
+    let toon: serde_json::Value =
+        serde_toon::from_str(std::str::from_utf8(&encoded).expect("UTF-8")).expect("strict TOON");
+    assert_eq!(toon["items"][0], json);
+    json
+}
+
+#[test]
+fn foreground_cancellation_preserves_available_output_in_both_modes() {
+    use path_super_super::AgentTraceMode::{Full, Lite};
+
+    for diagnostic_chars in [3, 10_000] {
+        let capture = tau_proto::ToolFinalOutput::capture_native(
+            &CborValue::Text(format!("first\n{}\nlast", "é".repeat(diagnostic_chars))),
+            tau_proto::ProviderToolResultStatus::Cancelled {
+                reason: "tool cancelled",
+            },
+        );
+        let source_complete = diagnostic_chars == 3;
+        assert_eq!(capture.omitted_bytes == 0, source_complete);
+        assert!(capture.text.contains("last"));
+        for mode in [Lite, Full] {
+            let record = json_and_toon_call(
+                unsolicited_cancellation(foreground_cancelled(Some(capture.clone()))),
+                mode,
+            );
+            let end = if mode == Lite {
+                assert_eq!(record["output_bytes"], capture.text.len());
+                assert_eq!(record["output_lines"], capture.text.lines().count());
+                capture.text.floor_char_boundary(LITE_OUTPUT_BYTES)
+            } else {
+                capture.text.len()
+            };
+            assert_eq!(record["output"], &capture.text[..end]);
+            assert_eq!(
+                record["output_complete"],
+                source_complete && end == capture.text.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn typed_cancellation_does_not_require_known_cause_in_either_mode() {
+    use path_super_super::AgentTraceMode::{Full, Lite};
+
+    for mode in [Lite, Full] {
+        let foreground =
+            json_and_toon_call(unsolicited_cancellation(foreground_cancelled(None)), mode);
+        assert_eq!(foreground["output"], "cancelled: cancelled");
+        assert_eq!(foreground["output_complete"], true);
+
+        let mut background_facts =
+            unsolicited_cancellation(Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+                call_id: "source".into(),
+                tool_name: tau_proto::ToolName::new("test"),
+                tool_type: tau_proto::ToolType::Function,
+                message: "no request observed".into(),
+                details: None,
+                display: None,
+                captured_output: None,
+                originator: tau_proto::PromptOriginator::User,
+                restart_repair: false,
+                outcome: tau_proto::ToolBackgroundErrorOutcome::Cancelled,
+            }));
+        let background = json_and_toon_call(background_facts.clone(), mode);
+        for record in [foreground, background] {
+            assert_eq!(record["status"], "cancelled");
+            assert_eq!(record["cause"], serde_json::json!({"kind": "unknown"}));
+            assert_eq!(record["terminal_resolution"], "resolved");
+        }
+
+        background_facts.pop().expect("canonical terminal");
+        let cut = json_and_toon_call(background_facts, mode);
+        assert_eq!(cut["status"], "incomplete");
+        assert_eq!(cut["terminal_resolution"], "source_not_selected");
+        assert!(cut.get("output").is_none());
+    }
+}
+
 /// A plural wait projects one payload-free relationship per source in request
 /// order while sharing the same wait call and terminal correlation.
 #[test]
