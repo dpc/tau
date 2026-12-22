@@ -1453,11 +1453,11 @@ impl Harness {
                     )
                     || self.has_retained_output_length_repair(agent_id)
                     || conv.dispatch.discovery_fold_pending
-                    || conv
-                        .dispatch
-                        .pending_prompts
-                        .iter()
-                        .any(|prompt| prompt.skill_read_reservation.is_some())
+                    // Fresh dispatch steers all predecessors. Let queue
+                    // selection preserve an earlier response owner instead.
+                    || conv.dispatch.pending_prompts.iter().any(|prompt| {
+                        prompt.skill_read_reservation.is_some() || Self::owns_queued_response(prompt)
+                    })
                     || conv.dispatch.in_flight_prompt.is_some()
                     || !matches!(
                         conv.dispatch.activation_dispatch,

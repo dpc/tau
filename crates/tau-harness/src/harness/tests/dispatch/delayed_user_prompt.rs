@@ -1003,3 +1003,79 @@ fn queued_ui_cohort_reads_skill_before_next_response_boundary() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].ctx_id.as_deref(), Some("selected-ui-context"));
 }
+
+/// A fresh wake on an idle agent must respect the same response boundaries
+/// as work queued behind a running prompt.
+#[test]
+fn fresh_wake_preserves_finite_ui_response_owner() {
+    for timer in [false, true] {
+        for (delay, activating) in [(Duration::MAX, false), (Duration::from_secs(3600), true)] {
+            let td = TempDir::new().expect("tempdir");
+            let mut h = quiet_provider_harness(td.path()).expect("harness");
+            let cid = ensure_test_user_agent(&mut h);
+            // Response hints apply only to tool-free requests.
+            let role = h.role_name_for_agent_id(&cid);
+            h.config.available_roles.get_mut(&role).expect("role").tools = Some(Vec::new());
+            let id = durable_agent_id_for_conversation(&h, &cid);
+            connect_ready_configured_extension(
+                &mut h,
+                "utils-ext",
+                "utils-ext",
+                tau_proto::ClientKind::Tool,
+            );
+            let schema = serde_json::json!({"type":"integer"});
+            submit_correlated_ui(&mut h, &id, delay, &schema);
+            let created =
+                |h: &Harness| event_log_count(h, |e| matches!(e, Event::AgentPromptCreated(_)));
+            assert_eq!(created(&h), 0);
+            if timer {
+                h.handle_extension_event(
+                    "utils-ext",
+                    TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
+                        tau_proto::ExtInternalPromptSubmitRequest {
+                            delivery_delay: Some(Duration::ZERO),
+                            agent_id: id.clone(),
+                            content: tau_proto::InternalPromptContent::Notice(
+                                tau_proto::ContextNotice::builder("wake-marker"),
+                            ),
+                            ctx_id: Some("timer:wake:1".into()),
+                            activation_kind: Some(tau_proto::InternalPromptActivationKind::Timer),
+                        },
+                    )),
+                )
+                .expect("fire timer");
+            } else {
+                submit_advised_ui(&mut h, &id, "wake-marker", Duration::ZERO, Instant::now());
+            }
+            assert_eq!(created(&h), 1);
+            let next = read_nth_prompt_created(&h, 0);
+            let body = serde_json::to_string(&next.context).expect("serialize");
+            for marker in ["correlated", "wake-marker"] {
+                assert_eq!(body.matches(marker).count(), 1);
+            }
+            let owner = if activating {
+                Some("selected-ui-context")
+            } else {
+                timer.then_some("timer:wake:1")
+            };
+            assert_eq!(next.ctx_id.as_deref(), owner);
+            assert_eq!(next.response_schema, activating.then_some(Box::new(schema)));
+            if activating && timer {
+                assert!(event_log_events(&h).iter().any(|event| matches!(event,
+                    Event::AgentPromptSteered(p) if p.ctx_id.as_deref() == Some("timer:wake:1")
+                )));
+            }
+            h.handle_provider_response_finished(provider_text_response(
+                &next.agent_prompt_id,
+                id.clone(),
+                "42",
+            ))
+            .expect("finish response");
+            h.process_notification_delivery_deadlines_at(
+                Instant::now() + Duration::from_secs(7200),
+            );
+            h.try_advance_queue();
+            assert_eq!(created(&h), 1);
+        }
+    }
+}
