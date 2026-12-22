@@ -146,6 +146,116 @@ fn context_required_skill_failure_closes_accepted_start() {
     );
 }
 
+/// A configured peer can start a wait after load but before context readiness.
+#[test]
+fn failed_start_retires_peer_input_wait() {
+    check_failed_start_wait(false);
+    check_failed_start_wait(true);
+}
+
+fn check_failed_start_wait(park_terminal: bool) {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let sink = connect_ready_configured_extension(
+        &mut h,
+        "requester",
+        "requester",
+        tau_proto::ClientKind::Action,
+    );
+    connect_ready_configured_extension(&mut h, "peer", "peer", tau_proto::ClientKind::Tool);
+    let peer = crate::test_connection_id("peer");
+    h.handle_extension_message(
+        &peer,
+        subscribe_history_and_live(vec![EventSelector::Exact(
+            tau_proto::EventName::SESSION_AGENT_LOADED,
+        )]),
+    )
+    .expect("subscribe to loads");
+    h.handle_extension_event_inner(
+        &peer,
+        Event::ExtensionContextProviderRegister(tau_proto::ExtensionContextProviderRegister {}),
+    )
+    .expect("hold context readiness");
+    h.config
+        .available_roles
+        .get_mut("engineer")
+        .expect("role")
+        .required_skills = vec!["unavailable".into()];
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("requester"),
+        request_event("held-start", "must never dispatch"),
+    )
+    .expect("start");
+    let agent_id = directed_acceptance(&sink, "held-start")
+        .expect("accepted")
+        .agent_id;
+    let agent_initialization_id = h.prompt_coordination.context_discovery.pending_agents[&agent_id]
+        .initialization_id
+        .clone();
+    let call_id = tau_proto::ToolCallId::new("peer-wait");
+    h.handle_extension_event_inner(
+        &peer,
+        Event::ToolRequest(tau_proto::ToolRequest {
+            call_id: call_id.clone(),
+            tool_name: tau_proto::ToolName::new("wait"),
+            tool_type: tau_proto::ToolType::Function,
+            arguments: tau_proto::json_to_cbor(&serde_json::json!({"timeout_minutes": 1})),
+            agent_id: agent_id.clone(),
+            originator: tau_proto::PromptOriginator::User,
+        }),
+    )
+    .expect("request wait");
+    assert_eq!(h.input_wait_call_for(&agent_id), Some(&call_id));
+    if park_terminal {
+        tool_request::intercept_start(&mut h);
+    }
+
+    h.handle_extension_event_inner(
+        &peer,
+        Event::ExtensionContextReady(tau_proto::ExtensionContextReady {
+            session_id: h.session_runtime.current_session_id.clone(),
+            agent_id: agent_id.clone(),
+            agent_initialization_id,
+        }),
+    )
+    .expect("release context readiness");
+    assert!(
+        directed_result(&sink, "held-start")
+            .expect("failed start")
+            .error
+            .is_some()
+    );
+    assert_eq!(h.input_wait_call_for(&agent_id), None);
+    if park_terminal {
+        assert!(h.runtime_io.publication.pending_intercept.is_some());
+        assert!(
+            !h.agent_runtime
+                .agent_registry
+                .agents
+                .contains_key(&agent_id)
+        );
+        tool_request::reply_start(&mut h, InterceptAction::Pass(None));
+    }
+    assert!(!h.agent_runtime.subagents.has_wait_owner(&agent_id));
+    let runtime = &h.tool_routing.tool_runtime;
+    assert!(!runtime.pending_tools.contains_key(&call_id));
+    assert!(!runtime.peer_internal_tool_agents.contains_key(&call_id));
+    assert!(runtime.completed_tool_calls.contains(&call_id));
+    h.process_input_wait_deadlines(Instant::now() + Duration::from_secs(61));
+    let events = event_log_events(&h);
+    let terminals = events
+        .iter()
+        .filter(|event| match event {
+            Event::ToolError(error) => error.call_id == call_id,
+            Event::ToolResult(result) => result.call_id == call_id,
+            _ => false,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(terminals.as_slice(), [Event::ToolError(error)] if error.message.contains("agent unloaded"))
+    );
+}
+
 /// Register one exact-name interceptor for start-agent requests.
 fn connect_start_agent_interceptor(h: &mut Harness) {
     connect_test_tool(h, "start-agent-interceptor");

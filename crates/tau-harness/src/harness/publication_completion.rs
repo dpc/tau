@@ -3236,6 +3236,20 @@ impl Harness {
                 append_outcome.map(|o| o.observation_id),
             );
         }
+        // A parked peer terminal can retain correlation past teardown for
+        // accounting, but must not recreate the retired owner's wait tracker.
+        let project_wait = self
+            .tool_routing
+            .tool_runtime
+            .peer_internal_tool_agents
+            .get(call_id)
+            .is_none_or(|owner| {
+                self.agent_runtime
+                    .agent_registry
+                    .agents
+                    .get(owner)
+                    .is_some_and(|agent| !agent.dispatch.terminating)
+            });
         match event {
             Event::ProviderToolResult(result)
                 if result.kind == ToolResultKind::BackgroundPlaceholder =>
@@ -3267,7 +3281,9 @@ impl Harness {
                 {
                     return;
                 }
-                self.record_wait_tool_result(result, None);
+                if project_wait {
+                    self.record_wait_tool_result(result, None);
+                }
                 self.on_placeholder_committed(call_id, newly_backgrounded);
                 return;
             }
@@ -3314,7 +3330,9 @@ impl Harness {
             });
             match event {
                 Event::ProviderToolResult(result) => {
-                    self.record_wait_tool_result(result, None);
+                    if project_wait {
+                        self.record_wait_tool_result(result, None);
+                    }
                     // Direct peer waits publish a runtime-only terminal, so no
                     // durable settlement will commit their reservations.
                     if result.kind == tau_proto::ToolResultKind::Final
@@ -3370,7 +3388,9 @@ impl Harness {
                     }) {
                         self.record_settled_tool_failure(&cid, error, early_signature.flatten());
                     }
-                    self.record_wait_tool_error(error, None);
+                    if project_wait {
+                        self.record_wait_tool_error(error, None);
+                    }
                     if runtime_only_cid.is_none() {
                         if disconnect_batch_pending {
                             self.finish_non_durable_disconnect_tool_tracking(call_id);
@@ -3380,7 +3400,7 @@ impl Harness {
                     }
                 }
                 Event::ToolCancelled(_) => {
-                    if let Some(cid) = &runtime_cid {
+                    if project_wait && let Some(cid) = &runtime_cid {
                         self.record_wait_tool_cancelled(
                             cid,
                             &HashSet::from([call_id.clone()]),

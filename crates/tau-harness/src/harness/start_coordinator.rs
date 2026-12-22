@@ -743,6 +743,7 @@ impl Harness {
             .publication
             .capacity_rejected_activations
             .remove(cid);
+        self.retire_tools_before_agent_unload(cid);
         self.tool_routing
             .tool_runtime
             .output_residencies

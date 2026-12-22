@@ -227,6 +227,12 @@ pub(crate) struct SubagentToolState {
 }
 
 impl SubagentToolState {
+    /// Whether this owner still has a live wait projection.
+    #[cfg(test)]
+    pub(super) fn has_wait_owner(&self, owner: &AgentId) -> bool {
+        self.by_owner.contains_key(owner)
+    }
+
     fn next_input_wait_deadline(&self) -> Option<Instant> {
         self.by_owner
             .values()

@@ -141,7 +141,7 @@ fn committed_request_family(
     events
 }
 
-fn intercept_start(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
+pub(super) fn intercept_start(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
     let sink = connect_test_tool(h, "start-interceptor");
     h.handle_extension_event(
         "start-interceptor",
@@ -157,7 +157,7 @@ fn intercept_start(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
     sink
 }
 
-fn reply_start(h: &mut Harness, action: InterceptAction) {
+pub(super) fn reply_start(h: &mut Harness, action: InterceptAction) {
     h.handle_extension_event(
         "start-interceptor",
         TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),

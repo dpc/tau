@@ -1841,42 +1841,7 @@ impl Harness {
             .publication
             .idle_dispatches
             .retain(|dispatch| &dispatch.cid != cid);
-        // Nested extension work outlives its VM: retain the exact route and
-        // capacity charge until the producer settles or disconnects.
-        let runtime = &self.tool_routing.tool_runtime;
-        let mut peer_internal_calls = runtime
-            .peer_internal_tool_agents
-            .iter()
-            .filter_map(|(call_id, owner)| {
-                (owner == cid && !runtime.exec_inner_calls.contains_key(call_id))
-                    .then_some(call_id.clone())
-            })
-            .collect::<Vec<_>>();
-        peer_internal_calls.sort();
-        for call_id in peer_internal_calls {
-            let Some(tool) = self
-                .tool_routing
-                .tool_runtime
-                .pending_tools
-                .get(&call_id)
-                .cloned()
-            else {
-                self.clear_tool_call_tracking(call_id.as_str());
-                continue;
-            };
-            self.finish_prebuilt_internal_tool_error(ToolError {
-                captured_output: None,
-                presentation: Default::default(),
-                call_id,
-                tool_name: tool.name,
-                tool_type: tool.tool_type,
-                message: "agent unloaded while peer-requested internal tool was pending".to_owned(),
-                details: None,
-                display: None,
-                originator: PromptOriginator::User,
-            });
-        }
-        self.retire_background_work_before_agent_unload(cid);
+        self.retire_tools_before_agent_unload(cid);
         let unloading_agent_id = self
             .agent_runtime
             .agent_registry
