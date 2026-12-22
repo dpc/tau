@@ -677,7 +677,12 @@ fn agent_io_guard_queued_release_does_not_restart_deadline() {
         "failed release did not claim unlock"
     );
     fixture.owner.fail_stop();
-    wait_for_holder_count(&weak, 0);
+    // The strong count can reach zero before the worker closes the lock file.
+    assert!(
+        fixture
+            .owner
+            .wait_for_worker_exit_for_test(Duration::from_secs(2))
+    );
     assert_lock_held(&fixture.lock_path(), false);
 }
 
