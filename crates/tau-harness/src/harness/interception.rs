@@ -748,6 +748,9 @@ pub(crate) struct OwnedPublication {
 pub(crate) enum OwnedPublicationBranch {
     /// Retry does not depend on the currently selected branch.
     SemanticParent,
+    /// Session context follows its unsubmitted user onto the head selected
+    /// at admission. Retain approved bytes, not a branch reservation.
+    SelectedAtAdmission,
     /// Retry only while this exact head is selected.
     Exact(tau_proto::AgentHead),
     /// Retry while the selected head descends from this owning head.
@@ -767,12 +770,15 @@ pub(crate) struct OrdinarySteerBatchId(pub(crate) u64);
 
 /// Selected ordinary input waiting for its coalesced predecessors to commit.
 #[derive(Clone)]
-pub(crate) struct OrdinarySteerSuccessor {
-    /// Original input, including frozen delivery advice and authenticated
-    /// source.
-    pub(crate) prompt: crate::agent::PendingPrompt,
-    /// Distinguish this input's coalescing authority from a fresh arrival.
-    pub(crate) order: super::dispatch::PromptSubmissionOrder,
+pub(crate) enum OrdinarySteerSuccessor {
+    /// Resume input selection after coalescing queued predecessors.
+    Coalesced {
+        prompt: Box<crate::agent::PendingPrompt>,
+        order: super::dispatch::PromptSubmissionOrder,
+    },
+    /// Completion snapshots may be cloned during retry, but only one owns
+    /// the remaining submissions and the UI acceptance timing guard.
+    Restore(Arc<std::sync::Mutex<super::dispatch::RestoreProgress>>),
 }
 
 /// Harness-owned continuation bound to one exact agent publication envelope.
@@ -922,7 +928,7 @@ pub(crate) enum AgentPublishCompletion {
         /// Submit this selected input only after the entire suffix commits.
         /// It retains the ordinary Submitted authority and correlation
         /// boundary.
-        successor: Option<Box<OrdinarySteerSuccessor>>,
+        successor: Option<OrdinarySteerSuccessor>,
         /// Whether commit must resume the untouched suffix and dispatch seam.
         resume_suffix_on_commit: bool,
     },
@@ -1004,6 +1010,10 @@ impl AgentPublishCompletion {
             Self::StandaloneContinuation { batch_parent, .. } => {
                 Some(OwnedPublicationBranch::DescendantOf(*batch_parent))
             }
+            Self::OrdinarySteer {
+                successor: Some(OrdinarySteerSuccessor::Restore(_)),
+                ..
+            } => Some(OwnedPublicationBranch::SelectedAtAdmission),
             Self::ProviderAttemptFailed { .. }
             | Self::LocalDispatchFailure { .. }
             | Self::UncertainSupersession { .. }

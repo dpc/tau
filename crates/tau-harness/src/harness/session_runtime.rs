@@ -976,9 +976,8 @@ impl Harness {
             .changed_session_agents
             .remove(&(session_id, agent_id))
         {
-            prompts.push(PendingPrompt::semantic(
+            prompts.push(PendingPrompt::passive_restore_notice(
                 changed_session_notice_prompt(),
-                tau_proto::SemanticEnvelope::SessionNotice,
             ));
         }
 

@@ -35,6 +35,26 @@ use crate::harness::{
 
 const NO_PROVIDER_MODELS_MESSAGE: &str = "No provider models are available. Run `tau provider list` to inspect provider status, then configure or enable a provider before submitting another prompt.";
 
+/// Selected user input waiting for passive restore context to commit.
+pub(crate) struct RestoreSubmission {
+    /// Unpublished notices in original order.
+    notices: std::collections::VecDeque<PendingPrompt>,
+    /// Original input, including its submission and response authority.
+    prompt: PendingPrompt,
+    /// Single acceptance trace across the whole dispatch.
+    timing: Option<prompt_acceptance_timing::PromptAcceptanceTiming>,
+    /// Queue selection made before publishing the first notice.
+    fold_suffix: bool,
+}
+
+/// Inline commits hand control back to the publishing loop, so even a
+/// long list of repaired background calls uses bounded stack space.
+pub(crate) enum RestoreProgress {
+    Publishing,
+    Committed,
+    Parked(Box<RestoreSubmission>),
+}
+
 /// How a submission may coalesce with inputs still in the queue.
 #[derive(Clone, Copy)]
 pub(crate) enum PromptSubmissionOrder {
@@ -129,7 +149,7 @@ impl Harness {
         let mut prompts = [prompt.into()];
         self.materialize_background_completion_notices(&mut prompts);
         let [prompt] = prompts;
-        self.publish_pending_prompt_for_agent_inner(agent_id, prompt, None, true, false)
+        self.publish_pending_prompt_for_agent_inner(agent_id, prompt, None, true, false, None)
     }
 
     fn publish_pending_prompt_for_agent_inner(
@@ -139,6 +159,7 @@ impl Harness {
         prompt_acceptance: Option<prompt_acceptance_timing::PromptAcceptanceTiming>,
         reset_loop_guard_for_progress: bool,
         fold_queued_suffix: bool,
+        predecessor_completion: Option<AgentPublishCompletion>,
     ) -> Result<(), HarnessError> {
         let mut prompt = prompt;
         self.ensure_prompt_activation_observed(agent_id, &mut prompt);
@@ -177,20 +198,22 @@ impl Harness {
         let notify_watchers = prompt.should_notify_watchers();
         let inference_activation = prompt.creates_inference_activation();
         let internal_kind = prompt.internal_kind();
-        let completion = prompt
-            .initial_prompt_correlation
-            .clone()
-            .map(|correlation| AgentPublishCompletion::InitialPromptSubmission { correlation })
-            .or_else(|| {
-                (prompt.ctx_id.is_some() || fold_queued_suffix || prompt.is_loop_guard()).then(
-                    || AgentPublishCompletion::SubmittedPrompt {
-                        pivot: prompt.pivot().cloned(),
-                        ctx_id: prompt.ctx_id.clone(),
-                        response_schema: prompt.response_schema.take(),
-                        fold_queued_suffix,
-                    },
-                )
-            });
+        let completion = predecessor_completion.or_else(|| {
+            prompt
+                .initial_prompt_correlation
+                .clone()
+                .map(|correlation| AgentPublishCompletion::InitialPromptSubmission { correlation })
+                .or_else(|| {
+                    (prompt.ctx_id.is_some() || fold_queued_suffix || prompt.is_loop_guard()).then(
+                        || AgentPublishCompletion::SubmittedPrompt {
+                            pivot: prompt.pivot().cloned(),
+                            ctx_id: prompt.ctx_id.clone(),
+                            response_schema: prompt.response_schema.take(),
+                            fold_queued_suffix,
+                        },
+                    )
+                })
+        });
         let start_operation_id = prompt.start_operation_id;
         let user_response_baseline = prompt.user_response_baseline;
         let tool_runtime_reminder = prompt.tool_runtime_reminder_id();
@@ -378,42 +401,42 @@ impl Harness {
             agent.turn.lifecycle_notification_only_turn = false;
         }
         if !prompt.is_internal() {
-            let mut passive_background_prompts =
+            let passive_background_prompts =
                 self.take_passive_background_completion_prompts_for_user_prompt(agent_id);
             let restore_prompts = self.take_pending_restore_prompts_for_user_prompt(agent_id);
-            if !passive_background_prompts.is_empty() || !restore_prompts.is_empty() {
-                self.materialize_background_completion_notices(&mut passive_background_prompts);
-                for passive_prompt in passive_background_prompts {
-                    self.publish_pending_prompt_for_agent_inner(
-                        agent_id,
-                        passive_prompt,
-                        None,
-                        true,
-                        false,
-                    )?;
-                }
-                for restore_prompt in restore_prompts {
-                    self.publish_pending_prompt_for_agent(agent_id, restore_prompt)?;
-                }
-                self.publish_pending_prompt_for_agent_inner(
+            for passive_prompt in passive_background_prompts {
+                self.publish_pending_prompt_for_agent(agent_id, passive_prompt)?;
+            }
+            if !restore_prompts.is_empty() {
+                return self.publish_restore_submission(
                     agent_id,
-                    prompt,
-                    prompt_acceptance.take(),
-                    false,
-                    fold_suffix,
-                )?;
-                self.dispatch_activation_after_publish_idle(agent_id);
-                return Ok(());
+                    RestoreSubmission {
+                        notices: restore_prompts.into(),
+                        prompt,
+                        timing: prompt_acceptance,
+                        fold_suffix,
+                    },
+                );
             }
         }
-
         self.materialize_background_completion_notices(std::slice::from_mut(&mut prompt));
+        self.publish_selected_prompt(agent_id, prompt, prompt_acceptance, fold_suffix)
+    }
+
+    fn publish_selected_prompt(
+        &mut self,
+        agent_id: &AgentId,
+        prompt: PendingPrompt,
+        timing: Option<prompt_acceptance_timing::PromptAcceptanceTiming>,
+        fold_suffix: bool,
+    ) -> Result<(), HarnessError> {
         self.publish_pending_prompt_for_agent_inner(
             agent_id,
             prompt,
-            prompt_acceptance.take(),
+            timing,
             false,
             fold_suffix,
+            None,
         )?;
         // If the publish parked in interception (or queued behind one
         // that is), defer the agent dispatch until this user-prompt
@@ -423,6 +446,43 @@ impl Harness {
         // `send_prompt_to_agent_for` will include it.
         self.drain_publish_idle_dispatches();
         Ok(())
+    }
+
+    /// Publish one passive Submitted fact at a time. Keep the remaining
+    /// submissions off the steer retry list so they retain their event kind.
+    pub(super) fn publish_restore_submission(
+        &mut self,
+        cid: &AgentId,
+        mut submission: RestoreSubmission,
+    ) -> Result<(), HarnessError> {
+        use std::sync::{Arc, Mutex};
+
+        while let Some(notice) = submission.notices.pop_front() {
+            let progress = Arc::new(Mutex::new(RestoreProgress::Publishing));
+            let completion = self.ordered_prompt_completion(
+                vec![notice.clone()],
+                OrdinarySteerSuccessor::Restore(progress.clone()),
+            );
+            self.publish_pending_prompt_for_agent_inner(
+                cid,
+                notice,
+                None,
+                false,
+                false,
+                Some(completion),
+            )?;
+            let mut progress = progress.lock().expect("restore progress");
+            if !matches!(*progress, RestoreProgress::Committed) {
+                *progress = RestoreProgress::Parked(Box::new(submission));
+                return Ok(());
+            }
+        }
+        self.publish_selected_prompt(
+            cid,
+            submission.prompt,
+            submission.timing,
+            submission.fold_suffix,
+        )
     }
 
     /// Keep selected input behind coalesced context using the existing steer
@@ -466,13 +526,27 @@ impl Harness {
         prompt: PendingPrompt,
         order: PromptSubmissionOrder,
     ) -> AgentPublishCompletion {
+        self.ordered_prompt_completion(
+            Vec::new(),
+            OrdinarySteerSuccessor::Coalesced {
+                prompt: Box::new(prompt),
+                order,
+            },
+        )
+    }
+
+    fn ordered_prompt_completion(
+        &mut self,
+        retry_prompts: Vec<PendingPrompt>,
+        successor: OrdinarySteerSuccessor,
+    ) -> AgentPublishCompletion {
         AgentPublishCompletion::OrdinarySteer {
             batch_id: self
                 .prompt_coordination
                 .prompt_runtime
                 .allocate_ordinary_steer_batch_id(),
-            retry_prompts: Vec::new(),
-            successor: Some(Box::new(OrdinarySteerSuccessor { prompt, order })),
+            retry_prompts,
+            successor: Some(successor),
             resume_suffix_on_commit: false,
         }
     }

@@ -4,6 +4,177 @@ use fs2::FileExt as _;
 
 use super::*;
 
+/// Inline completions must keep the whole restore prefix ordered without
+/// recursively publishing one frame per repaired call.
+#[test]
+fn many_restore_notices_precede_one_user_turn() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    for i in 0..64 {
+        h.queue_background_repair_notice(&cid, &format!("repair-{i}").into());
+    }
+    h.submit_prompt_to_agent(
+        h.session_runtime.current_session_id.clone(),
+        id.as_str(),
+        "resume work".to_owned(),
+    )
+    .expect("submit resume prompt");
+    let prompt = read_nth_prompt_created(&h, 0);
+    let context = prompt.context.flatten();
+    let text = context
+        .iter()
+        .filter_map(text_part)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(text.matches("repair-").count(), 64);
+    assert!(
+        text.find("repair-63").expect("last repair")
+            < text.find("resume work").expect("user message")
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    h.shutdown().expect("shutdown");
+}
+
+/// The user must follow the approved notice even when only its append fails.
+#[test]
+fn changed_session_notice_retries_before_user() {
+    check_changed_session_admission(true, false);
+}
+
+/// The notice alone must never start inference, including on cold replay.
+#[test]
+fn changed_session_notice_waits_after_user_rejection() {
+    check_changed_session_admission(false, false);
+}
+
+/// Navigation queued during interception selects the branch for the still
+/// uncommitted notice and its user, even if admission needs a retry.
+#[test]
+fn changed_session_notice_retry_follows_navigation() {
+    check_changed_session_admission(true, true);
+}
+
+fn check_changed_session_admission(reject_notice: bool, navigate: bool) {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    h.prompt_coordination
+        .pending_notices
+        .changed_session_agents
+        .insert((h.session_runtime.current_session_id.clone(), id.clone()));
+    if navigate {
+        h.publish_pending_prompt_for_agent(
+            &cid,
+            PendingPrompt::passive_restore_notice("old branch marker".to_owned()),
+        )
+        .expect("seed old branch");
+    }
+    let sink = connect_test_tool(&mut h, "notice-interceptor");
+    h.handle_extension_event(
+        "notice-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PROMPT_SUBMITTED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register interceptor");
+    let pass = |h: &mut Harness, reject| {
+        let (event, _) = super::super::intercepted_payload(&sink);
+        sink.lock().expect("interceptor").clear();
+        if reject {
+            reject_next_semantic_admission(h);
+        }
+        h.handle_extension_event(
+            "notice-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("pass submission");
+        event
+    };
+    h.submit_prompt_to_agent(
+        h.session_runtime.current_session_id.clone(),
+        id.as_str(),
+        "continue".to_owned(),
+    )
+    .expect("submit user");
+    if navigate {
+        h.publish_for_agent(
+            &cid,
+            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                agent_id: id.clone(),
+                head: tau_proto::AgentHead::Root,
+            }),
+        );
+    }
+    assert!(
+        matches!(pass(&mut h, reject_notice), Event::AgentPromptSubmitted(p) if p.text.contains("recreate timers"))
+    );
+    if reject_notice && !navigate {
+        h.retry_pending_agent_publish_completion(&cid);
+    }
+    assert!(
+        matches!(pass(&mut h, !reject_notice), Event::AgentPromptSubmitted(p) if p.text == "continue")
+    );
+    if !reject_notice {
+        h.try_advance_queue();
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            0
+        );
+        h.shutdown().expect("shutdown");
+        drop(h);
+        h = quiet_provider_harness_with_start_reason(
+            td.path(),
+            tau_proto::SessionStartReason::Resume,
+        )
+        .expect("resume");
+        h.try_advance_queue();
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            0
+        );
+        h.submit_prompt_to_agent(
+            h.session_runtime.current_session_id.clone(),
+            id.as_str(),
+            "continue".to_owned(),
+        )
+        .expect("retry user");
+    }
+    let prompt = read_nth_prompt_created(&h, 0);
+    let context = prompt.context.flatten();
+    assert!(
+        !context
+            .iter()
+            .filter_map(text_part)
+            .any(|text| text.contains("old branch marker"))
+    );
+    assert_eq!(
+        context
+            .iter()
+            .filter_map(text_part)
+            .filter(|text| text.contains("loaded into a different session"))
+            .count(),
+        1
+    );
+    assert!(
+        context
+            .iter()
+            .filter_map(text_part)
+            .any(|text| text.contains("continue"))
+    );
+    h.shutdown().expect("shutdown");
+}
+
 /// Each new canonical activation committed before its first checkpoint is
 /// replay-woken once.
 #[test]

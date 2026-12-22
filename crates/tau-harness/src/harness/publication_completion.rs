@@ -1535,10 +1535,30 @@ impl Harness {
             }
             if retry_prompts.len() <= 1
                 && let Some(successor) = successor
-                && self.prompt_pivot_is_current(cid, &successor.prompt)
             {
-                let result =
-                    self.dispatch_prompt_for_agent_inner(cid, successor.prompt, successor.order);
+                use super::interception::OrdinarySteerSuccessor;
+                let result = match successor {
+                    OrdinarySteerSuccessor::Coalesced { prompt, order } => {
+                        if !self.prompt_pivot_is_current(cid, &prompt) {
+                            if resume_suffix_on_commit {
+                                self.dispatch_activation_after_publish_idle(cid);
+                            }
+                            return;
+                        }
+                        self.dispatch_prompt_for_agent_inner(cid, *prompt, order)
+                    }
+                    OrdinarySteerSuccessor::Restore(owner) => {
+                        use super::dispatch::RestoreProgress;
+                        let previous = std::mem::replace(
+                            &mut *owner.lock().expect("restore progress"),
+                            RestoreProgress::Committed,
+                        );
+                        let RestoreProgress::Parked(submission) = previous else {
+                            return;
+                        };
+                        self.publish_restore_submission(cid, *submission)
+                    }
+                };
                 if let Err(error) = result {
                     self.emit_harness_failure(&format!(
                         "failed to submit coalesced input: {error}"
@@ -1964,7 +1984,8 @@ impl Harness {
                 .selected_head_for_agent(cid)
                 .unwrap_or(tau_proto::AgentHead::Root);
             let branch_matches = match publication.owning_branch {
-                OwnedPublicationBranch::SemanticParent => true,
+                OwnedPublicationBranch::SemanticParent
+                | OwnedPublicationBranch::SelectedAtAdmission => true,
                 OwnedPublicationBranch::Exact(owner) => selected == owner,
                 OwnedPublicationBranch::DescendantOf(owner) => self
                     .agent_runtime
@@ -2036,11 +2057,22 @@ impl Harness {
                     .as_ref()
                     .is_some_and(|prompts| prompts.len() == 1);
             }
+            let parent = if matches!(
+                publication.owning_branch,
+                OwnedPublicationBranch::SelectedAtAdmission
+            ) {
+                tau_core::AgentEventParent::from_head(
+                    self.selected_head_for_agent(cid)
+                        .unwrap_or(tau_proto::AgentHead::Root),
+                )
+            } else {
+                publication.semantic_parent
+            };
             self.commit_approved_agent_retry(
                 cid,
                 *publication.approved_event,
                 completion,
-                publication.semantic_parent,
+                parent,
                 None,
             );
             if continuation_after_retry.is_none() {
