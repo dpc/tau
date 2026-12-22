@@ -2183,6 +2183,18 @@ impl Harness {
             return false;
         };
         self.parked_recall_prompt_id(cid) == Some(agent_prompt_id)
+            || self
+                .prompt_coordination
+                .provider_admission
+                .pending
+                .get(cid)
+                .is_some_and(|pending| {
+                    pending.is_preparing(
+                        agent_prompt_id,
+                        agent.identity.runtime_incarnation,
+                        self.session_runtime.current_session_generation,
+                    )
+                })
             || agent.identity.agent_id.as_ref().is_some_and(|agent_id| {
                 self.prompt_coordination
                     .context_discovery

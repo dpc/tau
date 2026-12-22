@@ -54,6 +54,22 @@ pub(super) struct PendingProviderAttempt {
     pub(super) parked_until: Option<Instant>,
 }
 
+impl PendingProviderAttempt {
+    /// A replacement provider can still be preparing a committed checkpoint,
+    /// including while its admission waits for a profile cooldown.
+    pub(super) fn is_preparing(
+        &self,
+        prompt: &AgentPromptId,
+        incarnation: u64,
+        generation: session_runtime_state::SessionGeneration,
+    ) -> bool {
+        !self.ready
+            && &self.request.agent_prompt_id == prompt
+            && self.runtime_incarnation == incarnation
+            && self.session_generation == generation
+    }
+}
+
 impl Harness {
     /// Routes observers under the original prompt name, then restores the
     /// directed execution envelope without cloning its prompt payload.

@@ -1165,6 +1165,21 @@ impl Harness {
         self.complete_agent_publish_with_event(cid, completion, through, None);
     }
 
+    /// A committed terminal ends the exact supersession, so later lost
+    /// attempts cannot coalesce behind an obsolete prompt.
+    fn retire_committed_supersession(&mut self, cid: &AgentId, prompt: &AgentPromptId) {
+        let owners = &mut self
+            .prompt_coordination
+            .prompt_runtime
+            .pending_uncertain_supersessions;
+        if owners
+            .get(cid)
+            .is_some_and(|pending| pending.terminal.agent_prompt_id() == prompt)
+        {
+            owners.remove(cid);
+        }
+    }
+
     /// Use the admitted event for response effects. The folded head can
     /// point at deferred input materialized after the response.
     pub(super) fn complete_agent_publish_with_event(
@@ -1194,6 +1209,7 @@ impl Harness {
             agent_prompt_id, ..
         } = completion
         {
+            self.retire_committed_supersession(cid, &agent_prompt_id);
             // Failure materializes deferred input even while retry owns
             // dispatch.
             self.resolve_materialized_message_wakes(cid);
@@ -1204,18 +1220,7 @@ impl Harness {
             agent_prompt_id, ..
         } = completion
         {
-            if self
-                .prompt_coordination
-                .prompt_runtime
-                .pending_uncertain_supersessions
-                .get(cid)
-                .is_some_and(|pending| pending.terminal.agent_prompt_id() == &agent_prompt_id)
-            {
-                self.prompt_coordination
-                    .prompt_runtime
-                    .pending_uncertain_supersessions
-                    .remove(cid);
-            }
+            self.retire_committed_supersession(cid, &agent_prompt_id);
             return;
         }
         if let AgentPublishCompletion::SubmittedPrompt {
@@ -4119,19 +4124,8 @@ impl Harness {
         if let Event::ProviderResponseFinished(response) = event
             && let Some(cid) =
                 self.runtime_agent_id_for_target_agent(Some(response.agent_id.as_str()))
-            && self
-                .prompt_coordination
-                .prompt_runtime
-                .pending_uncertain_supersessions
-                .get(&cid)
-                .is_some_and(|pending| {
-                    pending.terminal.agent_prompt_id() == &response.agent_prompt_id
-                })
         {
-            self.prompt_coordination
-                .prompt_runtime
-                .pending_uncertain_supersessions
-                .remove(&cid);
+            self.retire_committed_supersession(&cid, &response.agent_prompt_id);
         }
         if let Event::ProviderResponseFinished(response) = event
             && let Some(decision) = &response.automatic_compaction_decision
@@ -5211,20 +5205,7 @@ impl Harness {
                     "initial prompt was canceled",
                 );
             }
-            if self
-                .prompt_coordination
-                .prompt_runtime
-                .pending_uncertain_supersessions
-                .get(&cid)
-                .is_some_and(|pending| {
-                    pending.terminal.agent_prompt_id() == &terminated.agent_prompt_id
-                })
-            {
-                self.prompt_coordination
-                    .prompt_runtime
-                    .pending_uncertain_supersessions
-                    .remove(&cid);
-            }
+            self.retire_committed_supersession(&cid, &terminated.agent_prompt_id);
             if self
                 .prompt_coordination
                 .prompt_runtime

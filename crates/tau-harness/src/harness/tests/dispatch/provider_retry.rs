@@ -7,6 +7,7 @@ mod branch_navigation;
 mod checkpoint_capacity;
 mod initial_reconciliation;
 mod policy_parity;
+mod supersession;
 mod targeted;
 
 /// A real cold load restores committed debt, preserves the original model and
