@@ -2632,3 +2632,87 @@ fn stream_navigation_waits_for_deferred_prefix() {
         assert_stream_drained(&h, &cid, frames, true);
     }
 }
+
+/// A background update remains independently activating when a later
+/// foreground round keeping its context deferred is cancelled.
+#[test]
+fn deferred_stream_after_foreground_cancel() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    start_stream_round(&mut h, &cid, vec![("stream-call", "streaming")]);
+    h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+    let prompt = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_tool_response(
+        &prompt,
+        "block-call",
+        "blocking",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("foreground round");
+    stream_update(&mut h, "stream-call", 0);
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_message_wakes[0]
+            .node_id
+            .is_none()
+    );
+    let prompts = |h: &Harness| event_log_count(h, |e| matches!(e, Event::AgentPromptCreated(_)));
+    let before = prompts(&h);
+    h.handle_cancel_prompt(
+        crate::harness::harness_connection_id(),
+        &tau_proto::UiCancelPrompt {
+            session_id: test_session_id("s1"),
+            target_agent_id: Some(durable_agent_id_for_conversation(&h, &cid)),
+            agent_prompt_id: None,
+        },
+    );
+    assert_eq!(prompts(&h), before);
+    let deadline = h.next_notification_delivery_deadline().expect("deadline");
+    h.process_notification_delivery_deadlines_at(deadline);
+    assert_eq!(prompts(&h), before + 1);
+    h.shutdown().expect("shutdown");
+}
+
+/// The retry owns the next dispatch but no longer needs output capacity
+/// for a finished stream once its deferred source materializes.
+#[test]
+fn deferred_stream_releases_capacity_on_provider_failure() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    start_stream_round(&mut h, &cid, vec![("stream-call", "streaming")]);
+    h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+    let prompt = active_prompt_for(&h, &cid);
+    let reference = h
+        .persisted_tool_call_ref(&cid, &"stream-call".into())
+        .expect("stream declaration");
+    stream_update(&mut h, "stream-call", 0);
+    stream_done(&mut h);
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(agent.as_str())
+        .expect("tree");
+    assert!(tree.tool_output_needs_residency(reference));
+    assert_eq!(h.tool_routing.tool_runtime.output_residencies.len(), 1);
+    super::provider_retry::fail_transport(&mut h, agent.clone(), &prompt);
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(agent.as_str())
+        .expect("tree");
+    assert!(tree.pending_inference_retry().is_some());
+    assert!(!tree.tool_output_needs_residency(reference));
+    assert!(h.tool_routing.tool_runtime.output_residencies.is_empty());
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_message_wakes[0]
+            .node_id
+            .is_some()
+    );
+    h.shutdown().expect("shutdown");
+}

@@ -541,7 +541,8 @@ impl Harness {
         }
     }
 
-    /// Resolve wakes buffered behind an open provider tool round.
+    /// Resolve wakes and release output residency for input materialized
+    /// after an inference attempt or foreground tool round.
     pub(super) fn resolve_materialized_message_wakes(&mut self, cid: &AgentId) {
         self.release_materialized_tool_output(cid);
         let Some(agent_id) = self

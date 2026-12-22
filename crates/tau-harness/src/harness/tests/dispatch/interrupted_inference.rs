@@ -556,6 +556,75 @@ fn completed_tool_round_respects_finish_and_selected_branch() {
     }
 }
 
+fn start_parallel_tool_round(h: &mut Harness) -> AgentPromptCreated {
+    connect_test_tool(h, "cancel-owner");
+    h.tool_routing.registry.register(
+        &crate::test_connection_id("cancel-owner"),
+        shared_test_tool_spec("held_tool"),
+    );
+    let cid = ensure_test_user_agent(h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("do work".to_owned()))
+        .expect("dispatch");
+    let source = read_nth_prompt_created(h, 0);
+    let mut response = provider_tool_response(
+        &source,
+        "cancel-first",
+        "held_tool",
+        CborValue::Map(Vec::new()),
+    );
+    response.output_items.extend(
+        provider_tool_response(
+            &source,
+            "cancel-second",
+            "held_tool",
+            CborValue::Map(Vec::new()),
+        )
+        .output_items,
+    );
+    h.handle_provider_response_finished(response)
+        .expect("tools");
+    assert!(
+        h.session_runtime
+            .agent_store
+            .agent(source.agent_id.as_str())
+            .expect("tree")
+            .has_open_foreground_tool_round()
+    );
+    source
+}
+
+/// Capture the restart boundary after the requested cancellation terminal.
+fn cancel_parallel_round(
+    h: &mut Harness,
+    source: &AgentPromptCreated,
+    count: usize,
+) -> Vec<tau_core::PersistedAgentEvent> {
+    h.handle_cancel_prompt(
+        crate::harness::harness_connection_id(),
+        &tau_proto::UiCancelPrompt {
+            session_id: test_session_id("s1"),
+            target_agent_id: Some(source.agent_id.clone()),
+            agent_prompt_id: None,
+        },
+    );
+    let mut records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(source.agent_id.as_str())
+        .expect("records")
+        .to_vec();
+    let terminals = records
+        .iter()
+        .enumerate()
+        .filter_map(|(index, record)| {
+            matches!(record.event, Event::ToolCancelled(_)).then_some(index)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(terminals.len(), 2);
+    records.truncate(terminals[count - 1] + 1);
+    records
+}
+
 /// Cancellation terminals precede the outer-turn finish. A crash in that gap
 /// must not reopen the canceled turn, including when another parallel call
 /// still needs a conservative restart repair.
@@ -565,68 +634,14 @@ fn canceled_tool_terminal_before_turn_finish_never_resumes() {
         let td = TempDir::new().expect("tempdir");
         let state = td.path().join("state");
         let mut h = quiet_provider_harness(&state).expect("harness");
-        connect_test_tool(&mut h, "cancel-owner");
-        h.tool_routing.registry.register(
-            &crate::test_connection_id("cancel-owner"),
-            shared_test_tool_spec("held_tool"),
-        );
-        let cid = ensure_test_user_agent(&mut h);
-        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("do work".to_owned()))
-            .expect("dispatch");
-        let source = read_nth_prompt_created(&h, 0);
-        let mut response = provider_tool_response(
-            &source,
-            "cancel-first",
-            "held_tool",
-            CborValue::Map(Vec::new()),
-        );
-        response.output_items.extend(
-            provider_tool_response(
-                &source,
-                "cancel-second",
-                "held_tool",
-                CborValue::Map(Vec::new()),
-            )
-            .output_items,
-        );
-        h.handle_provider_response_finished(response)
-            .expect("tools");
-        assert!(
-            h.session_runtime
-                .agent_store
-                .agent(source.agent_id.as_str())
-                .expect("tree")
-                .has_open_foreground_tool_round()
-        );
-        h.handle_cancel_prompt(
-            crate::harness::harness_connection_id(),
-            &tau_proto::UiCancelPrompt {
-                session_id: test_session_id("s1"),
-                target_agent_id: Some(source.agent_id.clone()),
-                agent_prompt_id: None,
-            },
-        );
-        let records = h
-            .session_runtime
-            .agent_store
-            .snapshot_agent_events_for_test(source.agent_id.as_str())
-            .expect("records")
-            .to_vec();
-        let terminals = records
-            .iter()
-            .enumerate()
-            .filter_map(|(index, record)| {
-                matches!(record.event, Event::ToolCancelled(_)).then_some(index)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(terminals.len(), 2);
-        let cut = &records[..=terminals[usize::from(!partial)]];
+        let source = start_parallel_tool_round(&mut h);
+        let cut = cancel_parallel_round(&mut h, &source, if partial { 1 } else { 2 });
         assert!(
             !cut.iter()
                 .any(|r| matches!(r.event, Event::AgentOuterTurnFinished(_)))
         );
         h.shutdown().expect("shutdown");
-        install_agent_crash_cut(&state, source.agent_id.as_str(), cut);
+        install_agent_crash_cut(&state, source.agent_id.as_str(), &cut);
         for _ in 0..2 {
             let mut h = resume_with_changed_model(&state);
             assert!(!event_log_contains_any_source(&h, |event| matches!(
@@ -702,18 +717,10 @@ fn interrupted_input_wait_resumes_after_canonical_repair() {
     h.shutdown().expect("shutdown");
 }
 
-/// Cold tool ownership survives a terminal parked past startup and rejected
-/// admission, so the normal completion seam resumes exactly once on commit.
-#[test]
-fn restored_tool_projection_waits_for_retained_terminal_commit() {
-    let td = TempDir::new().expect("tempdir");
-    let state = td.path().join("state");
-    let (source, mut cut) = completed_tool_round_cut(&state);
-    cut.pop().expect("last terminal");
-    install_agent_crash_cut(&state, source.agent_id.as_str(), &cut);
-    let mut h = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
+fn resume_intercepting_repair(state: &Path) -> Harness {
+    quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
         "s1",
-        &state,
+        state,
         tau_proto::SessionStartReason::Resume,
         crate::HarnessStorageMode::Durable,
         Some(Box::new(|h| {
@@ -730,7 +737,19 @@ fn restored_tool_projection_waits_for_retained_terminal_commit() {
             .expect("intercept");
         })),
     )
-    .expect("resume");
+    .expect("resume")
+}
+
+/// Cold tool ownership survives a terminal parked past startup and rejected
+/// admission, so the normal completion seam resumes exactly once on commit.
+#[test]
+fn restored_tool_projection_waits_for_retained_terminal_commit() {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    let (source, mut cut) = completed_tool_round_cut(&state);
+    cut.pop().expect("last terminal");
+    install_agent_crash_cut(&state, source.agent_id.as_str(), &cut);
+    let mut h = resume_intercepting_repair(&state);
     let cid = h
         .runtime_agent_id_for_target_agent(Some(source.agent_id.as_str()))
         .expect("agent");
@@ -2360,4 +2379,130 @@ fn check_end_turn_tool_error(compact_after_tool: bool) {
             1
         );
     }
+}
+
+#[test]
+fn deferred_message_live_cancel_immediate() {
+    assert_deferred_message_after_cancel(Duration::ZERO, None);
+}
+
+#[test]
+fn deferred_message_live_cancel_timer() {
+    assert_deferred_message_after_cancel(Duration::from_secs(60), None);
+}
+
+#[test]
+fn deferred_message_partial_cancel_repair() {
+    assert_deferred_message_after_cancel(Duration::ZERO, Some(1));
+}
+
+#[test]
+fn deferred_message_already_closed_replay_control() {
+    assert_deferred_message_after_cancel(Duration::ZERO, Some(2));
+}
+
+/// A covered cancellation suppresses native continuation, not unrelated input.
+fn assert_deferred_message_after_cancel(delay: Duration, crash_after: Option<usize>) {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    let mut h = quiet_provider_harness(&state).expect("harness");
+    let source = start_parallel_tool_round(&mut h);
+    let cid = h
+        .runtime_agent_id_for_target_agent(Some(source.agent_id.as_str()))
+        .expect("agent");
+    h.publish_event(
+        Some(crate::harness::harness_connection_id()),
+        Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+            delivery_delay: Some(delay),
+            peer_address: None,
+            intended_recipient: None,
+            route_request: None,
+            peer_review: None,
+            message_id: tau_proto::AgentMessageId::parse("deferred-manager").expect("message id"),
+            sender_id: crate::parse_agent_id("manager"),
+            sender_session_id: None,
+            cli_origin: None,
+            recipient_id: source.agent_id.clone(),
+            kind: tau_proto::AgentMessageKind::Message,
+            watch_provider_status: None,
+            watch_work_status: None,
+            watch_long_wait: None,
+            watch_lifecycle: None,
+            sender_notice: None,
+            recipient_notice: None,
+            message: "manager message".to_owned().into(),
+        }),
+    );
+
+    let wakes = &h.agent_runtime.agent_registry.agents[&cid]
+        .dispatch
+        .pending_message_wakes;
+    assert_eq!(wakes.len(), 1);
+    assert!(wakes[0].node_id.is_none());
+    let receive_seq = wakes[0].source.durable_event_seq();
+    let cut = cancel_parallel_round(&mut h, &source, crash_after.unwrap_or(2));
+    let index = if let Some(count) = crash_after {
+        h.shutdown().expect("shutdown");
+        install_agent_crash_cut(&state, source.agent_id.as_str(), &cut);
+        h = resume_intercepting_repair(&state);
+        if count == 1 {
+            assert_eq!(
+                event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+                0
+            );
+            h.handle_extension_event(
+                "repair-interceptor",
+                TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                    action: InterceptAction::Pass(None),
+                })),
+            )
+            .expect("release repair");
+        }
+        0
+    } else {
+        if !delay.is_zero() {
+            assert_eq!(
+                event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+                1
+            );
+        }
+        1
+    };
+    if !delay.is_zero() {
+        h.process_notification_delivery_deadlines_at(
+            h.next_notification_delivery_deadline().expect("deadline"),
+        );
+    }
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(source.agent_id.as_str())
+        .expect("tree");
+    assert!(!tree.has_open_foreground_tool_round());
+    let node = tree
+        .node_for_durable_event_seq(receive_seq)
+        .expect("receive now materialized");
+    let route = &h.agent_runtime.agent_registry.agent_routes[&source.agent_id];
+    let wakes = &h.agent_runtime.agent_registry.agents[route]
+        .dispatch
+        .pending_message_wakes;
+    assert!(
+        wakes.is_empty(),
+        "materialized node {node:?}, queued wake nodes {:?}",
+        wakes.iter().map(|w| w.node_id).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        index + 1
+    );
+    let next = read_nth_prompt_created(&h, index);
+    assert_ne!(
+        tree.prompt_started(&source.agent_prompt_id)
+            .expect("source")
+            .outer_turn_id,
+        tree.prompt_started(&next.agent_prompt_id)
+            .expect("fresh turn")
+            .outer_turn_id
+    );
+    h.shutdown().expect("shutdown");
 }

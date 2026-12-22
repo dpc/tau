@@ -1150,6 +1150,9 @@ impl Harness {
             agent_prompt_id, ..
         } = completion
         {
+            // Failure materializes deferred input even while retry owns
+            // dispatch.
+            self.resolve_materialized_message_wakes(cid);
             self.complete_provider_attempt_failure(cid, &agent_prompt_id);
             return;
         }
@@ -3481,6 +3484,13 @@ impl Harness {
             );
             return;
         }
+
+        // Cancellation and restart repair can skip normal tool continuation.
+        // Resolve drained input before teardown drops the owner or runs the
+        // queue.
+        if append_outcome.folded_node_id.is_some() {
+            self.resolve_materialized_message_wakes(&cid);
+        }
         self.tool_routing
             .tool_runtime
             .pending_cancellation_observations
@@ -5155,7 +5165,6 @@ impl Harness {
             Event::ProviderResponseFinished(_)
                 | Event::ProviderToolResult(_)
                 | Event::ProviderToolError(_)
-                | Event::ToolCancelled(_)
         ) && let Some(agent_id) = self.agent_id_for_event(event)
             && let Some(cid) = self.runtime_agent_id_for_target_agent(Some(agent_id.as_str()))
         {
