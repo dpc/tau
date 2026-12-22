@@ -105,7 +105,7 @@ fn admit_stall_warning() -> bool {
         .admit(path_std_time::Instant::now())
 }
 
-use block_layout_state::BlockLayoutState;
+use block_layout_state::{ActiveLayout, BlockLayoutState};
 use crossterm::cursor::{MoveToColumn, MoveUp, SetCursorStyle};
 use crossterm::event::{
     self, DisableMouseCapture, Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
@@ -5047,19 +5047,65 @@ fn layout_id_list(
                 continue;
             }
             let lines = layout_block(&block.materialize(), width);
-            for (wrapped_row, line) in lines.into_iter().enumerate() {
-                sources.push(LineSource::Block {
-                    id: *id,
-                    debug_id: block_debug_ids
-                        .get(id)
-                        .cloned()
-                        .unwrap_or_else(|| "<unknown>".to_owned()),
-                    wrapped_row,
-                });
-                out.push(line.into());
-            }
+            append_sources(*id, block_debug_ids, lines.len(), sources);
+            out.extend(lines.into_iter().map(CellRow::new));
         }
     }
+}
+
+fn append_sources(
+    id: BlockId,
+    labels: &HashMap<BlockId, String>,
+    count: usize,
+    sources: &mut Vec<LineSource>,
+) {
+    let label = labels.get(&id).map_or("<unknown>", String::as_str);
+    sources.extend((0..count).map(|wrapped_row| LineSource::Block {
+        id,
+        debug_id: label.to_owned(),
+        wrapped_row,
+    }));
+}
+
+/// Match nonempty active blocks by position, never by ID alone: snapshots
+/// can reuse IDs and blocks can change without moving. A reorder just misses.
+fn layout_active(
+    layout: &BlockLayoutState,
+    width: usize,
+    out: &mut Vec<CellRow>,
+    sources: &mut Vec<LineSource>,
+) {
+    let mut cache = layout.active_layout.borrow_mut();
+    let mut slot = 0;
+    for id in &layout.above_active {
+        let Some(block) = layout.blocks.get(id).filter(|block| !block.is_empty()) else {
+            continue;
+        };
+        let block = block.materialize();
+        if cache
+            .get(slot)
+            .is_none_or(|old| old.width != width || old.block != *block)
+        {
+            let entry = ActiveLayout {
+                width,
+                rows: layout_block(&block, width)
+                    .into_iter()
+                    .map(CellRow::new)
+                    .collect(),
+                block: block.into_owned(),
+            };
+            if slot == cache.len() {
+                cache.push(entry);
+            } else {
+                cache[slot] = entry;
+            }
+        }
+        let rows = &cache[slot].rows;
+        out.extend_from_slice(rows);
+        append_sources(*id, &layout.block_debug_ids, rows.len(), sources);
+        slot += 1;
+    }
+    cache.truncate(slot);
 }
 
 /// Cached layout for persistent history blocks.
@@ -5595,14 +5641,7 @@ fn layout_tail(st: &SharedState, history_height: usize) -> TailLayout {
     let mut lines: Vec<CellRow> = Vec::new();
     let mut sources: Vec<LineSource> = Vec::new();
 
-    layout_id_list(
-        &st.layout.above_active,
-        &st.layout.blocks,
-        &st.layout.block_debug_ids,
-        width,
-        &mut lines,
-        &mut sources,
-    );
+    layout_active(&st.layout, width, &mut lines, &mut sources);
     let active_height = lines.len();
     layout_id_list(
         &st.layout.above_sticky,

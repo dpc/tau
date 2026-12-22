@@ -86,6 +86,71 @@ fn run_full_render(
     (term, screen)
 }
 
+/// Removing a live deferred block must release its captures immediately,
+/// rather than when a later redraw evicts the previous frame's rows.
+#[test]
+fn active_layout_does_not_retain_deferred_captures() {
+    let (_term, handle, _) =
+        Term::new_virtual(40, 8, "> ", Box::new(std::io::sink()), CursorShape::Bar);
+    let text = Arc::new(String::from("live"));
+    let witness = Arc::downgrade(&text);
+    let id = handle.print_output(
+        "live",
+        OutputBlock::deferred(move || plain_block(text.as_str())),
+    );
+    handle.push_above_active(id);
+    handle.redraw_sync();
+    handle.remove_block(id);
+    assert!(witness.upgrade().is_none());
+}
+
+/// Streaming a response should reuse stable rows while keeping cells and
+/// source labels identical to fresh layout across edits, resizes and swaps.
+#[test]
+fn active_layout_reuses_rows_and_matches_fresh_projection() {
+    let mut state = SharedState::new(40, 8, "> ".into());
+    let first = state.alloc_id();
+    let second = state.alloc_id();
+    let layout = &mut state.layout;
+    let stable = plain_block("checking 👩‍💻\nmore details");
+    layout.blocks.insert(first, stable.clone().into());
+    layout.blocks.insert(second, plain_block("answer").into());
+    layout.above_active.extend([first, second]);
+    let check = |layout: &BlockLayoutState, width| {
+        let (mut rows, mut sources) = (Vec::new(), Vec::new());
+        layout_active(layout, width, &mut rows, &mut sources);
+        let (mut fresh, mut expected) = (Vec::new(), Vec::new());
+        layout_id_list(
+            &layout.above_active,
+            &layout.blocks,
+            &layout.block_debug_ids,
+            width,
+            &mut fresh,
+            &mut expected,
+        );
+        assert_eq!(rows, fresh);
+        assert_eq!(sources, expected);
+        rows
+    };
+    let original = check(layout, 40);
+    layout
+        .blocks
+        .insert(second, plain_block("answer continues").into());
+    let updated = check(layout, 40);
+    assert!(original[0].shares_buffer_with(&updated[0]));
+    check(layout, 6);
+
+    // Equal content in the same slot now belongs to a different source.
+    layout.blocks.insert(second, stable.into());
+    layout.block_debug_ids.insert(second, "replacement".into());
+    layout.above_active.swap(0, 1);
+    check(layout, 6);
+    layout.blocks.insert(second, plain_block("").into());
+    check(layout, 6);
+    layout.blocks.remove(&first);
+    assert!(check(layout, 6).is_empty());
+}
+
 /// Full redraw shares retained rows across the layout, plan, terminal model
 /// and screen cache. Replay can expand individual rows for output.
 #[test]

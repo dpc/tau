@@ -21,9 +21,10 @@ keeps the original blocks. After a snapshot replacement, a width change, or
 an edit that affects discarded rows, the renderer rebuilds the cache from
 the newest block backward. It builds styled spans for deferred blocks when
 layout reaches them.
-For a non-scrolling redraw, the renderer combines cached history with newly
-laid-out live, prompt, and status rows, then passes only the visible viewport
-to `Screen::update()`. That method compares the viewport with the previous
+The renderer reuses an active block's rows when its position, styled content,
+and terminal width match the previous frame. It lays out prompt and status
+rows on every redraw. For a non-scrolling redraw, it passes only the visible
+viewport to `Screen::update()`. That method compares the viewport with the previous
 terminal state and emits only the escape sequences needed to update changed
 cells. On the common append path, CPU work and terminal I/O stay independent
 of the length of the old transcript.
