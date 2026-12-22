@@ -21,9 +21,11 @@ pub(super) struct PreparedOrdinaryProviderTerminal {
     pub(super) policy: PreparedOrdinaryTerminalPolicy,
     /// Alternate canonical response and policy if main eligibility is revoked.
     pub(super) vetoed: Option<Box<PreparedTrailerVeto>>,
-    /// Trailer-free policy if cancellation wins while status is revocable.
-    pub(super) cancellation_automatic:
-        Option<prepared_automatic_compaction_decision::PreparedAutomaticCompactionDecision>,
+    /// Whether live main authority can still change the policy match.
+    pub(super) status_revocable: bool,
+    /// Trailer-free final policy if cancellation replaces a nonterminal
+    /// candidate.
+    pub(super) cancellation: Option<Box<gated_final::ProviderCancellation>>,
 }
 
 /// Terminal policy computed from a single view of the accepted controls.
@@ -205,27 +207,46 @@ impl Harness {
                 })
             });
         let policy = self.prepare_ordinary_terminal_policy(cid, response, &trailers, &inputs);
-        let cancellation_automatic = trailers
+        let status_revocable = trailers
             .iter()
-            .any(|trailer| trailer.report().is_some() && trailer.requires_main(self))
-            .then(|| {
-                if policy.final_status_challenged {
-                    return policy.automatic.clone();
-                }
-                let mut canceled = response.clone();
-                canceled.stop_reason = ProviderStopReason::Error;
-                self.prepare_ordinary_terminal_policy(
+            .any(|trailer| trailer.report().is_some() && trailer.requires_main(self));
+        // Cancellation strips all output, so even an inner round becomes an
+        // unsuccessful final without tools, a continuation or a status report.
+        // Use the prompt snapshot before cleanup and the cursor *after* any
+        // successor reservation. Only admission may consume this alternative.
+        let cancellation = (status_revocable
+            || policy.final_status_challenged
+            || requested_tool_calls
+            || response.stop_reason == ProviderStopReason::Continue
+            || output_length.plan.is_some())
+        .then(|| {
+            let status_was_available = self
+                .prompt_coordination
+                .prompt_runtime
+                .trailer_prompts
+                .status
+                .contains(&response.agent_prompt_id);
+            let automatic = if policy.final_status_challenged {
+                policy.automatic.clone()
+            } else {
+                self.prepare_ordinary_automatic_decision(
                     cid,
-                    &mut canceled,
-                    &[],
-                    &OrdinaryPolicyInputs {
-                        successful: false,
-                        replies: Vec::new(),
-                        ..inputs
+                    response,
+                    input_tokens,
+                    terminal_policy_projection::TerminalPolicyProjection {
+                        status_was_available: Some(status_was_available),
+                        next_prompt_index: output_length.next_prompt_index,
+                        ..Default::default()
                     },
                 )
-                .automatic
-            });
+            };
+            Box::new(gated_final::ProviderCancellation {
+                automatic,
+                status_was_available,
+                is_non_tool_ext_query,
+                source: None,
+            })
+        });
         PreparedOrdinaryProviderTerminal {
             requested_tool_calls,
             missing_tool_calls,
@@ -235,7 +256,8 @@ impl Harness {
             is_non_tool_ext_query,
             policy,
             vetoed,
-            cancellation_automatic,
+            status_revocable,
+            cancellation,
         }
     }
 
@@ -301,30 +323,11 @@ impl Harness {
                 response.output_length_disposition,
                 tau_proto::OutputLengthDisposition::ContinuationPlanned { .. }
             );
-        let model = response
-            .usage
-            .as_ref()
-            .and_then(|usage| usage.model.clone())
-            .or_else(|| {
-                self.prompt_coordination
-                    .prompt_runtime
-                    .models
-                    .get(&response.agent_prompt_id)
-                    .cloned()
-            });
-        let automatic = if eager_decision_eligible && let Some(model) = model {
-            self.prepare_automatic_compaction_decision_after_terminal(
+        let automatic = if eager_decision_eligible {
+            self.prepare_ordinary_automatic_decision(
                 cid,
-                model,
-                input_tokens
-                    .filter(|tokens| *tokens > 0)
-                    .map(tau_proto::TokenCount::new),
-                Some(response.agent_prompt_id.clone()),
-                self.prompt_coordination
-                    .prompt_runtime
-                    .compaction_policies
-                    .get(&response.agent_prompt_id)
-                    .unwrap_or(&BTreeMap::new()),
+                response,
+                input_tokens,
                 terminal_policy_projection::TerminalPolicyProjection {
                     status_was_available,
                     reported_phase: if final_status_challenged {
@@ -351,5 +354,44 @@ impl Harness {
             successful,
             automatic,
         }
+    }
+
+    /// Match the frozen prompt's policies using only the projected terminal
+    /// status and accounting. Canceled output need not be cloned or parsed.
+    fn prepare_ordinary_automatic_decision(
+        &self,
+        cid: &AgentId,
+        response: &ProviderResponseFinished,
+        input_tokens: Option<u64>,
+        projection: terminal_policy_projection::TerminalPolicyProjection,
+    ) -> prepared_automatic_compaction_decision::PreparedAutomaticCompactionDecision {
+        let model = response
+            .usage
+            .as_ref()
+            .and_then(|usage| usage.model.clone())
+            .or_else(|| {
+                self.prompt_coordination
+                    .prompt_runtime
+                    .models
+                    .get(&response.agent_prompt_id)
+                    .cloned()
+            });
+        let Some(model) = model else {
+            return Default::default();
+        };
+        self.prepare_automatic_compaction_decision_after_terminal(
+            cid,
+            model,
+            input_tokens
+                .filter(|tokens| *tokens > 0)
+                .map(tau_proto::TokenCount::new),
+            Some(response.agent_prompt_id.clone()),
+            self.prompt_coordination
+                .prompt_runtime
+                .compaction_policies
+                .get(&response.agent_prompt_id)
+                .unwrap_or(&BTreeMap::new()),
+            projection,
+        )
     }
 }

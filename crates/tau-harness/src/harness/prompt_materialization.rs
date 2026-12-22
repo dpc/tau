@@ -1102,6 +1102,7 @@ impl Harness {
                 self.finalize_canceled_in_flight_prompt(cid);
             } else {
                 let completion = Some(AgentPublishCompletion::OutputLengthContinuation {
+                    cancellation: None,
                     batch_parent: self
                         .selected_head_for_agent(cid)
                         .unwrap_or(tau_proto::AgentHead::Root),
@@ -1228,6 +1229,7 @@ impl Harness {
             )
         {
             let completion = Some(AgentPublishCompletion::OutputLengthContinuation {
+                cancellation: None,
                 batch_parent: self
                     .selected_head_for_agent(cid)
                     .unwrap_or(tau_proto::AgentHead::Root),

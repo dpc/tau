@@ -3724,20 +3724,43 @@ fn canceled_retained_tool_terminal_never_dispatches_calls() {
 /// cold replay preserves each fact exactly once.
 #[test]
 fn parked_provider_terminal_cancellation_arbitrates_once() {
-    for (post_tool, challenged, output_length, inline) in [
-        (false, false, false, false),
-        (true, false, false, false),
-        (false, true, false, false),
-        (true, true, false, false),
-        (false, true, true, false),
-        (false, false, false, true),
+    enum Candidate {
+        Plain,
+        Challenge,
+        ChallengedSuccessor,
+        Inline,
+        LengthSource,
+        Tools,
+        ToolsWithStatus,
+        Continue,
+    }
+
+    for (candidate, post_tool, cancel_before_pass) in [
+        (Candidate::Plain, false, false),
+        (Candidate::Plain, true, false),
+        (Candidate::Challenge, false, true),
+        (Candidate::Challenge, true, false),
+        (Candidate::ChallengedSuccessor, false, true),
+        (Candidate::Inline, false, true),
+        (Candidate::LengthSource, false, true),
+        (Candidate::LengthSource, true, false),
+        (Candidate::Tools, false, true),
+        (Candidate::ToolsWithStatus, true, false),
+        (Candidate::Continue, false, false),
     ] {
+        let challenged = matches!(
+            candidate,
+            Candidate::Challenge | Candidate::ChallengedSuccessor
+        );
+        let output_length = matches!(candidate, Candidate::ChallengedSuccessor);
+        let inline = matches!(candidate, Candidate::Inline);
+        let has_status = challenged || matches!(candidate, Candidate::ToolsWithStatus);
         let td = TempDir::new().expect("tempdir");
         let state = td
             .path()
             .join(if post_tool { "post-tool" } else { "initial" });
         let mut h = quiet_provider_harness(&state).expect("start");
-        if challenged {
+        if has_status {
             h.install_internal_tool_handlers(vec![std::sync::Arc::new(
                 super::super::dispatch::RejectingStatusTool,
             )]);
@@ -3762,7 +3785,7 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
                     when: tau_config::settings::ContextPolicyWhen {
                         idle: None,
                         at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
-                        statuses: Some(vec![if challenged {
+                        statuses: Some(vec![if has_status {
                             tau_proto::AgentWorkStatusPhase::Unreported
                         } else {
                             tau_proto::AgentWorkStatusPhase::Done
@@ -3827,12 +3850,38 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
         let mut response = provider_text_response(
             &terminal_prompt.agent_prompt_id,
             terminal_prompt.agent_id.clone(),
-            if challenged {
+            if has_status {
                 "candidate\ntau-status: working - Checking"
             } else {
                 "provider won before durable admission"
             },
         );
+        match candidate {
+            Candidate::LengthSource => {
+                response = reasoning_only_length_response(&terminal_prompt, 3)
+            }
+            Candidate::Tools | Candidate::ToolsWithStatus => {
+                let mut spec = staged_tool_spec("abandoned_tool");
+                spec.tags
+                    .push(tau_proto::ToolTag::new(tau_proto::TOOL_OUTPUT_STREAM_TAG));
+                h.prompt_coordination
+                    .prompt_runtime
+                    .tool_specs
+                    .insert(terminal_prompt.agent_prompt_id.clone(), vec![spec]);
+                let mut tools = provider_tool_response(
+                    &terminal_prompt,
+                    "abandoned",
+                    "abandoned_tool",
+                    CborValue::Map(Vec::new()),
+                );
+                if matches!(candidate, Candidate::ToolsWithStatus) {
+                    tools.output_items.extend(response.output_items);
+                }
+                response = tools;
+            }
+            Candidate::Continue => response.stop_reason = tau_proto::ProviderStopReason::Continue,
+            _ => {}
+        }
         response.usage = Some(tau_proto::ProviderTokenUsage {
             prompt_sent_tokens: 250,
             response_received_tokens: 1,
@@ -3846,16 +3895,29 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
         }
         h.handle_provider_response_finished(response)
             .expect("park provider terminal");
+        let Event::ProviderResponseFinished(parked) = intercepted_payload(&frames).0 else {
+            panic!("expected provider terminal");
+        };
+        if has_status {
+            assert!(!parked.accepted_trailer_text.is_empty());
+        }
         if challenged {
-            let Event::ProviderResponseFinished(candidate) = intercepted_payload(&frames).0 else {
-                panic!("expected provider terminal");
-            };
             assert_eq!(
-                candidate.final_status_disposition,
+                parked.final_status_disposition,
                 tau_proto::FinalStatusDisposition::Challenged
             );
-            assert!(!candidate.accepted_trailer_text.is_empty());
-            assert!(candidate.automatic_compaction_decision.is_none());
+        }
+        if !matches!(candidate, Candidate::Plain) {
+            assert!(parked.automatic_compaction_decision.is_none());
+        }
+        if matches!(candidate, Candidate::LengthSource) {
+            assert!(matches!(
+                parked.output_length_disposition,
+                tau_proto::OutputLengthDisposition::ContinuationPlanned { .. }
+            ));
+        }
+        if matches!(candidate, Candidate::Tools | Candidate::ToolsWithStatus) {
+            assert_eq!(parked.streamed_tool_items, vec![0]);
         }
         let cancel = |h: &mut Harness| {
             h.handle_cancel_prompt(
@@ -3863,7 +3925,8 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
                 &tau_proto::UiCancelPrompt {
                     session_id: h.session_runtime.current_session_id.clone(),
                     target_agent_id: Some(terminal_prompt.agent_id.clone()),
-                    agent_prompt_id: None,
+                    agent_prompt_id: matches!(candidate, Candidate::LengthSource)
+                        .then(|| terminal_prompt.agent_prompt_id.clone()),
                 },
             );
             assert!(
@@ -3874,7 +3937,7 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
                 "post_tool={post_tool}"
             );
         };
-        let cancel_before_pass = inline || (challenged && !post_tool);
+
         if cancel_before_pass {
             cancel(&mut h);
         }
@@ -3957,6 +4020,7 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
             tau_proto::FinalStatusDisposition::Accepted
         );
         assert!(response.accepted_trailer_text.is_empty());
+        assert!(response.streamed_tool_items.is_empty());
         assert_eq!(
             response
                 .usage
@@ -3982,6 +4046,26 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
                     ..
                 }
             ));
+        }
+        if !output_length {
+            assert_eq!(
+                response.output_length_disposition,
+                tau_proto::OutputLengthDisposition::None
+            );
+        }
+        if matches!(candidate, Candidate::LengthSource) {
+            assert!(
+                agent
+                    .turn
+                    .output_length_continuation
+                    .outer_turn_id()
+                    .is_none()
+            );
+            assert!(
+                event_log_events(&h)
+                    .iter()
+                    .all(|event| !matches!(event, Event::AgentPromptSteered(_)))
+            );
         }
         if inline {
             assert!(response.automatic_compaction_decision.is_none());
@@ -4043,7 +4127,7 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
         );
         drop(h);
         wait_for_session_unlock(&state, "s1");
-        if challenged {
+        if challenged || cancel_before_pass {
             // Crash before either finish-repair path has run. In particular,
             // output length and automatic policy must not each close the turn.
             let cut = records.iter().position(|record| matches!(
@@ -4129,6 +4213,7 @@ fn earlier_gated_terminal_cannot_claim_later_prompt_cancellation() {
         let completion = AgentPublishCompletion::GatedFinal {
             response_trailers: Vec::new(),
             trailer_admission: None,
+            cancellation: None,
             batch_parent: tau_proto::AgentHead::Root,
             disposition: GatedFinalDisposition::Accept {
                 terminal: Box::new(CommittedGatedFinal {

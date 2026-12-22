@@ -1415,6 +1415,7 @@ impl Harness {
                 .canceled_prompts
                 .insert(canceled_prompt_id.clone());
             let completion = Some(AgentPublishCompletion::OutputLengthContinuation {
+                cancellation: None,
                 batch_parent: self
                     .selected_head_for_agent(cid)
                     .unwrap_or(tau_proto::AgentHead::Root),

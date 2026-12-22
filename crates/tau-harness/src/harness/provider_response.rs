@@ -912,7 +912,8 @@ impl Harness {
             is_non_tool_ext_query,
             mut policy,
             vetoed,
-            cancellation_automatic,
+            status_revocable,
+            mut cancellation,
         } = prepared_ordinary.expect("ordinary canonical terminal was prepared before effects");
         if requested_tool_calls
             && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
@@ -933,8 +934,18 @@ impl Harness {
         }
         let settles_turn =
             !requested_tool_calls && response.stop_reason != ProviderStopReason::Continue;
-        let defer_policy_effects =
-            cancellation_automatic.is_some() || trailer_size_choice.is_some();
+        let defer_policy_effects = status_revocable || trailer_size_choice.is_some();
+        if let Some(plan) = cancellation.as_mut() {
+            plan.source = source.cloned();
+        } else if defer_policy_effects {
+            // Only a size-dependent attention veto: the policy is unchanged.
+            cancellation = Some(Box::new(gated_final::ProviderCancellation {
+                automatic: policy.automatic.clone(),
+                status_was_available: policy.status_was_available.unwrap_or_default(),
+                is_non_tool_ext_query,
+                source: source.cloned(),
+            }));
+        }
         if !defer_policy_effects {
             if settles_turn && !policy.final_status_challenged {
                 self.prepare_terminal_notice_state(
@@ -965,6 +976,7 @@ impl Harness {
             // ast-grep-ignore: debug-assert-expression-must-not-mutate
             debug_assert!(vetoed.is_none(), "only completed responses carry trailers");
             AgentPublishCompletion::OutputLengthContinuation {
+                cancellation,
                 batch_parent: self
                     .selected_head_for_agent(&cid)
                     .unwrap_or(tau_proto::AgentHead::Root),
@@ -979,7 +991,6 @@ impl Harness {
             let trailer_admission = vetoed.map(|vetoed| {
                 let bounded_failure = trailer_size_choice.is_some();
                 let effects = defer_policy_effects.then(|| gated_final::DeferredTrailerEffects {
-                    canceled: cancellation_automatic.unwrap_or_else(|| policy.automatic.clone()),
                     allowed: policy.automatic.clone(),
                     vetoed: vetoed.policy.automatic.clone(),
                     allowed_settles_turn: settles_turn,
@@ -1017,6 +1028,7 @@ impl Harness {
                 source,
             );
             AgentPublishCompletion::GatedFinal {
+                cancellation,
                 response_trailers: trailers,
                 trailer_admission,
                 batch_parent: self
@@ -4701,14 +4713,7 @@ impl Harness {
     ) -> GatedFinalDisposition {
         let final_status_owned = match policy.final_status_plan {
             ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge(challenge)) => {
-                return GatedFinalDisposition::Challenge {
-                    challenge,
-                    cancellation: Box::new(gated_final::ChallengeCancellation {
-                        automatic: policy.automatic,
-                        is_non_tool_ext_query,
-                        source: source.cloned(),
-                    }),
-                };
+                return GatedFinalDisposition::Challenge { challenge };
             }
             ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Accept) => true,
             ProviderTerminalPlan::Other => false,

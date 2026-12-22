@@ -31,8 +31,6 @@ pub(super) struct DeferredTrailerEffects {
     pub(super) allowed: PreparedAutomaticCompactionDecision,
     /// Policy effects when the live veto applies.
     pub(super) vetoed: PreparedAutomaticCompactionDecision,
-    /// Trailer-free policy effects if cancellation replaces the success.
-    pub(super) canceled: PreparedAutomaticCompactionDecision,
     /// Whether the authorized terminal settles the turn.
     pub(super) allowed_settles_turn: bool,
     /// The vetoed terminal can settle even when the allowed variant calls
@@ -62,8 +60,6 @@ pub(crate) enum GatedFinalDisposition {
     Challenge {
         /// Guidance to deliver only if the challenge commits.
         challenge: FinalChallenge,
-        /// Alternate terminal inputs if cancellation wins before admission.
-        cancellation: Box<ChallengeCancellation>,
     },
     /// Perform ordinary or delegated terminal projection, invalidating Working
     /// when it remains current.
@@ -114,10 +110,12 @@ pub(crate) enum CommittedGatedFinalReducer {
     OutputLengthContinuationTerminal,
 }
 
-/// Inputs lost at prompt cleanup but needed to cancel a parked challenge.
-/// The publication already owns the response, including its usage.
+/// Inputs lost at prompt cleanup but needed to cancel a parked provider
+/// terminal. The publication already owns the response, including its usage.
 #[derive(Clone, Default)]
-pub(crate) struct ChallengeCancellation {
+pub(crate) struct ProviderCancellation {
+    /// Whether the originating prompt permitted status reports.
+    pub(super) status_was_available: bool,
     /// Deferred policy match for the unsuccessful, trailer-free terminal.
     pub(super) automatic:
         super::prepared_automatic_compaction_decision::PreparedAutomaticCompactionDecision,

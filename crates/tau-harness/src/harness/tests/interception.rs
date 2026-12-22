@@ -1087,9 +1087,9 @@ fn retained_working_final_rejects_root_and_descendant_head_drift() {
         completion: AgentPublishCompletion::GatedFinal {
             response_trailers: Vec::new(),
             trailer_admission: None,
+            cancellation: Some(Default::default()),
             batch_parent,
             disposition: GatedFinalDisposition::Challenge {
-                cancellation: Default::default(),
                 challenge: FinalChallenge {
                     status: true,
                     replies: Vec::new(),

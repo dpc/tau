@@ -844,6 +844,8 @@ pub(crate) enum AgentPublishCompletion {
     /// Apply one gated-final disposition only after its durable append
     /// commits.
     GatedFinal {
+        /// One-shot terminal alternative if cancellation wins admission.
+        cancellation: Option<Box<super::gated_final::ProviderCancellation>>,
         /// Model-authored controls applied in order after this append.
         response_trailers: Vec<super::response_trailer::ResponseTrailer>,
         /// Retained projection without main-only controls if live authority
@@ -857,6 +859,8 @@ pub(crate) enum AgentPublishCompletion {
     /// Start the single output-length successor only after the planned source
     /// response has committed on its owning branch.
     OutputLengthContinuation {
+        /// One-shot terminal alternative if cancellation wins admission.
+        cancellation: Option<Box<super::gated_final::ProviderCancellation>>,
         /// Selected transcript head that owns the source response.
         batch_parent: tau_proto::AgentHead,
         /// Typed post-commit transition for the committed response.

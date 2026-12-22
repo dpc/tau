@@ -600,6 +600,8 @@ impl Harness {
         response.error = Some("cancelled".to_owned());
         response.failure_kind = None;
         response.output_items.clear();
+        response.streamed_tool_items.clear();
+        response.full_tool_call_displays.clear();
         response.accepted_trailer_text.clear();
         response.recovery_disposition = tau_proto::ContextRecoveryDisposition::None;
         if let Some(telemetry) = response.context_limit_telemetry.as_mut() {
@@ -608,46 +610,98 @@ impl Harness {
         }
     }
 
-    /// Replace the live reducer alongside the canonical terminal. Output-length
-    /// successors use their own cancellation reducer immediately afterward.
-    fn cancel_gated_final(
+    /// Discard the provisional continuation and install the canceled reducer
+    /// before admission. Full retries retain the rewritten event and
+    /// completion.
+    fn cancel_provider_completion(
         &mut self,
         cid: &AgentId,
         response: &mut ProviderResponseFinished,
-        disposition: &mut GatedFinalDisposition,
-        output_length_terminal: bool,
-    ) {
-        match disposition {
-            GatedFinalDisposition::Challenge { cancellation, .. } => {
-                // Consume the alternative exactly once. A rejected admission
-                // now retains a cancellation, never the abandoned challenge.
-                let automatic = std::mem::take(&mut cancellation.automatic);
-                response.automatic_compaction_decision = automatic.decision.clone();
-                self.apply_automatic_compaction_preparation(cid, automatic);
-                if !output_length_terminal {
-                    *disposition = GatedFinalDisposition::Accept {
-                        terminal: Box::new(CommittedGatedFinal {
-                            response: response.clone(),
-                            input_tokens: response
-                                .usage
-                                .as_ref()
-                                .map(|usage| usage.prompt_sent_tokens),
-                            context_size_alerts: Default::default(),
-                            is_non_tool_ext_query: cancellation.is_non_tool_ext_query,
-                            source: cancellation.source.take(),
-                            tool_effect: CommittedOutputLengthToolEffect::None,
-                            reducer: CommittedGatedFinalReducer::Shared,
-                        }),
-                    };
+        completion: &mut AgentPublishCompletion,
+    ) -> bool {
+        let (batch_parent, cancellation) = match completion {
+            AgentPublishCompletion::GatedFinal {
+                batch_parent,
+                cancellation,
+                disposition,
+                response_trailers,
+                trailer_admission,
+            } => {
+                response_trailers.clear();
+                if trailer_admission
+                    .take()
+                    .is_some_and(|admission| admission.size_choice.is_some())
+                {
+                    self.provider_runtime
+                        .cache_residency
+                        .drop_prompt(&response.agent_prompt_id);
                 }
+                Self::mark_provider_response_cancelled(response);
+                let Some(plan) = cancellation.take() else {
+                    // Already final: keep its existing policy and accounting.
+                    if let GatedFinalDisposition::Accept { terminal } = disposition {
+                        terminal.response = response.clone();
+                        terminal.tool_effect = CommittedOutputLengthToolEffect::None;
+                    }
+                    return true;
+                };
+                (*batch_parent, plan)
             }
-            GatedFinalDisposition::Accept { terminal } => {
-                if !output_length_terminal {
-                    terminal.response = response.clone();
-                    terminal.tool_effect = CommittedOutputLengthToolEffect::None;
+            AgentPublishCompletion::OutputLengthContinuation {
+                batch_parent,
+                cancellation,
+                ..
+            } => {
+                let (
+                    Some(plan),
+                    tau_proto::OutputLengthDisposition::ContinuationPlanned {
+                        successor_agent_prompt_id,
+                        ..
+                    },
+                ) = (cancellation.take(), &response.output_length_disposition)
+                else {
+                    return false;
+                };
+                if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+                    && let path_crate_agent::OutputLengthContinuationState::Planned(current) =
+                        &agent.turn.output_length_continuation
+                    && current.owner.source_agent_prompt_id == response.agent_prompt_id
+                    && &current.agent_prompt_id == successor_agent_prompt_id
+                {
+                    agent.turn.output_length_continuation = Default::default();
                 }
+                response.output_length_disposition = tau_proto::OutputLengthDisposition::None;
+                Self::mark_provider_response_cancelled(response);
+                (*batch_parent, plan)
             }
+            _ => return false,
+        };
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+            agent.turn.terminal_status_was_available = cancellation.status_was_available;
         }
+        response.automatic_compaction_decision = cancellation.automatic.decision.clone();
+        self.apply_automatic_compaction_preparation(cid, cancellation.automatic);
+        *completion = AgentPublishCompletion::GatedFinal {
+            batch_parent,
+            response_trailers: Vec::new(),
+            trailer_admission: None,
+            cancellation: None,
+            disposition: GatedFinalDisposition::Accept {
+                terminal: Box::new(CommittedGatedFinal {
+                    response: response.clone(),
+                    input_tokens: response
+                        .usage
+                        .as_ref()
+                        .map(|usage| usage.prompt_sent_tokens),
+                    context_size_alerts: Default::default(),
+                    is_non_tool_ext_query: cancellation.is_non_tool_ext_query,
+                    source: cancellation.source,
+                    tool_effect: CommittedOutputLengthToolEffect::None,
+                    reducer: CommittedGatedFinalReducer::Shared,
+                }),
+            },
+        };
+        true
     }
 
     /// Lets a cancellation accepted before terminal write-complete own the one
@@ -755,32 +809,9 @@ impl Harness {
         if let Some(sync) = sync.as_mut()
             && let Some(PostCommitContinuation::AgentPublish(completion)) =
                 sync.continuation.as_mut()
-            && let AgentPublishCompletion::GatedFinal {
-                disposition,
-                response_trailers,
-                trailer_admission,
-                ..
-            } = completion.as_mut()
+            && self.cancel_provider_completion(&cid, response, completion)
         {
             sync.notify_watchers = false;
-            response_trailers.clear();
-            Self::mark_provider_response_cancelled(response);
-            // Cancellation discards both successful interpretations. The
-            // existing challenge reducer owns its own cancellation decision.
-            if let Some(admission) = trailer_admission.take() {
-                if admission.size_choice.is_some() {
-                    self.provider_runtime
-                        .cache_residency
-                        .drop_prompt(&response.agent_prompt_id);
-                }
-                if let Some(effects) = admission.effects
-                    && matches!(disposition, GatedFinalDisposition::Accept { .. })
-                {
-                    response.automatic_compaction_decision = effects.canceled.decision.clone();
-                    self.apply_automatic_compaction_preparation(&cid, effects.canceled);
-                }
-            }
-            self.cancel_gated_final(&cid, response, disposition, output_length_terminal);
         } else if output_length_terminal {
             Self::mark_provider_response_cancelled(response);
         }
@@ -836,6 +867,7 @@ impl Harness {
                 .retain(|dispatch| dispatch.cid != sync.cid);
             sync.continuation = Some(PostCommitContinuation::AgentPublish(Box::new(
                 AgentPublishCompletion::OutputLengthContinuation {
+                    cancellation: None,
                     batch_parent,
                     reducer: CommittedOutputLengthContinuation {
                         response: Box::new(response.clone()),
@@ -1391,6 +1423,7 @@ impl Harness {
                 return;
             }
             let completion = Some(AgentPublishCompletion::OutputLengthContinuation {
+                cancellation: None,
                 batch_parent: self
                     .selected_head_for_agent(cid)
                     .unwrap_or(tau_proto::AgentHead::Root),
