@@ -60,6 +60,15 @@ type RenderedToolPreview = (
 );
 
 impl Harness {
+    /// A developer preview only borrows ordinary context setup; its runtime
+    /// is retired when the render request settles.
+    pub(super) fn is_pending_rendered_preview(&self, agent_id: &tau_proto::AgentId) -> bool {
+        self.prompt_coordination
+            .context_discovery
+            .pending_rendered_prompts
+            .contains_key(agent_id)
+    }
+
     pub(super) fn send_rendered_system_prompt_result(
         &mut self,
         connection_id: &tau_proto::ConnectionId,

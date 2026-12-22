@@ -270,6 +270,7 @@ impl Harness {
             || agent.identity.session_id != self.session_runtime.current_session_id
             || !registry.roster_loaded.contains(id)
             || registry.pending_operator_unloads.contains_key(id)
+            || self.is_pending_rendered_preview(id)
             || Self::agent_uses_non_tool_prompt_surface(agent)
         {
             return None;
@@ -293,6 +294,7 @@ impl Harness {
         registry.agents.iter().any(|(id, agent)| {
             !agent.dispatch.terminating
                 && !registry.pending_operator_unloads.contains_key(id)
+                && !self.is_pending_rendered_preview(id)
                 && !Self::agent_uses_non_tool_prompt_surface(agent)
                 && matches(id, agent.identity.role.as_deref())
                 && !registry.roster_loaded.contains(id)

@@ -412,6 +412,154 @@ fn bridge_receiver_pending_creation_is_singleflight_without_bootstrap() {
     h.shutdown().expect("shutdown");
 }
 
+/// A developer preview is neither a starting receiver nor a loaded one.
+/// Completing its context retires only the preview, leaving Ensure's real
+/// receiver available live and after restart.
+#[test]
+fn bridge_receiver_ignores_prompt_preview_through_initialization() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    connect_ready_message_publisher(&mut h, "bridge", "test-bridge");
+    let context = crate::test_connection_id("preview-context");
+    connect_ready_configured_extension(
+        &mut h,
+        context.as_str(),
+        "preview-context",
+        tau_proto::ClientKind::Tool,
+    );
+    h.handle_extension_message(
+        &context,
+        subscribe_history_and_live(vec![EventSelector::Exact(
+            tau_proto::EventName::SESSION_AGENT_LOADED,
+        )]),
+    )
+    .expect("subscribe context provider");
+    h.handle_extension_event_inner(
+        &context,
+        Event::ExtensionContextProviderRegister(tau_proto::ExtensionContextProviderRegister {}),
+    )
+    .expect("register context provider");
+    let _intercepts = connect_test_tool(&mut h, "preview-interceptor");
+    h.handle_extension_event(
+        "preview-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(tau_proto::EventName::AGENT_STARTED)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("hold preview before membership");
+    let ui = crate::test_connection_id("preview-ui");
+    let frames = connect_test_client(&mut h, ui.as_str(), tau_proto::ClientKind::Ui);
+    h.handle_client_message(
+        &ui,
+        HarnessInputMessage::GetRenderedPrompt(tau_proto::GetRenderedPrompt {
+            request_id: "preview".to_owned(),
+            role: Some("engineer".to_owned()),
+            enable_agents_md: false,
+        }),
+    )
+    .expect("request prompt preview");
+    let preview = h
+        .agent_runtime
+        .agent_registry
+        .agents
+        .keys()
+        .next()
+        .expect("preview agent")
+        .clone();
+    let select = Mode::Select {
+        preferred_agent_id: None,
+    };
+    let absent = Outcome::Unavailable {
+        reason: Unavailable::NoEligibleAgent,
+    };
+    assert!(
+        !h.agent_runtime
+            .agent_registry
+            .roster_loaded
+            .contains(&preview)
+    );
+    assert_eq!(resolve(&mut h, Some("engineer"), select.clone()), absent);
+
+    h.handle_extension_event(
+        "preview-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Drop,
+        })),
+    )
+    .expect("release protected preview creation");
+    h.handle_disconnect(&crate::test_connection_id("preview-interceptor"));
+    assert!(
+        h.agent_runtime
+            .agent_registry
+            .roster_loaded
+            .contains(&preview)
+    );
+    assert_eq!(resolve(&mut h, Some("engineer"), select.clone()), absent);
+    assert_eq!(
+        resolve(
+            &mut h,
+            Some("engineer"),
+            Mode::Restore {
+                agent_id: Some(preview.clone()),
+            },
+        ),
+        absent
+    );
+    let receiver = selected(resolve(
+        &mut h,
+        Some("engineer"),
+        Mode::Ensure {
+            preferred_agent_id: Some(preview.clone()),
+        },
+    ));
+    assert_ne!(preview, receiver);
+
+    for id in [&preview, &receiver] {
+        let pending = &h.prompt_coordination.context_discovery.pending_agents[id];
+        assert!(pending.waiting_on.contains(&context));
+        let ready = Event::ExtensionContextReady(tau_proto::ExtensionContextReady {
+            session_id: test_session_id("s1"),
+            agent_id: id.clone(),
+            agent_initialization_id: pending.initialization_id.clone(),
+        });
+        h.handle_extension_event_inner(&context, ready.clone())
+            .expect("release agent discovery");
+        if id == &preview {
+            assert!(!h.agent_runtime.agent_registry.agents.contains_key(&preview));
+            h.handle_extension_event_inner(&context, ready)
+                .expect("ignore late readiness after preview retirement");
+        }
+    }
+    assert!(frames.lock().expect("preview frames").iter().any(|frame| {
+        matches!(&frame.frame, HarnessOutputMessage::RenderedPromptResult(result)
+            if result.request_id == "preview" && result.prompt.is_some() && result.error.is_none())
+    }));
+    assert!(!h.agent_runtime.agent_registry.agents.contains_key(&preview));
+    assert_eq!(
+        selected(resolve(&mut h, Some("engineer"), select)),
+        receiver
+    );
+    h.shutdown().expect("shutdown");
+    drop(h);
+
+    let mut h =
+        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    connect_ready_message_publisher(&mut h, "bridge", "test-bridge");
+    assert_eq!(
+        selected(resolve(
+            &mut h,
+            Some("engineer"),
+            Mode::Select {
+                preferred_agent_id: None
+            }
+        )),
+        receiver
+    );
+    h.shutdown().expect("shutdown");
+}
+
 /// Tool-backed children are ordinary eligible agents, but their immutable role
 /// still constrains designation independently of the parent and runtime label.
 #[test]
