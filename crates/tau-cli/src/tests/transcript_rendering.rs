@@ -6190,3 +6190,126 @@ fn reload_after_deferred_worker_retirement_preserves_only_owned_rows() {
     assert_eq!(text.matches("worker settled").count(), 1, "{text}");
     assert_eq!(text.matches("late fact").count(), 1, "{text}");
 }
+
+/// Reconstruct an existing agent before resolving the initial target. Attach
+/// warnings belong to the first visible transcript, even after a later swap.
+#[test]
+fn cold_attach_notices_follow_resolved_transcript() {
+    for (target, explicit) in [
+        (
+            InitialAttachTarget::Agent(Box::new(agent_id("main"))),
+            false,
+        ),
+        (InitialAttachTarget::Agent(Box::new(agent_id("main"))), true),
+        (InitialAttachTarget::FreshSession, false),
+        (InitialAttachTarget::Overview, false),
+    ] {
+        let (_term, handle, vt) = setup(100, 24);
+        let mut renderer = EventRenderer::new_with_state(
+            handle.clone(),
+            tau_cli_term::CompletionData::new(),
+            cli_test_theme(),
+            path_tau_config_settings::CliState {
+                notice_level: tau_proto::NoticeLevel::Critical,
+                ..Default::default()
+            },
+            Default::default(),
+            "◯".to_owned(),
+            "⬤".to_owned(),
+        );
+        renderer.toggle_verbose_mode();
+        let existing = matches!(target, InitialAttachTarget::Agent(_));
+        let mut events = vec![
+            Event::HarnessNotice(tau_proto::HarnessNotice::alert(
+                tau_proto::notice_kind::HARNESS_NOTICE,
+                "Malformed context frontmatter in /repo/AGENTS.md: invalid only-roles",
+                tau_proto::NoticeLevel::Warning,
+            )),
+            Event::HarnessNotice(tau_proto::HarnessNotice::diagnostic(
+                tau_proto::notice_kind::HARNESS_NOTICE,
+                "routine snapshot",
+                tau_proto::NoticeLevel::Warning,
+            )),
+            Event::HarnessNotice(tau_proto::HarnessNotice::diagnostic(
+                tau_proto::notice_kind::HARNESS_NOTICE,
+                "critical snapshot",
+                tau_proto::NoticeLevel::Critical,
+            )),
+        ];
+        if existing {
+            events.push(Event::AgentPromptStarted(agent_prompt_started(
+                "ap-replay",
+                "s1",
+            )));
+        }
+        for (index, event) in events.iter().enumerate() {
+            renderer.handle_cold_attach_replay_socket_delivery(
+                event,
+                tau_proto::UnixMicros::new(index as u64 + 1),
+                tau_cli_term::RendererDeliveryId::new(index as u64 + 1),
+            );
+        }
+        if explicit {
+            renderer.switch_agent(agent_id("chosen"));
+        }
+        renderer.handle_attach_replay_complete_socket_delivery(
+            &Event::SessionReplayComplete(tau_proto::SessionReplayComplete {
+                main_agent_id: None,
+                session_id: test_session_id("s1"),
+                error: None,
+            }),
+            target,
+            tau_proto::UnixMicros::new(10),
+            tau_cli_term::RendererDeliveryId::new(10),
+        );
+        let check = || {
+            sync(&handle);
+            let output = vt.screen_text(100).join("\n");
+            assert_eq!(
+                output.matches("Malformed context frontmatter").count(),
+                1,
+                "{output}"
+            );
+            assert_eq!(output.matches("critical snapshot").count(), 1, "{output}");
+            assert!(!output.contains("routine snapshot"));
+        };
+        check();
+        if existing {
+            let selected = if explicit { "chosen" } else { "main" };
+            assert_eq!(
+                renderer
+                    .current_agent_state()
+                    .lock()
+                    .expect("current")
+                    .as_deref(),
+                Some(selected)
+            );
+            renderer.switch_agent(agent_id("other"));
+            sync(&handle);
+            assert!(!vt.screen_contains(100, "Malformed context frontmatter"));
+            renderer.switch_agent(agent_id(selected));
+            check();
+        }
+    }
+}
+
+/// A disconnect can end initial replay without a replay-complete event.
+#[test]
+fn cold_attach_disconnect_publishes_pending_alerts() {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = marker_test_renderer(handle.clone());
+    handle.redraw_sync();
+    renderer.handle_cold_attach_replay_socket_delivery(
+        &Event::HarnessNotice(tau_proto::HarnessNotice::alert(
+            tau_proto::notice_kind::HARNESS_NOTICE,
+            "invalid frontmatter in /repo/AGENTS.md",
+            tau_proto::NoticeLevel::Warning,
+        )),
+        tau_proto::UnixMicros::new(1),
+        tau_cli_term::RendererDeliveryId::new(1),
+    );
+    let generation = vt.frame_generation();
+    renderer.handle_disconnect(Some("attach interrupted".into()));
+    vt.wait_for_frame_containing_after(generation, "attach interrupted");
+    assert!(vt.screen_contains(100, "invalid frontmatter in /repo/AGENTS.md"));
+}

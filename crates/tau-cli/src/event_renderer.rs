@@ -1213,6 +1213,7 @@ impl EventRenderer {
             final_publication_in_progress: false,
             hidden_finalization_in_progress: false,
             cold_attach_redraw: None,
+            cold_attach_notices: Vec::new(),
             pane_status: Default::default(),
             attention: Vec::new(),
             replaying_prompt_start: false,
@@ -4226,6 +4227,7 @@ impl EventRenderer {
     pub(crate) fn handle_disconnect(&mut self, reason: Option<String>) {
         use tau_cli_term::resolve::themed_block;
         use tau_themes::names;
+        self.publish_cold_attach_notices();
         self.clear_accepted_submission_indicators_everywhere();
         self.clear_main_agent_turn_active_everywhere();
         self.transcript.status.agent_activity.clear();
@@ -4270,6 +4272,7 @@ impl EventRenderer {
                 format!("{}{}", crate::transcript_markers::NOTICE, reason),
             ),
         );
+        drop(self.cold_attach_redraw.take());
     }
 
     #[cfg(test)]
@@ -4410,6 +4413,7 @@ impl EventRenderer {
                 }
             }
         }
+        self.publish_cold_attach_notices();
         self.handle_socket_delivery(event, recorded_at, delivery_id);
         if let Event::SessionReplayComplete(complete) = event
             && complete.error.is_none()
@@ -4422,6 +4426,14 @@ impl EventRenderer {
         self.render_session_announcement();
         self.resources.handle.terminal_handle().redraw();
         drop(self.cold_attach_redraw.take());
+    }
+
+    /// The replay boundary can swap Overview for a reconstructed agent.
+    /// Append mandatory notices once to the transcript that actually won.
+    fn publish_cold_attach_notices(&mut self) {
+        for notice in std::mem::take(&mut self.cold_attach_notices) {
+            self.retain_harness_notice("harness-notice", notice);
+        }
     }
 
     /// Starts one redraw-suppressed initial publication scope on the first
@@ -5016,6 +5028,13 @@ impl EventRenderer {
                     initialized.agent_id.clone(),
                     initialized.agent_initialization_id.clone(),
                 ));
+                true
+            }
+            Event::HarnessNotice(notice)
+                if notice.purpose == tau_proto::NoticePurpose::Alert
+                    || notice.level == tau_proto::NoticeLevel::Critical =>
+            {
+                self.cold_attach_notices.push(notice.clone());
                 true
             }
             Event::HarnessNotice(notice)

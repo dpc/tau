@@ -50,6 +50,8 @@ pub(crate) struct EventRenderer {
     pub(super) attention: Vec<super::live_ui_alert::Attention>,
     /// Cold-attach redraw scope retained through the replay boundary.
     pub(super) cold_attach_redraw: Option<tau_cli_term::RedrawSuppressionGuard>,
+    /// Mandatory notices awaiting the initial transcript selection.
+    pub(super) cold_attach_notices: Vec<tau_proto::HarnessNotice>,
     /// Historical prompt starts project archive metadata, never old activity.
     pub(super) replaying_prompt_start: bool,
     /// Test-only midpoint invoked after expensive ordinary-final projection.
