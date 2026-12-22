@@ -2215,8 +2215,8 @@ fn stream_retry_follows_placeholder() {
     }
 }
 
-/// A rewind to the declaration, aggregate or root cannot split the source
-/// sequence. Reselecting the prefix alone must drain even after disconnect.
+/// A rewind to the aggregate or root parks the stream until the prefix is
+/// reselected, even after disconnect. A rejected rewind leaves it draining.
 #[test]
 fn stream_waits_for_its_materialized_prefix() {
     for (rewind, frames, success) in [
@@ -2248,6 +2248,10 @@ fn stream_waits_for_its_materialized_prefix() {
             _ => aggregate,
         };
         stream_navigate(&mut h, &cid, target);
+        if rewind == "declaration" {
+            // The background placeholder already closed the provider round.
+            assert_eq!(h.selected_head_for_agent(&cid), Some(prefix));
+        }
         let before = event_log_events(&h).len();
         for seq in first..frames {
             stream_update(&mut h, "stream-call", seq);
@@ -2258,6 +2262,10 @@ fn stream_waits_for_its_materialized_prefix() {
         h.handle_disconnect(&crate::test_connection_id("stream-worker"));
         h.retry_pending_agent_publications();
         h.handle_publication_capacity_ready();
+        if rewind == "declaration" {
+            assert_stream_drained(&h, &cid, frames as usize, success);
+            continue;
+        }
         assert_eq!(h.selected_head_for_agent(&cid), Some(target));
         assert!(!h.retained_tool_terminal_agents().contains(&cid));
         assert!(

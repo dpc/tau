@@ -2608,6 +2608,19 @@ impl Harness {
             );
             return;
         }
+        // Interception can change the target. Check the final live move here,
+        // keeping replay of historical head moves independent of UI policy.
+        if let Event::AgentHeadMoved(moved) = &event
+            && self
+                .session_runtime
+                .agent_store
+                .agent(moved.agent_id.as_str())
+                .is_some_and(|tree| tree.splits_completed_tool_round(moved.head))
+            && let Some(owner) = ui_interaction.take()
+        {
+            self.reject_ui_interaction(*owner, "navigation would split tool call from results");
+            return;
+        }
         let mut event = event;
         if let Event::AgentExecFinal(answer) = &event
             && !self.admit_exec_final(answer, sync_head_for.as_ref())

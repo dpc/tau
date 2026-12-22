@@ -988,6 +988,121 @@ fn cold_history_prompt_rewind_precedes_replacement_even_when_parked() {
     }
 }
 
+/// A pending declaration remains selectable, but once its results exist
+/// neither a direct node jump nor an intercepted rewrite can omit them.
+#[test]
+fn ui_tree_navigation_keeps_completed_tool_rounds_together() {
+    use tau_proto::{AgentHead, UiTreeNavigationTarget as Target};
+
+    use crate::harness::tests::dispatch::{
+        final_tool_result, provider_tool_response, shared_test_tool_spec,
+    };
+
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    connect_ready_configured_extension(
+        &mut h,
+        "owner",
+        "configured-owner",
+        tau_proto::ClientKind::Tool,
+    );
+    let owner = crate::test_connection_id("owner");
+    h.tool_routing
+        .registry
+        .register(&owner, shared_test_tool_spec("slow"));
+    let requester = connect_test_client(&mut h, "navigator", tau_proto::ClientKind::Ui);
+    let navigate = |h: &mut Harness, target| {
+        h.handle_ui_navigate_tree(
+            &crate::test_connection_id("navigator"),
+            tau_proto::UiNavigateTree {
+                session_id: h.session_runtime.current_session_id.clone(),
+                target_agent_id: Some(id.clone()),
+                target,
+            },
+        )
+        .expect("navigate");
+    };
+    let start = |h: &mut Harness, index, call| {
+        let prompt = read_nth_prompt_created(h, index);
+        h.handle_provider_response_finished(provider_tool_response(
+            &prompt,
+            call,
+            "slow",
+            CborValue::Map(vec![]),
+        ))
+        .expect("start round");
+        default_agent_tree(h)
+            .pending_tool_call_round_node_id(&call.into())
+            .expect("open round")
+    };
+    submit(&mut h, &id, "call slow");
+    let first = start(&mut h, 0, "first");
+    navigate(&mut h, Target::Node(first));
+    assert!(matches!(
+        responses(&requester).as_slice(),
+        [(tau_proto::NoticeLevel::Info, _)]
+    ));
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ToolResultReported(final_tool_result("first", "slow", "done")),
+    )
+    .expect("finish round");
+    let results = default_agent_tree(&h)
+        .terminal_tool_result_node_id(&"first".into())
+        .expect("results");
+    navigate(&mut h, Target::Node(results));
+    assert!(matches!(
+        responses(&requester).as_slice(),
+        [(tau_proto::NoticeLevel::Info, _)]
+    ));
+
+    // Another open round must not exempt the completed one.
+    let second = start(&mut h, 1, "second");
+    let selected = h.selected_head_for_agent(&cid);
+    assert_eq!(selected, Some(AgentHead::Node(second)));
+    let assert_rejected = |h: &Harness| {
+        assert!(matches!(responses(&requester).as_slice(),
+            [(tau_proto::NoticeLevel::Warning, reason)] if reason.contains("would split tool call from results")));
+        assert_eq!(h.selected_head_for_agent(&cid), selected);
+        assert_eq!(default_agent_tree(h).head(), Some(second));
+    };
+    navigate(&mut h, Target::Node(first));
+    assert_rejected(&h);
+    connect_test_tool(&mut h, "gate");
+    h.handle_extension_event(
+        "gate",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(tau_proto::EventName::AGENT_HEAD_MOVED)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register interception");
+    navigate(&mut h, Target::Root);
+    assert!(responses(&requester).is_empty());
+    h.handle_extension_event(
+        "gate",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(Some(Box::new(Event::AgentHeadMoved(
+                tau_proto::AgentHeadMoved {
+                    agent_id: id.clone(),
+                    head: AgentHead::Node(first),
+                },
+            )))),
+        })),
+    )
+    .expect("rewrite root to first call");
+    assert_rejected(&h);
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(&id)
+        .expect("journal");
+    let cold = tau_core::AgentTree::try_from_events(id.clone(), &records).expect("replay");
+    assert_eq!(cold.head(), Some(second));
+}
+
 /// Only the initiating UI sees the outcome, and it describes the committed
 /// head rather than the requested one when an interceptor changes it.
 #[test]

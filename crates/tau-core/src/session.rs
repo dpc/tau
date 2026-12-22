@@ -2010,6 +2010,15 @@ impl AgentTree {
         }
     }
 
+    /// Whether selecting this head would strand calls without their results.
+    /// An open round still advances its selected branch when the aggregate
+    /// arrives, before deferred input can materialize.
+    #[must_use]
+    pub fn splits_completed_tool_round(&self, head: AgentHead) -> bool {
+        matches!(head, AgentHead::Node(id) if !self.pending_tool_rounds.contains_key(&id))
+            && self.closed_provider_prefix_at_or_before(head) != head
+    }
+
     /// Returns the closed failed prefix in the selected logical window.
     ///
     /// A consumed prefix is represented only by the active replacement, never
