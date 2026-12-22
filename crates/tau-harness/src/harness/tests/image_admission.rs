@@ -1333,7 +1333,7 @@ fn intercepted_identity_edits_cannot_transplant_or_restore_blob_grant() {
         fixture.h.publish_for_agent(
             &fixture.cid,
             Event::ToolStarted(tau_proto::ToolStarted {
-                model_visible_name: None,
+                model_visible_name: Some(ToolName::new("view_image")),
                 call_id: original_call.clone(),
                 tool_name: ToolName::new("read_image"),
                 arguments: CborValue::Null,
@@ -1355,6 +1355,7 @@ fn intercepted_identity_edits_cannot_transplant_or_restore_blob_grant() {
         if matches!(edit, "agent" | "chain") {
             replacement.agent_id = ephemeral_id.clone();
         }
+        replacement.model_visible_name = None;
         replacement.arguments = CborValue::Text("allowed argument edit".into());
         replacement.invocation_policy.allowed_web_domains = Some(vec!["allowed.example".into()]);
         replacement.invocation_policy.prepared_image_storage = if edit == "unchanged" {
@@ -1405,6 +1406,12 @@ fn intercepted_identity_edits_cannot_transplant_or_restore_blob_grant() {
                 _ => None,
             })
             .expect("final started");
+        assert_eq!(observed.call_id, original_call);
+        assert_eq!(observed.agent_id, original_agent);
+        assert_eq!(
+            observed.model_visible_name,
+            Some(ToolName::new("view_image"))
+        );
         assert_eq!(
             observed.invocation_policy.prepared_image_storage,
             if edit == "unchanged" {

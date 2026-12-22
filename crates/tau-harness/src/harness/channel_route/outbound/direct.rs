@@ -76,8 +76,8 @@ impl Harness {
                 Ok(Some(d)) if d.spec.name==expected.tool_name && runtime.pending_tool_providers.get(call)==Some(&d.connection))
     }
 
-    /// A dropped outer start has no bridge to report its terminal.
-    pub(in crate::harness) fn reject_dropped_start(
+    /// Deferred queue teardown leaves ordinary calls to lifecycle cleanup.
+    pub(in crate::harness) fn reject_discarded_start(
         &mut self,
         context: &interception::PeerPublicationContext,
     ) {
@@ -95,9 +95,13 @@ impl Harness {
             self.reject_dropped_exec_publication(context);
             return;
         }
-        let (call, originator) = match context.start_guard.as_ref() {
-            Some(StartGuard::Direct(start)) => (&start.call_id, &start.originator),
-            Some(StartGuard::Ordinary(owner)) => (&owner.0, &owner.1),
+        let (call, originator, source) = match context.start_guard.as_ref() {
+            Some(StartGuard::Direct(start)) => (&start.call_id, &start.originator, None),
+            Some(StartGuard::Ordinary(owner)) => (
+                &owner.0,
+                &owner.1,
+                Some(crate::harness::harness_connection_id()),
+            ),
             None => return,
         };
         let runtime = &self.tool_routing.tool_runtime;
@@ -107,7 +111,7 @@ impl Harness {
         };
         self.publish_terminal_tool_error(
             actor.as_ref(),
-            None,
+            source,
             ToolError {
                 captured_output: None,
                 presentation: Default::default(),

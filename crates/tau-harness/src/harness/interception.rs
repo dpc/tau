@@ -2776,7 +2776,7 @@ impl Harness {
                 reason.to_owned(),
             );
         }
-        self.reject_dropped_start(&source.peer_context);
+        self.reject_discarded_start(&source.peer_context);
         self.fail_passive_context_append(&event, reason);
         if let Some(pending) = source.peer_context.message_acceptance.as_deref() {
             self.finish_message_acceptance(
@@ -4510,6 +4510,35 @@ impl Harness {
         }
     }
 
+    /// Keep the admitted route after applying any Blob grant downgrade.
+    /// Direct and exec starts retain their own exact-match checks at commit.
+    fn restore_ordinary_start_route(
+        &self,
+        peer: &PeerPublicationContext,
+        original: &Event,
+        mut replacement: Event,
+    ) -> Option<Event> {
+        if matches!(peer.start_guard, Some(StartGuard::Ordinary(_))) {
+            // Reject attempts to select a direct backing before restoring
+            // the name would hide the invalid replacement.
+            if !self.direct_start_current(peer, &replacement) {
+                return None;
+            }
+            if let (Event::ToolStarted(start), Event::ToolStarted(edited)) =
+                (original, &mut replacement)
+            {
+                edited.call_id.clone_from(&start.call_id);
+                edited.agent_id.clone_from(&start.agent_id);
+                edited.tool_name.clone_from(&start.tool_name);
+                edited
+                    .model_visible_name
+                    .clone_from(&start.model_visible_name);
+                edited.originator.clone_from(&start.originator);
+            }
+        }
+        Some(replacement)
+    }
+
     /// Apply an [`InterceptAction`] to a pending intercept and drive
     /// the next chain step (or commit, or drop).
     pub(super) fn advance_pending_intercept(
@@ -4643,7 +4672,11 @@ impl Harness {
                         );
                         Some(original_event)
                     } else {
-                        Some(new_event)
+                        self.restore_ordinary_start_route(
+                            &source.peer_context,
+                            &original_event,
+                            new_event,
+                        )
                     }
                 }
             }
@@ -4697,7 +4730,7 @@ impl Harness {
         };
 
         let Some(event) = next_event else {
-            self.reject_dropped_start(&source.peer_context);
+            self.reject_invalid_start(&source.peer_context);
             if let Some(pending) = source.peer_context.message_acceptance.as_deref() {
                 self.finish_message_acceptance(
                     pending,

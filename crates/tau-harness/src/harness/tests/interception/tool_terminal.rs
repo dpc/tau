@@ -803,7 +803,7 @@ fn provider_terminal_append_failure_remains_retryable() {
 
 /// Exercise the production capacity wake rather than resubmitting a peer
 /// report.
-fn recover_terminal_capacity(harness: &mut Harness) {
+pub(super) fn recover_terminal_capacity(harness: &mut Harness) {
     harness
         .session_runtime
         .persistence_owner

@@ -1,5 +1,5 @@
 use super::*;
-use crate::harness::tests::dispatch::shared_test_tool_spec;
+use crate::harness::tests::dispatch::{final_tool_result, shared_test_tool_spec};
 use crate::{event_log as path_crate_event_log, extension as path_crate_extension};
 
 /// Internal fixture that immediately backgrounds its routed call.
@@ -139,6 +139,203 @@ fn committed_request_family(
         }
     }
     events
+}
+
+fn intercept_start(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
+    let sink = connect_test_tool(h, "start-interceptor");
+    h.handle_extension_event(
+        "start-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![
+                EventSelector::Exact(tau_proto::EventName::TOOL_STARTED),
+                EventSelector::Exact(tau_proto::EventName::PROVIDER_TOOL_ERROR),
+            ],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept start and rejection");
+    sink
+}
+
+fn reply_start(h: &mut Harness, action: InterceptAction) {
+    h.handle_extension_event(
+        "start-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+    )
+    .expect("resolve interception");
+}
+
+/// Suppression leaves no producer to finish the call. Both transcript and
+/// ownerless starts retain their accounting until the error commits.
+#[test]
+fn dropped_ordinary_start_settles_after_provider_error() {
+    use crate::harness::tests::dispatch::{provider_tool_response, tool_error};
+
+    for (native, name) in [(true, "slow"), (false, "slow"), (false, "skill")] {
+        let tmp = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        connect_ready_configured_extension(
+            &mut h,
+            "owner",
+            "configured-owner",
+            tau_proto::ClientKind::Tool,
+        );
+        register_tool(&mut h, "owner", "slow");
+        let sink = intercept_start(&mut h);
+        let call = "dropped-start";
+        if native {
+            h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("call slow".to_owned()))
+                .expect("dispatch");
+            let prompt = read_nth_prompt_created(&h, 0);
+            h.handle_provider_response_finished(provider_tool_response(
+                &prompt,
+                call,
+                name,
+                CborValue::Map(vec![]),
+            ))
+            .expect("model call");
+        } else {
+            h.handle_extension_event("owner", TestProtocolItem::Event(request(call, name, id)))
+                .expect("peer call");
+        }
+        assert!(matches!(
+            intercepted_payload(&sink).0,
+            Event::ToolStarted(_)
+        ));
+        sink.lock().expect("start sink").clear();
+        reply_start(&mut h, InterceptAction::Drop);
+        assert!(
+            matches!(intercepted_payload(&sink).0, Event::ProviderToolError(error)
+                if error.call_id.as_str() == call)
+        );
+        let rt = &h.tool_routing.tool_runtime;
+        assert!(rt.pending_tools.contains_key(call));
+        assert_eq!(rt.pending_tool_providers.contains_key(call), name == "slow");
+        assert!(!rt.completed_tool_calls.contains(call));
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .execution
+                .tools_in_flight,
+            1
+        );
+        assert!(
+            committed_request_family(&h, call)
+                .iter()
+                .all(|(_, e)| matches!(e, Event::ToolRequest(_)))
+        );
+        if native {
+            reject_semantic_admissions(&h, 1000);
+        }
+        reply_start(&mut h, InterceptAction::Pass(None));
+        if native {
+            assert!(
+                h.tool_routing
+                    .tool_runtime
+                    .retained_terminals
+                    .contains_key(call)
+            );
+            assert!(h.tool_routing.tool_runtime.pending_tools.contains_key(call));
+            super::tool_terminal::recover_terminal_capacity(&mut h);
+            assert!(h.tool_routing.tool_runtime.retained_terminals.is_empty());
+        }
+        let rt = &h.tool_routing.tool_runtime;
+        assert!(!rt.pending_tools.contains_key(call));
+        assert!(!rt.pending_tool_providers.contains_key(call));
+        assert!(!rt.peer_internal_tool_agents.contains_key(call));
+        assert!(!rt.tool_agents.contains_key(call));
+        assert!(rt.completed_tool_calls.contains(call));
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .execution
+                .tools_in_flight,
+            0
+        );
+        if name == "slow" {
+            h.handle_extension_event(
+                "owner",
+                TestProtocolItem::Event(Event::ToolErrorReported(tool_error(call, name, "late"))),
+            )
+            .expect("late report");
+        }
+        let family = committed_request_family(&h, call);
+        assert!(
+            matches!(family.as_slice(), [
+                ..,
+                (Some(source), Event::ProviderToolError(provider)),
+                (Some(derived), Event::ToolError(error))
+            ] if source == HARNESS_CONNECTION_ID && derived == source
+                && provider.tool_name.as_str() == name && error.tool_name == provider.tool_name
+                && provider.message == error.message
+                && error.message == "tool start was rejected"),
+            "native={native} name={name}: {family:?}"
+        );
+        assert_eq!(
+            family
+                .iter()
+                .filter(|(_, e)| !matches!(e, Event::ToolRequest(_)))
+                .count(),
+            2
+        );
+    }
+}
+
+/// The selected registry name determines both the recipient and its handler.
+#[test]
+fn ordinary_start_replacement_keeps_route_and_accepts_argument_edits() {
+    for other in ["owner", "other"] {
+        let tmp = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        for owner in ["owner", "other"] {
+            connect_ready_configured_extension(&mut h, owner, owner, tau_proto::ClientKind::Tool);
+        }
+        register_tool(&mut h, "owner", "work_replace");
+        register_tool(&mut h, other, "work_edit");
+        let sink = intercept_start(&mut h);
+        h.handle_extension_event(
+            "other",
+            TestProtocolItem::Event(request("replace-start", "work_replace", id)),
+        )
+        .expect("peer call");
+        let Event::ToolStarted(mut expected) = intercepted_payload(&sink).0 else {
+            panic!("expected start")
+        };
+        expected.arguments = CborValue::Map(vec![(
+            CborValue::Text("new".into()),
+            CborValue::Text("edited".into()),
+        )]);
+        let mut replacement = expected.clone();
+        replacement.tool_name = ToolName::new("work_edit");
+        if other == "owner" {
+            replacement.agent_id = tau_proto::AgentId::parse("redirected").expect("agent id");
+            replacement.call_id = "redirected".into();
+            replacement.originator = tau_proto::PromptOriginator::User;
+        }
+        reply_start(
+            &mut h,
+            InterceptAction::Pass(Some(Box::new(Event::ToolStarted(replacement)))),
+        );
+        assert!(
+            matches!(committed_request_family(&h, "replace-start").as_slice(),
+                [(_, Event::ToolRequest(_)), (_, Event::ToolStarted(start))]
+                if start == &expected)
+        );
+        let result = final_tool_result("replace-start", "work_replace", "done");
+        h.handle_extension_event(
+            "owner",
+            TestProtocolItem::Event(Event::ToolResultReported(result)),
+        )
+        .expect("owner result");
+        assert!(
+            h.tool_routing
+                .tool_runtime
+                .completed_tool_calls
+                .contains("replace-start")
+        );
+    }
 }
 
 /// A peer request must commit before routing, install terminal ownership before
