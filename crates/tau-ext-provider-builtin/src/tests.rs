@@ -2514,6 +2514,73 @@ fn keyless_provider_configure_publishes_models_without_secret_state() {
     }));
 }
 
+/// Neither Chat Completions profile kind can select provider-hosted search.
+/// Reject the entire Configure snapshot rather than publish an unusable route.
+#[test]
+fn configure_rejects_hosted_tool_capabilities_for_chat_completions_routes() {
+    for (kind, credential) in [
+        ("chat_completions", serde_json::json!({"kind": "none"})),
+        (
+            "openrouter",
+            serde_json::json!({
+                "kind": "api_key",
+                "identity": "0123456789abcdef0123456789abcdef"
+            }),
+        ),
+    ] {
+        let settings = |models| {
+            serde_json::to_vec(&serde_json::json!({
+                "kind": kind,
+                "credential": credential,
+                "models": models
+            }))
+            .expect("profile settings")
+        };
+        let valid = settings(serde_json::json!([{
+            "id": "route/model",
+            "hosted_tool_capabilities": []
+        }]));
+        parse_settings_profile(&ProviderName::new("route"), &valid)
+            .expect("an empty capability list is valid");
+        let invalid = settings(serde_json::json!([{
+            "id": "route/model",
+            "hosted_tool_capabilities": [{
+                "kind": "web_search",
+                "access_modes": ["cached"],
+                "supports_allowed_domains": true,
+                "supports_context_size": true
+            }]
+        }]));
+        let (result, frames) = run_provider_configure(BTreeMap::from([
+            (
+                "local.json".to_owned(),
+                configured_chat_completions_settings("local", serde_json::json!({})),
+            ),
+            ("route.json".to_owned(), invalid),
+        ]));
+
+        assert!(result.is_err(), "{kind} accepted hosted search");
+        assert_eq!(
+            frames
+                .iter()
+                .filter_map(|frame| match frame {
+                    HarnessInputMessage::ConfigError(error) => Some(error.message.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [
+                "provider profile 'route' has invalid credential-free settings: Chat Completions and OpenRouter do not support hosted_tool_capabilities; remove the declaration"
+            ],
+            "{kind}"
+        );
+        assert!(!frames.iter().any(|frame| {
+            matches!(frame, HarnessInputMessage::Ready(_))
+                || matches!(frame, HarnessInputMessage::Emit(emit)
+                    if matches!(emit.event.as_ref(), Event::ProviderModelsDeclared(_)))
+        }));
+    }
+}
+
 /// Proves invalid initial provider settings become one typed configuration
 /// rejection and cannot publish partial models or cross the Ready boundary.
 #[test]

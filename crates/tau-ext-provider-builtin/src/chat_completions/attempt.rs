@@ -159,11 +159,7 @@ pub fn models_for_provider(
                 id: tau_proto::ModelId::new(provider_name.clone(), model.id.clone()),
                 display_name: model.display_name.clone(),
                 tags,
-                hosted_tool_capabilities: if tools_supported {
-                    model.hosted_tool_capabilities.clone()
-                } else {
-                    Vec::new()
-                },
+                hosted_tool_capabilities: Vec::new(),
                 supported_tool_types: if tools_supported {
                     model.supported_tool_types.clone()
                 } else {

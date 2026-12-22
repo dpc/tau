@@ -2367,9 +2367,12 @@ fn parse_settings_profile(
                 ProviderSettingsValidationReason::LocalSummaryOutputBytesExceedNarrativeLimit
             }
         })?;
-    profile
-        .validate()
-        .map_err(|_| ProviderSettingsValidationReason::InvalidProfile)?;
+    profile.validate().map_err(|error| match error {
+        chat_completions::UNSUPPORTED_HOSTED_TOOL_CAPABILITIES => {
+            ProviderSettingsValidationReason::UnsupportedHostedToolCapabilities
+        }
+        _ => ProviderSettingsValidationReason::InvalidProfile,
+    })?;
     let profile_matches_kind = match (&profile, &credential) {
         (BuiltinProviderProfile::ForwardedChatgpt(_), credential) => {
             matches!(credential, ProviderCredential::Keyless)

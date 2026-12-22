@@ -19,6 +19,8 @@ pub(super) enum ProviderSettingsValidationReason {
     InvalidCredentialReference,
     /// The remaining provider-specific fields do not match a built-in profile.
     InvalidProfile,
+    /// A Chat Completions or OpenRouter model claims provider-hosted tools.
+    UnsupportedHostedToolCapabilities,
     /// A removed local-summary serialization selector remains configured.
     ObsoleteLocalSummarySerializationProfile,
     /// A removed duplicate local-summary context window remains configured.
@@ -40,6 +42,9 @@ impl std::fmt::Display for ProviderSettingsValidationReason {
             Self::CredentialFieldsPresent => "credential fields are forbidden",
             Self::InvalidCredentialReference => "credential reference is invalid",
             Self::InvalidProfile => "provider-specific settings are invalid",
+            Self::UnsupportedHostedToolCapabilities => {
+                crate::chat_completions::UNSUPPORTED_HOSTED_TOOL_CAPABILITIES
+            }
             Self::ObsoleteLocalSummarySerializationProfile => {
                 "remove obsolete local_summary_compaction.serialization_profile"
             }

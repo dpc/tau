@@ -13,6 +13,9 @@ use tau_provider::local_summary_compaction::{
 /// Default context window advertised by configured compatible models.
 const DEFAULT_CONTEXT_WINDOW: TokenCount = TokenCount::new(128_000);
 
+/// Closed validation reason for a capability this backend cannot send.
+pub(super) const UNSUPPORTED_HOSTED_TOOL_CAPABILITIES: &str = "Chat Completions and OpenRouter do not support hosted_tool_capabilities; remove the declaration";
+
 /// One serialized Chat Completions-compatible provider profile.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,7 +100,7 @@ pub struct ChatCompletionsModel {
         skip_serializing_if = "is_function_tool_types"
     )]
     pub supported_tool_types: Vec<tau_proto::ToolType>,
-    /// Provider-hosted capabilities configured for this exact route.
+    /// Must be empty: Chat Completions cannot send provider-hosted tools.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosted_tool_capabilities: Vec<tau_proto::ProviderHostedToolCapability>,
     /// Input modalities accepted by this exact configured route.
@@ -428,6 +431,9 @@ impl ChatCompletionsProvider {
                 .any(|candidate| candidate.id == model.id)
             {
                 return Err("Chat Completions model ids must be unique");
+            }
+            if !model.hosted_tool_capabilities.is_empty() {
+                return Err(UNSUPPORTED_HOSTED_TOOL_CAPABILITIES);
             }
             if !matches!(
                 model.supported_tool_types.as_slice(),
