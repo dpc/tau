@@ -3,7 +3,7 @@ use tau_proto::ProviderRetryCategory::Throttle;
 
 use super::*;
 
-fn rotate_profile(f: &mut PolicyHarness) {
+pub(super) fn rotate_profile(f: &mut PolicyHarness) {
     f.epoch += 1;
     f.h.handle_extension_event_inner(
         &f.source,

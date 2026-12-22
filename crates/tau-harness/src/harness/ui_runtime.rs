@@ -536,15 +536,14 @@ impl Harness {
         } else {
             None
         };
-        conv.dispatch.invalidate_inline_compaction();
         self.cancel_pending_context_claim(&cid);
-        self.release_provider_attempt_for_agent(&cid);
         let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) else {
             self.send_ui_error_response(client_id, "cancel request targets an unloaded agent");
             return;
         };
-        // Esc follows the current turn after any synchronous claim teardown.
-        // A targeted request stays bound to its pre-teardown selection.
+        // Untargeted cancellation follows the current turn after any
+        // synchronous claim teardown. A targeted request stays bound to its
+        // pre-teardown selection.
         let Some(selection) = targeted.or_else(|| select(conv)) else {
             if let Some(index) = conv
                 .dispatch
@@ -573,6 +572,9 @@ impl Harness {
             self.send_ui_error_response(client_id, "no active turn to cancel");
             return;
         };
+        // Idle work may own a parked admission and its only wake. Retire
+        // turn state only when we actually accept a turn cancellation.
+        conv.dispatch.invalidate_inline_compaction();
         let prompt_id = selection.routed;
         conv.dispatch.pending_cancel = Some(PendingCancel {
             requester_client_id: client_id.clone(),
@@ -580,6 +582,7 @@ impl Harness {
             reason: "cancelled by user".to_owned(),
         });
         let _ = conv;
+        self.release_provider_attempt_for_agent(&cid);
         self.send_ui_response(client_id, "cancelling current prompt");
         self.fail_pending_initial_prompts(
             &cid,

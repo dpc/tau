@@ -566,13 +566,22 @@ impl PolicyHarness {
 
     /// Checks externally visible relinquishment of one bounded worker grant.
     fn released(&self, request: &tau_proto::ProviderAttemptPreparation) -> bool {
-        self.frames.lock().expect("frames").iter().any(|frame| {
-            matches!(
-                peel_inner_event(&frame.frame),
-                Some(Event::AgentProviderAttemptReleaseRequested(release))
-                    if release.admission_id == request.admission_id
-            )
-        })
+        self.release_count(request) != 0
+    }
+
+    fn release_count(&self, request: &tau_proto::ProviderAttemptPreparation) -> usize {
+        self.frames
+            .lock()
+            .expect("frames")
+            .iter()
+            .filter(|frame| {
+                matches!(
+                    peel_inner_event(&frame.frame),
+                    Some(Event::AgentProviderAttemptReleaseRequested(release))
+                        if release.admission_id == request.admission_id
+                )
+            })
+            .count()
     }
 
     /// Reads the scheduler wake that must bound further provider contact.
@@ -612,6 +621,15 @@ impl PolicyHarness {
 /// also proving that exhausted compaction never obtains a sixth execution.
 #[test]
 fn exhausted_fifth_standalone_failure_still_blocks_a_prepared_peer() {
+    check_exhausted_peer(false);
+}
+
+#[test]
+fn rejected_idle_cancel_preserves_parked_peer_wake() {
+    check_exhausted_peer(true);
+}
+
+fn check_exhausted_peer(cancel: bool) {
     let temp = TempDir::new().expect("temp");
     let mut f = PolicyHarness::new(temp.path());
     let compact = f.compact();
@@ -684,9 +702,41 @@ fn exhausted_fifth_standalone_failure_still_blocks_a_prepared_peer() {
     assert!(f.released(&peer_request));
     assert!(f.executions(&peer).is_empty());
     assert!(f.deadline(&peer) >= before_failure + Duration::from_secs(600));
+    let due = f.deadline(&peer);
+    if cancel {
+        let (ui, mut reader) = lifecycle::connect_socket_ui(&mut f.h);
+        f.h.handle_cancel_prompt(
+            &ui,
+            &tau_proto::UiCancelPrompt {
+                session_id: f.h.session_runtime.current_session_id.clone(),
+                target_agent_id: Some(peer_request.agent_id.clone()),
+                agent_prompt_id: None,
+            },
+        );
+        assert_eq!(
+            lifecycle::read_notice(&mut reader).message,
+            "no active turn to cancel"
+        );
+        assert_eq!(f.request(&peer), peer_request);
+        assert_eq!(f.h.next_provider_retry_deadline(), Some(due));
+        assert_eq!(f.release_count(&peer_request), 1);
+    }
     f.h.process_provider_retry_deadlines(before_failure + Duration::from_secs(599));
     assert_eq!(f.request(&peer).admission_id, peer_request.admission_id);
     assert!(f.executions(&peer).is_empty());
+    f.h.process_provider_retry_deadlines(due);
+    let fresh = f.request(&peer);
+    assert_ne!(fresh.admission_id, peer_request.admission_id);
+    assert_eq!(fresh.agent_prompt_id, peer_request.agent_prompt_id);
+    f.stage(
+        &peer_request,
+        tau_proto::ProviderAttemptAdmissionStage::Ready,
+    );
+    assert!(f.executions(&peer).is_empty());
+    // The scheduler's synthetic time does not advance the live profile clock.
+    cooldown::rotate_profile(&mut f);
+    f.admit(&fresh);
+    assert_eq!(f.executions(&peer).len(), 1);
     assert_eq!(f.executions(&compact).len(), 5);
     f.h.shutdown().expect("shutdown");
 }
