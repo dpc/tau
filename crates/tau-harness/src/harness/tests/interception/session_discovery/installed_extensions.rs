@@ -352,6 +352,7 @@ fn installed_skill_discovery_and_frozen_lifecycle(
         process.send(HarnessOutputMessage::Deliver(tau_proto::EventDelivery {
             agent_observation: None,
             prompt_trigger_fresh: None,
+            tool_start_observer: false,
             event: Box::new(Event::SessionStarted(tau_proto::SessionStarted {
                 session_id: h.session_runtime.current_session_id.clone(),
                 reason,

@@ -690,8 +690,7 @@ impl EventBus {
         excluded_kinds: &[ClientKind],
     ) -> RouteReport {
         let collector = self.publish_with_collector(
-            source_id,
-            message,
+            RoutedFrame::new(source_id.cloned(), message),
             excluded_kinds,
             DetailedRouteCollector::default(),
         );
@@ -712,12 +711,20 @@ impl EventBus {
         message: HarnessOutputMessage,
         excluded_kinds: &[ClientKind],
     ) {
-        let collector = self.publish_with_collector(
-            source_id,
-            message,
+        self.publish_routed_without_report(
+            RoutedFrame::new(source_id.cloned(), message),
             excluded_kinds,
-            NoReportRouteCollector::default(),
         );
+    }
+
+    /// Broadcasts a frame with publication-time routing metadata.
+    pub fn publish_routed_without_report(
+        &mut self,
+        routed: RoutedFrame,
+        excluded_kinds: &[ClientKind],
+    ) {
+        let collector =
+            self.publish_with_collector(routed, excluded_kinds, NoReportRouteCollector::default());
         #[cfg(test)]
         {
             self.last_route_work = collector.work;
@@ -735,8 +742,7 @@ impl EventBus {
         excluded_kinds: &[ClientKind],
     ) -> DeliveryOutcomeCount {
         let collector = self.publish_with_collector(
-            source_id,
-            message,
+            RoutedFrame::new(source_id.cloned(), message),
             excluded_kinds,
             DeliveryCountRouteCollector::default(),
         );
@@ -824,12 +830,10 @@ impl EventBus {
 
     fn publish_with_collector<C: RouteCollector>(
         &mut self,
-        source_id: Option<&ConnectionId>,
-        message: HarnessOutputMessage,
+        routed: RoutedFrame,
         excluded_kinds: &[ClientKind],
         mut collector: C,
     ) -> C {
-        let routed = RoutedFrame::new(source_id.cloned(), message);
         let mut eligible = Vec::new();
         for (connection_id, entry) in &self.connections {
             if excluded_kinds.contains(&entry.metadata.kind) {
@@ -955,7 +959,7 @@ impl EventBus {
                 .get_mut(&connection_id)
                 .expect("eligible connection must remain registered")
                 .sink
-                .send(routed.clone());
+                .send(routed.for_recipient(&connection_id).into_owned());
             match result {
                 Ok(()) => collector.delivered(connection_id),
                 Err(error) => collector.failed(connection_id, error),

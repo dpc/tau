@@ -311,7 +311,9 @@ or custom extension events. `on`/`on_raw` and `on_live`/`on_raw_live` populate
 `on_raw_restore` populate `historical_selectors` and run only for replay-marked
 deliveries, which include both durable restore facts and catch-up snapshots such
 as `session.agent_loaded` or `harness.session_dir`. Tool and action helpers are
-live-only side-effect handlers.
+live-only side-effect handlers. Tool helpers also skip `tool_start_observer`
+deliveries before matching wire names. Typed and raw event callbacks still
+receive these starts for observation.
 
 Raw handlers normally add their selector to the startup subscription set. For
 deliveries that the harness routes through another protocol contract, such as

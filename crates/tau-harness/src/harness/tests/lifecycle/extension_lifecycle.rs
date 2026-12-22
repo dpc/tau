@@ -5545,8 +5545,18 @@ fn post_ready_tool_registration_has_topology_independent_runtime_semantics() {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
         h.extensions.initial_tool_preflight_complete = false;
-        connect_handshaking_tool(&mut h, "late-claimant");
-        connect_handshaking_tool(&mut h, "startup-owner");
+        let claimant = connect_handshaking_tool(&mut h, "late-claimant");
+        let owner = connect_handshaking_tool(&mut h, "startup-owner");
+        for name in ["late-claimant", "startup-owner"] {
+            h.runtime_io
+                .bus
+                .set_subscriptions(
+                    &crate::test_connection_id(name),
+                    vec![],
+                    vec![EventSelector::Exact(tau_proto::EventName::TOOL_STARTED)],
+                )
+                .expect("subscribe");
+        }
         h.extensions
             .entries
             .get_mut("late-claimant")
@@ -5610,6 +5620,29 @@ fn post_ready_tool_registration_has_topology_independent_runtime_semantics() {
                 .len(),
             1
         );
+        let cid = ensure_test_user_agent(&mut h);
+        let agent_id = durable_agent_id_for_conversation(&h, &cid);
+        h.handle_extension_event(
+            "late-claimant",
+            TestProtocolItem::Event(Event::ToolRequest(tau_proto::ToolRequest {
+                call_id: "collision".into(),
+                tool_name: ToolName::new("ready_frozen_tool"),
+                tool_type: tau_proto::ToolType::Function,
+                arguments: CborValue::Map(Vec::new()),
+                agent_id,
+                originator: tau_proto::PromptOriginator::User,
+            })),
+        )
+        .expect("invoke after rejected claim");
+        for (sink, observer) in [(owner, false), (claimant, true)] {
+            let frames = sink.lock().expect("sink");
+            let starts = frames.iter().filter_map(|frame| frame.frame.as_delivery()).filter(|d| {
+                matches!(d.event(), Event::ToolStarted(start) if start.call_id.as_str() == "collision")
+            }).collect::<Vec<_>>();
+            assert_eq!(starts.len(), 1);
+            assert_eq!(starts[0].tool_start_observer, observer);
+            assert!(!starts[0].is_replay());
+        }
         h.shutdown().expect("shutdown");
     };
 

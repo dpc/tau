@@ -336,6 +336,7 @@ where
             return Ok(());
         };
         let cx = EventContext {
+            tool_start_observer: delivery.tool_start_observer,
             publisher: delivery.publisher.as_ref(),
             state,
             event,

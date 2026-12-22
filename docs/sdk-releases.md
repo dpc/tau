@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Update both harness and client to protocol 30.3 to prevent duplicate execution
+after a tool name collision. SDK tool handlers skip observer deliveries
+automatically. Raw executors can use `EventDelivery::executable_tool_start()`;
+typed live executors must skip `cx.tool_start_observer`. Set the new field to
+`false` in existing delivery literals unless simulating an observer.
+
 Treat `agent.runtime_unavailable` as a runtime update, not proof of membership.
 It can follow `agent.started` when the first main load fails before
 `session.agent_loaded`. The wire format is unchanged.

@@ -762,7 +762,9 @@ tags. Calls without one of these tags conservatively classify as manipulator.
   the row as nested. Codemode child events are
   live only. The harness records ordinary starts in the session restore log,
   not the agent transcript log. Live tool execution handlers must skip
-  replayed deliveries. With protocol 29.45, producers use `parent_call_id` to
+  replayed deliveries and those marked `tool_start_observer`. Since protocol
+  30.3 the harness marks every live recipient except the selected execution
+  connection, including all subscribers for internal tools. With protocol 29.45, producers use `parent_call_id` to
   identify `exec` children for [capture policy](../specs/SPEC-terminal-tool-reports-and-canonical-outcomes.md#terminal-views).
   The event's defaulted
   `invocation_policy` is harness-authored hidden policy frozen with the prompt;

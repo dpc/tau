@@ -1928,6 +1928,7 @@ fn handle_delivery(
     }
 
     match delivery.event.as_ref() {
+        Event::ToolStarted(_) if delivery.tool_start_observer => return Ok(()),
         Event::ToolStarted(invoke) if runtime.state().is_timer_tool(&invoke.tool_name) => {
             // Anchor scheduling to the same start as replay even if delivery
             // waited.

@@ -468,6 +468,9 @@ where
                 |mut cx| handle_restart_invocation(&mut cx),
             )
             .on::<tau_proto::ToolStarted>(|cx| {
+                if cx.tool_start_observer {
+                    return Ok(());
+                }
                 handle_provider_context_raw_message(cx.state, cx.event, &cx.handle)?;
                 handle_typed_image_invocation(cx.state, cx.event, &cx.handle)
             })

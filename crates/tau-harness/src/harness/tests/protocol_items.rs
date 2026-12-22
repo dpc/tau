@@ -12,6 +12,7 @@ fn protocol_item_delivery_classification_preserves_all_metadata_cases() {
             let delivery = EventDelivery {
                 agent_observation: None,
                 prompt_trigger_fresh: None,
+                tool_start_observer: false,
                 publisher: None,
                 event: Box::new(event.clone()),
                 replay,

@@ -3,6 +3,7 @@
 //! Stdio, Unix socket, and in-memory test clients all plug into the same
 //! routing layer through the [`ConnectionSink`] trait.
 
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 
@@ -51,13 +52,47 @@ pub struct RoutedFrame {
     pub source_id: Option<ConnectionId>,
     /// Output frame to route.
     pub frame: HarnessOutputMessage,
+    /// Exact execution connection captured at publication, never sent on the
+    /// wire.
+    tool_start_owner: Option<ConnectionId>,
 }
 
 impl RoutedFrame {
     /// Creates a routed output message with an optional source connection.
     #[must_use]
     pub fn new(source_id: Option<ConnectionId>, frame: HarnessOutputMessage) -> Self {
-        Self { source_id, frame }
+        Self {
+            source_id,
+            frame,
+            tool_start_owner: None,
+        }
+    }
+
+    /// Broadcast a live tool start as observation-only except for its routed
+    /// executor. Internal tools have no extension executor.
+    #[must_use]
+    pub fn with_tool_start_owner(mut self, owner: Option<ConnectionId>) -> Self {
+        if let HarnessOutputMessage::Deliver(delivery) = &mut self.frame
+            && delivery.executable_tool_start().is_some()
+        {
+            delivery.tool_start_observer = true;
+            self.tool_start_owner = owner;
+        }
+        self
+    }
+
+    /// Project one shared publication at egress without retaining a second
+    /// event in the stream. Only the selected executor needs a private copy.
+    #[must_use]
+    pub fn for_recipient(&self, recipient: &ConnectionId) -> Cow<'_, Self> {
+        if self.tool_start_owner.as_ref() != Some(recipient) {
+            return Cow::Borrowed(self);
+        }
+        let mut routed = self.clone();
+        if let HarnessOutputMessage::Deliver(delivery) = &mut routed.frame {
+            delivery.tool_start_observer = false;
+        }
+        Cow::Owned(routed)
     }
 }
 

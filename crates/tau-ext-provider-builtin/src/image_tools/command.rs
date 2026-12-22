@@ -245,7 +245,9 @@ impl Runtime {
                 }
                 self.tools.session = Some(s.session_id);
             }
-            Event::ToolStarted(s) if !d.replay => self.start_image_call(s, handle)?,
+            Event::ToolStarted(s) if !d.replay && !d.tool_start_observer => {
+                self.start_image_call(s, handle)?
+            }
             Event::ToolCancelRequest(c) if !d.replay => {
                 self.tools.cancel(&c.target_call_id, handle)?
             }

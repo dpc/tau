@@ -336,6 +336,10 @@ pub enum EventPublisher {
 /// harness-generated catch-up timestamp.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventDelivery {
+    /// True for live `tool.started` recipients other than the selected
+    /// executor. Harnesses before protocol 30.3 omit this even for observers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tool_start_observer: bool,
     /// Original agent journal occurrence, when available. Presentation
     /// correlation only; neither publisher authentication nor a write receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -365,6 +369,7 @@ impl EventDelivery {
     #[must_use]
     pub fn direct(event: Event) -> Self {
         Self {
+            tool_start_observer: false,
             agent_observation: None,
             prompt_trigger_fresh: None,
             publisher: None,
@@ -378,6 +383,7 @@ impl EventDelivery {
     #[must_use]
     pub fn live(recorded_at: UnixMicros, event: Event) -> Self {
         Self {
+            tool_start_observer: false,
             agent_observation: None,
             prompt_trigger_fresh: None,
             publisher: None,
@@ -392,12 +398,23 @@ impl EventDelivery {
     #[must_use]
     pub fn replay(recorded_at: UnixMicros, event: Event) -> Self {
         Self {
+            tool_start_observer: false,
             agent_observation: None,
             prompt_trigger_fresh: None,
             publisher: None,
             event: Box::new(event),
             replay: true,
             recorded_at: Some(recorded_at),
+        }
+    }
+
+    /// Returns a live start eligible for local tool-name matching.
+    /// Older harnesses cannot distinguish observers from the executor.
+    #[must_use]
+    pub fn executable_tool_start(&self) -> Option<&crate::ToolStarted> {
+        match self.event() {
+            Event::ToolStarted(start) if !self.replay && !self.tool_start_observer => Some(start),
+            _ => None,
         }
     }
 

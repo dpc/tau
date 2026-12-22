@@ -195,6 +195,15 @@ pub(crate) struct PendingEgress {
 }
 
 impl PendingEgress {
+    /// Project this consumer's execution role without changing the shared
+    /// entry.
+    pub(crate) fn frame_for(
+        &self,
+        connection: &tau_proto::ConnectionId,
+    ) -> std::borrow::Cow<'_, tau_core::RoutedFrame> {
+        self.frame.for_recipient(connection)
+    }
+
     /// Returns the protocol frame selected for this consumer.
     pub(crate) fn frame(&self) -> &tau_proto::HarnessOutputMessage {
         &self.frame.frame

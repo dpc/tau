@@ -469,9 +469,7 @@ fn dispatch_delivery<State>(
     handle: &ClientHandle,
 ) -> ClientResult<DispatchOutcome> {
     let mut stop_requested = false;
-    if !delivery.is_replay()
-        && let tau_proto::Event::ToolStarted(invoke) = delivery.event.as_ref()
-    {
+    if let Some(invoke) = delivery.executable_tool_start() {
         for handler in &mut builder.tool_handlers {
             handler.handle(invoke, state, handle, &mut stop_requested)?;
         }

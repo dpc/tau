@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 30.3 adds optional `EventDelivery.tool_start_observer`. For a live
+`tool.started`, the harness marks every subscriber except the routed executor
+as an observer. Older harnesses omit the flag and older clients ignore it,
+leaving name-based dispatch unchanged.
+
 Protocol 30.2 adds optional `restart_running` to `ui_retry_extension_request`.
 Older harnesses ignore it. Older clients omit it. Either way, only extensions
 with exhausted restart budgets are eligible.

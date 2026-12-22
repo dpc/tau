@@ -1417,10 +1417,10 @@ pub struct ToolRequest {
 
 /// Broadcast by the harness after accepting a tool request.
 ///
-/// This is the post-routing counterpart to [`ToolRequest`]: if a tool
-/// extension sees this event for a tool it owns, it should start handling the
-/// call. The event is also durable UI-visible evidence that the invoke really
-/// started.
+/// This is the post-routing counterpart to [`ToolRequest`]. All subscribers
+/// may observe the start, but only the routed owner should execute it. Use
+/// [`crate::EventDelivery::executable_tool_start`] before matching tool names
+/// to skip replay and observer deliveries.
 ///
 /// For progress and terminal display, see the [tool status line
 /// guidelines](ToolUseState#tool-status-line-guidelines).
@@ -1437,8 +1437,8 @@ pub struct ToolStarted {
     /// Stable id of the accepted tool call, copied from
     /// [`ToolRequest::call_id`].
     pub call_id: ToolCallId,
-    /// Registry-resolved tool name. Subscribed extensions must ignore this
-    /// event unless they own this tool.
+    /// Registry-resolved tool name. A name match alone does not establish
+    /// ownership of this call.
     pub tool_name: ToolName,
     /// Arguments to pass to the selected tool provider. These are copied from
     /// the accepted request after harness validation/routing.

@@ -500,7 +500,7 @@ impl<State> ExtensionBuilder<State> {
     ///
     /// Pair this with `ClientHandle::register_local_tool` when the tool
     /// declaration depends on accepted configuration. The handler matches
-    /// only the configured wire name and does not receive replay.
+    /// only the configured wire name and skips replay and observer deliveries.
     pub fn on_tool_start(
         &mut self,
         local_tool_name: tau_proto::ToolName,

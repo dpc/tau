@@ -3019,6 +3019,9 @@ fn handle_provider_delivery<F>(cx: RawEventContext<'_, ProviderRuntime<F>>) -> C
 where
     F: FnMut(Option<&ProviderName>) -> BuiltinProviderProfiles + 'static,
 {
+    if cx.delivery.tool_start_observer {
+        return Ok(());
+    }
     if matches!(cx.event(), Event::AgentProviderAttemptPrepareRequested(_))
         && let Some(observation) = cx.state.diagnostics.receipt.current_input.as_mut()
     {

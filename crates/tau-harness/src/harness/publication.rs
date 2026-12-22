@@ -3627,6 +3627,18 @@ impl Harness {
             if let Event::SessionStarted(started) = &event {
                 let report = self.runtime_io.bus.publish_from(source, observer_frame);
                 self.bind_startup_subscribers(started, report.delivered_to);
+            } else if let Event::ToolStarted(start) = &event {
+                let owner = self
+                    .tool_routing
+                    .tool_runtime
+                    .pending_tool_providers
+                    .get(&start.call_id)
+                    .cloned();
+                let routed = tau_core::RoutedFrame::new(source.cloned(), observer_frame)
+                    .with_tool_start_owner(owner);
+                self.runtime_io
+                    .bus
+                    .publish_routed_without_report(routed, &[]);
             } else if prompt_acceptance.is_some() {
                 let delivery_count = self
                     .runtime_io

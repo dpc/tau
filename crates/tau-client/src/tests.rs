@@ -259,10 +259,22 @@ impl TauExtension for ToolExtension {
     }
 
     fn register(self, builder: &mut ExtensionBuilder<Self::State>) {
-        builder.tool(tool_spec("owned_tool"), |cx| {
-            cx.state.tool_matches += 1;
-            Ok(())
-        });
+        builder
+            .tool(tool_spec("owned_tool"), |cx| {
+                cx.state.tool_matches += 1;
+                Ok(())
+            })
+            .on::<ToolStarted>(|cx| {
+                cx.state.live_only += usize::from(cx.tool_start_observer);
+                Ok(())
+            })
+            .on_raw_live(
+                EventSelector::Exact(tau_proto::EventName::TOOL_STARTED),
+                |cx| {
+                    cx.state.replay_aware += usize::from(cx.delivery.tool_start_observer);
+                    Ok(())
+                },
+            );
     }
 }
 
@@ -1844,6 +1856,24 @@ fn tool_handler_matches_only_registered_tool_name() {
     );
 
     assert_eq!(state.tool_matches, 1);
+}
+
+/// The wire role gates tool execution, not raw or typed observation.
+#[test]
+fn tool_start_observers_keep_live_callbacks_without_executing() {
+    let HarnessOutputMessage::Deliver(mut observer) = tool_started("owned_tool") else {
+        unreachable!()
+    };
+    observer.tool_start_observer = true;
+    let replay = HarnessOutputMessage::deliver_replay(UnixMicros::new(1), observer.event().clone());
+    let (state, _) = run_messages(
+        ToolExtension,
+        Counts::default(),
+        &[HarnessOutputMessage::Deliver(observer), replay],
+    );
+    assert_eq!(state.tool_matches, 0);
+    assert_eq!(state.live_only, 1);
+    assert_eq!(state.replay_aware, 1);
 }
 
 /// Ensures repeated helper-added subscriptions are coalesced without changing

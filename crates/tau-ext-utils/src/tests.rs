@@ -3092,7 +3092,7 @@ fn timer_runtime_replay_declares_reconstructed_presence() {
 }
 
 /// Live session shutdown drops the current attribution before later calls, and
-/// replayed papercut starts remain observation-only rather than issuing a
+/// replayed or observer papercut starts must not issue a
 /// second session append.
 #[test]
 fn papercut_runtime_lifecycle_and_replay_do_not_append() {
@@ -3121,16 +3121,17 @@ fn papercut_runtime_lifecycle_and_replay_do_not_append() {
     );
     let mut replayed = papercut_started("replayed", "agent-one", "already handled");
     replayed.tool_name = tau_proto::ToolName::new("work_papercut");
+    let mut observed = replayed.clone();
+    observed.call_id = "observed".into();
+    let mut observer =
+        tau_proto::EventDelivery::live(UnixMicros::new(5), Event::ToolStarted(observed));
+    observer.tool_start_observer = true;
     let replay_frames = run_frames(
         true,
-        [HarnessOutputMessage::Deliver(tau_proto::EventDelivery {
-            agent_observation: None,
-            prompt_trigger_fresh: None,
-            publisher: None,
-            event: Box::new(Event::ToolStarted(replayed)),
-            replay: true,
-            recorded_at: Some(UnixMicros::new(4)),
-        })],
+        [
+            HarnessOutputMessage::deliver_replay(UnixMicros::new(4), Event::ToolStarted(replayed)),
+            HarnessOutputMessage::Deliver(observer),
+        ],
     );
 
     for frames in [&lifecycle_frames, &replay_frames] {

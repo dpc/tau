@@ -1329,7 +1329,8 @@ fn spawn_writer_thread_inner(
         {
             let mut writer_failed = false;
             while let Some(pending) = log.next_egress(consumer) {
-                let message = pending.frame();
+                let routed = pending.frame_for(&connection_id);
+                let message = &routed.frame;
                 let frame_bytes = match w.write_message_with_size(message) {
                     Ok(size) => size,
                     Err(error) => {

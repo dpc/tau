@@ -281,6 +281,75 @@ fn dropped_ordinary_start_settles_after_provider_error() {
     }
 }
 
+/// A slow observer must not become the executor when the original owner
+/// disconnects, even if the observer claims the same name before draining.
+#[test]
+fn queued_tool_start_keeps_its_original_executor() {
+    use std::sync::mpsc;
+
+    use crate::event::{ChannelSink, WriterCommand};
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    let log = h.runtime_io.event_log.clone();
+    let (tx, rx) = mpsc::channel();
+    let [owner, observer] = ["owner", "observer"].map(|name| {
+        let id = crate::test_connection_id(name);
+        let sink = ChannelSink::new(&tx, log.clone(), h.runtime_io.tx.clone(), id.clone())
+            .expect("channel");
+        h.runtime_io.bus.connect(tau_core::Connection::new(
+            tau_core::PendingConnectionMetadata {
+                id: Some(id.clone()),
+                name: crate::test_extension_name(name),
+                kind: tau_proto::ClientKind::Tool,
+                origin: tau_core::ConnectionOrigin::InMemory,
+            },
+            Box::new(sink),
+        ));
+        mark_connected_test_extension_configured(&mut h, name, name, tau_proto::ClientKind::Tool);
+        h.runtime_io
+            .bus
+            .set_subscriptions(
+                &id,
+                vec![],
+                vec![EventSelector::Exact(tau_proto::EventName::TOOL_STARTED)],
+            )
+            .expect("subscribe");
+        let WriterCommand::Follow { consumer, .. } = rx.recv().expect("writer");
+        (id, consumer)
+    });
+    register_tool(&mut h, "owner", "queued");
+    h.handle_extension_event(
+        "observer",
+        TestProtocolItem::Event(request("queued-call", "queued", agent)),
+    )
+    .expect("call");
+    assert_eq!(log.max_consumer_lag().expect("pending").1, 1);
+    let first = log.next_egress(owner.1).expect("owner delivery");
+    let routed = first.frame_for(&owner.0);
+    let start = routed
+        .frame
+        .as_delivery()
+        .expect("delivery")
+        .executable_tool_start()
+        .expect("executor");
+    assert_eq!(start.call_id.as_str(), "queued-call");
+    log.acknowledge_egress(owner.1, &first);
+    h.handle_disconnect(&owner.0);
+    register_tool(&mut h, "observer", "queued");
+    assert_eq!(
+        h.tool_routing.registry.providers_for("queued")[0].connection_id,
+        observer.0
+    );
+    let second = log.next_egress(observer.1).expect("observer delivery");
+    let observed = second.frame_for(&observer.0);
+    let delivery = observed.frame.as_delivery().expect("delivery");
+    assert!(delivery.tool_start_observer);
+    assert_eq!(delivery.event(), &Event::ToolStarted(start.clone()));
+    log.acknowledge_egress(observer.1, &second);
+}
+
 /// The selected registry name determines both the recipient and its handler.
 #[test]
 fn ordinary_start_replacement_keeps_route_and_accepts_argument_edits() {
@@ -1646,12 +1715,21 @@ fn peer_internal_background_handler_completes_without_transcript_fold() {
     let tmp = TempDir::new().expect("tempdir");
     let mut harness = quiet_provider_harness(tmp.path()).expect("harness");
     harness.install_internal_tool_handlers(vec![std::sync::Arc::new(PeerBackgroundTool)]);
-    connect_ready_configured_extension(
+    let sink = connect_ready_configured_extension(
         &mut harness,
         "requester",
         "configured-requester",
         tau_proto::ClientKind::Core,
     );
+    harness
+        .runtime_io
+        .bus
+        .set_subscriptions(
+            &crate::test_connection_id("requester"),
+            vec![],
+            vec![EventSelector::Exact(tau_proto::EventName::TOOL_STARTED)],
+        )
+        .expect("subscribe");
     let cid = ensure_test_user_agent(&mut harness);
     let agent_id = durable_agent_id_for_conversation(&harness, &cid);
     let transcript_nodes = default_agent_tree(&harness).nodes().len();
@@ -1669,6 +1747,9 @@ fn peer_internal_background_handler_completes_without_transcript_fold() {
             })),
         )
         .expect("background peer-internal request");
+    assert!(sink.lock().expect("sink").iter().filter_map(|frame| frame.frame.as_delivery()).any(|delivery| {
+        delivery.tool_start_observer && matches!(delivery.event(), Event::ToolStarted(start) if start.call_id.as_str() == "peer-internal-background")
+    }));
     assert!(
         harness
             .tool_routing
