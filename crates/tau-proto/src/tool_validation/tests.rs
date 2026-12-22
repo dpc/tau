@@ -634,6 +634,28 @@ fn validation_error_reports_enum_values_and_nearest_match() {
     assert!(message.contains("did you mean `replace`?"));
 }
 
+/// Bounds numeric enum diagnostics and keeps supplied values out of redacted
+/// errors.
+#[test]
+fn validation_error_bounds_rejected_float_enum_values() {
+    let tool = strict_tool(serde_json::json!({"enum": [0]}));
+    for (value, rendered) in [
+        (1e100, format!("1{}…", "0".repeat(39))),
+        (1.25, "1.25".to_owned()),
+    ] {
+        let arguments = crate::json_to_cbor(&serde_json::json!(value));
+        let error = validate_tool_arguments(&tool, &arguments)
+            .expect_err("float is not an allowed enum value");
+        assert_eq!(
+            error.message,
+            format!("invalid enum value {rendered}; allowed values: 0")
+        );
+        let redacted = validate_tool_arguments_redacted(&tool, &arguments)
+            .expect_err("redacted validation must also reject the float");
+        assert_eq!(redacted.message, "invalid enum value; allowed values: 0");
+    }
+}
+
 /// Ensures enum diagnostics are bounded even when the rejected value and
 /// allowed values are long or numerous, preventing provider-controlled
 /// schemas from generating unbounded model-visible errors.

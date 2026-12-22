@@ -1165,10 +1165,15 @@ fn enum_error(
         .collect::<Vec<_>>();
     let allowed = bounded_list(allowed, enum_values.len());
     let mut message = match value {
-        Some(value) => format!(
-            "invalid enum value {}; allowed values: {allowed}",
-            short_cbor_value(value),
-        ),
+        Some(value) => {
+            let rendered = short_cbor_value(value);
+            let rendered = if matches!(value, CborValue::Float(_)) {
+                bounded_text(&rendered, MAX_DIAGNOSTIC_ITEM_CHARS)
+            } else {
+                rendered
+            };
+            format!("invalid enum value {rendered}; allowed values: {allowed}")
+        }
         None => format!("invalid enum value; allowed values: {allowed}"),
     };
     if let Some(CborValue::Text(text)) = value
