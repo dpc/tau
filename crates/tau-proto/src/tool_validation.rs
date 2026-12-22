@@ -972,7 +972,9 @@ fn validate_json_schema_with_work(
     work: &mut ValidationWork,
 ) -> Result<(), ToolArgumentValidationError> {
     match schema {
-        serde_json::Value::Bool(true) => return Ok(()),
+        serde_json::Value::Bool(true) => {
+            return validate_finite_values(value, &|| path.to_owned(), work.hide_input);
+        }
         serde_json::Value::Bool(false) => {
             return Err(ToolArgumentValidationError::new(
                 path,
@@ -1275,7 +1277,14 @@ fn validate_object_schema(
                     work,
                 )?;
             }
-            Some(serde_json::Value::Bool(true)) | None => {}
+            Some(serde_json::Value::Bool(true)) | None => {
+                let segment = if work.hide_input { "*" } else { field_name };
+                validate_finite_values(
+                    field_value,
+                    &|| child_path(path, segment),
+                    work.hide_input,
+                )?;
+            }
             Some(_) => {}
         }
     }
@@ -1382,9 +1391,12 @@ fn validate_array_schema(
             format!("must contain at most {max_items} item(s)"),
         ));
     }
-    if let Some(item_schema) = schema.get("items") {
-        for (idx, item) in values.iter().enumerate() {
+    let item_schema = schema.get("items");
+    for (idx, item) in values.iter().enumerate() {
+        if let Some(item_schema) = item_schema {
             validate_json_schema_with_work(item_schema, item, &item_path(path, idx), work)?;
+        } else {
+            validate_finite_values(item, &|| item_path(path, idx), work.hide_input)?;
         }
     }
     Ok(())
@@ -1421,6 +1433,41 @@ fn validate_string_schema(
     Ok(())
 }
 
+/// Checks the numeric domain of values a permissive schema otherwise skips.
+/// Builds paths only on error; no nested fields in this subtree are declared.
+fn validate_finite_values(
+    value: &CborValue,
+    path: &dyn Fn() -> String,
+    hide_input: bool,
+) -> Result<(), ToolArgumentValidationError> {
+    match value {
+        CborValue::Float(value) if !value.is_finite() => {
+            return Err(non_finite_number_error(&path()));
+        }
+        CborValue::Array(values) => {
+            for (idx, item) in values.iter().enumerate() {
+                validate_finite_values(item, &|| item_path(&path(), idx), hide_input)?;
+            }
+        }
+        CborValue::Map(entries) => {
+            for (key, value) in entries {
+                let segment = if hide_input {
+                    "*"
+                } else {
+                    cbor_text_key(key).unwrap_or("*")
+                };
+                validate_finite_values(value, &|| child_path(&path(), segment), hide_input)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn non_finite_number_error(path: &str) -> ToolArgumentValidationError {
+    ToolArgumentValidationError::new(path, "number must be finite")
+}
+
 fn validate_number_schema(
     schema: &serde_json::Map<String, serde_json::Value>,
     value: &CborValue,
@@ -1429,10 +1476,7 @@ fn validate_number_schema(
     if let CborValue::Float(value) = value
         && !value.is_finite()
     {
-        return Err(ToolArgumentValidationError::new(
-            path,
-            "number must be finite",
-        ));
+        return Err(non_finite_number_error(path));
     }
     if let Some(minimum) = schema.get("minimum").and_then(serde_json::Value::as_number)
         && compare_cbor_json_numbers(value, minimum) == Some(Ordering::Less)

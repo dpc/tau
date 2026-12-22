@@ -376,6 +376,116 @@ fn repaired_integer_must_satisfy_float_bound() {
     assert!(validate_tool_arguments(&tool, &over_maximum.arguments).is_err());
 }
 
+/// Permissive schema branches reject non-finite values, including in wire
+/// registration examples, without exposing undeclared property names.
+#[test]
+fn permissive_schemas_reject_non_finite_numbers() {
+    use serde_json::json;
+
+    fn record(key: &str, value: CborValue) -> CborValue {
+        CborValue::Map(vec![(CborValue::Text(key.to_owned()), value)])
+    }
+
+    for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.25] {
+        let scalar = CborValue::Float(number);
+        let array = CborValue::Array(vec![CborValue::Float(0.0), scalar.clone()]);
+        let map = record("hidden", array.clone());
+        for (schema, arguments, path, redacted_path) in [
+            (json!(true), scalar, "$", "$"),
+            (json!(true), map.clone(), "$.hidden[1]", "$.*[1]"),
+            (
+                json!({"type": "object", "properties": {"known": true}}),
+                record("known", map.clone()),
+                "$.known.hidden[1]",
+                "$.known.*[1]",
+            ),
+            (json!({"type": "array"}), array.clone(), "$[1]", "$[1]"),
+            (json!({"type": "array", "items": {}}), array, "$[1]", "$[1]"),
+            (json!({}), map.clone(), "$.hidden[1]", "$.*[1]"),
+            (
+                json!({"additionalProperties": true}),
+                map.clone(),
+                "$.hidden[1]",
+                "$.*[1]",
+            ),
+            (
+                json!({"additionalProperties": {}}),
+                map,
+                "$.hidden[1]",
+                "$.*[1]",
+            ),
+        ] {
+            let mut tool = strict_tool(schema);
+            tool.examples.push(ToolExample {
+                id: "sample".to_owned(),
+                title: None,
+                arguments,
+                note: None,
+                subcommand: None,
+            });
+            let wire = crate::encode_message_to_vec(&tool).expect("encode tool example");
+            let tool: ToolSpec =
+                crate::decode_message_from_slice(&wire).expect("decode tool example");
+            let arguments = &tool.examples[0].arguments;
+            let raw = validate_tool_arguments(&tool, arguments);
+            let redacted = validate_tool_arguments_redacted(&tool, arguments);
+            let schema = tool
+                .parameters
+                .as_ref()
+                .expect("tool parameters survive the wire");
+            let native = validate_argument_schema(schema, arguments);
+            let registration = validate_tool_examples(&tool);
+            assert_eq!(raw, native);
+            if number.is_finite() {
+                assert_eq!(raw, Ok(()));
+                assert_eq!(redacted, Ok(()));
+                assert_eq!(registration, Ok(()));
+            } else {
+                let reason = "number must be finite";
+                assert_eq!(raw, Err(ToolArgumentValidationError::new(path, reason)));
+                assert_eq!(
+                    redacted,
+                    Err(ToolArgumentValidationError::new(redacted_path, reason))
+                );
+                let error = registration.expect_err("non-finite examples must fail registration");
+                assert!(error.to_string().contains(reason));
+            }
+        }
+    }
+}
+
+/// Keeps schema diagnostics ahead of numeric checks at the same node and
+/// preserves the exemptions for tools without function parameter schemas.
+#[test]
+fn non_finite_values_preserve_schema_error_precedence_and_exemptions() {
+    use serde_json::json;
+
+    let arguments = CborValue::Map(vec![(
+        CborValue::Text("ratio".to_owned()),
+        CborValue::Float(f64::NAN),
+    )]);
+    for (schema, message) in [
+        (json!(false), "value is rejected by schema"),
+        (json!({"type": "string"}), "expected string, got object"),
+        (json!({"enum": [{}]}), "invalid enum value"),
+        (json!({"required": ["count"]}), "missing required argument"),
+        (
+            json!({"additionalProperties": false}),
+            "unexpected argument",
+        ),
+    ] {
+        let error = validate_argument_schema(&schema, &arguments)
+            .expect_err("schema rejects the non-finite argument");
+        assert!(error.message.starts_with(message), "{error}");
+    }
+    let mut tool = strict_tool(json!(true));
+    tool.tool_type = ToolType::Custom;
+    assert_eq!(validate_tool_arguments(&tool, &arguments), Ok(()));
+    tool.tool_type = ToolType::Function;
+    tool.parameters = None;
+    assert_eq!(validate_tool_arguments(&tool, &arguments), Ok(()));
+}
+
 /// Ensures enum membership compares integer and float representations by exact
 /// numeric value in both directions, including negative values and signed zero.
 #[test]
