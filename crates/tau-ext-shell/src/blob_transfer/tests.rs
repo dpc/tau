@@ -217,7 +217,7 @@ fn configured_policy_rejects_export_before_rpc() {
         stored_bytes: tau_proto::BlobSize::new(1).expect("small stored limit"),
         expanded_bytes: tau_proto::BlobSize::new(1).expect("small expanded limit"),
     });
-    let (invoke, lifecycle, output, rx) = export_preparation_fixture(&path);
+    let (invoke, lifecycle, output, rx, _) = export_preparation_fixture(&path);
     assert!(
         !manager
             .control
@@ -235,6 +235,46 @@ fn configured_policy_rejects_export_before_rpc() {
         panic!("expected terminal emit");
     };
     assert!(matches!(*emit.event, Event::ToolErrorReported(_)));
+}
+
+/// A packing worker owns the terminal before the main loop has an upload.
+#[test]
+fn directory_export_cancelled_during_preparation_reports_one_terminal() {
+    let source = tempfile::tempdir().expect("private source");
+    fs::write(source.path().join("member"), b"directory payload").expect("source member");
+    let (invoke, lifecycle, output, rx, registry) = export_preparation_fixture(source.path());
+    let call_id = invoke.call_id.clone();
+    let tool_name = invoke.tool_name.clone();
+    assert!(matches!(
+        registry.cancel(&call_id),
+        Some(crate::tool_lifecycle::CancelOutcome::EffectStarted)
+    ));
+
+    let manager = BlobTransferManager::unavailable();
+    assert!(
+        !manager
+            .control
+            .prepare(invoke, lifecycle.clone(), source.path(), &output),
+        "cancelled packing must not hand work to the main loop"
+    );
+    let tau_proto::HarnessInputMessage::Emit(emit) = rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("cancellation terminal")
+    else {
+        panic!("expected terminal emit");
+    };
+    let Event::ToolCancelledReported(cancelled) = *emit.event else {
+        panic!("expected cancellation, got {}", emit.event.name());
+    };
+    assert_eq!(cancelled.call_id, call_id);
+    assert_eq!(cancelled.tool_name, tool_name);
+
+    // The scheduler still owns lifecycle retirement on this path.
+    assert!(!output.mandatory_output_failed());
+    lifecycle.finish();
+    assert!(registry.cancel(&call_id).is_none());
+    assert!(manager.control.queue.lock().expect("queue").is_empty());
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 }
 
 /// Minimal client extension used to obtain a real production blob writer.
@@ -409,7 +449,7 @@ fn blob_failure_displays_preserve_source_context() {
         (EXPORT_TOOL_NAME, "path", "relative/image.png"),
         (IMPORT_TOOL_NAME, "key", "blake3:unavailable"),
     ] {
-        let (mut invoke, lifecycle, output, rx) = export_preparation_fixture(Path::new(source));
+        let (mut invoke, lifecycle, output, rx, _) = export_preparation_fixture(Path::new(source));
         invoke.tool_name = tau_proto::ToolName::new(tool);
         invoke.arguments = CborValue::Map(vec![text_entry(field, source.to_owned())]);
         report_error(
@@ -450,6 +490,7 @@ fn export_preparation_fixture(
     ToolLifecycle,
     Output,
     mpsc::Receiver<tau_proto::HarnessInputMessage>,
+    ToolLifecycleRegistry,
 ) {
     let (tx, rx) = mpsc::channel();
     let output = Output::channel(tx);
@@ -466,14 +507,15 @@ fn export_preparation_fixture(
         agent_id: "agent-export".parse().expect("agent id"),
         originator: tau_proto::PromptOriginator::User,
     };
-    let lifecycle = ToolLifecycleRegistry::default().admit(
+    let registry = ToolLifecycleRegistry::default();
+    let lifecycle = registry.admit(
         invoke.call_id.clone(),
         invoke.tool_name.clone(),
         invoke.agent_id.clone(),
         output.clone(),
     );
     assert!(lifecycle.start_effect());
-    (invoke, lifecycle, output, rx)
+    (invoke, lifecycle, output, rx, registry)
 }
 
 /// Ensures ordinary regular files still preserve their exact bytes through
@@ -484,7 +526,7 @@ fn regular_file_export_preparation_preserves_bytes() {
     let path = tempdir.path().join("original.bin");
     let expected = b"blob bytes".to_vec();
     fs::write(&path, &expected).expect("write fixture");
-    let (invoke, lifecycle, _output, _rx) = export_preparation_fixture(&path);
+    let (invoke, lifecycle, _output, _rx, _) = export_preparation_fixture(&path);
 
     let Ok(Command::StartExport { mut upload, .. }) =
         prepare_export(invoke, lifecycle, tempdir.path())
@@ -534,7 +576,7 @@ fn export_reports_effective_byte_limits() {
             0,
         ),
     ] {
-        let (invoke, lifecycle, output, rx) = export_preparation_fixture(path);
+        let (invoke, lifecycle, output, rx, _) = export_preparation_fixture(path);
         let mut manager = BlobTransferManager::unavailable();
         manager.configure_limits(tau_proto::BlobLimits {
             stored_bytes: tau_proto::BlobSize::new(stored).expect("valid stored limit"),
@@ -624,7 +666,7 @@ fn regular_file_export_rejects_reserved_directory_mime() {
     let tempdir = tempfile::tempdir().expect("file fixture");
     let path = tempdir.path().join("ordinary.tar.zst");
     fs::write(&path, b"ordinary file").expect("source bytes");
-    let (mut invoke, lifecycle, _output, _rx) = export_preparation_fixture(&path);
+    let (mut invoke, lifecycle, _output, _rx, _) = export_preparation_fixture(&path);
     let CborValue::Map(arguments) = &mut invoke.arguments else {
         panic!("export arguments")
     };
@@ -652,7 +694,8 @@ fn directory_root_symlink_spellings_are_rejected() {
     fs::create_dir(root.path().join("target")).expect("target directory");
     symlink("target", root.path().join("link")).expect("root link");
     for name in ["link", "link/", "link/.", "link/./"] {
-        let (invoke, lifecycle, _output, _rx) = export_preparation_fixture(&root.path().join(name));
+        let (invoke, lifecycle, _output, _rx, _) =
+            export_preparation_fixture(&root.path().join(name));
         assert!(
             prepare_export(invoke, lifecycle, root.path()).is_err(),
             "{name}"
@@ -673,7 +716,7 @@ fn symlink_to_regular_file_export_preparation_preserves_bytes() {
     let expected = b"linked blob bytes".to_vec();
     fs::write(&target, &expected).expect("write target");
     symlink("target.bin", &link).expect("symlink target");
-    let (invoke, lifecycle, _output, _rx) = export_preparation_fixture(&link);
+    let (invoke, lifecycle, _output, _rx, _) = export_preparation_fixture(&link);
 
     let Ok(Command::StartExport { mut upload, .. }) =
         prepare_export(invoke, lifecycle, tempdir.path())
@@ -701,7 +744,7 @@ fn fifo_export_rejection_subprocess_helper() {
     let path = std::env::var_os("TAU_EXPORT_FIFO_PATH")
         .map(PathBuf::from)
         .expect("FIFO path");
-    let (invoke, lifecycle, output, rx) = export_preparation_fixture(&path);
+    let (invoke, lifecycle, output, rx, _) = export_preparation_fixture(&path);
     let manager = BlobTransferManager::unavailable();
 
     assert!(

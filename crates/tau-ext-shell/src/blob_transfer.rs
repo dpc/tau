@@ -639,9 +639,14 @@ impl BlobTransferControl {
                     false
                 }
             }
-            Err((invoke, lifecycle, message)) => {
-                report_error(output, &invoke, message);
-                let _ = lifecycle;
+            Err((invoke, lifecycle, failure)) => {
+                // Directory packing can stop on cancellation before the
+                // main loop has a transfer to cancel.
+                if lifecycle.effect_cancel_requested() {
+                    report_cancelled_terminal(output, invoke);
+                } else {
+                    report_error(output, &invoke, failure);
+                }
                 false
             }
         }
@@ -1022,6 +1027,11 @@ fn report_error(output: &Output, invoke: &ToolStarted, failure: impl Into<Failur
 }
 
 fn report_cancelled(output: &Output, invoke: ToolStarted, lifecycle: ToolLifecycle) {
+    report_cancelled_terminal(output, invoke);
+    lifecycle.finish();
+}
+
+fn report_cancelled_terminal(output: &Output, invoke: ToolStarted) {
     let display = tau_proto::ToolUseState {
         args: invocation_args(&invoke),
         status: tau_proto::ToolUseStatus::Warning,
@@ -1037,7 +1047,6 @@ fn report_cancelled(output: &Output, invoke: ToolStarted, lifecycle: ToolLifecyc
         tool_type: tau_proto::ToolType::Function,
         display: Some(display),
     }));
-    lifecycle.finish();
 }
 
 /// Keeps the source path or blob reference visible through every terminal.

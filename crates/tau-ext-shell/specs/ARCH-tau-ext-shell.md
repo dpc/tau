@@ -17,6 +17,8 @@ and exposed path are independent of private-parent cleanup ownership.
 Exact request correlation and complete Blob
 frame validation precede transfer-state acceptance; cancellation submits
 Abort/Close best-effort and suppresses the normal tool result.
+Cancellation observed while packing a directory reports a cancelled terminal
+before any upload starts.
 Verified originals waiting for or executing temp-file writes share a separate
 512 MiB hard admission budget. A separate reservation spans preparation,
 transfer and result publication: at most 128 MiB concurrently or one larger

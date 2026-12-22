@@ -73,6 +73,8 @@ Export a small nested directory with an empty directory and binary member, then
 import using only its reference. Check `kind: directory`, the fixed directory
 MIME, exact member bytes and private non-executable permissions. Check that
 directory symlinks are rejected and malformed directory archives fail closed.
+Cancel a directory `export` while it is packing and check for exactly one
+cancelled terminal, not `blob-transfer-failed` or a blob reference.
 Verify that standard zstd/tar tools decode the stored bytes without a custom header.
 Exporting the same tar.zst bytes as a regular file must import as a file, while
 immutable `application/vnd.tau.directory` metadata selects validated directory
