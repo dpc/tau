@@ -210,6 +210,19 @@ impl Harness {
         }) else {
             return false;
         };
+        // A cancellation or a pending retry can close the checkpoint without
+        // a response. An earlier turn's EndTurn cannot settle that dispatch.
+        let latest_dispatch = records.iter().rev().find_map(|record| match &record.event {
+            Event::AgentInferenceDispatchStarted(start) if start.operation.is_inference() => {
+                Some((record.seq, &start.agent_prompt_id))
+            }
+            _ => None,
+        });
+        if !latest_dispatch.is_some_and(|(start, prompt)| {
+            start.get() < seq.get() && prompt == &response.agent_prompt_id
+        }) {
+            return false;
+        }
         let Some(node) = tree.assistant_response_node_for_durable_event_seq(seq) else {
             return false;
         };

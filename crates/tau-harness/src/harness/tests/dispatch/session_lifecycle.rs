@@ -2986,3 +2986,228 @@ fn reload_delegate_after_restart_distinguishes_reused_call_id() {
     );
     h.shutdown().expect("shutdown");
 }
+
+fn timed_delegate(h: &mut Harness) -> (AgentId, tau_proto::AgentPromptId) {
+    let id = completed_delegate(h);
+    connect_ready_configured_extension(h, "utils-ext", "utils-ext", tau_proto::ClientKind::Tool);
+    h.handle_extension_event(
+        "utils-ext",
+        TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
+            tau_proto::ExtInternalPromptSubmitRequest {
+                delivery_delay: Some(Duration::ZERO),
+                agent_id: id.clone(),
+                content: tau_proto::InternalPromptContent::Notice(
+                    tau_proto::ContextNotice::builder("timer fired"),
+                ),
+                ctx_id: Some("timer:wake:1".to_owned()),
+                activation_kind: Some(tau_proto::InternalPromptActivationKind::Timer),
+            },
+        )),
+    )
+    .expect("submit timer");
+    let cid = &h.agent_runtime.agent_registry.agent_routes[&id];
+    let prompt = h
+        .prompt_coordination
+        .prompt_runtime
+        .agents
+        .iter()
+        .find_map(|(p, c)| (c == cid).then_some(p.clone()))
+        .expect("timer dispatched");
+    assert!(event_log_contains_any_source(h, |event| matches!(event,
+        Event::AgentInferenceDispatchStarted(d) if d.agent_prompt_id == prompt)));
+    (id, prompt)
+}
+
+fn canceled_delegate(h: &mut Harness) -> AgentId {
+    let (id, prompt) = timed_delegate(h);
+    h.handle_cancel_prompt(
+        &crate::test_connection_id("operator"),
+        &tau_proto::UiCancelPrompt {
+            session_id: test_session_id("s1"),
+            target_agent_id: Some(id.clone()),
+            agent_prompt_id: Some(prompt.clone()),
+        },
+    );
+    assert!(event_log_contains_any_source(h, |event| matches!(event,
+        Event::AgentPromptTerminated(t) if t.agent_prompt_id == prompt
+            && t.reason == tau_proto::AgentPromptTerminationReason::Canceled)));
+    let cid = &h.agent_runtime.agent_registry.agent_routes[&id];
+    assert!(!h.agent_has_accepted_work(cid, &id));
+    id
+}
+
+#[test]
+fn canceled_delegate_operator_load_requires_latest_completion() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let frames = connect_operator(&mut h);
+    let id = canceled_delegate(&mut h);
+    let unload = request(id.clone());
+    request_unload(&mut h, &unload);
+    assert_eq!(
+        directed_outcome(&frames, &unload),
+        Some(tau_proto::UnloadSessionAgentOutcome::Unloaded)
+    );
+    request_load(&mut h, &id, "load");
+    drive_storage_until(&mut h, |_| load_result(&frames, "load").is_some());
+    assert_eq!(load_result(&frames, "load"), Some(Loaded::Unsettled));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn canceled_delegate_survives_idle_grace_warm_and_resumed() {
+    for restart in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let sp = td.path().join("state");
+        let mut h = echo_harness(&sp).expect("start");
+        let _frames = connect_operator(&mut h);
+        let id = canceled_delegate(&mut h);
+        if restart {
+            h.shutdown().expect("shutdown");
+            drop(h);
+            h = echo_harness_with_start_reason("s1", &sp, tau_proto::SessionStartReason::Resume)
+                .expect("resume");
+        }
+        assert!(
+            h.agent_runtime
+                .agent_registry
+                .agent_routes
+                .contains_key(&id)
+        );
+        let now = path_std_time::Instant::now();
+        let grace = h
+            .config
+            .accepted_harness_settings
+            .agent_idle_unload()
+            .expect("enabled");
+        h.maintain_idle_delegates(now);
+        h.maintain_idle_delegates(now + grace);
+        drive_harness_until_history_complete(&mut h);
+        h.maintain_idle_delegates(now + grace + Duration::from_secs(1));
+        assert!(
+            h.agent_runtime.agent_registry.roster_loaded.contains(&id),
+            "restart={restart}"
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
+fn delegate_retry_is_unsettled_and_busy() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let frames = connect_operator(&mut h);
+    connect_ready_configured_extension(
+        &mut h,
+        "retry-provider",
+        "retry-provider",
+        tau_proto::ClientKind::Provider,
+    );
+    h.provider_runtime.model_routes.insert(
+        "test/model".into(),
+        crate::test_connection_id("retry-provider"),
+    );
+    let (id, prompt) = timed_delegate(&mut h);
+    let source = h.provider_runtime.pending_prompts[&prompt].clone();
+    h.handle_extension_event_inner(
+        &source,
+        Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+            dispatch_to_first_semantic_us: None,
+            agent_prompt_id: prompt,
+            agent_id: id.clone(),
+            category: tau_proto::ProviderRetryCategory::Transport,
+            retry_after_millis: Some(60000),
+            error: Some("connection lost".to_owned()),
+            usage: None,
+            backend: None,
+            provider_response_id: None,
+            ws_pool_delta: None,
+        }),
+    )
+    .expect("failure");
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(id.as_str())
+        .expect("tree");
+    assert!(tree.pending_inference_retry().is_some());
+    let history = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(id.as_str())
+        .expect("journal");
+    assert!(!Harness::settled_worker_history(tree, &history));
+    let unload = request(id.clone());
+    request_unload(&mut h, &unload);
+    assert_eq!(
+        directed_outcome(&frames, &unload),
+        Some(tau_proto::UnloadSessionAgentOutcome::AgentBusy)
+    );
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut h =
+        echo_harness_with_start_reason("s1", td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    let frames = connect_operator(&mut h);
+    request_unload(&mut h, &unload);
+    assert_eq!(
+        directed_outcome(&frames, &unload),
+        Some(tau_proto::UnloadSessionAgentOutcome::AgentBusy)
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn delegate_completed_then_compacted_remains_loadable() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let frames = connect_operator(&mut h);
+    let id = completed_delegate(&mut h);
+    let before = h
+        .session_runtime
+        .agent_store
+        .agent(id.as_str())
+        .expect("tree")
+        .head()
+        .expect("completed head");
+    enable_remote_compaction_for_test_model(&mut h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("test model")
+        .supports_standalone_compaction = true;
+    h.handle_client_event_inner(
+        &crate::test_connection_id("operator"),
+        Event::UiCompactRequest(tau_proto::UiCompactRequest {
+            session_id: test_session_id("s1"),
+            target_agent_id: Some(id.clone()),
+        }),
+    )
+    .expect("UI compact");
+    let compact = read_nth_prompt_created(&h, 1);
+    h.handle_provider_response_finished(standalone_compaction_success_response(
+        &compact, "summary",
+    ))
+    .expect("compact");
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(id.as_str())
+        .expect("tree");
+    let after = tree.head().expect("compacted head");
+    assert_ne!(before, after);
+    assert!(tree.is_ancestor_head(
+        tau_proto::AgentHead::Node(before),
+        tau_proto::AgentHead::Node(after)
+    ));
+    let unload = request(id.clone());
+    request_unload(&mut h, &unload);
+    assert_eq!(
+        directed_outcome(&frames, &unload),
+        Some(tau_proto::UnloadSessionAgentOutcome::Unloaded)
+    );
+    request_load(&mut h, &id, "load");
+    drive_storage_until(&mut h, |_| load_result(&frames, "load").is_some());
+    assert_eq!(load_result(&frames, "load"), Some(Loaded::Loaded));
+    h.shutdown().expect("shutdown");
+}
