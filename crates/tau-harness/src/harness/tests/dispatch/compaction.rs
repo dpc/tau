@@ -6765,6 +6765,75 @@ fn inline_compaction_response_resets_context_size_alerts_without_injection() {
             .context_input_tokens,
         None
     );
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    assert!(h.restored_agent_context_usage(id.as_str()).is_none());
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut resumed = quiet_provider_harness_with_start_reason(
+        td.path().join("state"),
+        tau_proto::SessionStartReason::Resume,
+    )
+    .expect("resume");
+    assert!(resumed.restored_agent_context_usage(id.as_str()).is_none());
+    let cid = ensure_test_user_agent(&mut resumed);
+    resumed
+        .dispatch_prompt_for_agent(&cid, PendingPrompt::user("after".into()))
+        .expect("dispatch");
+    let prompt = read_nth_prompt_created(&resumed, 0);
+    let mut response = provider_text_response(&prompt.agent_prompt_id, prompt.agent_id, "done");
+    response.usage = Some(tau_proto::ProviderTokenUsage {
+        prompt_sent_tokens: 42,
+        ..Default::default()
+    });
+    resumed
+        .handle_provider_response_finished(response)
+        .expect("new observation");
+    assert_eq!(
+        resumed
+            .restored_agent_context_usage(id.as_str())
+            .expect("new usage")
+            .1,
+        tau_proto::TokenCount::new(42)
+    );
+    resumed.shutdown().expect("shutdown");
+}
+
+/// Deferred input makes the folded tail different from the response node.
+#[test]
+fn inline_compaction_resets_usage_before_deferred_message_dispatch() {
+    use super::super::cli_messaging::{caller, deliver};
+
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("work".into()))
+        .expect("dispatch");
+    let prompt = read_nth_prompt_created(&h, 0);
+    let (client, _reader) = caller(&mut h);
+    deliver(&mut h, &client, prompt.agent_id.clone(), false);
+    let mut response =
+        provider_text_response(&prompt.agent_prompt_id, prompt.agent_id.clone(), "ignored");
+    response.output_items = vec![tau_proto::ContextItem::Compaction(
+        tau_proto::OpaqueProviderItem::from_raw_json(r#"{"type":"compaction"}"#)
+            .expect("valid compaction item"),
+    )];
+    response.usage = Some(tau_proto::ProviderTokenUsage {
+        prompt_sent_tokens: 101,
+        ..Default::default()
+    });
+    h.handle_provider_response_finished(response)
+        .expect("inline");
+    let next = read_nth_prompt_created(&h, 1);
+    assert!(super::super::lifecycle::prompt_context_contains(
+        &next,
+        "literal CLI"
+    ));
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .execution
+            .context_input_tokens,
+        None
+    );
     h.shutdown().expect("shutdown");
 }
 
@@ -6772,6 +6841,15 @@ fn inline_compaction_response_resets_context_size_alerts_without_injection() {
 /// discard the remaining queued alerts from the obsolete usage climb.
 #[test]
 fn inline_compaction_discards_other_queued_context_size_alerts() {
+    check_inline_compaction_alerts(false);
+}
+
+#[test]
+fn challenged_inline_compaction_discards_other_queued_context_size_alerts() {
+    check_inline_compaction_alerts(true);
+}
+
+fn check_inline_compaction_alerts(challenged: bool) {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
     let cid = ensure_test_user_agent(&mut h);
@@ -6780,25 +6858,20 @@ fn inline_compaction_discards_other_queued_context_size_alerts() {
         .available_roles
         .get_mut(&h.config.selected_role)
         .expect("selected role");
-    for (name, message) in [
-        ("alert-a", "first alert"),
-        ("alert-b", "stale second alert"),
-    ] {
-        role.context_size_alerts.insert(
-            name.to_owned(),
-            tau_config::settings::ContextSizeAlert {
-                threshold: path_tau_config_settings::ContextSizeAlertThreshold::new(100)
-                    .expect("positive test threshold"),
-                enable: true,
-                message: message.to_owned(),
-                when: tau_config::settings::ContextPolicyWhen {
-                    idle: None,
-                    at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
-                    statuses: None,
-                },
+    role.context_size_alerts.insert(
+        "alert-a".to_owned(),
+        tau_config::settings::ContextSizeAlert {
+            threshold: path_tau_config_settings::ContextSizeAlertThreshold::new(100)
+                .expect("positive test threshold"),
+            enable: true,
+            message: "first alert".to_owned(),
+            when: tau_config::settings::ContextPolicyWhen {
+                idle: None,
+                at: path_tau_config_settings::ContextPolicyPoint::AfterResponse,
+                statuses: None,
             },
-        );
-    }
+        },
+    );
 
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("work".to_owned()))
         .expect("dispatch work");
@@ -6824,6 +6897,18 @@ fn inline_compaction_discards_other_queued_context_size_alerts() {
         Event::AgentPromptSubmitted(submitted) if submitted.text == "stale second alert"
     )));
     let first_alert = read_nth_prompt_created(&h, 1);
+    // Alerts queued together are already steered into the first prompt.
+    // Stage one still awaiting delivery when the boundary commits.
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .dispatch
+        .pending_prompts
+        .push_back(PendingPrompt::context_size_alert(
+            "stale second alert".to_owned(),
+        ));
     let mut compacting_response = provider_text_response(
         &first_alert.agent_prompt_id,
         first_alert.agent_id,
@@ -6833,8 +6918,38 @@ fn inline_compaction_discards_other_queued_context_size_alerts() {
         tau_proto::OpaqueProviderItem::from_raw_json(r#"{"type":"compaction"}"#)
             .expect("valid compaction item"),
     )];
+    if challenged {
+        h.report_agent_work_status(
+            &cid,
+            crate::WorkStatusReport::new(
+                tau_proto::AgentWorkStatusPhase::Working,
+                "finish gate".to_owned(),
+            )
+            .expect("valid work status report"),
+        )
+        .expect("working");
+    }
+    compacting_response.usage = Some(tau_proto::ProviderTokenUsage {
+        prompt_sent_tokens: 111,
+        ..Default::default()
+    });
     h.handle_provider_response_finished(compacting_response)
         .expect("finish alert with compaction");
+
+    assert_eq!(
+        challenged,
+        event_log_contains_any_source(&h, |event| matches!(event,
+            Event::AgentPromptSteered(prompt) if prompt.trusted_internal_spans.iter().any(
+                |span| span.envelope == Some(tau_proto::SemanticEnvelope::StatusReminder)
+            )
+        ))
+    );
+    assert!(!event_log_contains_any_source(&h, |event| matches!(event,
+        Event::AgentPromptSteered(prompt) if prompt.text.contains("stale second alert")
+    )));
+    let execution = &h.agent_runtime.agent_registry.agents[&cid].execution;
+    assert!(execution.fired_context_size_alerts.is_empty());
+    assert_eq!(execution.context_input_tokens, None);
 
     assert!(!event_log_contains_any_source(&h, |event| matches!(
         event,

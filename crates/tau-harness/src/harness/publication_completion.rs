@@ -628,7 +628,6 @@ impl Harness {
                     *disposition = GatedFinalDisposition::Accept {
                         terminal: Box::new(CommittedGatedFinal {
                             response: response.clone(),
-                            response_contains_compaction: false,
                             input_tokens: response
                                 .usage
                                 .as_ref()
@@ -1131,6 +1130,18 @@ impl Harness {
         completion: AgentPublishCompletion,
         through: tau_proto::AgentHead,
     ) {
+        self.complete_agent_publish_with_event(cid, completion, through, None);
+    }
+
+    /// Use the admitted event for response effects. The folded head can
+    /// point at deferred input materialized after the response.
+    pub(super) fn complete_agent_publish_with_event(
+        &mut self,
+        cid: &AgentId,
+        completion: AgentPublishCompletion,
+        through: tau_proto::AgentHead,
+        event: Option<&Event>,
+    ) {
         if let AgentPublishCompletion::InlineCompactionDispatch { model, generation } = completion {
             if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
                 && generation == agent.dispatch.inline_compaction_generation
@@ -1225,6 +1236,33 @@ impl Harness {
                 .provider_terminal_timing
                 .start_stage(provider_terminal_timing::ProviderTerminalStage::CommitGatedReducer);
             let off_branch = self.owner_node_is_off_branch(cid, |_| through.as_option());
+            if let GatedFinalDisposition::Accept { terminal } = &disposition
+                && self
+                    .agent_runtime
+                    .agent_registry
+                    .agents
+                    .get(cid)
+                    .and_then(|agent| agent.dispatch.pending_cancel.as_ref())
+                    .and_then(|pending| pending.agent_prompt_id.as_ref())
+                    .is_some_and(|prompt_id| prompt_id != &terminal.response.agent_prompt_id)
+            {
+                // This earlier terminal remains durable, but a later
+                // prompt owns every live completion effect.
+                self.runtime_io.provider_terminal_timing.finish_stage(
+                    provider_terminal_timing::ProviderTerminalStage::CommitGatedReducer,
+                );
+                return;
+            }
+            // Read the actual append: cancellation can strip prepared output,
+            // and a challenge still commits its assistant entry. Retire the
+            // old window before a reminder can fold queued alert prompts.
+            let inline_compaction = !off_branch
+                && matches!(event, Some(Event::ProviderResponseFinished(response))
+                    if Self::contains_inline_compaction(&response.output_items));
+            if inline_compaction {
+                self.clear_agent_context_usage(cid);
+                self.begin_new_agent_context(cid);
+            }
             match disposition {
                 GatedFinalDisposition::Challenge { challenge, .. } => {
                     for trailer in response_trailers {
@@ -1261,26 +1299,10 @@ impl Harness {
                     }
                 }
                 GatedFinalDisposition::Accept { mut terminal } => {
-                    let cancellation_owns_other_prompt = self
-                        .agent_runtime
-                        .agent_registry
-                        .agents
-                        .get(cid)
-                        .and_then(|agent| agent.dispatch.pending_cancel.as_ref())
-                        .and_then(|pending| pending.agent_prompt_id.as_ref())
-                        .is_some_and(|prompt_id| prompt_id != &terminal.response.agent_prompt_id);
-                    if cancellation_owns_other_prompt {
-                        // This earlier terminal remains durable, but a later
-                        // prompt owns every live completion effect.
-                        self.runtime_io.provider_terminal_timing.finish_stage(
-                            provider_terminal_timing::ProviderTerminalStage::CommitGatedReducer,
-                        );
-                        return;
-                    }
                     // Navigation can commit before a parked response. Neither
                     // its own usage nor the selected branch's baseline may
                     // activate the abandoned response's alert policy.
-                    if off_branch {
+                    if off_branch || inline_compaction {
                         terminal.input_tokens = None;
                         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
                             agent.turn.terminal_context_size_alerts.clear();

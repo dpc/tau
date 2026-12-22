@@ -8591,9 +8591,25 @@ fn catalog_notices_follow_effective_tools_without_waking_or_changing_declaration
         h.resolve_enabled_tool_spec_for_prompt(&ToolName::new("shell"), &back.agent_prompt_id)
             .is_some()
     );
-    finish(&mut h, &back);
-    h.begin_new_agent_context(&cid);
-    let rebuilt = submit(&mut h, 4);
+    // The status reminder must see the new declaration immediately.
+    h.report_agent_work_status(
+        &cid,
+        crate::WorkStatusReport::new(
+            tau_proto::AgentWorkStatusPhase::Working,
+            "finish gate".to_owned(),
+        )
+        .expect("valid work status report"),
+    )
+    .expect("working");
+    let mut response =
+        provider_text_response(&back.agent_prompt_id, back.agent_id.clone(), "ignored");
+    response.output_items = vec![tau_proto::ContextItem::Compaction(
+        tau_proto::OpaqueProviderItem::from_raw_json(r#"{"type":"compaction"}"#)
+            .expect("valid compaction item"),
+    )];
+    h.handle_provider_response_finished(response)
+        .expect("challenge");
+    let rebuilt = read_nth_prompt_created(&h, 4);
     assert!(!prompt_context_contains(&rebuilt, "<tool_availability"));
     assert!(
         rebuilt

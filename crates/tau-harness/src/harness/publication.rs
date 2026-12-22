@@ -3811,7 +3811,7 @@ impl Harness {
             // output constraint to a different or uncorrelated occurrence.
             let mut completion = completion;
             completion.retain_matching_response_schema(&event);
-            self.complete_agent_publish(&cid, completion, through);
+            self.complete_agent_publish_with_event(&cid, completion, through, Some(&event));
         }
         #[cfg(feature = "output-length-test-barrier")]
         if let Some(cut) = typed_receipt_cut {

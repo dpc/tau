@@ -3641,6 +3641,14 @@ impl Harness {
         self.agent_context_usage_at(agent_id, tree.head())
     }
 
+    /// Inline compaction changes the context even when the final-status
+    /// guard challenges the response. Its usage measured the old context.
+    pub(super) fn contains_inline_compaction(output_items: &[tau_proto::ContextItem]) -> bool {
+        output_items
+            .iter()
+            .any(|item| matches!(item, tau_proto::ContextItem::Compaction(_)))
+    }
+
     /// Returns the newest model-qualified usage on one selected branch without
     /// crossing a compaction boundary.
     pub(super) fn agent_context_usage_at(
@@ -3659,6 +3667,11 @@ impl Harness {
             let node = tree.node(node_id)?;
             match &node.entry {
                 tau_core::AgentEntry::Compaction { .. } => return None,
+                tau_core::AgentEntry::AssistantResponse { output_items, .. }
+                    if Self::contains_inline_compaction(output_items.as_slice()) =>
+                {
+                    return None;
+                }
                 tau_core::AgentEntry::AssistantResponse { .. }
                     if tree.is_exec_final_node(node_id) =>
                 {

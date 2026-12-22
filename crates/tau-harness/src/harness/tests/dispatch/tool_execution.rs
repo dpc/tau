@@ -5711,6 +5711,15 @@ fn off_branch_context_alert_neither_activates_nor_spends_the_threshold() {
 
 #[test]
 fn off_branch_finish_cannot_spend_alerts_against_sibling_usage() {
+    check_off_branch_usage(false);
+}
+
+#[test]
+fn off_branch_inline_compaction_preserves_sibling_usage() {
+    check_off_branch_usage(true);
+}
+
+fn check_off_branch_usage(inline: bool) {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("start");
     let cid = ensure_test_user_agent(&mut h);
@@ -5747,12 +5756,22 @@ fn off_branch_finish_cannot_spend_alerts_against_sibling_usage() {
             .context_input_tokens,
         Some(tau_proto::TokenCount::new(101))
     );
-    h.handle_provider_response_finished(provider_text_response(
-        &prompt.agent_prompt_id,
-        prompt.agent_id.clone(),
-        "done",
-    ))
-    .expect("response");
+    let mut response =
+        provider_text_response(&prompt.agent_prompt_id, prompt.agent_id.clone(), "done");
+    if inline {
+        response.output_items = vec![tau_proto::ContextItem::Compaction(
+            tau_proto::OpaqueProviderItem::from_raw_json(r#"{"type":"compaction"}"#)
+                .expect("valid compaction item"),
+        )];
+    }
+    h.handle_provider_response_finished(response)
+        .expect("response");
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .execution
+            .context_input_tokens,
+        Some(tau_proto::TokenCount::new(101))
+    );
     assert_eq!(
         event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
         2

@@ -87,8 +87,6 @@ pub(crate) struct FinalChallenge {
 pub(crate) struct CommittedGatedFinal {
     /// Exact committed provider response.
     pub(super) response: ProviderResponseFinished,
-    /// Whether the response carries a compaction projection.
-    pub(super) response_contains_compaction: bool,
     /// Prompt input tokens used by context-size alert policy.
     pub(super) input_tokens: Option<u64>,
     /// Captured context-size alert policy for the prompt.

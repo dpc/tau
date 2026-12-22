@@ -783,7 +783,6 @@ impl Harness {
             .context_limits
             .remove(&response.agent_prompt_id);
         let assistant_text = projection.assistant_text;
-        let response_contains_compaction = projection.contains_compaction;
         let response_owner_is_selected = self
             .agent_runtime
             .agent_registry
@@ -995,7 +994,6 @@ impl Harness {
                     } else {
                         tool_effect.clone()
                     },
-                    response_contains_compaction,
                     input_tokens,
                     &context_size_alerts,
                     is_non_tool_ext_query,
@@ -1013,7 +1011,6 @@ impl Harness {
                 &response,
                 policy,
                 tool_effect,
-                response_contains_compaction,
                 input_tokens,
                 &context_size_alerts,
                 is_non_tool_ext_query,
@@ -4697,7 +4694,6 @@ impl Harness {
         response: &ProviderResponseFinished,
         policy: prepared_ordinary_provider_terminal::PreparedOrdinaryTerminalPolicy,
         tool_effect: CommittedOutputLengthToolEffect,
-        response_contains_compaction: bool,
         input_tokens: Option<u64>,
         context_size_alerts: &BTreeMap<String, tau_config::settings::ContextSizeAlert>,
         is_non_tool_ext_query: bool,
@@ -4738,7 +4734,6 @@ impl Harness {
                     provider_terminal_timing::ProviderTerminalStage::RetainedPlanClone,
                     response,
                 ),
-                response_contains_compaction,
                 input_tokens,
                 context_size_alerts: context_size_alerts.clone(),
                 is_non_tool_ext_query,
@@ -4856,7 +4851,6 @@ impl Harness {
     ) {
         let CommittedGatedFinal {
             response,
-            response_contains_compaction,
             input_tokens,
             context_size_alerts,
             is_non_tool_ext_query,
@@ -4898,10 +4892,7 @@ impl Harness {
                     | ProviderStopReason::Error
                     | ProviderStopReason::RepetitionDetected
             );
-        if response_contains_compaction {
-            self.clear_agent_context_usage(cid);
-            self.begin_new_agent_context(cid);
-        } else if successful {
+        if successful {
             self.queue_crossed_context_size_alerts_for_prompt(
                 cid,
                 &response.agent_prompt_id,

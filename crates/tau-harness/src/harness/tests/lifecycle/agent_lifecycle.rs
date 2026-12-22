@@ -3724,12 +3724,13 @@ fn canceled_retained_tool_terminal_never_dispatches_calls() {
 /// cold replay preserves each fact exactly once.
 #[test]
 fn parked_provider_terminal_cancellation_arbitrates_once() {
-    for (post_tool, challenged, output_length) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (true, true, false),
-        (false, true, true),
+    for (post_tool, challenged, output_length, inline) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (false, true, false, false),
+        (true, true, false, false),
+        (false, true, true, false),
+        (false, false, false, true),
     ] {
         let td = TempDir::new().expect("tempdir");
         let state = td
@@ -3757,7 +3758,7 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
                 "terminal-race".to_owned(),
                 tau_config::settings::CompactionPolicy {
                     threshold: path_tau_config_settings::CompactionPolicyThreshold::Tokens(1),
-                    enable: true,
+                    enable: !inline,
                     when: tau_config::settings::ContextPolicyWhen {
                         idle: None,
                         at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
@@ -3837,6 +3838,12 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
             response_received_tokens: 1,
             ..Default::default()
         });
+        if inline {
+            response.output_items = vec![tau_proto::ContextItem::Compaction(
+                tau_proto::OpaqueProviderItem::from_raw_json(r#"{"type":"compaction"}"#)
+                    .expect("valid compaction item"),
+            )];
+        }
         h.handle_provider_response_finished(response)
             .expect("park provider terminal");
         if challenged {
@@ -3867,7 +3874,7 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
                 "post_tool={post_tool}"
             );
         };
-        let cancel_before_pass = challenged && !post_tool;
+        let cancel_before_pass = inline || (challenged && !post_tool);
         if cancel_before_pass {
             cancel(&mut h);
         }
@@ -3975,6 +3982,20 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
                     ..
                 }
             ));
+        }
+        if inline {
+            assert!(response.automatic_compaction_decision.is_none());
+            assert_eq!(
+                agent.execution.context_input_tokens,
+                Some(tau_proto::TokenCount::new(250))
+            );
+            assert_eq!(
+                agent.execution.context_usage_model,
+                Some("test/model".into())
+            );
+            assert!(agent.dispatch.catalog.is_some());
+            h.shutdown().expect("shutdown");
+            continue;
         }
         let decision = response
             .automatic_compaction_decision
@@ -4112,7 +4133,6 @@ fn earlier_gated_terminal_cannot_claim_later_prompt_cancellation() {
             disposition: GatedFinalDisposition::Accept {
                 terminal: Box::new(CommittedGatedFinal {
                     response: response.clone(),
-                    response_contains_compaction: false,
                     input_tokens: None,
                     context_size_alerts: Default::default(),
                     is_non_tool_ext_query: false,
