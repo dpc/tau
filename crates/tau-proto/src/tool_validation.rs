@@ -2,6 +2,7 @@
 //!
 //! These rules follow `SPEC-tau-core-tool-validation`.
 
+use std::cmp::Ordering;
 use std::error::Error;
 use std::{collections as path_std_collections, fmt};
 
@@ -1019,7 +1020,9 @@ fn json_enum_value_matches(allowed: &serde_json::Value, value: &CborValue) -> bo
         (serde_json::Value::Null, CborValue::Null) => true,
         (serde_json::Value::Bool(allowed), CborValue::Bool(value)) => allowed == value,
         (serde_json::Value::String(allowed), CborValue::Text(value)) => allowed == value,
-        (serde_json::Value::Number(allowed), value) => json_number_matches(allowed, value),
+        (serde_json::Value::Number(allowed), value) => {
+            compare_cbor_json_numbers(value, allowed) == Some(Ordering::Equal)
+        }
         (serde_json::Value::Array(allowed), CborValue::Array(values)) => {
             allowed.len() == values.len()
                 && allowed
@@ -1034,42 +1037,43 @@ fn json_enum_value_matches(allowed: &serde_json::Value, value: &CborValue) -> bo
     }
 }
 
-/// Compares a JSON number with a CBOR number without reinterpreting a JSON
-/// integer through `f64`.
-fn json_number_matches(allowed: &serde_json::Number, value: &CborValue) -> bool {
-    if let Some(allowed) = allowed.as_i64() {
-        return match value {
-            CborValue::Integer(value) => i128::from(*value) == i128::from(allowed),
-            CborValue::Float(value) => float_matches_integer(*value, i128::from(allowed)),
-            _ => false,
-        };
-    }
-    if let Some(allowed) = allowed.as_u64() {
-        return match value {
-            CborValue::Integer(value) => i128::from(*value) == i128::from(allowed),
-            CborValue::Float(value) => float_matches_integer(*value, i128::from(allowed)),
-            _ => false,
-        };
-    }
-    let Some(allowed) = allowed.as_f64() else {
-        return false;
-    };
-    match value {
-        CborValue::Integer(value) => float_matches_integer(allowed, i128::from(*value)),
-        CborValue::Float(value) => allowed.is_finite() && value.is_finite() && allowed == *value,
-        _ => false,
+/// Orders a CBOR number against a JSON number without rounding either integer.
+fn compare_cbor_json_numbers(value: &CborValue, bound: &serde_json::Number) -> Option<Ordering> {
+    let integer_bound = bound
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| bound.as_u64().map(i128::from));
+    match (value, integer_bound) {
+        (CborValue::Integer(value), Some(bound)) => Some(i128::from(*value).cmp(&bound)),
+        (CborValue::Integer(value), None) => {
+            compare_float_integer(bound.as_f64()?, i128::from(*value)).map(Ordering::reverse)
+        }
+        (CborValue::Float(value), Some(bound)) => compare_float_integer(*value, bound),
+        (CborValue::Float(value), None) if value.is_finite() => value.partial_cmp(&bound.as_f64()?),
+        _ => None,
     }
 }
 
-/// Compares a finite float with a CBOR integer without rounding the integer.
-fn float_matches_integer(float: f64, integer: i128) -> bool {
+/// Orders a finite float against an integer in the CBOR integer range.
+fn compare_float_integer(float: f64, integer: i128) -> Option<Ordering> {
+    // CBOR represents integers in [-2^64, 2^64 - 1].
     const CBOR_INTEGER_LIMIT: f64 = 18_446_744_073_709_551_616.0;
 
-    float.is_finite()
-        && float.fract() == 0.0
-        && (float == -CBOR_INTEGER_LIMIT
-            || (-CBOR_INTEGER_LIMIT..CBOR_INTEGER_LIMIT).contains(&float))
-        && float as i128 == integer
+    if !float.is_finite() {
+        return None;
+    }
+    if float < -CBOR_INTEGER_LIMIT {
+        return Some(Ordering::Less);
+    }
+    if CBOR_INTEGER_LIMIT <= float {
+        return Some(Ordering::Greater);
+    }
+    // The cast truncates toward zero. If it lands on the integer, the
+    // fractional part decides which side of the integer the float is on.
+    match (float as i128).cmp(&integer) {
+        Ordering::Equal => float.fract().partial_cmp(&0.0),
+        order => Some(order),
+    }
 }
 
 /// Matches a JSON object against a CBOR map without admitting duplicate or
@@ -1425,55 +1429,16 @@ fn validate_number_schema(
             "number must be finite",
         ));
     }
-    if let Some(minimum) = schema.get("minimum").and_then(serde_json::Value::as_i64)
-        && let Some(integer) = cbor_integer_as_i128(value)
-        && integer < i128::from(minimum)
+    if let Some(minimum) = schema.get("minimum").and_then(serde_json::Value::as_number)
+        && compare_cbor_json_numbers(value, minimum) == Some(Ordering::Less)
     {
         return Err(ToolArgumentValidationError::new(
             path,
             format!("must be at least {minimum}"),
         ));
     }
-    if let Some(minimum) = schema.get("minimum").and_then(serde_json::Value::as_u64)
-        && let Some(integer) = cbor_integer_as_i128(value)
-        && integer < i128::from(minimum)
-    {
-        return Err(ToolArgumentValidationError::new(
-            path,
-            format!("must be at least {minimum}"),
-        ));
-    }
-    if let Some(maximum) = schema.get("maximum").and_then(serde_json::Value::as_i64)
-        && let Some(integer) = cbor_integer_as_i128(value)
-        && i128::from(maximum) < integer
-    {
-        return Err(ToolArgumentValidationError::new(
-            path,
-            format!("must be at most {maximum}"),
-        ));
-    }
-    if let Some(maximum) = schema.get("maximum").and_then(serde_json::Value::as_u64)
-        && let Some(integer) = cbor_integer_as_i128(value)
-        && i128::from(maximum) < integer
-    {
-        return Err(ToolArgumentValidationError::new(
-            path,
-            format!("must be at most {maximum}"),
-        ));
-    }
-    let Some(number) = cbor_number_as_f64(value) else {
-        return Ok(());
-    };
-    if let Some(minimum) = schema.get("minimum").and_then(serde_json::Value::as_f64)
-        && number < minimum
-    {
-        return Err(ToolArgumentValidationError::new(
-            path,
-            format!("must be at least {minimum}"),
-        ));
-    }
-    if let Some(maximum) = schema.get("maximum").and_then(serde_json::Value::as_f64)
-        && maximum < number
+    if let Some(maximum) = schema.get("maximum").and_then(serde_json::Value::as_number)
+        && compare_cbor_json_numbers(value, maximum) == Some(Ordering::Greater)
     {
         return Err(ToolArgumentValidationError::new(
             path,
@@ -1481,24 +1446,6 @@ fn validate_number_schema(
         ));
     }
     Ok(())
-}
-
-fn cbor_integer_as_i128(value: &CborValue) -> Option<i128> {
-    match value {
-        CborValue::Integer(value) => Some((*value).into()),
-        _ => None,
-    }
-}
-
-fn cbor_number_as_f64(value: &CborValue) -> Option<f64> {
-    match value {
-        CborValue::Integer(value) => {
-            let value: i128 = (*value).into();
-            Some(value as f64)
-        }
-        CborValue::Float(value) => Some(*value),
-        _ => None,
-    }
 }
 
 fn cbor_type_name(value: &CborValue) -> &'static str {

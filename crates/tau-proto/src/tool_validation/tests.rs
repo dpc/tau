@@ -295,6 +295,87 @@ fn validation_error_rejects_non_finite_and_imprecise_numbers() {
     );
 }
 
+/// Checks inclusive numeric bounds across call validation and registration.
+#[test]
+fn mixed_numeric_bounds_are_exact() {
+    use serde_json::json;
+
+    let above_exact = 9_007_199_254_740_993_i64;
+    let exact = 9_007_199_254_740_992.0;
+    let cbor_min_float = -18_446_744_073_709_551_616.0;
+    let cbor_min = CborValue::Integer(
+        (-18_446_744_073_709_551_616_i128)
+            .try_into()
+            .expect("negative CBOR integer limit"),
+    );
+    let int = |value: i64| CborValue::Integer(value.into());
+    let float = CborValue::Float;
+    for (keyword, bound, value, valid) in [
+        ("maximum", json!(exact), int(above_exact), false),
+        ("minimum", json!(above_exact), float(exact), false),
+        ("minimum", json!(-exact), int(-above_exact), false),
+        ("maximum", json!(u64::MAX), float(-cbor_min_float), false),
+        ("minimum", json!(-0.5), int(0), true),
+        ("maximum", json!(-0.5), int(0), false),
+        ("minimum", json!(0), float(-0.5), false),
+        ("maximum", json!(0), float(0.5), false),
+        ("minimum", json!(cbor_min_float), cbor_min.clone(), true),
+        ("maximum", json!(cbor_min_float), cbor_min, true),
+        ("maximum", json!(0), float(-0.0), true),
+        ("minimum", json!(0), float(f64::MAX), true),
+        ("minimum", json!(0), float(-f64::MAX), false),
+    ] {
+        let mut tool = strict_tool(json!({
+            "type": "object",
+            "properties": {
+                "value": {"type": "number", (keyword): bound}
+            },
+            "required": ["value"]
+        }));
+        let case = format!("{value:?} with {keyword} {bound}");
+        let arguments = CborValue::Map(vec![(CborValue::Text("value".into()), value)]);
+        tool.examples.push(ToolExample {
+            id: "bound".into(),
+            title: None,
+            arguments: arguments.clone(),
+            note: None,
+            subcommand: None,
+        });
+        let ordinary = validate_tool_arguments(&tool, &arguments);
+        assert_eq!(ordinary.is_ok(), valid, "{case}: {ordinary:?}");
+        assert_eq!(
+            validate_tool_arguments_redacted(&tool, &arguments),
+            ordinary,
+            "{case}"
+        );
+        assert_eq!(validate_tool_examples(&tool).is_ok(), valid, "{case}");
+    }
+}
+
+/// Integer string repair must still satisfy the declared numeric bound.
+#[test]
+fn repaired_integer_must_satisfy_float_bound() {
+    let tool = strict_tool(serde_json::json!({
+        "type": "object",
+        "properties": {
+            "value": {"type": "integer", "maximum": 9007199254740992.0}
+        },
+        "required": ["value"]
+    }));
+    let arguments = |text: &str| {
+        CborValue::Map(vec![(
+            CborValue::Text("value".into()),
+            CborValue::Text(text.into()),
+        )])
+    };
+    let at_maximum = repair_tool_arguments(&tool, &arguments("9007199254740992"))
+        .expect("an integer on the bound is valid");
+    validate_tool_arguments(&tool, &at_maximum.arguments).expect("valid repaired arguments");
+    let over_maximum = repair_tool_arguments(&tool, &arguments("9007199254740993"))
+        .expect("repair parses the integer before revalidation");
+    assert!(validate_tool_arguments(&tool, &over_maximum.arguments).is_err());
+}
+
 /// Ensures enum membership compares integer and float representations by exact
 /// numeric value in both directions, including negative values and signed zero.
 #[test]
