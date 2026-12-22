@@ -778,7 +778,7 @@ fn compaction_growth_stop_survives_restart_before_checkpoint() {
 fn partial_restart_oracle(grew: bool) {
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
-    let (agent_id, started, suffix_end);
+    let (agent_id, started, suffix_end, original_turn);
     {
         let mut h = quiet_standalone_provider_harness_for_with_start_reason_and_storage_mode(
             "s1",
@@ -795,6 +795,7 @@ fn partial_restart_oracle(grew: bool) {
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("retained activation".to_owned()))
             .expect("inference");
         let mut prompt = read_nth_prompt_created(&h, 0);
+        original_turn = tau_proto::AgentOuterTurnId::for_prompt(&prompt.agent_prompt_id);
         h.handle_provider_response_finished(context_overflow_response(&prompt))
             .expect("recovery");
         let mut index = 1;
@@ -866,6 +867,17 @@ fn partial_restart_oracle(grew: bool) {
     enable_backend_capacity_compaction(&mut h);
     let inference = read_nth_prompt_created(&h, 0);
     assert_eq!(inference.operation, tau_proto::PromptOperation::Inference);
+    assert_eq!(
+        h.session_runtime
+            .agent_store
+            .agent(agent_id.as_str())
+            .expect("agent")
+            .prompt_started(&inference.agent_prompt_id)
+            .expect("resumed start")
+            .outer_turn_id
+            .as_ref(),
+        Some(&original_turn)
+    );
     let text = serde_json::to_string(&inference.context).expect("context");
     for marker in ["large summary", "retained-B", "retained activation"] {
         assert_eq!(text.matches(marker).count(), 1, "{marker}");

@@ -198,41 +198,84 @@ impl AgentTree {
         if self.selected_status_challenge(source, head).is_some() {
             return self.outer_turns.active.clone();
         }
-        let turn = self.response_continuation_outer_turn()?;
         if self.pending_inference_boundary().is_some() {
-            return Some(turn);
+            return self.response_continuation_outer_turn();
         }
-        // Standalone preflight hides the ordinary boundary. Check the
-        // immediate source too: fresh input can trigger its own preflight
-        // on a branch that still contains older, claimed continuations.
-        let through = match compaction {
-            Some(StandaloneCompactionRecovery::AwaitingCheckpoint { through, .. }) => *through,
+        // Standalone preflight hides the ordinary boundary. Its source can
+        // already own the turn before the first explicit Continue.
+        let id = match compaction {
+            Some(StandaloneCompactionRecovery::AwaitingCheckpoint {
+                transaction_id,
+                through,
+                ..
+            }) => {
+                if !self.is_ancestor_head(*through, head) {
+                    return None;
+                }
+                transaction_id
+            }
             Some(
                 StandaloneCompactionRecovery::Interrupted(started)
                 | StandaloneCompactionRecovery::RejectedAwaitingFailure { started, .. }
                 | StandaloneCompactionRecovery::AwaitingOutputLengthContinuation { started, .. },
-            ) => started.resume_through?,
+            ) => &started.transaction_id,
             Some(StandaloneCompactionRecovery::AwaitingContextRetreat { failed, .. }) => {
-                failed.resume_through?
+                &failed.transaction_id
             }
-            _ => match inference {
-                Some(InferenceDispatchRecovery::ContextRecoveryRequired(checkpoint)) => {
-                    checkpoint.through
-                }
-                _ => return None,
-            },
+            _ => {
+                let InferenceDispatchRecovery::ContextRecoveryRequired(checkpoint) = inference?
+                else {
+                    return None;
+                };
+                return (&source.checkpoint == checkpoint
+                    && source.recovery_disposition.plans_compaction()
+                    && self.inference_checkpoint_allows_interrupted_retry(checkpoint)
+                    && self.response_continuation_dispatch_is_selected(source))
+                .then(|| self.outer_turns.active.clone())
+                .flatten();
+            }
         };
-        if !self.is_ancestor_head(through, head)
+        self.compaction_source_turn(source, id)
+    }
+
+    /// Prove ownership against the original resume watermark, not merely
+    /// the current head: a later activation can have its own preflight.
+    fn compaction_source_turn(
+        &self,
+        source: &InferenceDispatchFold,
+        id: &tau_proto::CompactionTransactionId,
+    ) -> Option<tau_proto::AgentOuterTurnId> {
+        let started = &self.compaction_transactions.get(id)?.started;
+        let resume = started.resume_through?;
+        if !self.is_ancestor_head(resume, self.head.map_or(AgentHead::Root, AgentHead::Node))
             || !self.response_continuation_dispatch_is_selected(source)
+            // A completed tool round can start a new reasoning run even
+            // when its own length-owned checkpoint cannot be retried.
+            || (!source.rearms_output_length
+                && !self.inference_checkpoint_allows_interrupted_retry(&source.checkpoint))
         {
             return None;
         }
-        (source.recovery_disposition.plans_compaction()
-            || source.provider_stop_reason == Some(tau_proto::ProviderStopReason::Continue)
-            || self
-                .completed_tool_round_head(source)
-                .is_some_and(|node| self.is_ancestor_head(node, head)))
-        .then_some(turn)
+        let boundary = if source.recovery_disposition.plans_compaction() {
+            let prompt = match &started.trigger {
+                tau_proto::StandaloneCompactionTrigger::ReactivePreflightFailure {
+                    failed_agent_prompt_id,
+                    ..
+                } => failed_agent_prompt_id,
+                _ => self.reactive_compaction_source_prompt(id)?,
+            };
+            if prompt != &source.checkpoint.agent_prompt_id {
+                return None;
+            }
+            source.checkpoint.through
+        } else if source.provider_stop_reason == Some(tau_proto::ProviderStopReason::Continue) {
+            AgentHead::Node(source.response_node?)
+        } else {
+            self.completed_tool_round_head(source)?
+        };
+        self.is_ancestor_head(boundary, resume)
+            .then(|| self.outer_turns.active.clone())
+            .flatten()
     }
 
     /// Return the latest selected challenge's response and reminder nodes.
@@ -309,44 +352,49 @@ impl AgentTree {
 
     /// A terminal preflight failure settles the response it covered, even
     /// if the process stopped before the ordinary idle transition.
-    fn response_preflight_failed(&self) -> bool {
-        let Some((source, through)) = self.unclaimed_response() else {
-            return false;
-        };
-        let Some(StandaloneCompactionRecovery::Blocked { failed, .. }) =
-            self.standalone_compaction_recovery()
-        else {
-            return false;
-        };
-        self.compaction_transactions
-            .get(&failed.transaction_id)
-            .and_then(|transaction| transaction.failure_event_seq)
-            .is_some_and(|seq| seq.get() > source.durable_event_seq.get())
-            && failed.resume_through.is_some_and(|resume| {
-                self.is_ancestor_head(through, resume)
-                    && self.is_ancestor_head(
-                        resume,
-                        self.head.map_or(AgentHead::Root, AgentHead::Node),
-                    )
-            })
+    fn failed_preflight_turn(
+        &self,
+        failed: &tau_proto::AgentStandaloneCompactionFailed,
+    ) -> Option<tau_proto::AgentOuterTurnId> {
+        // Explicit debt can remain selected across unrelated branch work.
+        // For tools or reactive plans only the latest dispatch can own it.
+        let source = self
+            .unclaimed_response()
+            .map(|(source, _)| source)
+            .or_else(|| {
+                self.inference_dispatches
+                    .get(self.inference_dispatch_order.last()?)
+            })?;
+        let failure = self
+            .compaction_transactions
+            .get(&failed.transaction_id)?
+            .failure_event_seq?;
+        if failure.get() <= source.durable_event_seq.get() {
+            return None;
+        }
+        self.compaction_source_turn(source, &failed.transaction_id)
     }
 
     /// Repair the narrow crash cut after a continuation's final response
     /// or failed preflight commits but before its ordinary outer-turn finish.
-    /// Other recovery families keep their own compaction, tool, and
-    /// output-length ownership.
     #[must_use]
     pub fn response_continuation_finish_repair(&self) -> Option<tau_proto::AgentOuterTurnId> {
-        let turn = self.response_continuation_outer_turn()?;
-        (self.pending_tool_rounds.is_empty()
-            && (self.settled_continuation_successor().is_some()
-                || self.response_preflight_failed())
-            // Active standalone recovery hides the ordinary boundary while
-            // retaining ownership of the successor, including after tools.
-            && matches!(self.standalone_compaction_recovery(),
-                None | Some(StandaloneCompactionRecovery::Blocked { .. }))
-            && self.pending_inference_boundary().is_none())
-        .then_some(turn)
+        if !self.pending_tool_rounds.is_empty() || self.pending_inference_boundary().is_some() {
+            return None;
+        }
+        // Active standalone recovery hides the ordinary boundary while
+        // retaining ownership of the successor, including after tools.
+        match self.standalone_compaction_recovery() {
+            Some(StandaloneCompactionRecovery::Blocked { failed, .. }) => {
+                if let Some(turn) = self.failed_preflight_turn(&failed) {
+                    return Some(turn);
+                }
+            }
+            None => {}
+            Some(_) => return None,
+        }
+        self.settled_continuation_successor()?;
+        self.response_continuation_outer_turn()
     }
 
     fn settled_continuation_successor(&self) -> Option<&InferenceDispatchFold> {

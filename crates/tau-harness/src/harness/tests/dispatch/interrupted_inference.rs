@@ -1505,6 +1505,81 @@ fn interrupted_post_compaction_checkpoint_before_prompt_start_recovers() {
     h.shutdown().expect("shutdown");
 }
 
+/// Once a length continuation completes a tool round, the round owns fresh
+/// inference even though its source checkpoint itself is not retryable.
+#[test]
+fn rearmed_tool_compaction_retains_inherited_turn_before_checkpoint() {
+    use crate::harness::tests::lifecycle::reasoning_only_length_response;
+    use crate::harness::tests::lifecycle::response_continuation::{
+        enable_partial_preflight, partial_response,
+    };
+    let temp = TempDir::new().expect("temp");
+    let state = temp.path();
+    let mut h = quiet_provider_harness(state).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("answer".into()))
+        .expect("dispatch");
+    let first = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(partial_response(&first))
+        .expect("partial");
+    let second = read_nth_prompt_created(&h, 1);
+    h.handle_provider_response_finished(reasoning_only_length_response(&second, 3))
+        .expect("length");
+    let successor = read_nth_prompt_created(&h, 2);
+    enable_partial_preflight(&mut h);
+    let mut response = provider_tool_response(
+        &successor,
+        "rearm",
+        "missing_tool",
+        CborValue::Map(Vec::new()),
+    );
+    response.usage = partial_response(&successor).usage;
+    h.handle_provider_response_finished(response)
+        .expect("tool response");
+    h.drain_publish_idle_dispatches();
+    let compact = read_nth_prompt_created(&h, 3);
+    h.handle_provider_response_finished(standalone_compaction_success_response(
+        &compact, "Summary",
+    ))
+    .expect("compact");
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(first.agent_id.as_str())
+        .expect("records");
+    let end = records
+        .iter()
+        .position(|r| matches!(r.event, Event::AgentCompacted(_)))
+        .expect("compaction");
+    let cut = &records[..=end];
+    let tree = tau_core::AgentTree::from_events(first.agent_id.clone(), cut);
+    assert!(
+        tree.output_length_lineage_owner_for_prompt(&successor.agent_prompt_id)
+            .is_some()
+    );
+    assert!(tree.output_length_response_rearms_budget(&successor.agent_prompt_id));
+    h.shutdown().expect("shutdown");
+    install_agent_crash_cut(state, first.agent_id.as_str(), cut);
+    let mut restored =
+        quiet_provider_harness_with_start_reason(state, tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    let fresh = read_nth_prompt_created(&restored, 0);
+    let tree = restored
+        .session_runtime
+        .agent_store
+        .agent(first.agent_id.as_str())
+        .expect("tree");
+    assert_eq!(
+        tree.prompt_started(&fresh.agent_prompt_id)
+            .expect("start")
+            .outer_turn_id,
+        Some(tau_proto::AgentOuterTurnId::for_prompt(
+            &first.agent_prompt_id
+        ))
+    );
+    restored.shutdown().expect("shutdown");
+}
+
 /// Compaction between a real completed tool round and its next inference must
 /// preserve the original turn even if the new checkpoint has no prompt start.
 #[test]
@@ -1574,7 +1649,7 @@ fn interrupted_post_tool_compaction_checkpoint_retains_inherited_turn() {
         )
         .expect("compact success");
         let post = read_nth_prompt_created(&h, if reactive { 3 } else { 2 });
-        let mut cut = h
+        let cut = h
             .session_runtime
             .agent_store
             .snapshot_agent_events_for_test("main")
@@ -1583,7 +1658,7 @@ fn interrupted_post_tool_compaction_checkpoint_retains_inherited_turn() {
         let checkpoint = cut.iter().position(|record| matches!(
             &record.event, Event::AgentInferenceDispatchStarted(checkpoint) if checkpoint.agent_prompt_id == post.agent_prompt_id
         )).expect("post-compaction checkpoint");
-        cut.truncate(checkpoint + 1);
+
         assert_eq!(
             cut.iter()
                 .filter(|record| matches!(record.event, Event::AgentOuterTurnStarted(_)))
@@ -1591,56 +1666,121 @@ fn interrupted_post_tool_compaction_checkpoint_retains_inherited_turn() {
             1
         );
         h.shutdown().expect("shutdown");
-        install_crash_cut(&state, &cut);
-        let mut restored = resume_with_changed_model(&state);
-        let fresh = read_nth_prompt_created(&restored, 0);
-        let tree = restored
-            .session_runtime
-            .agent_store
-            .agent("main")
-            .expect("tree");
-        assert_eq!(
-            tree.prompt_started(&fresh.agent_prompt_id)
-                .expect("fresh start")
-                .outer_turn_id
-                .as_ref(),
-            Some(&original_turn)
-        );
-        restored
-            .handle_provider_response_finished(provider_text_response(
-                &fresh.agent_prompt_id,
-                crate::parse_agent_id("main"),
-                "finished tool continuation",
-            ))
-            .expect("finish");
+        let start = cut
+            .iter()
+            .position(|record| matches!(&record.event, Event::AgentStandaloneCompactionStarted(_)))
+            .expect("compaction start");
+        if reactive {
+            let planned =
+                tau_core::AgentTree::from_events(crate::parse_agent_id("main"), &cut[..start]);
+            assert_eq!(
+                planned.restored_response_turn(
+                    planned.inference_dispatch_recovery().as_ref(),
+                    planned.standalone_compaction_recovery().as_ref()
+                ),
+                Some(original_turn.clone())
+            );
+        }
+        for end in [checkpoint, checkpoint + 1] {
+            install_crash_cut(&state, &cut[..end]);
+            let mut restored = resume_with_changed_model(&state);
+            let fresh = read_nth_prompt_created(&restored, 0);
+            let tree = restored
+                .session_runtime
+                .agent_store
+                .agent("main")
+                .expect("tree");
+            assert_eq!(
+                tree.prompt_started(&fresh.agent_prompt_id)
+                    .expect("fresh start")
+                    .outer_turn_id
+                    .as_ref(),
+                Some(&original_turn)
+            );
+            restored
+                .handle_provider_response_finished(provider_text_response(
+                    &fresh.agent_prompt_id,
+                    crate::parse_agent_id("main"),
+                    "finished tool continuation",
+                ))
+                .expect("finish");
+            let records = restored
+                .session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test("main")
+                .expect("records");
+            assert_eq!(
+                records
+                    .iter()
+                    .filter(|record| matches!(record.event, Event::AgentOuterTurnStarted(_)))
+                    .count(),
+                1
+            );
+            assert_eq!(records.iter().filter(|record| matches!(
+                &record.event, Event::AgentOuterTurnFinished(finished) if finished.outer_turn_id == original_turn
+            )).count(), 1);
+            assert_eq!(
+                records
+                    .iter()
+                    .filter(|record| matches!(record.event, Event::AgentCompacted(_)))
+                    .count(),
+                1
+            );
+            assert!(
+                !event_log_events(&restored)
+                    .iter()
+                    .any(|event| matches!(event, Event::ToolRequest(_) | Event::ToolStarted(_)))
+            );
+            restored.shutdown().expect("shutdown");
+        }
+        assert_compaction_interruption_settles_turn(&state, &cut[..=start], &original_turn);
+    }
+}
+
+/// Both interruption and a crash after publishing its failure owe just the
+/// original finish. A subsequent cold load must leave the transaction paused.
+fn assert_compaction_interruption_settles_turn(
+    state: &Path,
+    cut: &[tau_core::PersistedAgentEvent],
+    turn: &tau_proto::AgentOuterTurnId,
+) {
+    install_crash_cut(state, cut);
+    for attempt in 0..3 {
+        let mut restored = resume_with_changed_model(state);
         let records = restored
             .session_runtime
             .agent_store
             .snapshot_agent_events_for_test("main")
-            .expect("records");
-        assert_eq!(
-            records
-                .iter()
-                .filter(|record| matches!(record.event, Event::AgentOuterTurnStarted(_)))
-                .count(),
-            1
-        );
+            .expect("records")
+            .to_vec();
         assert_eq!(records.iter().filter(|record| matches!(
-            &record.event, Event::AgentOuterTurnFinished(finished) if finished.outer_turn_id == original_turn
+            &record.event, Event::AgentStandaloneCompactionFailed(failed) if failed.reason == tau_proto::StandaloneCompactionFailureReason::Interrupted
         )).count(), 1);
-        assert_eq!(
-            records
-                .iter()
-                .filter(|record| matches!(record.event, Event::AgentCompacted(_)))
-                .count(),
-            1
-        );
-        assert!(
-            !event_log_events(&restored)
-                .iter()
-                .any(|event| matches!(event, Event::ToolRequest(_) | Event::ToolStarted(_)))
-        );
+        assert_eq!(records.iter().filter(|record| matches!(
+            &record.event, Event::AgentOuterTurnFinished(finished) if &finished.outer_turn_id == turn
+        )).count(), 1, "attempt {attempt}");
+        assert!(!records[cut.len()..].iter().any(|record| matches!(
+            record.event,
+            Event::AgentInferenceDispatchStarted(_)
+                | Event::AgentStandaloneCompactionStarted(_)
+                | Event::AgentOuterTurnStarted(_)
+        )));
         restored.shutdown().expect("shutdown");
+        drop(restored);
+        if attempt < 2 {
+            // Restore the fixture's loaded membership after clean shutdown.
+            wait_for_session_unlock(state, "s1");
+            seed_main_agent_loaded(state);
+        }
+        if attempt == 0 {
+            let failure = records
+                .iter()
+                .position(|record| {
+                    matches!(record.event, Event::AgentStandaloneCompactionFailed(_))
+                })
+                .expect("failure");
+            install_crash_cut(state, &records[..=failure]);
+        }
     }
 }
 
