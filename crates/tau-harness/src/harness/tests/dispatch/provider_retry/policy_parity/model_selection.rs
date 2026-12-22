@@ -1,5 +1,7 @@
 //! Model selection must not rewrite the authority of a durable retry.
 
+use tau_config::settings::RoleCompaction;
+
 use super::*;
 
 /// Publishes a selectable alternate without changing the fixture's default.
@@ -107,7 +109,7 @@ fn model_selection_preserves_prepared_durable_retry() {
         .available_roles
         .get_mut(&f.h.config.selected_role)
         .expect("role")
-        .inference_compaction = Some(tau_config::settings::RoleCompaction::Reserve(100_001));
+        .inference_compaction = Some(RoleCompaction::Reserve(100_001));
     let cid = f.ordinary();
     let first = f.request(&cid);
     f.admit(&first);
@@ -232,7 +234,7 @@ fn retry_with_invalidated_reserve_releases_ready_grant() {
         .available_roles
         .get_mut(&f.h.config.selected_role)
         .expect("role")
-        .inference_compaction = Some(tau_config::settings::RoleCompaction::Reserve(window + 1));
+        .inference_compaction = Some(RoleCompaction::Reserve(window + 1));
     for _ in 0..2 {
         f.stage(&retry, tau_proto::ProviderAttemptAdmissionStage::Ready);
     }
