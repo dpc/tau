@@ -2223,6 +2223,66 @@ fn load_result(frames: &Arc<Mutex<Vec<RoutedFrame>>>, key: &str) -> Option<Loade
 }
 
 #[test]
+fn operator_reload_starts_fresh_catalog_even_with_matching_response_history() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    for info in h.provider_runtime.model_info.values_mut() {
+        info.tags
+            .push(tau_proto::ModelTag::new("tools:incremental"));
+    }
+    let shutdown = ToolName::new("shutdown");
+    for role in h.config.available_roles.values_mut() {
+        role.enable_tools.push(shutdown.clone());
+    }
+    let id = completed_delegate(&mut h);
+    let role = h.role_name_for_agent_id(&id);
+    let submit = |h: &mut Harness, index| {
+        h.dispatch_prompt_for_agent(&id, PendingPrompt::user(format!("task {index}")))
+            .expect("dispatch");
+        read_nth_prompt_created(h, index)
+    };
+    let first = submit(&mut h, 1);
+    assert!(first.tools.iter().any(|t| t.name == shutdown));
+    let mut response = provider_text_response(&first.agent_prompt_id, id.clone(), "done");
+    response.provider_response_id = Some("resp_parent".into());
+    h.handle_provider_response_finished(response)
+        .expect("finish");
+    let frames = connect_operator(&mut h);
+    request_unload(&mut h, &request(id.clone()));
+    let mut enable_tools = h.config.available_roles[&role].enable_tools.clone();
+    enable_tools.retain(|t| t != &shutdown);
+    h.handle_ui_role_update(
+        &crate::test_connection_id("operator"),
+        tau_proto::UiRoleUpdate {
+            role,
+            action: tau_proto::UiRoleUpdateAction::SetEnableTools { enable_tools },
+        },
+    )
+    .expect("update role");
+    request_load(&mut h, &id, "load");
+    drive_storage_until(&mut h, |_| load_result(&frames, "load").is_some());
+    assert_eq!(load_result(&frames, "load"), Some(Loaded::Loaded));
+    let next = submit(&mut h, 2);
+    assert_eq!(first.system_prompt, next.system_prompt);
+    assert!(next.context.blocks.starts_with(&first.context.blocks));
+    assert!(next.context.blocks.iter().any(|block| matches!(
+        block,
+        tau_proto::ContextBlock::AssistantResponse(response)
+            if response.provider_response_id.as_deref() == Some("resp_parent")
+    )));
+    assert!(!super::super::lifecycle::prompt_context_contains(
+        &next,
+        "<tool_availability"
+    ));
+    assert!(!next.tools.iter().any(|t| t.name == shutdown));
+    assert!(
+        h.resolve_enabled_tool_spec_for_prompt(&shutdown, &next.agent_prompt_id)
+            .is_none()
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
 fn operator_reload_completed_delegate_before_release_and_after_restart() {
     for restart in [false, true] {
         let td = TempDir::new().expect("tempdir");

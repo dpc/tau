@@ -387,6 +387,12 @@ fn raw_tool_grammars_in_standard_and_lite_websocket_requests() {
             );
 
             anchor.lite_tools = next.body.lite_tools.take();
+            // A fresh harness window can have the same history and prompt
+            // but no loss notice. Replay all surviving declarations.
+            let reset =
+                serde_json::to_value(build_ws_envelope(&config, &request, Some(&anchor), None))
+                    .expect("reset");
+            assert_eq!(reset, fresh);
             let mut changed = tools.clone();
             changed[1].description = Some("replacement".to_owned());
             let changed_request = PromptPayload {
@@ -395,15 +401,46 @@ fn raw_tool_grammars_in_standard_and_lite_websocket_requests() {
             };
             let replacement = build_request(&config, &changed_request, Some(&anchor));
             let body = serde_json::to_value(&replacement).expect("serialize replacement");
+            // Same canonical history, but a fresh harness catalog after
+            // reload or a role change has no loss notice for apply_patch.
+            assert!(body.get("previous_response_id").is_none());
             assert_eq!(
                 body["input"][0]["tools"].as_array().expect("tools").len(),
                 1
             );
             assert_eq!(body["input"][0]["tools"][0]["description"], "replacement");
+            let mut notice = user_text(&tau_proto::SemanticEnvelope::ToolAvailability.render(
+                "Direct tool `apply_patch` is no longer available.\nDirect tool `exec` is available. Use its latest declaration.",
+            ));
+            let ContextItem::Message(message) = &mut notice else {
+                unreachable!()
+            };
+            message.role = ContextRole::System;
+            let live = PromptPayload {
+                context: context_with_response_id(
+                    "resp_parent",
+                    vec![user_text("first")],
+                    vec![assistant_text("answer")],
+                    vec![notice, user_text("second")],
+                ),
+                ..changed_request
+            };
+            let delta =
+                serde_json::to_value(build_ws_envelope(&config, &live, Some(&anchor), None))
+                    .expect("live delta");
+            assert_eq!(delta["previous_response_id"], "resp_parent");
+            assert_eq!(delta["input"][0]["tools"], body["input"][0]["tools"]);
+            // The same notice does not cover a second lost name.
+            let empty = PromptPayload { tools: &[], ..live };
+            let reset =
+                serde_json::to_value(build_ws_envelope(&config, &empty, Some(&anchor), None))
+                    .expect("empty reset");
+            assert!(reset.get("previous_response_id").is_none());
+            assert_eq!(reset["input"][0]["tools"], serde_json::json!([]));
             anchor.lite_tools = replacement.lite_tools;
             let restored = PromptPayload {
                 tools: &changed,
-                ..changed_request
+                ..empty
             };
             let body = serde_json::to_value(build_request(&config, &restored, Some(&anchor)))
                 .expect("restored");

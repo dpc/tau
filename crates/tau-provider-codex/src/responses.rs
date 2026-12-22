@@ -2904,6 +2904,60 @@ fn require_resolved_images(
     Ok(())
 }
 
+/// A socket can outlive the harness catalog window (e.g. saved-agent reload).
+/// Lite can add or replace declarations, but only a chronological harness
+/// notice can represent a removal on a chain. Check presentation only; the
+/// prompt's grants remain authoritative regardless of the result.
+fn lite_removals_represented(
+    previous: &[serde_json::Value],
+    current: &[serde_json::Value],
+    context: &tau_proto::PromptContext,
+    input_start: usize,
+) -> bool {
+    // Unchanged and append-only catalogs need no allocation or history scan.
+    if previous.len() <= current.len()
+        && previous
+            .iter()
+            .zip(current)
+            .all(|(old, new)| old["name"] == new["name"])
+    {
+        return true;
+    }
+    let mut removed = previous
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect::<std::collections::HashSet<_>>();
+    for tool in current {
+        if let Some(name) = tool["name"].as_str() {
+            removed.remove(name);
+        }
+    }
+    if removed.is_empty() {
+        return true;
+    }
+
+    let family = tau_proto::SemanticEnvelope::ToolAvailability.family();
+    for item in borrowed_context_items(context).skip(input_start) {
+        let BorrowedContextItem::Context(ContextItem::Message(message)) = item else {
+            continue;
+        };
+        if message.role == ContextRole::System
+            && let [ContentPart::Text { text }] = message.content.as_slice()
+            && family.matches_whole(text)
+        {
+            for line in text.lines() {
+                if let Some(name) = line
+                    .strip_prefix("Direct tool `")
+                    .and_then(|line| line.strip_suffix("` is no longer available."))
+                {
+                    removed.remove(name);
+                }
+            }
+        }
+    }
+    removed.is_empty()
+}
+
 fn build_request(
     config: &ResponsesConfig,
     request: &PromptPayload<'_>,
@@ -2965,6 +3019,17 @@ fn build_request(
         }
         None
     });
+    let responses_lite = config.mode.is_lite_compatibility();
+    let mut tools: Vec<serde_json::Value> =
+        request.tools.iter().map(convert_tool_definition).collect();
+    let previous_response = previous_response.filter(|(_, start)| {
+        !responses_lite
+            || cached_response_anchor
+                .and_then(|a| a.lite_tools.as_deref())
+                .is_none_or(|previous| {
+                    lite_removals_represented(previous, &tools, request.context, *start)
+                })
+    });
     let (input_start, previous_response_id) = match previous_response {
         Some((id, next_item_index)) if next_item_index <= context_item_count => {
             (next_item_index, Some(id.to_owned()))
@@ -2972,7 +3037,6 @@ fn build_request(
         _ => (0, None),
     };
 
-    let responses_lite = config.mode.is_lite_compatibility();
     let preserve_compaction_trigger = request.compaction.is_none()
         && borrowed_context_items(request.context)
             .skip(input_start)
@@ -2985,8 +3049,6 @@ fn build_request(
         preserve_compaction_trigger,
     );
 
-    let mut tools: Vec<serde_json::Value> =
-        request.tools.iter().map(convert_tool_definition).collect();
     if !responses_lite {
         tools.extend(
             request
