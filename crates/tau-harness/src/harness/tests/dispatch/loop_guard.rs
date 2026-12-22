@@ -5,7 +5,26 @@ use proptest::prelude::*;
 use super::*;
 use crate::agent::LoopCycleState;
 use crate::harness::tool_runtime::{MAX_UTF8_BYTES_PER_SCALAR, tool_call_loop_signature};
-use crate::harness::{LOOP_GUARD_TOOL_ARGUMENT_CHARS, bounded_loop_text};
+use crate::harness::{
+    LOOP_GUARD_ASSISTANT_MIN_CHARS, LOOP_GUARD_TEXT_SIGNATURE_CHARS,
+    LOOP_GUARD_TOOL_ARGUMENT_CHARS, bounded_loop_text, normalize_loop_text,
+};
+
+#[test]
+fn assistant_loop_signature_matches_normalized_unicode_boundaries() {
+    let min = LOOP_GUARD_ASSISTANT_MIN_CHARS;
+    let max = LOOP_GUARD_TEXT_SIGNATURE_CHARS;
+    for n in [0, min - 2, min - 1, min, max - 2, max - 1, max, max + 1] {
+        let word = "界".repeat(n);
+        for suffix in ["", "\r\n\u{2007}", "\r\n\u{2007}λβ", "λ", "🦀e\u{301}"] {
+            let text = format!("\t\u{2003}{word}{suffix}");
+            let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let expected =
+                (normalized.chars().count() >= min).then(|| bounded_loop_text(&normalized, max));
+            assert_eq!(normalize_loop_text(&text), expected, "input: {text:?}");
+        }
+    }
+}
 
 fn legacy_tool_call_loop_signature(tool_name: &ToolName, arguments: &CborValue) -> String {
     format!(

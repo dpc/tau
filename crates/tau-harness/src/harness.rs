@@ -714,9 +714,29 @@ fn loop_guard_pivot_prompt(reason: &str) -> String {
 }
 
 fn normalize_loop_text(text: &str) -> Option<String> {
-    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    (LOOP_GUARD_ASSISTANT_MIN_CHARS <= normalized.chars().count())
-        .then(|| bounded_loop_text(&normalized, LOOP_GUARD_TEXT_SIGNATURE_CHARS))
+    let mut signature = String::new();
+    let mut count = 0;
+    let mut separator = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            separator = count != 0;
+            continue;
+        }
+        // Only whitespace between words becomes a space. A trailing run
+        // of whitespace does not count toward the limit or add an ellipsis.
+        if separator && count < LOOP_GUARD_TEXT_SIGNATURE_CHARS {
+            signature.push(' ');
+            count += 1;
+        }
+        if count == LOOP_GUARD_TEXT_SIGNATURE_CHARS {
+            signature.push('…');
+            break;
+        }
+        signature.push(ch);
+        count += 1;
+        separator = false;
+    }
+    (LOOP_GUARD_ASSISTANT_MIN_CHARS <= count).then_some(signature)
 }
 
 fn bounded_loop_text(text: &str, max_chars: usize) -> String {
