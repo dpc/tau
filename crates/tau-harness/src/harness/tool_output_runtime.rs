@@ -905,15 +905,31 @@ fn process_metadata(value: &CborValue, error: bool) -> CborValue {
     } else {
         tau_proto::ShellProcessOutcome::from_result(value)
     };
-    let CborValue::Map(entries) = value else {
+    let Some(outcome) = outcome else {
         return CborValue::Null;
     };
-    if outcome.is_none() {
-        return CborValue::Null;
+    // Rebuild the terminal metadata from the validated facts so an explicit
+    // ToolOutput and a historical map produce the same bounded representation.
+    let mut metadata = vec![(
+        CborValue::Text("termination_reason".into()),
+        CborValue::Text(outcome.termination_reason().as_str().into()),
+    )];
+    if let Some(code) = outcome.exit_code() {
+        metadata.push((
+            CborValue::Text("exit_code".into()),
+            CborValue::Integer(code.into()),
+        ));
     }
-    CborValue::Map(entries.iter().filter(|(key, _)| matches!(key,
-        CborValue::Text(key) if matches!(key.as_str(), "status" | "signal" | "timed_out" | "termination_reason")
-    )).cloned().collect())
+    if let Some(signal) = outcome.signal() {
+        metadata.push((
+            CborValue::Text("signal".into()),
+            CborValue::Integer(signal.into()),
+        ));
+    }
+    if outcome.timed_out() {
+        metadata.push((CborValue::Text("timed_out".into()), CborValue::Bool(true)));
+    }
+    CborValue::Map(metadata)
 }
 
 fn capture_result(

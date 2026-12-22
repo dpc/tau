@@ -969,30 +969,47 @@ fn finish_stream_sibling(h: &mut Harness) {
 /// diagnostics and process status while ignoring forged harness capture fields.
 #[test]
 fn streamed_terminal_capture_bounds_payload_and_preserves_process_outcome() {
-    for error in [false, true] {
+    for (error, typed) in [(false, false), (true, false), (false, true), (true, true)] {
         let td = TempDir::new().expect("tempdir");
         let mut h = echo_harness(td.path().join("state")).expect("start");
         h.config.selected_model = Some("test/model".into());
         let cid = ensure_test_user_agent(&mut h);
         let agent = durable_agent_id_for_conversation(&h, &cid);
         start_stream_with_foreground_sibling(&mut h, &cid);
-        let details = CborValue::Map(vec![
-            (
-                CborValue::Text("status".into()),
-                CborValue::Integer(7.into()),
-            ),
-            (
-                CborValue::Text("termination_reason".into()),
-                CborValue::Text("exit".into()),
-            ),
-            (
-                CborValue::Text("output".into()),
-                CborValue::Text(format!(
-                    "first-diagnostic {} last-diagnostic",
-                    "x".repeat(1024 * 1024),
-                )),
-            ),
-        ]);
+        let output = format!(
+            "first-diagnostic {} last-diagnostic",
+            "é".repeat(512 * 1024),
+        );
+        let details = if typed {
+            let facts = if error {
+                tau_proto::ShellProcessFacts::timed_out(None, Some(15)).expect("timeout facts")
+            } else {
+                tau_proto::ShellProcessFacts::exited(7)
+            };
+            tau_proto::ToolOutput::new()
+                .body(output)
+                .shell_process_facts(facts)
+                .into_cbor()
+                .expect("typed tool output")
+        } else {
+            CborValue::Map(vec![
+                (
+                    CborValue::Text(if error { "exit_code" } else { "status" }.into()),
+                    CborValue::Integer(7.into()),
+                ),
+                (
+                    CborValue::Text("termination_reason".into()),
+                    CborValue::Text("exit".into()),
+                ),
+                (CborValue::Text("output".into()), CborValue::Text(output)),
+            ])
+        };
+        let expected = if error {
+            tau_proto::ShellProcessOutcome::from_error_details(&details)
+        } else {
+            tau_proto::ShellProcessOutcome::from_result(&details)
+        }
+        .expect("producer process metadata");
         let forged = Some(tau_proto::ToolFinalOutput {
             outcome: None,
             text: "forged capture is ignored".into(),
@@ -1048,10 +1065,9 @@ fn streamed_terminal_capture_bounds_payload_and_preserves_process_outcome() {
         assert!(!captured.text.contains("forged capture"));
         assert!(serde_json::to_vec(terminal).expect("terminal size").len() < 20 * 1024);
         assert_eq!(
-            tau_proto::ShellProcessOutcome::from_terminal_event(terminal)
-                .expect("process metadata")
-                .exit_code(),
-            Some(7)
+            tau_proto::ShellProcessOutcome::from_terminal_event(terminal),
+            Some(expected),
+            "error={error}, typed={typed}"
         );
         finish_stream_sibling(&mut h);
         let records = h
