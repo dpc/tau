@@ -982,9 +982,9 @@ impl Harness {
 
     /// Restore a claimed wait when its canonical preemption terminal did not
     /// cross the semantic append boundary.
-    pub(super) fn rollback_failed_wait_compaction_terminal(&mut self, event: &Event) {
+    pub(super) fn rollback_failed_wait_compaction_terminal(&mut self, event: &Event) -> bool {
         let Event::ToolCancelled(cancelled) = event else {
-            return;
+            return false;
         };
         let Some(cid) = self
             .tool_routing
@@ -993,7 +993,7 @@ impl Harness {
             .get(&cancelled.call_id)
             .cloned()
         else {
-            return;
+            return false;
         };
         let Some(pending) = self
             .prompt_coordination
@@ -1001,10 +1001,10 @@ impl Harness {
             .pending_ui_after_wait
             .get(&cid)
         else {
-            return;
+            return false;
         };
         if pending.wait_call_id != cancelled.call_id {
-            return;
+            return false;
         }
         self.reject_pending_ui_compaction(&cid);
         self.tool_routing
@@ -1013,6 +1013,7 @@ impl Harness {
             .remove(&cancelled.call_id);
         self.rollback_manual_compaction_wait_claim(&cid, &cancelled.call_id);
         self.process_input_wait_deadlines(Instant::now());
+        true
     }
 
     /// Drop the cancellation continuation. A separately accepted standalone UI

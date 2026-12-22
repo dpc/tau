@@ -9429,3 +9429,92 @@ fn cache_refresh_cancel_excludes_already_retained_tool_terminal() {
     h.retry_retained_tool_terminals(&cid);
     assert_eq!(h.next_cache_refresh_deadline(), None);
 }
+
+/// A retained last member can commit while manual compaction holds the join.
+/// Rejecting the cancellation must let that join consume both receipts, even
+/// when its own publication also hits backpressure.
+#[test]
+fn plural_wait_wins_after_compaction_rollback() {
+    for reject_join in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        enable_remote_compaction_for_test_model(&mut h);
+        h.provider_runtime
+            .model_info
+            .get_mut(&"test/model".into())
+            .expect("test model")
+            .supports_standalone_compaction = true;
+        let cid = start_plural_round(&mut h, "join", false);
+        let agent = durable_agent_id_for_conversation(&h, &cid);
+        let join: ToolCallId = "join".into();
+
+        connect_test_tool(&mut h, "terminal-gate");
+        h.handle_extension_event(
+            "terminal-gate",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![
+                    EventSelector::Exact(tau_proto::EventName::TOOL_BACKGROUND_RESULT),
+                    EventSelector::Exact(tau_proto::EventName::TOOL_CANCELLED),
+                ],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("install terminal gate");
+        h.handle_extension_event_inner(
+            &crate::test_connection_id("join-worker"),
+            Event::ToolResultReported(final_tool_result("middle", "sibling", "two")),
+        )
+        .expect("last member");
+        release_plural_terminal(&mut h, true);
+        assert!(!h.wait_completion_is_retained_for_test(&cid, &"middle".into()));
+        h.handle_compact_request(
+            crate::harness::harness_connection_id(),
+            test_session_id("s1"),
+            Some(agent.as_str()),
+        );
+        assert!(h.wait_claimed_for_manual_compaction(&cid, &join));
+        h.handle_publication_capacity_ready();
+        assert!(h.wait_completion_is_retained_for_test(&cid, &"middle".into()));
+        assert!(h.wait_claimed_for_manual_compaction(&cid, &join));
+
+        // Keep capacity full through any best-effort observations and the
+        // nested result, or reject just the cancellation as a control.
+        let reject = |h: &Harness, count| {
+            h.session_runtime
+                .persistence_owner
+                .as_ref()
+                .expect("persistence owner")
+                .reject_admissions_for_test(count)
+        };
+        reject(&h, if reject_join { 64 } else { 1 });
+        release_plural_terminal(&mut h, false);
+        assert!(!h.wait_claimed_for_manual_compaction(&cid, &join));
+        assert_eq!(
+            h.tool_routing
+                .tool_runtime
+                .retained_terminals
+                .contains_key(&join),
+            reject_join
+        );
+        reject(&h, 0);
+        h.handle_publication_capacity_ready();
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent.as_str())
+            .expect("records");
+        assert_eq!(records.iter().filter(|r| matches!(&r.event, Event::ProviderToolResult(result) if result.call_id == join)).count(), 1);
+        assert!(
+            !records
+                .iter()
+                .any(|r| matches!(&r.event, Event::ToolCancelled(c) if c.call_id == join))
+        );
+        assert!(
+            !h.tool_routing
+                .tool_runtime
+                .retained_terminals
+                .contains_key(&join)
+        );
+        check_plural_restoration(h, td.path(), false);
+    }
+}

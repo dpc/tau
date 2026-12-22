@@ -3004,13 +3004,17 @@ impl Harness {
                 self.rollback_rejected_ui_compaction_acceptance(&event);
                 self.retain_rejected_ui_boundary_fact(&event);
                 self.clear_rejected_eager_compaction_start(&event);
-                self.rollback_failed_wait_compaction_terminal(&event);
-                self.retain_rejected_agent_publish(
-                    sync_head_for.as_ref(),
-                    &event,
-                    parent_for_fold,
-                    source,
-                );
+                // Rollback may publish a new terminal for this call inline.
+                // Only that terminal can own a retry once the cancellation
+                // loses its claim.
+                if !self.rollback_failed_wait_compaction_terminal(&event) {
+                    self.retain_rejected_agent_publish(
+                        sync_head_for.as_ref(),
+                        &event,
+                        parent_for_fold,
+                        source,
+                    );
+                }
                 if !matches!(
                     sync_head_for
                         .as_ref()
