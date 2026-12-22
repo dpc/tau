@@ -6,7 +6,7 @@
 use super::connection_startup::StartupRecvError;
 use super::*;
 use crate::agent::WorkWaitCut;
-use crate::event::{ShutdownCause, StartupFrameKind};
+use crate::event::{ShutdownCause, StartupFrameKind, StartupFrameObservation};
 
 /// Result of waiting for the next runtime-loop event.
 pub(super) enum RuntimeEventWait {
@@ -415,28 +415,33 @@ impl Harness {
             .component_ingress
             .startup_frame_observations();
         self.extensions
-            .entries
+            .startup_deadlines
             .iter()
-            .filter_map(|(connection_id, entry)| {
-                let ready_is_on_time = observations.iter().any(|observation| {
-                    observation.kind == StartupFrameKind::Ready
-                        && observation.connection_id == *connection_id
-                        && self
-                            .extensions
-                            .startup_deadlines
-                            .get(connection_id)
-                            .is_some_and(|startup| observation.decoded_at <= startup.deadline)
-                });
-                let authentication_is_queued = observations.iter().any(|observation| {
-                    observation.kind == StartupFrameKind::Hello
-                        && observation.connection_id == *connection_id
-                });
-                (ready_is_on_time
-                    && (entry.state == ExtensionState::Handshaking
-                        || (entry.state == ExtensionState::Spawning && authentication_is_queued)))
-                    .then(|| connection_id.clone())
-            })
+            .filter(|(id, startup)| self.ready_awaits_dispatch(id, startup.deadline, &observations))
+            .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    /// Protect a decoded Ready only if authenticated or queued behind Hello.
+    fn ready_awaits_dispatch(
+        &self,
+        id: &tau_proto::ConnectionId,
+        deadline: Instant,
+        observations: &[StartupFrameObservation],
+    ) -> bool {
+        let ready = observations.iter().any(|frame| {
+            frame.kind == StartupFrameKind::Ready
+                && frame.connection_id == *id
+                && frame.decoded_at <= deadline
+        });
+        ready
+            && self.extensions.entries.get(id).is_some_and(|entry| {
+                entry.state == ExtensionState::Handshaking
+                    || (entry.state == ExtensionState::Spawning
+                        && observations.iter().any(|frame| {
+                            frame.kind == StartupFrameKind::Hello && frame.connection_id == *id
+                        }))
+            })
     }
 
     /// Reports whether bounded ingress owns an on-time Ready for one exact
@@ -1122,12 +1127,53 @@ impl Harness {
         self.send_cache_refresh_cancellations(cancellations);
     }
 
+    /// Exclude already decoded handshakes from both wake selection and
+    /// expiry. Otherwise a due timer can starve the very frame it protects.
+    fn pending_replacement_deadlines(
+        &self,
+    ) -> impl Iterator<Item = (&tau_proto::ConnectionId, Instant)> {
+        let deadlines = &self.extensions.replacement_ready_deadlines;
+        let mut observations = Vec::new();
+        if !deadlines.is_empty() {
+            observations = self
+                .runtime_io
+                .component_ingress
+                .startup_frame_observations();
+            observations.extend(
+                self.runtime_io
+                    .pending_runtime_event
+                    .as_ref()
+                    .and_then(HarnessEvent::startup_frame_observation),
+            );
+        }
+        deadlines.iter().filter_map(move |(id, &deadline)| {
+            (!self.ready_awaits_dispatch(id, deadline, &observations)).then_some((id, deadline))
+        })
+    }
+
+    /// Runtime failures isolate the generation and retain its ordinary restart
+    /// budget.
+    pub(super) fn timeout_replacement(&mut self, id: &tau_proto::ConnectionId, now: Instant) {
+        let name = &self.extensions.entries[id].name;
+        self.emit_notice(
+            tau_proto::notice_kind::HARNESS_INTERNAL_WARNING,
+            tau_proto::NoticeLevel::Critical,
+            tau_proto::NoticePurpose::Alert,
+            &format!("extension `{name}` disconnected: replacement did not become ready within `extensions.{name}.startup_timeout_seconds`"),
+        );
+        self.handle_disconnect_at(id, now);
+    }
+
     pub(super) fn next_extension_deadline(&self) -> Option<Instant> {
         self.extensions
             .cleanup_deadlines
             .values()
             .chain(self.extensions.restart_deadlines.values())
             .copied()
+            .chain(
+                self.pending_replacement_deadlines()
+                    .map(|(_, deadline)| deadline),
+            )
             .chain(self.next_handoff_deadline())
             .chain(self.runtime_io.sockets.deadline())
             .min()
@@ -1136,6 +1182,21 @@ impl Harness {
     pub(super) fn process_extension_deadlines_at(&mut self, deadline: Instant, now: Instant) {
         self.expire_handoffs(deadline);
         self.expire_sockets(deadline);
+        let mut expired = self
+            .pending_replacement_deadlines()
+            .filter(|(_, due)| *due == deadline)
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        expired.sort();
+        for id in expired {
+            if self
+                .extensions
+                .replacement_ready_deadlines
+                .contains_key(&id)
+            {
+                self.timeout_replacement(&id, now);
+            }
+        }
         let cleanup = self
             .extensions
             .order

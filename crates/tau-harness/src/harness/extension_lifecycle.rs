@@ -113,6 +113,9 @@ impl Harness {
             .protocol_version_skew_warned
             .remove(connection_id);
         self.extensions.startup_deadlines.remove(connection_id);
+        self.extensions
+            .replacement_ready_deadlines
+            .remove(connection_id);
         self.extensions.activity_leases.remove(connection_id);
         self.fail_handoffs_on_disconnect(connection_id);
         self.extensions.channel_routes.disconnect(connection_id);
@@ -1190,11 +1193,12 @@ impl Harness {
         )?;
         // A restart can run while another extension is still starting.
         // Anchor this child's budget at spawn, not at the original wait.
+        let deadline = Instant::now() + config.startup_timeout;
         let startup = self
             .extensions
             .startup_wait_deadline
             .map(|_| StartupDeadline {
-                deadline: Instant::now() + config.startup_timeout,
+                deadline,
                 name: name.clone(),
                 require: config.require,
             });
@@ -1239,6 +1243,10 @@ impl Harness {
             self.extensions
                 .startup_deadlines
                 .insert(new_connection_id, startup);
+        } else {
+            self.extensions
+                .replacement_ready_deadlines
+                .insert(new_connection_id, deadline);
         }
         Ok(())
     }

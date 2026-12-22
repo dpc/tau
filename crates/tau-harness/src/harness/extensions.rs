@@ -137,6 +137,8 @@ pub(crate) struct ExtensionRuntimeState {
     pub(super) operator_restarts: HashSet<tau_proto::ConnectionId>,
     /// Absolute delayed-restart deadlines for disconnected tool extensions.
     pub(super) restart_deadlines: HashMap<tau_proto::ConnectionId, Instant>,
+    /// Post-startup supervised replacements still awaiting their first Ready.
+    pub(super) replacement_ready_deadlines: HashMap<tau_proto::ConnectionId, Instant>,
     /// Initial readiness deadlines, recorded at supervised spawn or, for
     /// externally managed peers, from the one startup-wait instant. Entries
     /// disappear at first `Ready` or disconnect.

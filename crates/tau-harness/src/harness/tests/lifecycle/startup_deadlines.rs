@@ -140,6 +140,242 @@ fn startup_respawn_gets_its_own_deadline() {
     h.shutdown().expect("shutdown");
 }
 
+fn replacement_hello() -> HarnessInputMessage {
+    HarnessInputMessage::Hello(tau_proto::Hello {
+        declaration_inspection: false,
+        build_identity: None,
+        protocol_version: tau_proto::PROTOCOL_VERSION,
+        client_name: crate::test_extension_name("retry-tool"),
+        client_kind: tau_proto::ClientKind::Tool,
+        expected_session_id: None,
+        capabilities: Default::default(),
+    })
+}
+
+/// Drive writer retirement through its real control event before inspecting
+/// the next restart delay or disabled state.
+fn finish_cleanup(h: &mut Harness, id: &tau_proto::ConnectionId) {
+    while h.extensions.supervised_writers.contains_key(id) {
+        let event = h
+            .runtime_io
+            .rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("cleanup event");
+        let event = h.expand_component_ingress_wake(event);
+        h.handle_runtime_event(event, &mut 0)
+            .expect("handle cleanup");
+    }
+}
+
+#[test]
+fn silent_runtime_replacements_release_queued_prompts_and_spend_restart_budget() {
+    for operator in [true, false] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+        let mut config = supervised_test_config("retry-tool", "exec cat >/dev/null");
+        config.require = !operator;
+        let timeout = config.startup_timeout;
+        let (old, _) = connect_supervised_test_process(&mut h, config, tau_proto::ClientKind::Tool);
+        h.set_extension_state(&old, ExtensionState::Ready);
+        if operator {
+            let ui = crate::test_connection_id("operator");
+            let _sink = connect_test_client_with_origin(
+                &mut h,
+                ui.as_str(),
+                tau_proto::ClientKind::Ui,
+                ConnectionOrigin::Socket,
+            );
+            h.handle_ui_retry_extension_request(
+                &ui,
+                tau_proto::UiRetryExtensionRequest {
+                    extension_name: Some(crate::test_extension_name("retry-tool")),
+                    restart_running: true,
+                },
+            );
+        } else {
+            h.extensions
+                .entries
+                .get_mut(&old)
+                .expect("old")
+                .restart_attempt = MAX_EXTENSION_RESTART_ATTEMPTS - 1;
+            h.handle_runtime_disconnect(old.clone(), &mut 0)
+                .expect("EOF");
+        }
+        finish_cleanup(&mut h, &old);
+        let restart = h.extensions.restart_deadlines[&old];
+        let before = Instant::now();
+        h.process_extension_deadlines_at(restart, restart);
+        let after = Instant::now();
+        let id = crate::test_connection_id(
+            h.extension_connection_id("retry-tool")
+                .expect("replacement"),
+        );
+        assert_ne!(old, id);
+        let deadline = h.extensions.replacement_ready_deadlines[&id];
+        assert!((before + timeout..=after + timeout).contains(&deadline));
+        h.handle_runtime_disconnect(old.clone(), &mut 0)
+            .expect("late EOF");
+        if !operator {
+            h.handle_extension_message(&id, replacement_hello())
+                .expect("Hello");
+        }
+        let agent = ensure_test_user_agent(&mut h);
+        h.agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(&agent)
+            .expect("agent")
+            .dispatch
+            .pending_prompts
+            .push_back(PendingPrompt::user("run".to_owned()));
+        h.try_advance_queue();
+        h.process_runtime_deadlines_at(deadline - Duration::from_nanos(1));
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&agent]
+                .dispatch
+                .pending_prompts
+                .len(),
+            1
+        );
+        assert_eq!(h.next_extension_deadline(), Some(deadline));
+        h.process_runtime_deadlines_at(deadline);
+        assert_eq!(
+            h.extensions.entries[&id].state,
+            ExtensionState::Disconnected
+        );
+        assert!(
+            h.agent_runtime.agent_registry.agents[&agent]
+                .dispatch
+                .pending_prompts
+                .is_empty()
+        );
+        assert!(h.extensions.restart_deadlines.is_empty());
+        assert!(h.extensions.cleanup_deadlines.contains_key(&id));
+        h.handle_runtime_event(
+            HarnessEvent::from_connection_observed_at_for_test(
+                id.clone(),
+                HarnessInputMessage::Ready(Default::default()),
+                deadline + Duration::from_nanos(1),
+            ),
+            &mut 0,
+        )
+        .expect("ignore Ready after retirement");
+        assert_eq!(
+            h.extensions.entries[&id].state,
+            ExtensionState::Disconnected
+        );
+
+        let cleanup = Instant::now();
+        let ui = crate::test_connection_id("late-ui");
+        let sink = connect_test_client(&mut h, ui.as_str(), tau_proto::ClientKind::Ui);
+        h.handle_client_event(
+            &ui,
+            TestProtocolItem::Message(subscribe_history_and_live(vec![EventSelector::Prefix(
+                "harness.".to_owned(),
+            )])),
+        )
+        .expect("late subscription");
+        while h.session_runtime.history.has_pending() {
+            let event = h
+                .runtime_io
+                .rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("history handoff");
+            let event = h.expand_component_ingress_wake(event);
+            h.handle_runtime_event(event, &mut 0)
+                .expect("complete late subscription");
+        }
+        assert!(sink.lock().expect("late UI").iter().any(|frame| matches!(
+            &frame.frame, HarnessOutputMessage::Deliver(delivery) if delivery.replay &&
+                matches!(delivery.event(), Event::HarnessNotice(info)
+                    if info.kind == tau_proto::notice_kind::HARNESS_INTERNAL_WARNING
+                        && info.level == tau_proto::NoticeLevel::Critical
+                        && info.purpose == tau_proto::NoticePurpose::Alert
+                        && info.message.contains("extensions.retry-tool.startup_timeout_seconds"))
+        )));
+        finish_cleanup(&mut h, &id);
+        if operator {
+            assert!(h.extensions.restart_deadlines[&id] >= cleanup + Duration::from_secs(2));
+        } else {
+            assert!(h.extensions.restart_budget_disabled.contains(&id));
+            assert!(h.extensions.restart_deadlines.is_empty());
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
+fn runtime_replacement_ready_survives_ingress_and_pending_event_at_deadline() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let id = crate::test_connection_id("retry-tool");
+    let _sink = connect_handshaking_tool(&mut h, id.as_str());
+    h.extensions.entries.get_mut(&id).expect("tool").state = ExtensionState::Spawning;
+    let deadline = Instant::now();
+    h.extensions
+        .replacement_ready_deadlines
+        .insert(id.clone(), deadline);
+    h.runtime_io
+        .component_ingress_tx
+        .send_for_test(HarnessEvent::from_connection_observed_at_for_test(
+            id.clone(),
+            replacement_hello(),
+            deadline,
+        ))
+        .expect("queue Hello");
+    let tx = h.runtime_io.component_ingress_tx.clone();
+    let ready_id = id.clone();
+    let sender = std::thread::spawn(move || {
+        tx.send_for_test(HarnessEvent::from_connection_observed_at_for_test(
+            ready_id,
+            HarnessInputMessage::Ready(Default::default()),
+            deadline,
+        ))
+    });
+    h.runtime_io.component_ingress.wait_for_blocked_sender();
+    for _ in 0..2 {
+        assert_eq!(h.next_extension_deadline(), None);
+        let wake = h
+            .runtime_io
+            .rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("wake");
+        h.runtime_io.pending_runtime_event = Some(h.expand_component_ingress_wake(wake));
+        assert_eq!(h.next_extension_deadline(), None);
+        h.process_runtime_deadlines_at(deadline);
+        let event = h.runtime_io.pending_runtime_event.take().expect("pending");
+        h.handle_runtime_event(event, &mut 0).expect("dispatch");
+    }
+    sender.join().expect("sender").expect("queued");
+    assert_eq!(h.extensions.entries[&id].state, ExtensionState::Ready);
+    assert!(!h.extensions.replacement_ready_deadlines.contains_key(&id));
+}
+
+#[test]
+fn late_runtime_replacement_ready_fails_even_before_timer_pass() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let id = crate::test_connection_id("retry-tool");
+    let _sink = connect_handshaking_tool(&mut h, id.as_str());
+    let deadline = Instant::now();
+    h.extensions
+        .replacement_ready_deadlines
+        .insert(id.clone(), deadline);
+    h.handle_runtime_event(
+        HarnessEvent::from_connection_observed_at_for_test(
+            id.clone(),
+            HarnessInputMessage::Ready(Default::default()),
+            deadline + Duration::from_nanos(1),
+        ),
+        &mut 0,
+    )
+    .expect("isolate late replacement");
+    assert_eq!(
+        h.extensions.entries[&id].state,
+        ExtensionState::Disconnected
+    );
+}
+
 /// A silent peer's earlier deadline must wake a receive already targeting
 /// the original, longer startup window.
 #[test]

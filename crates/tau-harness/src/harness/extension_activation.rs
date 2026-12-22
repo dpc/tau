@@ -1908,6 +1908,17 @@ impl Harness {
                 }
             }
             HarnessInputMessage::Ready(_ready) => {
+                // Some startup subloops dispatch directly after receive, before
+                // the next runtime timer pass. Decode time owns the boundary.
+                if let Some(deadline) = self
+                    .extensions
+                    .replacement_ready_deadlines
+                    .remove(source_id)
+                    && admission.received_at > deadline
+                {
+                    self.timeout_replacement(source_id, Instant::now());
+                    return Ok(());
+                }
                 self.extensions.startup_deadlines.remove(source_id);
                 self.extensions.expired_startup_connects.remove(source_id);
                 self.extensions.ready_received.insert(source_id.clone());

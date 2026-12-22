@@ -722,7 +722,7 @@ fn state_lock(
 impl HarnessEvent {
     /// Returns minimal startup-frame metadata without retaining or copying
     /// payload data.
-    fn startup_frame_observation(&self) -> Option<StartupFrameObservation> {
+    pub(crate) fn startup_frame_observation(&self) -> Option<StartupFrameObservation> {
         let Self::FromConnection {
             connection_id,
             message,

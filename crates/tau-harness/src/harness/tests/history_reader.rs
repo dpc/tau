@@ -464,11 +464,16 @@ fn cold_history_late_ready_waits_for_successful_handoff() {
     let agent = cold_agent(&mut h);
     let sink = connect_handshaking_tool(&mut h, "late-shell");
     let connection = crate::test_connection_id("late-shell");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    h.extensions
+        .replacement_ready_deadlines
+        .insert(connection.clone(), deadline);
     let cut = ReadCut::install(&mut h);
     subscribe_late_extension(&mut h, &connection);
     cut.wait();
     h.handle_extension_message(&connection, HarnessInputMessage::Ready(Default::default()))
         .expect("ready receipt");
+    h.process_runtime_deadlines_at(deadline);
     h.handle_extension_event_inner(
         &connection,
         Event::ExtensionContextProviderRegister(tau_proto::ExtensionContextProviderRegister {}),
