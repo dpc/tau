@@ -483,6 +483,113 @@ fn markdown_links_compose_with_surrounding_inline_styles() {
     assert_eq!(strike_link.style.fg, Some(tau_cli_term::Color::Red));
 }
 
+/// Bare URL paths keep their markers; only a trailing run can close emphasis.
+#[test]
+fn markdown_bare_urls_keep_internal_emphasis_markers() {
+    let theme = markdown_test_theme();
+    for (source, visible, target, italic, strong, strike) in [
+        (
+            "_see https://x.test/_static/file now_ outside",
+            "_see https://x.test/_static/file now_ outside",
+            "https://x.test/_static/file",
+            true,
+            false,
+            false,
+        ),
+        (
+            "_see <https://x.test/_static/file> now_ outside",
+            "_see https://x.test/_static/file now_ outside",
+            "https://x.test/_static/file",
+            true,
+            false,
+            false,
+        ),
+        (
+            "_see https://x.test/_static/file_ outside?",
+            "_see https://x.test/_static/file_ outside?",
+            "https://x.test/_static/file",
+            true,
+            false,
+            false,
+        ),
+        (
+            r"_see https://x.test/a\_ now_ outside",
+            r"_see https://x.test/a\_ now_ outside",
+            r"https://x.test/a\_",
+            true,
+            false,
+            false,
+        ),
+        (
+            "https://x.test/_static/file_ outside",
+            "https://x.test/_static/file_ outside",
+            "https://x.test/_static/file_",
+            false,
+            false,
+            false,
+        ),
+        (
+            "_https://x.test/a_ outside",
+            "_https://x.test/a_ outside",
+            "https://x.test/a",
+            true,
+            false,
+            false,
+        ),
+        (
+            "**https://strong.test/x**y**. outside",
+            "**https://strong.test/x**y**. outside",
+            "https://strong.test/x**y",
+            false,
+            true,
+            false,
+        ),
+        (
+            "***https://both.test/q*** outside",
+            "***https://both.test/q*** outside",
+            "https://both.test/q",
+            true,
+            true,
+            false,
+        ),
+        (
+            "~~https://strike.test/a~~b~~ outside",
+            "~~https://strike.test/a~~b~~ outside",
+            "https://strike.test/a~~b",
+            false,
+            false,
+            true,
+        ),
+    ] {
+        let block = markdown_block(&theme, names::AGENT_RESPONSE, source);
+        assert_eq!(rendered_text(&block), visible, "{source}");
+        let spans = block.content.spans();
+        let linked: Vec<_> = spans
+            .iter()
+            .filter(|span| span.hyperlink.is_some())
+            .collect();
+        assert_eq!(linked.len(), 1, "{source}");
+        assert_eq!(linked[0].hyperlink.as_deref(), Some(target), "{source}");
+        assert_eq!(linked[0].text, target, "{source}");
+        let outside = visible.rfind(" outside").expect("plain suffix");
+        let styled_end = visible[..outside].trim_end_matches('.').len();
+        let mut offset = 0;
+        for span in spans {
+            for ch in span.text.chars() {
+                let inside = offset < styled_end;
+                assert_eq!(span.style.italic, inside && italic, "{source}: {span:?}");
+                assert_eq!(span.style.underline, inside && strong, "{source}: {span:?}");
+                assert_eq!(
+                    span.style.strikethrough,
+                    inside && strike,
+                    "{source}: {span:?}"
+                );
+                offset += ch.len_utf8();
+            }
+        }
+    }
+}
+
 /// Opaque code and escapes retain their independent semantic styles inside
 /// headings and emphasis, without exposing their contents as links.
 #[test]
@@ -787,10 +894,10 @@ fn markdown_nested_bare_url_stays_inside_outer_style_range() {
     assert_eq!(links, [("https://inside.test/a", "https://inside.test/a")]);
 }
 
-/// A failed outer URL may advance the shared terminator cursor past a later
-/// styled range; the nested parse must clamp that cursor to its local boundary.
+/// A control character outside a styled range invalidates the preceding
+/// unbounded URL, but not the local URL delimited by strong markers.
 #[test]
-fn markdown_nested_bare_url_clamps_retained_terminator_cursor() {
+fn markdown_nested_bare_url_ignores_control_beyond_its_range() {
     let theme = markdown_test_theme();
     let source = "http://a**https://nested.test/x**\u{0001}";
     let block = markdown_block(&theme, names::AGENT_RESPONSE, source);
@@ -1850,6 +1957,14 @@ fn inline_recognition_work_is_linear_for_failed_candidates() {
             (
                 "malformed-bare-url",
                 "(http:///".repeat(size.div_ceil(9))[..size].to_owned(),
+            ),
+            (
+                "malformed-bare-urls-with-shared-punctuation",
+                format!(
+                    "_see {}{}",
+                    "(http:///".repeat(size / 18),
+                    "!".repeat(size / 2)
+                ),
             ),
         ];
         for (kind, source) in candidates {

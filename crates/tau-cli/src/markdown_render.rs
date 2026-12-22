@@ -1191,14 +1191,14 @@ impl InlineWork {
 /// independently. This scanner instead inspects each character a fixed number
 /// of times. Its fused `u32` index is valid because each parsed line is bounded
 /// by the protocol frame limit. Opaque spans use the same precedence as
-/// rendering (escape, code, link, autolink), and delimiter cursors jump over
-/// them before considering a close. Consequently a failed candidate cannot hide
-/// or expose a delimiter differently from the old left-to-right search.
+/// rendering (escape, code, link, autolink, bare URL), and delimiter cursors
+/// jump over them before considering a close.
 struct InlineScanner<'text> {
     text: &'text str,
+    /// At an HTTP(S) prefix, stores the raw token length before punctuation
+    /// trimming and range clipping. Other entries store matched opaque spans.
     opaque_len: Vec<u32>,
     closing_cursors: [usize; 5],
-    bare_url_cursor: usize,
 }
 
 impl<'text> InlineScanner<'text> {
@@ -1213,6 +1213,7 @@ impl<'text> InlineScanner<'text> {
         let mut next_greater = None;
         let mut next_whitespace = None;
         let mut next_http_invalid = None;
+        let mut bare_url_end = text.len();
         for (index, ch) in text.char_indices().rev() {
             work.inspect();
             opaque_len[index] = scanner_opaque_len(
@@ -1224,6 +1225,10 @@ impl<'text> InlineScanner<'text> {
                 next_http_invalid,
                 &opaque_len,
             );
+            if ch == 'h' && http_body(&text[index..]).is_some() {
+                opaque_len[index] =
+                    u32::try_from(bare_url_end - index).expect("Markdown line fits protocol frame");
+            }
             if ch == ']'
                 && text.as_bytes().get(index + 1) == Some(&b'(')
                 && let Some(close_target) = text
@@ -1251,6 +1256,9 @@ impl<'text> InlineScanner<'text> {
             next_http_invalid = (ch.is_whitespace() || ch.is_control())
                 .then_some(index)
                 .or(next_http_invalid);
+            if ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>') {
+                bare_url_end = index;
+            }
         }
         for (index, ch) in text.char_indices() {
             work.inspect();
@@ -1262,7 +1270,6 @@ impl<'text> InlineScanner<'text> {
             text,
             opaque_len,
             closing_cursors: [0; 5],
-            bare_url_cursor: 0,
         }
     }
 
@@ -1300,47 +1307,28 @@ impl<'text> InlineScanner<'text> {
             .then(|| (&self.text[start + 1..start + len - 1], len))
     }
 
-    fn bare_url_len(
-        &mut self,
-        start: usize,
-        range_end: usize,
-        work: &mut InlineWork,
-    ) -> Option<usize> {
-        let rest = &self.text[start..range_end];
-        let body = rest
-            .strip_prefix("https://")
-            .or_else(|| rest.strip_prefix("http://"))?;
+    fn bare_url_len(&self, start: usize, range_end: usize, work: &mut InlineWork) -> Option<usize> {
+        let mut end = (start + self.opaque_len(start)).min(range_end);
+        let body = http_body(&self.text[start..end])?;
+        // Multiple malformed prefixes can share one token end. Reject them
+        // before trimming that shared suffix.
         if body.is_empty() || body.starts_with(['/', '?', '#']) {
             return None;
         }
-
-        let mut end = self.bare_url_cursor.max(start).min(range_end);
-        while end < range_end {
-            work.inspect();
-            let ch = self.text[end..]
+        let body_start = end - body.len();
+        if end < range_end
+            && self.text[end..]
                 .chars()
                 .next()
-                .expect("non-empty bare URL suffix");
-            if ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>') {
-                self.bare_url_cursor = end;
-                if ch.is_control() && !ch.is_whitespace() {
-                    return None;
-                }
-                break;
-            }
-            end += ch.len_utf8();
-        }
-        if end == self.text.len() {
-            self.bare_url_cursor = end;
+                .is_some_and(|ch| ch.is_control() && !ch.is_whitespace())
+        {
+            return None;
         }
         while self.text[start..end].ends_with(['.', ',', ';', ':', '!', '?', ')', ']']) {
-            end -= self.text[start..end]
-                .chars()
-                .next_back()
-                .map_or(0, char::len_utf8);
+            work.inspect();
+            end -= 1;
         }
-        let len = end - start;
-        valid_http_target(&self.text[start..end]).then_some(len)
+        (end > body_start).then_some(end - start)
     }
 
     fn closing_sequence(
@@ -1361,6 +1349,26 @@ impl<'text> InlineScanner<'text> {
         let mut candidate = self.closing_cursors[cursor].max(after_open);
         while candidate < self.text.len() {
             work.inspect();
+            let rest = &self.text[candidate..];
+            if rest.starts_with('h') {
+                if is_bare_url_start(self.text, after_open, candidate, rest)
+                    && let Some(len) = self.bare_url_len(candidate, self.text.len(), work)
+                {
+                    let url_end = candidate + len;
+                    // A run of the enclosing marker at the URL's tail can close
+                    // the style. Earlier markers belong to the URL destination.
+                    let url = &self.text[candidate..url_end];
+                    if let Some(offset) = trailing_url_closer(url, delimiter, work) {
+                        let close = candidate + offset;
+                        self.closing_cursors[cursor] = close;
+                        return Some(close + delimiter.len());
+                    }
+                    candidate = url_end;
+                    continue;
+                }
+                candidate += 1;
+                continue;
+            }
             let opaque_len = self.opaque_len(candidate);
             if opaque_len != 0 {
                 candidate += opaque_len;
@@ -1386,6 +1394,26 @@ impl<'text> InlineScanner<'text> {
     fn opaque_len(&self, start: usize) -> usize {
         self.opaque_len[start] as usize
     }
+}
+
+/// Finds the first unescaped closing delimiter in a URL's final marker run.
+fn trailing_url_closer(url: &str, delimiter: &str, work: &mut InlineWork) -> Option<usize> {
+    let prefix = url.strip_suffix(delimiter)?;
+    let marker = delimiter.as_bytes()[0] as char;
+    let before_run = prefix.trim_end_matches(|ch| {
+        work.inspect();
+        ch == marker
+    });
+    let backslashes = before_run
+        .bytes()
+        .rev()
+        .take_while(|&byte| {
+            work.inspect();
+            byte == b'\\'
+        })
+        .count();
+    let close = before_run.len() + backslashes % 2;
+    (close + delimiter.len() <= url.len()).then_some(close)
 }
 
 fn is_inline_marker(ch: char) -> bool {
@@ -1657,10 +1685,7 @@ fn scanner_valid_http_target(
     next_http_invalid: Option<usize>,
 ) -> bool {
     let target = &text[start..end];
-    let Some(body) = target
-        .strip_prefix("https://")
-        .or_else(|| target.strip_prefix("http://"))
-    else {
+    let Some(body) = http_body(target) else {
         return false;
     };
     !body.is_empty()
@@ -1707,7 +1732,7 @@ fn push_link_run(runs: &mut Vec<MarkdownRun>, text: &str, target: &str, style: M
 }
 
 fn is_bare_url_start(text: &str, range_start: usize, index: usize, rest: &str) -> bool {
-    (rest.starts_with("https://") || rest.starts_with("http://"))
+    http_body(rest).is_some()
         && (index == range_start
             || text[..index]
                 .chars()
@@ -1715,15 +1740,10 @@ fn is_bare_url_start(text: &str, range_start: usize, index: usize, rest: &str) -
                 .is_some_and(|ch| ch.is_whitespace() || matches!(ch, '(' | '[' | '{')))
 }
 
-fn valid_http_target(target: &str) -> bool {
-    let body = target
+fn http_body(target: &str) -> Option<&str> {
+    target
         .strip_prefix("https://")
-        .or_else(|| target.strip_prefix("http://"));
-    body.is_some_and(|body| {
-        !body.is_empty()
-            && !body.starts_with(['/', '?', '#'])
-            && !body.chars().any(|ch| ch.is_whitespace() || ch.is_control())
-    })
+        .or_else(|| target.strip_prefix("http://"))
 }
 
 #[cfg(test)]
