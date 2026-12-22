@@ -1708,6 +1708,86 @@ fn peer_internal_ephemeral_lifecycle_is_suppressed_from_debug_log() {
     assert!(!debug.contains("ephemeral-peer-internal"));
 }
 
+#[test]
+fn parked_peer_terminals_survive_preview_teardown_once() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut harness = quiet_provider_harness(tmp.path()).expect("harness");
+    let debug_path = harness
+        .enable_debug_log(&tmp.path().join("preview-debug"))
+        .expect("enable debug log");
+    connect_ready_configured_extension(
+        &mut harness,
+        "requester",
+        "configured-requester",
+        tau_proto::ClientKind::Core,
+    );
+    let agent_id = harness
+        .try_create_preview_agent(&harness.config.selected_role.clone())
+        .expect("preview");
+    // A preview can retire while a protected terminal is still intercepted.
+    // Keep both an already-failed peer call and a pending skill whose only
+    // terminal will be the unload failure.
+    let pending = "ephemeral-peer-internal-pending";
+    let failed = "ephemeral-peer-internal-failed";
+    let cid = harness.agent_runtime.agent_registry.agent_routes[&agent_id].clone();
+    intercept_start(&mut harness);
+    for (call, action) in [
+        (pending, InterceptAction::Pass(None)),
+        (failed, InterceptAction::Drop),
+    ] {
+        harness
+            .handle_extension_event(
+                "requester",
+                TestProtocolItem::Event(request(call, "skill", agent_id.clone())),
+            )
+            .expect("peer request");
+        reply_start(&mut harness, action);
+    }
+    assert!(harness.runtime_io.publication.pending_intercept.is_some());
+    harness.remove_agent_expected(&cid);
+    for (call, outstanding) in [(failed, 2), (pending, 1)] {
+        assert_eq!(
+            harness.agent_runtime.agent_registry.agents[&cid]
+                .execution
+                .tools_in_flight,
+            outstanding
+        );
+        let rt = &harness.tool_routing.tool_runtime;
+        assert_eq!(rt.peer_internal_tool_agents.get(call), Some(&cid));
+        assert!(!rt.completed_tool_calls.contains(call));
+        assert!(harness.tool_call_targets_ephemeral_agent(&call.into()));
+        reply_start(&mut harness, InterceptAction::Pass(None));
+        let rt = &harness.tool_routing.tool_runtime;
+        assert!(!rt.pending_tools.contains_key(call));
+        assert!(rt.completed_tool_calls.contains(call));
+        assert!(harness.tool_call_targets_ephemeral_agent(&call.into()));
+    }
+    assert!(harness.runtime_io.publication.pending_intercept.is_none());
+    assert!(
+        !harness
+            .agent_runtime
+            .agent_registry
+            .agents
+            .contains_key(&cid)
+    );
+    for call in [failed, pending] {
+        harness.finish_prebuilt_internal_tool_result(final_tool_result(call, "skill", "late"));
+        let mut events = committed_request_family(&harness, call);
+        events.retain(|(_, event)| !matches!(event, Event::ToolRequest(_) | Event::ToolStarted(_)));
+        let [
+            (_, Event::ProviderToolError(error)),
+            (_, Event::ToolError(display)),
+        ] = events.as_slice()
+        else {
+            panic!("expected one canonical error and one projection: {events:?}");
+        };
+        assert_eq!(error.message, display.message);
+        assert_eq!(error.message.contains("agent unloaded"), call == pending);
+    }
+    let debug = std::fs::read_to_string(debug_path).expect("read debug log");
+    assert!(!debug.contains("ephemeral-peer-internal"));
+}
+
 /// A real internal handler may background a trusted peer request; placeholder
 /// and terminal facts remain ownerless while accounting and correlation settle.
 #[test]

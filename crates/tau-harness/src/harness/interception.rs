@@ -3894,6 +3894,34 @@ impl Harness {
         );
     }
 
+    /// Reserve only final peer outcomes, never a background placeholder.
+    /// The protected winner survives interception; teardown may register its
+    /// disconnect batch but must leave settlement to that winner's commit.
+    fn claim_peer_terminal(&mut self, event: &Event) -> bool {
+        let id = match event {
+            Event::ProviderToolResult(result)
+                if result.kind == tau_proto::ToolResultKind::Final =>
+            {
+                &result.call_id
+            }
+            Event::ProviderToolError(error) => &error.call_id,
+            Event::ToolCancelled(cancel) => &cancel.call_id,
+            _ => return true,
+        };
+        let runtime = &mut self.tool_routing.tool_runtime;
+        if !runtime.peer_internal_tool_agents.contains_key(id)
+            && !runtime.peer_tool_requests.contains(id)
+        {
+            return true;
+        }
+        if !runtime.claimed_peer_terminals.insert(id.clone()) {
+            return false;
+        }
+        // A private media child may still have verification in flight.
+        runtime.images.cancel(id);
+        true
+    }
+
     /// Common enqueue implementation with optional private acceptance
     /// correlation.
     fn enqueue_publish_inner(
@@ -3902,7 +3930,7 @@ impl Harness {
         mut event: Event,
         options: EnqueuePublishOptions,
     ) {
-        if !self.claim_print_terminal(&event) {
+        if !self.claim_peer_terminal(&event) {
             return;
         }
         self.stamp_exec_terminal_parent(&mut event);

@@ -146,30 +146,6 @@ impl Harness {
         runtime.peer_internal_tool_agents.get(id)
     }
 
-    /// Private children have no durable terminal reservation. Reserve the
-    /// first canonical submission through interception; tracking and the VM
-    /// reply still belong to commit.
-    pub(super) fn claim_print_terminal(&mut self, event: &Event) -> bool {
-        let id = match event {
-            Event::ProviderToolResult(result) => &result.call_id,
-            Event::ProviderToolError(error) => &error.call_id,
-            Event::ToolCancelled(cancel) => &cancel.call_id,
-            _ => return true,
-        };
-        if self.print_child_owner(id).is_none() {
-            return true;
-        }
-        let runtime = &mut self.tool_routing.tool_runtime;
-        let child = runtime.exec_inner_calls.get_mut(id).expect("print child");
-        if child.print_terminal_claimed {
-            return false;
-        }
-        child.print_terminal_claimed = true;
-        // A cancellation may already have revoked this verification.
-        runtime.images.cancel(id);
-        true
-    }
-
     pub(super) fn admit_print_child(
         &mut self,
         cid: &AgentId,
@@ -178,7 +154,7 @@ impl Harness {
     ) {
         use tau_proto::PreparedImageStorage;
         let runtime = &self.tool_routing.tool_runtime;
-        if runtime.exec_inner_calls[&result.call_id].print_terminal_claimed
+        if runtime.claimed_peer_terminals.contains(&result.call_id)
             || runtime.images.contains(&result.call_id)
         {
             return;
@@ -206,7 +182,12 @@ impl Harness {
         mut result: ToolResult,
         verification: Result<(), &'static str>,
     ) {
-        if self.tool_routing.tool_runtime.exec_inner_calls[&result.call_id].print_terminal_claimed {
+        if self
+            .tool_routing
+            .tool_runtime
+            .claimed_peer_terminals
+            .contains(&result.call_id)
+        {
             return;
         }
         if verification.is_ok()

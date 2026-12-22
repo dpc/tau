@@ -1512,6 +1512,99 @@ assert 'retention limit' in (await large).message
 }
 
 #[test]
+fn parked_nested_terminal_wins_over_owner_disconnect() {
+    for failed in [false, true] {
+        let td = TempDir::new().expect("test directory");
+        let (mut h, prompt) = setup(td.path(), true);
+        let code = if failed {
+            "assert (await tools.shell_fixture()).message == 'fixture failure'\n'won'"
+        } else {
+            "assert (await tools.shell_fixture())['body'] == 'complete'\n'won'"
+        };
+        batch(&mut h, &prompt, &[("outer", "main", code)]);
+        callback(&mut h);
+        callback(&mut h);
+        let [call]: [ToolCallId; 1] = nested_calls(&h, "outer", "shell_fixture")
+            .try_into()
+            .expect("nested shell start");
+        connect_test_tool(&mut h, "interceptor");
+        h.handle_extension_event(
+            "interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(if failed {
+                    tau_proto::EventName::PROVIDER_TOOL_ERROR
+                } else {
+                    tau_proto::EventName::PROVIDER_TOOL_RESULT
+                })],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("intercept canonical");
+        let report = if failed {
+            Event::ToolErrorReported(tool_error(
+                call.as_str(),
+                "shell_fixture",
+                "fixture failure",
+            ))
+        } else {
+            let mut result = final_tool_result(call.as_str(), "shell_fixture", "");
+            result.result = tau_proto::ToolOutput::new()
+                .body("complete")
+                .stream_tail("")
+                .shell_process_facts(tau_proto::ShellProcessFacts::exited(0))
+                .into_cbor()
+                .expect("valid shell result");
+            Event::ToolResultReported(result)
+        };
+        let owner = crate::test_connection_id("nested-owner");
+        h.handle_extension_event_inner(&owner, report)
+            .expect("park terminal");
+        h.handle_disconnect(&owner);
+        assert!(
+            h.runtime_io
+                .publication
+                .disconnect_terminals
+                .contains(&call)
+        );
+        h.handle_extension_event(
+            "interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("pass terminal");
+        assert!(h.runtime_io.publication.pending_intercept.is_none());
+        assert!(
+            !h.runtime_io
+                .publication
+                .disconnect_terminals
+                .contains(&call)
+        );
+        let facts: Vec<_> = event_log_events(&h)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::ProviderToolResult(r) if r.call_id == call => Some("result"),
+                Event::ToolResultDisplay(r) if r.call_id == call => Some("display"),
+                Event::ProviderToolError(e) if e.call_id == call => Some("error"),
+                Event::ToolError(e) if e.call_id == call => Some("failure"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            facts,
+            if failed {
+                ["error", "failure"]
+            } else {
+                ["result", "display"]
+            }
+        );
+        h.handle_disconnect(&crate::test_connection_id("interceptor"));
+        assert_snippet_result(&mut h, "won");
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
 fn nested_shell_progress_then_await_projects_the_full_capture() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);

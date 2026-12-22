@@ -166,8 +166,6 @@ pub(super) struct ExecChildOwner {
     pub(super) prompt: tau_proto::AgentPromptId,
     /// Outer tool call that admitted the Python child.
     pub(super) parent_call_id: ToolCallId,
-    /// The private media terminal has entered publication, possibly parked.
-    pub(super) print_terminal_claimed: bool,
 }
 
 /// Runtime-only ownership and coordination state for tool calls in the active
@@ -244,6 +242,9 @@ pub(crate) struct ToolRuntimeState {
     /// These requests do not own transcript branches, so they must remain
     /// separate from `tool_agents`.
     pub(crate) peer_internal_tool_agents: HashMap<ToolCallId, AgentId>,
+    /// First protected foreground terminal in publication for each peer or
+    /// exec call. These calls have no journal node to reject a second final.
+    pub(super) claimed_peer_terminals: HashSet<ToolCallId>,
     /// Tool calls known to have reached a terminal state in this session.
     ///
     /// This supplies same-session known-id checks after live ownership is gone.
@@ -1327,7 +1328,15 @@ impl Harness {
             self.clear_tool_call_tracking(call_id.as_str());
         }
         for call_id in self.discard_wait_owner_before_teardown(cid) {
-            if self.wait_owner_for_call(&call_id).as_ref() == Some(cid) {
+            // A parked peer terminal still owns correlation and accounting,
+            // even though the retiring agent no longer consumes waits.
+            if !self
+                .tool_routing
+                .tool_runtime
+                .claimed_peer_terminals
+                .contains(&call_id)
+                && self.wait_owner_for_call(&call_id).as_ref() == Some(cid)
+            {
                 self.clear_tool_call_tracking(call_id.as_str());
             }
         }

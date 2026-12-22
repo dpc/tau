@@ -1353,6 +1353,10 @@ impl Harness {
             .terminal_report_receipts
             .remove(call_id);
         self.tool_routing.tool_runtime.images.remove(call_id);
+        self.tool_routing
+            .tool_runtime
+            .claimed_peer_terminals
+            .remove(call_id);
         let owner = self
             .tool_routing
             .tool_runtime
