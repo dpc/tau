@@ -17,6 +17,8 @@ Use either once per foreground snippet, no media, nonblank text ≤16 KiB. Both 
 
 Snippets on the same named VM run in order and share globals. Save a tool future to await it in a later snippet on that VM. A snippet can end or be interrupted while its tools keep running. `pending_calls()` lists the VM's live calls and unread completions as tool futures, including calls whose references you lost. Await a tool future again to reuse its resolved value; tasks belong to the snippet that scheduled them. Unread results have retention limits, and Tau may reset an idle VM under pressure.
 
+In this VM, `recall(id)` returns a recent completed result or ToolError without awaiting. Check before repeating side effects.
+
 For progress, launch without awaiting (`f = tools.NAME(...)`), then read `event["update"]` in `async for event in updates(f):`. Updates are best effort (`{"omitted": True}` for gaps); UI-only reports stay out of Python. Use `r = await f` for the final result.{{#if capabilities.tools.exec_shell}} Shell updates can miss the tail: check final `r["stdout"]`. In update `text`, ordinary `out ` and `err ` records start with a newline rather than ending with one; `no_nl` marks fragments.{{/if}}
 
 To alert the model while Python keeps running, set `monitor: true` on this `exec` call. In JSON pass `monitor`, `vm_id` and `wait_seconds` alongside `code`; in raw Python use first line `# tau: {"monitor":true,"vm_id":"watch","wait_seconds":120}`. Filter updates in Python and call `notify(text)` without awaiting it. `print` waits for snippet completion. Use a separate VM for concurrent reactions. You can monitor a saved live future on its original VM; missed updates are not replayed.

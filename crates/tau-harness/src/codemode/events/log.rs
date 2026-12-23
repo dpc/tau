@@ -44,7 +44,7 @@ impl Log {
             .live
             .range((Bound::Excluded(self.through), Bound::Unbounded))
         {
-            rows.insert((false, id), name.clone());
+            rows.insert((false, id), format!("{name} pending"));
         }
         self.through = last;
         if rows.is_empty() {

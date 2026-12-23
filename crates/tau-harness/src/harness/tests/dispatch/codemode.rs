@@ -1882,7 +1882,7 @@ fn nested_gather_retains_terminals_before_and_during_vm_idle() {
     assert!(event_log_contains_any_source(
         &h,
         |e| matches!(e, Event::ProviderToolResult(r) if r.call_id.as_str() == "launch"
-            && r.result == CborValue::Text("launched\nrecall(id):\n1 structured ok\n2 structured".into()))
+            && r.result == CborValue::Text("launched\nrecall(id):\n1 structured ok\n2 structured pending".into()))
     ));
     h.handle_extension_event_inner(
         &owner,
@@ -2240,7 +2240,7 @@ for failure in [await overflow_with_stream, await overflow]:
     assert_eq!(
         snippet_with_log(&mut h, "outer").as_text(),
         Some(
-            "capacity failures\nrecall(id):\n1..2 structured\n3..4 structured err: nested call capacity reached"
+            "capacity failures\nrecall(id):\n1..2 structured pending\n3..4 structured err: nested call capacity reached"
         )
     );
     // The two admitted calls deliberately have no terminal yet.
@@ -2845,7 +2845,7 @@ fn cancel_queued_and_awaiting_calls_preserves_python_cleanup_and_outstanding_too
     }
     assert!(event_log_contains_any_source(&h, |e| matches!(e,
         Event::ToolCancelled(r) if r.call_id.as_str()=="active" &&
-            r.output.as_ref().is_some_and(|output| output.strip_suffix("\nrecall(id):\n1 structured").is_some_and(|printed| printed.len() == 16 * 1024) &&
+            r.output.as_ref().is_some_and(|output| output.strip_suffix("\nrecall(id):\n1 structured pending").is_some_and(|printed| printed.len() == 16 * 1024) &&
                 output.starts_with("Print truncated (16801 bytes): complete output in _tau_last_print"))
     )));
     assert!(event_log_contains_any_source(

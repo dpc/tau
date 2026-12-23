@@ -448,16 +448,15 @@ printed output. For example:
 recall(id):
 1..3 exec_command ok
 4 message accepted_for_review not_sent
-5 web_search
+5 web_search pending
 ```
 
-Tau assigns each future's handle at dispatch. An entry with no outcome marks
-a call that's still running. Tau includes its completion at most once, in the
-footer of the next snippet to finish on that VM after the call completes.
+Tau assigns each future a handle at dispatch. A `pending` entry means the call
+has no terminal outcome yet. Once the call completes, Tau reports the outcome
+at most once, in the footer of the next snippet that finishes on that VM.
 The footer doesn't wake the agent. Tau caps the log at 2 KiB, gives errors
 priority over ordinary successes, and counts omitted entries in the footer.
-Read the result for full diagnostics, especially before
-retrying a side effect.
+Read the result for full diagnostics, especially before retrying a side effect.
 
 `recall(4)` returns a fresh snapshot of the result or `ToolError` without
 waiting, consuming the stored result, or extending its retention window.

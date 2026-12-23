@@ -452,6 +452,11 @@ fn function_prompt_matches_mode_and_grants() {
         for legacy in ["wait(tools.", "wait(h)", "select([", "results = wait("] {
             assert!(!text.contains(legacy), "{case}: legacy guidance {legacy}");
         }
+        assert_eq!(
+            text.matches("`recall(id)`").count(),
+            usize::from(python),
+            "{case}: recall guidance"
+        );
         for (needle, expected) in [
             ("`exec`", python),
             ("### Python functions inside `exec`", python),
