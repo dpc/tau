@@ -301,10 +301,17 @@ For Chat Completions, Tau matches `qwen4:35b-a3b` and variants that append a
 hyphen and a nonempty suffix with no `/`, such as `qwen4:35b-a3b-mtp`.
 If the provider has no effort mapping or uses the standard OpenAI mapping,
 Tau sends literal `low` below `0.35`, `high` from `0.35` through `0.8`
-inclusive, and `xhigh` above `0.8`. Portable effort `0.5` sends `high` for
-the Qwen4 template.
+inclusive, and `xhigh` above `0.8`. For Glimmer, Tau uses this mapping only
+for the exact Renference ID `muse-glimmer-1.5`.
+Portable effort `0.5` sends `high` because Qwen4 rejects `medium` and
+Renference maps it to `high` for Glimmer.
 Custom provider effort mappings and explicit model `compat` objects take
 precedence over this default. Tau preserves other inherited controls.
+See `docs/renference.md` for a Glimmer profile with streamed usage, parallel
+tool calls, and Renference's sampling settings. Set role effort to `0.2` to
+send `low`. Confirm the vision sidecar works and verify tool-image replay
+before enabling vision. Leave Scheme argument grammars and JSON Schema off
+for ordinary Glimmer use.
 
 For ordinary Chat Completions inference, use model `extra_body` for sampling
 defaults such as `temperature`, `top_p`, `top_k`, and `presence_penalty`.

@@ -64,9 +64,23 @@ fn run_attempt_with_intensity(
     operation: PromptOperation,
     intensity: ReasoningIntensity,
 ) -> PromptAttemptOutcome {
+    run_attempt_with_tools(profile, network, operation, intensity, Vec::new())
+}
+
+fn run_attempt_with_tools(
+    profile: &ChatCompletionsProvider,
+    network: &OutboundNetworkPolicy,
+    operation: PromptOperation,
+    intensity: ReasoningIntensity,
+    tools: Vec<tau_proto::ToolDefinition>,
+) -> PromptAttemptOutcome {
     let model = &profile.models[0];
     let mut prompt = summary_test_prompt(model);
     prompt.operation = operation;
+    if !tools.is_empty() {
+        prompt.tools = tools;
+        prompt.tool_choice = tau_proto::ToolChoice::Auto;
+    }
     let capability = &models_for_provider(&ProviderName::new("local"), profile)[0].efforts;
     let requested = ReasoningIntent::Intensity(intensity);
     prompt.model_params.effort = ReasoningSelection {
@@ -255,6 +269,115 @@ fn qwen4_family_selects_supported_efforts_and_honors_route_overrides() {
             .control,
         tau_proto::ReasoningEffortControl::Fixed { level: Low }
     );
+}
+
+/// A direct Renference profile uses the native Muse levels and inherits the
+/// other wire controls without opting neighboring model IDs into those levels.
+#[test]
+fn glimmer_local_profile_publishes_and_sends_native_efforts() {
+    use NativeReasoningEffort::{High, Low, Medium, XHigh};
+
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let socket = directory.path().join("renference.sock");
+    let mut config = settings(&socket, "http://socket-only.invalid/prefix/v1");
+    config["compat"] = json!({
+        "stream_options": true,
+        "parallel_tool_calls": true,
+        "cache_usage": "open_ai"
+    });
+    let glimmer = json!({
+        "id": "muse-glimmer-1.5",
+        "context_window": 262144,
+        "extra_body": {"temperature": 0.7, "top_p": 0.9, "top_k": 40}
+    });
+    config["models"] = json!([glimmer]);
+    let profile = parse_profile(&config);
+    let provider_name = ProviderName::new("local");
+    let model = &models_for_provider(&provider_name, &profile)[0];
+    assert_eq!(model.context_window, tau_proto::TokenCount::new(262_144));
+    assert!(model.supports_parallel_tool_calls);
+
+    for (millionths, level) in [(200_000, Low), (500_000, High), (900_000, XHigh)] {
+        let intensity = ReasoningIntensity::from_millionths(millionths);
+        assert_eq!(
+            model.efforts.select(ReasoningIntent::Intensity(intensity)),
+            EffectiveReasoningEffort::Native(level),
+        );
+    }
+
+    let listener = UnixListener::bind(&socket).expect("bind fixture socket");
+    let server = thread::spawn(move || {
+        let chunk = json!({"choices": [{
+            "index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"
+        }]});
+        serve_one(
+            listener,
+            "200 OK",
+            "Content-Type: text/event-stream\r\n",
+            &format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+        )
+    });
+    let outcome = run_attempt_with_tools(
+        &profile,
+        &crate::test_network_policy(),
+        PromptOperation::Inference,
+        ReasoningIntensity::from_millionths(200_000),
+        vec![tau_proto::ToolDefinition {
+            name: tau_proto::ToolName::new("lookup"),
+            model_visible_name: None,
+            description: None,
+            parameters: Some(json!({"type": "object"})),
+            format: None,
+            tool_type: tau_proto::ToolType::Function,
+        }],
+    );
+    let request = server.join().expect("Unix fixture completed");
+    assert!(matches!(outcome, PromptAttemptOutcome::Finished(_)));
+    assert_eq!(request["model"], "muse-glimmer-1.5");
+    assert_eq!(request["reasoning_effort"], "low");
+    assert_eq!(request["stream_options"], json!({"include_usage": true}));
+    assert_eq!(request["tools"][0]["function"]["name"], "lookup");
+    assert_eq!(request["parallel_tool_calls"], true);
+    assert_eq!(request["temperature"], 0.7);
+    assert_eq!(request["top_p"], 0.9);
+    assert_eq!(request["top_k"], 40);
+    for key in [
+        "chat_template_kwargs",
+        "presence_penalty",
+        "tool_argument_grammars",
+        "response_format",
+    ] {
+        assert!(request.get(key).is_none(), "unexpected {key}");
+    }
+
+    config["models"] = json!([
+        glimmer,
+        {"id": "muse-glimmer-1.0"},
+        {"id": "muse-glimmer-1.5-other"},
+        {"id": "meta-models/Muse-Glimmer-1.5-30B"}
+    ]);
+    config["compat"] = json!(ChatCompletionsCompat::openai_defaults());
+    let published = models_for_provider(&provider_name, &parse_profile(&config));
+    assert_eq!(published[0].efforts, model.efforts);
+    let medium = ReasoningIntent::Intensity(ReasoningIntensity::MEDIUM);
+    for neighbor in &published[1..] {
+        assert_eq!(
+            neighbor.efforts.select(medium),
+            EffectiveReasoningEffort::Native(Medium)
+        );
+    }
+    config["compat"]["reasoning_effort"] = json!({
+        "mapping": [{"from": "0.0", "level": "none"}],
+        "wire": "literal"
+    });
+    let custom = models_for_provider(&provider_name, &parse_profile(&config));
+    assert_eq!(
+        custom[0].efforts.select(medium),
+        EffectiveReasoningEffort::Native(NativeReasoningEffort::None)
+    );
+    config["models"][0]["compat"] = json!({});
+    let overridden = models_for_provider(&provider_name, &parse_profile(&config));
+    assert_eq!(overridden[0].efforts, Default::default());
 }
 
 /// Profile, model and selected tier shape only the intended inference request.

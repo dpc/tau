@@ -1,8 +1,8 @@
 # Renference in Tau
 
-Renference is a local inference engine built for Qwen4-35B-A3B on the AMD
-Radeon AI PRO R9700. This guide covers server features at Renference revision
-`69520112`, except for vision, verified at `50d584c4`.
+Renference is a local inference engine for Qwen4-35B-A3B and Muse Glimmer 1.5
+on the AMD Radeon AI PRO R9700. The Glimmer notes reflect Renference revision
+`607fbdec`; the Qwen4 notes reflect `69520112` (vision at `50d584c4`).
 
 ## Why Tau uses the shared provider path
 
@@ -26,7 +26,64 @@ suspected mismatch with the configured context window.
 | `POST /v1/tokenize` counts raw text or the rendered Chat prompt (including image tokens), and reports `max_context`; `POST /v1/messages/count_tokens` handles the Anthropic shape | Useful for explicit diagnostics. Neither endpoint is part of the normal Tau provider path or exposed by Chat Completions forwarding. |
 | OpenAI Responses and Anthropic Messages APIs | Send the full input history to Renference Responses; it does not support `previous_response_id`. Tau's generic Responses provider connects directly over HTTP/SSE and has no Unix-socket transport. To use the Unix socket of a compatible Chat Completions export, enable scoped Responses on that export. |
 | Inline multi-image user and tool messages | Configure [native tool images](#native-tool-images) on a verified direct Chat route. Chat Completions forwarding remains text-only. |
-| Constrained JSON/JSON Schema with Chat `response_format` or Responses `text.format` | It applies to tool-free final output after thinking; `oneOf` is treated like `anyOf`. Normal Tau use does not depend on it, and Chat Completions forwarding does not pass `response_format`. |
+| Constrained JSON/JSON Schema with Chat `response_format` or Responses `text.format` | Qwen4 can constrain tool-free final output after thinking; [Glimmer](#muse-glimmer-15) requires thinking to be off. `oneOf` is treated like `anyOf`. Chat Completions forwarding does not pass `response_format`. |
+
+## Muse Glimmer 1.5
+
+Use Tau's existing Chat Completions provider with the exact model ID
+`muse-glimmer-1.5`. Match the listener and context window to your server.
+
+This text profile uses the sampling settings from Renference's recorded R9700
+qualification. Tau checks the profile against an offline fixture and has not
+run it on the GPU.
+
+```json
+{
+  "kind": "chat_completions",
+  "base_url": "http://127.0.0.1:18012/v1",
+  "credential": {"kind": "none"},
+  "compat": {
+    "stream_options": true,
+    "parallel_tool_calls": true,
+    "cache_usage": "open_ai"
+  },
+  "models": [{
+    "id": "muse-glimmer-1.5",
+    "context_window": 262144,
+    "extra_body": {"temperature": 0.7, "top_p": 0.9, "top_k": 40}
+  }]
+}
+```
+
+Keep `compat` at the provider level to inherit Tau's
+[effort mapping](providers.md#chat-completions-compatibility). Set the role's
+`effort` to `0.2` for `low` or `0.5` for `high`.
+Renference currently treats `medium` as an alias for `high`, unlike Meta's
+reference template. Tau sends the standard Chat Completions reasoning and tool
+fields and uses `cache_usage` to read cached-token counts from streamed usage.
+
+Leave Scheme argument grammars and JSON Schema off on the ordinary Glimmer
+profile. Renference rejects argument grammars on this route and requires
+thinking to be off for constrained JSON. For JSON Schema, use a separate
+tool-free profile and set the role's `effort` to `0.2` so Tau sends `none`
+instead of deferring to the server default. Use this compatibility object:
+
+```json
+{
+  "json_schema": true,
+  "reasoning_effort": {
+    "wire": "literal",
+    "mapping": [{"from": "0.0", "level": "none"}]
+  }
+}
+```
+
+Automatic tool calling can still open the reasoning channel at `none`.
+
+For vision, confirm the optional Glimmer vision sidecar is loaded and verify
+tool-image replay before adding image modalities. Use the same Tau modality
+and request limits shown below; the 512-row per-image limit there is specific
+to Qwen4. Renference does not expose a Glimmer video route.
 
 ## Native tool images
 

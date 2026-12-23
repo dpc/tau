@@ -1222,14 +1222,16 @@ imply a choice the wire cannot convey.
 Tau matches configured model IDs that equal `qwen4:35b-a3b` or append a hyphen
 and a nonempty suffix with no `/`, as in `qwen4:35b-a3b-mtp`. For those IDs,
 Tau uses a Qwen4 effort mapping when the inherited provider mapping is absent
-or uses the standard OpenAI mapping. Tau sends `low` below
-`0.35`, `high` from `0.35` through `0.8` inclusive, and `xhigh` above `0.8`.
-At portable effort `0.5`, Tau sends `high` because the Qwen4 llama.cpp
-template rejects `medium`.
+or uses a standard OpenAI mapping. For Glimmer, this rule matches only the
+exact Renference ID `muse-glimmer-1.5`.
+Tau sends literal `low` below `0.35`, `high` from `0.35` through `0.8` inclusive,
+and `xhigh` above `0.8`. Portable effort `0.5` sends `high`: the Qwen4 llama.cpp
+template rejects `medium`, and Renference maps Glimmer's `medium` to `high`.
+See the [Glimmer profile example](renference.md#muse-glimmer-15).
 
 Tau preserves other inherited compatibility settings. A custom provider effort
-mapping or an explicit model `compat` object takes precedence over the Qwen4
-default. If you set model `compat` without `reasoning_effort`, Tau sends no
+mapping or an explicit model `compat` object takes precedence over either
+model default. If you set model `compat` without `reasoning_effort`, Tau sends no
 effort selector.
 
 Provider profiles using the former `efforts: ["low", ...]` shorthand must migrate

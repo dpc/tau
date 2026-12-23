@@ -53,14 +53,16 @@ pub(crate) fn resolved_compat<'a>(
         return Cow::Borrowed(compat);
     }
     let inherited = &provider.compat;
-    if !is_qwen4_35b_a3b(&model.id) || !uses_generic_reasoning_effort(inherited) {
+    let has_three_effort_bands =
+        model.id.as_str() == "muse-glimmer-1.5" || is_qwen4_35b_a3b(&model.id);
+    if !has_three_effort_bands || !uses_generic_reasoning_effort(inherited) {
         return Cow::Borrowed(inherited);
     }
 
     use tau_proto::NativeReasoningEffort::{High, Low, XHigh};
 
-    // llama.cpp's Qwen4 template rejects `medium`. Put portable 0.5 in
-    // the high band while keeping the usual Qwen cut points.
+    // Qwen4 rejects `medium`, and native Renference Glimmer 1.5 treats it
+    // as an alias for `high`. Use three distinct levels for both routes.
     Cow::Owned(ChatCompletionsCompat {
         reasoning_effort: Some(ChatCompletionsReasoningEffort {
             mapping: [(0, Low), (350_000, High), (800_000, XHigh)]
