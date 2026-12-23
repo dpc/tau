@@ -127,6 +127,24 @@ fn send_blob_result(
     writer.flush().expect("flush blob result");
 }
 
+/// Injects Busy and reads the identical operation under a new request ID,
+/// without sending any other input to wake the extension.
+fn retry_busy_blob_op(
+    reader: &mut TestExtensionReader,
+    writer: &mut TestExtensionWriter,
+    original: tau_proto::BlobRequest,
+) -> tau_proto::BlobRequest {
+    send_blob_result(
+        writer,
+        original.request_id.clone(),
+        Err(tau_proto::BlobError::Busy),
+    );
+    let retry = next_blob_request(reader);
+    assert_eq!(retry.op, original.op);
+    assert_ne!(retry.request_id, original.request_id);
+    retry
+}
+
 /// Ensures export preserves original bytes and import produces a private local
 /// file for ordinary filesystem consumers.
 #[test]
@@ -218,6 +236,11 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
     assert_pending(&mut reader, "export-call", &source_text);
     let begin = next_blob_request(&mut reader);
     assert!(matches!(begin.op, tau_proto::BlobOp::Begin { .. }));
+    let begin = if !directory && !preencoded {
+        retry_busy_blob_op(&mut reader, &mut writer, begin)
+    } else {
+        begin
+    };
     send_blob_result(
         &mut writer,
         begin.request_id,
@@ -230,6 +253,11 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
         panic!("expected write");
     };
     assert_eq!(bytes, &original);
+    let write = if !directory && !preencoded {
+        retry_busy_blob_op(&mut reader, &mut writer, write)
+    } else {
+        write
+    };
     send_blob_result(
         &mut writer,
         write.request_id,
@@ -239,6 +267,11 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
     );
     let finalize = next_blob_request(&mut reader);
     assert!(matches!(finalize.op, tau_proto::BlobOp::Finalize { .. }));
+    let finalize = if !directory && !preencoded {
+        retry_busy_blob_op(&mut reader, &mut writer, finalize)
+    } else {
+        finalize
+    };
     send_blob_result(
         &mut writer,
         finalize.request_id,

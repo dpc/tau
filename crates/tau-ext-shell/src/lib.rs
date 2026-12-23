@@ -1323,14 +1323,12 @@ fn run_shell_manual_loop(
                 }
             }
             tau_client::ManualRuntimePoll::InputClosed => return Ok(()),
-            tau_client::ManualRuntimePoll::Empty => {
-                match runtime.state().lock_receipts.deadline() {
-                    Some(at) => {
-                        runtime.wait_for_wake_timeout(at.saturating_duration_since(Instant::now()))
-                    }
-                    None => runtime.wait_for_wake(),
+            tau_client::ManualRuntimePoll::Empty => match runtime.state().wake_deadline() {
+                Some(at) => {
+                    runtime.wait_for_wake_timeout(at.saturating_duration_since(Instant::now()))
                 }
-            }
+                None => runtime.wait_for_wake(),
+            },
         }
     }
 }

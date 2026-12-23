@@ -426,13 +426,15 @@ contention can also cause `Busy`, which tools display as
 `blob storage is busy`. You cannot infer the exhausted resource or storage
 corruption from this error alone.
 
+Shell \`export\` automatically retries a Busy upload request with brief backoff
+before reporting an error. It keeps the bytes already read from the source.
+
 If parallel `export`, `import`, or `view_image` calls return `Busy`, keep
 successful blob references and imported files. Let outstanding calls finish,
 then retry only calls that failed with `Busy`, one at a time. Use a small fixed
 retry budget (for example, two retries per call). If `Busy` persists, stop and
 report it. Do not rerun the whole batch, regenerate source content, or increase
-admission limits. These steps describe caller recovery, not automatic tool
-retries.
+admission limits.
 
 ## Consumer API
 

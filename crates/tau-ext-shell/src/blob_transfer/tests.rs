@@ -894,6 +894,7 @@ fn export_transfer_fixture() -> (
             invoke,
             lifecycle,
             upload: BlobUpload::new(b"x".to_vec()).expect("upload"),
+            retry: ExportRetry::default(),
         },
     );
     let request_id: tau_proto::BlobRequestId = "oversized-response".parse().expect("request id");
@@ -1136,12 +1137,15 @@ fn oversized_matching_response_settles_transfer_but_stale_response_is_ignored() 
     drop(rx);
 }
 
-/// Ensures a correlated terminal upload error releases its known server upload
-/// with one real Abort while preserving the original one-error outcome.
-#[test]
-fn correlated_upload_error_aborts_known_upload_once() {
-    let (mut runtime, captured) = live_blob_manager();
-    let manager = runtime.state_mut();
+/// Installs a live upload waiting for a write response.
+fn pending_export(
+    manager: &mut BlobTransferManager,
+) -> (
+    BlobRequestId,
+    ToolStarted,
+    Output,
+    mpsc::Receiver<tau_proto::HarnessInputMessage>,
+) {
     manager.bind_session("blob-session".parse().expect("session id"));
     let (invoke, lifecycle, output, rx) = active_invocation("upload-error", EXPORT_TOOL_NAME);
     let mut upload = BlobUpload::new(b"x".to_vec()).expect("upload");
@@ -1159,55 +1163,119 @@ fn correlated_upload_error_aborts_known_upload_once() {
         Transfer::Export {
             reservation: None,
             directory: false,
-            invoke,
+            invoke: invoke.clone(),
             lifecycle,
             upload,
+            retry: ExportRetry::default(),
         },
     );
+    (request_id, invoke, output, rx)
+}
 
-    manager.handle_result(
-        BlobResult {
-            request_id: request_id.clone(),
-            result: Err(BlobError::Busy),
-        },
-        &WorkScheduler::new(Default::default()),
-        &output,
-    );
+/// Persistent Busy exhausts the budget, while other errors give up
+/// immediately. Both abort the live upload once and ignore late replies.
+#[test]
+fn correlated_upload_error_aborts_known_upload_once() {
+    for (error, retries, explanation) in [
+        (
+            BlobError::Busy,
+            EXPORT_BUSY_DELAYS_MS.len(),
+            "blob storage is still busy after retries; let other blob operations finish before retrying this tool call",
+        ),
+        (
+            BlobError::Invalid,
+            0,
+            "blob request or response was invalid",
+        ),
+    ] {
+        let (mut runtime, captured) = live_blob_manager();
+        let manager = runtime.state_mut();
+        let (mut request_id, invoke, output, rx) = pending_export(manager);
+        let scheduler = WorkScheduler::new(Default::default());
+        let reply = |id| BlobResult {
+            request_id: id,
+            result: Err(error),
+        };
+        for _ in 0..retries {
+            manager.handle_result(reply(request_id.clone()), &scheduler, &output);
+            let at = manager.retry_deadline().expect("parked retry");
+            manager.retry_due(at - Duration::from_nanos(1), &output);
+            assert!(manager.requests.is_empty(), "must wait before resending");
+            assert!(rx.try_recv().is_err());
 
-    let release = captured.wait_for_blob_op(
-        |op| matches!(op, tau_proto::BlobOp::Abort { upload } if upload.as_str() == "known-upload"),
+            manager.retry_due(at, &output);
+            let next = manager
+                .requests
+                .keys()
+                .next()
+                .expect("resent write")
+                .clone();
+            assert_ne!(request_id, next);
+            request_id = next;
+        }
+        manager.handle_result(reply(request_id.clone()), &scheduler, &output);
+        assert!(manager.transfers.is_empty());
+        assert!(manager.requests.is_empty());
+        assert_eq!(manager.retry_deadline(), None);
+        assert_eq!(expect_tool_error(&rx).explanation(), explanation);
+
+        let is_abort = |op: &tau_proto::BlobOp| matches!(op, tau_proto::BlobOp::Abort { upload } if upload.as_str() == "known-upload");
+        let release = captured.wait_for_blob_op(is_abort);
+        manager.handle_result(reply(request_id), &scheduler, &output);
+        manager.handle_result(
+            BlobResult {
+                request_id: release.request_id,
+                result: Ok(tau_proto::BlobValue::Done),
+            },
+            &scheduler,
+            &output,
+        );
+        manager.cancel(&invoke.call_id, &output);
+        manager.shutdown();
+        assert!(rx.try_recv().is_err());
+        runtime.finish().expect("finish client fixture");
+        assert_eq!(captured.blob_op_count(is_abort), 1);
+        assert_eq!(
+            captured.blob_op_count(|op| matches!(op, tau_proto::BlobOp::Write { .. })),
+            retries,
+        );
+    }
+}
+
+/// A cancelled parked export sends Abort, not the due retry, and late
+/// responses for the retired write cannot park it again.
+#[test]
+fn cancelling_parked_export_retires_retry() {
+    let (mut runtime, captured) = live_blob_manager();
+    let manager = runtime.state_mut();
+    let (request_id, invoke, output, rx) = pending_export(manager);
+    let scheduler = WorkScheduler::new(Default::default());
+    let busy = BlobResult {
+        request_id,
+        result: Err(BlobError::Busy),
+    };
+    manager.handle_result(busy.clone(), &scheduler, &output);
+    let at = manager.retry_deadline().expect("parked retry");
+    manager.cancel(&invoke.call_id, &output);
+    manager.handle_result(busy, &scheduler, &output);
+    manager.retry_due(at, &output);
+    assert_eq!(manager.retry_deadline(), None);
+    let tau_proto::HarnessInputMessage::Emit(emit) = rx.try_recv().expect("cancellation terminal")
+    else {
+        panic!("expected terminal emit");
+    };
+    assert!(
+        matches!(*emit.event, Event::ToolCancelledReported(cancelled) if cancelled.call_id == invoke.call_id)
     );
-    assert!(manager.transfers.is_empty());
-    assert!(manager.requests.is_empty());
-    assert_eq!(
-        expect_tool_error(&rx).explanation(),
-        "blob storage is busy; retry this tool call"
-    );
-    manager.handle_result(
-        BlobResult {
-            request_id,
-            result: Err(BlobError::Busy),
-        },
-        &WorkScheduler::new(Default::default()),
-        &output,
-    );
-    manager.handle_result(
-        BlobResult {
-            request_id: release.request_id,
-            result: Ok(tau_proto::BlobValue::Done),
-        },
-        &WorkScheduler::new(Default::default()),
-        &output,
-    );
-    manager.cancel(&"upload-error".into(), &output);
-    manager.shutdown();
-    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+    assert!(rx.try_recv().is_err());
     runtime.finish().expect("finish client fixture");
     assert_eq!(
-        captured.blob_op_count(
-            |op| matches!(op, tau_proto::BlobOp::Abort { upload } if upload.as_str() == "known-upload")
-        ),
-        1
+        captured.blob_op_count(|op| matches!(op, tau_proto::BlobOp::Abort { upload } if upload.as_str() == "known-upload")),
+        1,
+    );
+    assert_eq!(
+        captured.blob_op_count(|op| matches!(op, tau_proto::BlobOp::Write { .. })),
+        0,
     );
 }
 
@@ -1290,6 +1358,7 @@ fn local_request_failure_releases_only_known_transfer_identity() {
             invoke: invoke.clone(),
             lifecycle,
             upload,
+            retry: ExportRetry::default(),
         },
     );
     manager.reject_next_request = true;
@@ -1315,6 +1384,7 @@ fn local_request_failure_releases_only_known_transfer_identity() {
             invoke: initial.clone(),
             lifecycle: initial_lifecycle,
             upload: BlobUpload::new(b"x".to_vec()).expect("upload"),
+            retry: ExportRetry::default(),
         },
     );
     manager.reject_next_request = true;
@@ -1378,6 +1448,7 @@ fn cleanup_admission_failure_preserves_original_terminal() {
             invoke,
             lifecycle,
             upload,
+            retry: ExportRetry::default(),
         },
     );
 

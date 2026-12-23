@@ -1237,14 +1237,24 @@ impl ShellRuntime {
         }
     }
 
-    /// Drains blob filesystem completions before the manual loop sleeps.
+    /// Drains blob filesystem completions and sends any due upload retries.
     pub(super) fn drain_blob_commands(&mut self) -> tau_client::ClientResult<()> {
         let scheduler = self
             .scheduler
             .as_ref()
             .ok_or_else(|| tau_client::ClientError::handler("shell scheduler is shut down"))?;
         self.blob_transfers.drain(scheduler, &self.tx);
+        self.blob_transfers.retry_due(Instant::now(), &self.tx);
         Ok(())
+    }
+
+    /// Returns the earliest pending deadline that needs to wake the shell loop.
+    pub(super) fn wake_deadline(&self) -> Option<Instant> {
+        self.lock_receipts
+            .deadline()
+            .into_iter()
+            .chain(self.blob_transfers.retry_deadline())
+            .min()
     }
 
     /// Routes one exact-correlated Blob response to its typed transfer.
