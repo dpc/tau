@@ -248,8 +248,7 @@ async fn fetch(
         result = catalog.fetch(fleet,key) => match result {
             Ok(true) => 0,
             Ok(false) => 1,
-            Err(transport::FetchError::Unavailable) => 2,
-            Err(transport::FetchError::Busy) => 3,
+            Err(error) => error as u8,
         },
     };
     let _ = stream.write_u8(status).await;

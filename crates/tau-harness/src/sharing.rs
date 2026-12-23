@@ -3,6 +3,7 @@
 mod broker;
 pub(crate) mod client;
 pub(crate) use client::Client;
+mod fetch_error;
 mod lease;
 mod transport;
 mod worker;

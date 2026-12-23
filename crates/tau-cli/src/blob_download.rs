@@ -29,7 +29,7 @@ pub(crate) fn run(
 ) -> Result<(), CliError> {
     let state_root = tau_session_inspect::default_state_dir();
     let local = || tau_harness::download_local_blob(&state_root, key.clone());
-    let result = match local() {
+    let (descriptor, bytes) = match local() {
         Err(BlobError::NotFound)
             if settings::standard_state_dir().as_ref() == Some(&state_root) =>
         {
@@ -51,12 +51,16 @@ pub(crate) fn run(
                 overrides,
             )
             .map_err(|error| CliError::Participant(error.to_string()))?;
-            tau_harness::fetch_shared_blob(&state_root, &settings, &key)?;
-            local()
+            tau_harness::fetch_shared_blob(&state_root, &settings, &key)
+                .map_err(|error| io::Error::other(format!("fetching shared blob: {error}")))?;
+            local().map_err(|error| {
+                io::Error::other(format!("reading cached blob after fetch: {error}"))
+            })?
         }
-        result => result,
+        result => {
+            result.map_err(|error| io::Error::other(format!("reading local blob: {error}")))?
+        }
     };
-    let (descriptor, bytes) = result.map_err(|error| CliError::Participant(error.to_string()))?;
     let media =
         blob_file::infer(&bytes).map_err(|error| CliError::Participant(error.to_owned()))?;
     let name = blob_file::file_name(&descriptor.identity, &media, || {

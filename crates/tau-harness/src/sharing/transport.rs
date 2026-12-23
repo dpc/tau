@@ -4,13 +4,14 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use iroh::endpoint::{Connection, Incoming, QuicTransportConfig, presets};
+use iroh::endpoint::{Connection, Incoming, QuicTransportConfig, ReadToEndError, presets};
 use iroh::{Endpoint, EndpointAddr};
 use tokio::sync::{Mutex, Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 use super::Credentials;
+use super::fetch_error::FetchError;
 mod blobs;
 mod sockets;
 pub(super) use sockets::{Control, Remote};
@@ -44,7 +45,7 @@ impl Live {
     }
 }
 
-pub(super) use blobs::{Catalog, FetchError};
+pub(super) use blobs::Catalog;
 const GET: u16 = 2;
 
 const ALPN: &[u8] = b"tau/share/2";
@@ -170,8 +171,11 @@ impl Link {
         valid(&self.validity).then_some(stream).ok_or(())
     }
 
-    async fn probe(&self, r: Reference) -> Result<Option<Query>> {
-        let (mut tx, mut rx) = self.open_bi().await?;
+    async fn probe(&self, r: Reference) -> std::result::Result<Option<Query>, FetchError> {
+        let (mut tx, mut rx) = self
+            .open_bi()
+            .await
+            .map_err(|()| FetchError::LookupExchange)?;
         let query = Query {
             binding: self.binding,
             nonce: rand::random(),
@@ -182,13 +186,21 @@ impl Link {
         header.push(r.kind);
         header.extend(query.nonce);
         header.extend(query.tag(&r.secret, 0).as_bytes());
-        tx.write_all(&header).await.map_err(|_| ())?;
-        tx.finish().map_err(|_| ())?;
-        let reply = rx.read_to_end(33).await.map_err(|_| ())?;
+        tx.write_all(&header)
+            .await
+            .map_err(|_| FetchError::LookupExchange)?;
+        tx.finish().map_err(|_| FetchError::LookupExchange)?;
+        let reply = rx.read_to_end(33).await.map_err(|error| match error {
+            ReadToEndError::TooLong => FetchError::LookupReply,
+            ReadToEndError::Read(_) => FetchError::LookupExchange,
+        })?;
         match reply.as_slice() {
             [MISS] => Ok(None),
-            [HAVE, proof @ ..] => verify(query.tag(&r.secret, 1), proof).map(|()| Some(query)),
-            _ => Err(()),
+            [HAVE, proof @ ..] => verify(query.tag(&r.secret, 1), proof)
+                .map(|()| Some(query))
+                .map_err(|()| FetchError::LookupReply),
+            [BUSY] => Err(FetchError::LookupBusy),
+            _ => Err(FetchError::LookupReply),
         }
     }
 }
@@ -289,7 +301,7 @@ impl Fleet {
         }
     }
 
-    async fn connect(&self, peer: &Peer) -> Result<Arc<Link>> {
+    async fn connect(&self, peer: &Peer) -> std::result::Result<Arc<Link>, FetchError> {
         let mut cache = peer.cached.lock().await;
         if let Some(link) = cache
             .as_ref()
@@ -301,34 +313,47 @@ impl Fleet {
             .endpoint
             .connect(peer.address.clone(), ALPN)
             .await
-            .map_err(|_| ())?;
-        let mut link = Link::pinned(c, &self.credentials, true)?;
-        link.authenticate(&self.credentials, true).await?;
+            .map_err(|_| FetchError::PeerConnection)?;
+        let mut link =
+            Link::pinned(c, &self.credentials, true).map_err(|()| FetchError::PeerAuth)?;
+        link.authenticate(&self.credentials, true)
+            .await
+            .map_err(|()| FetchError::PeerAuth)?;
         let link = Arc::new(link);
         *cache = Some(link.clone());
         Ok(link)
     }
 
-    async fn locate(self: &Arc<Self>, r: Reference) -> Result<Option<(Arc<Link>, Query)>> {
+    async fn locate(
+        self: &Arc<Self>,
+        r: Reference,
+    ) -> std::result::Result<Option<(Arc<Link>, Query)>, FetchError> {
         let mut pending = JoinSet::new();
         for index in 0..self.peers.len() {
             let fleet = self.clone();
             pending.spawn(timeout(LOOKUP, async move {
                 let link = timeout(AUTH, fleet.connect(&fleet.peers[index]))
                     .await
-                    .map_err(|_| ())??;
-                Ok::<_, ()>(link.probe(r).await?.map(|q| (link, q)))
+                    .map_err(|_| FetchError::PeerConnectionTimeout)??;
+                Ok(link.probe(r).await?.map(|q| (link, q)))
             }));
         }
-        let mut complete = !pending.is_empty();
-        while let Some(result) = pending.join_next().await {
-            match result {
-                Ok(Ok(Ok(Some(link)))) => return Ok(Some(link)),
-                Ok(Ok(Ok(None))) => {}
-                _ => complete = false,
-            }
+        if pending.is_empty() {
+            return Err(FetchError::NoPeers);
         }
-        if complete { Ok(None) } else { Err(()) }
+        // Retain one failed peer's reason, but keep looking for a positive.
+        let mut failure = None;
+        while let Some(result) = pending.join_next().await {
+            let error = match result {
+                Ok(Ok(Ok(Some(link)))) => return Ok(Some(link)),
+                Ok(Ok(Ok(None))) => continue,
+                Ok(Ok(Err(error))) => error,
+                Ok(Err(_)) => FetchError::Deadline,
+                Err(_) => FetchError::TaskFailed,
+            };
+            failure.get_or_insert(error);
+        }
+        failure.map_or(Ok(None), Err)
     }
 }
 

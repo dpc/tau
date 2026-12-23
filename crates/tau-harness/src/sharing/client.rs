@@ -9,6 +9,7 @@ use tokio::net::UnixStream;
 use tokio::runtime::Handle;
 use tokio::time::{Instant, sleep, timeout_at};
 
+use super::fetch_error::FetchError;
 use super::{Lease, lease};
 
 /// A single attempt tied to the lease monitor.
@@ -43,30 +44,102 @@ impl Client {
         key: &tau_proto::BlobKey,
         alive: &AtomicBool,
     ) -> Result<bool, tau_proto::BlobError> {
+        self.fetch_detailed(key, alive)
+            .await
+            .map_err(|error| match error {
+                RequestError::Worker(FetchError::ReceiveBusy) => tau_proto::BlobError::Busy,
+                _ => tau_proto::BlobError::Unavailable,
+            })
+    }
+
+    pub(super) async fn fetch_detailed(
+        self,
+        key: &tau_proto::BlobKey,
+        alive: &AtomicBool,
+    ) -> Result<bool, RequestError> {
         let call = async {
-            let id = self.generation.ok_or_else(|| io::Error::other("offline"))?;
-            let mut stream = UnixStream::connect(self.socket).await?;
-            lease::check_uid(&stream)?;
-            stream.write_all(lease::VERSION).await?;
-            stream.write_u8(1).await?;
-            stream.write_all(&id).await?;
-            stream.write_all(key.as_str().as_bytes()).await?;
-            stream.read_u8().await
+            let id = self.generation.ok_or(RequestError::Offline)?;
+            let mut stream = UnixStream::connect(self.socket)
+                .await
+                .map_err(|error| RequestError::Connect(error.kind()))?;
+            lease::check_uid(&stream).map_err(|_| RequestError::WorkerIdentity)?;
+
+            async {
+                stream.write_all(lease::VERSION).await?;
+                stream.write_u8(1).await?;
+                stream.write_all(&id).await?;
+                stream.write_all(key.as_str().as_bytes()).await
+            }
+            .await
+            .map_err(|error| RequestError::Send(error.kind()))?;
+
+            stream
+                .read_u8()
+                .await
+                .map_err(|error| RequestError::Reply(error.kind()))
         };
         let cancelled = async {
             while alive.load(Ordering::Acquire) {
                 sleep(Duration::from_millis(25)).await;
             }
         };
-        tokio::select! {
+        // The worker sends only a terminal reply. A deadline without one
+        // establishes a fetch timeout, not which stage the worker reached.
+        let status = tokio::select! {
             biased;
-            _=cancelled=>Err(tau_proto::BlobError::Unavailable),
-            result=timeout_at(self.deadline,call)=>match result{
-                Ok(Ok(0))=>Ok(true),
-                Ok(Ok(1))=>Ok(false),
-                Ok(Ok(3))=>Err(tau_proto::BlobError::Busy),
-                _=>Err(tau_proto::BlobError::Unavailable),
+            _ = cancelled => return Err(RequestError::Cancelled),
+            result = timeout_at(self.deadline, call) => result.map_err(|_| RequestError::Deadline)??,
+        };
+        match status {
+            0 => Ok(true),
+            1 => Ok(false),
+            status => Err(RequestError::Worker(FetchError::from_status(status))),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum RequestError {
+    Offline,
+    Connect(io::ErrorKind),
+    WorkerIdentity,
+    Send(io::ErrorKind),
+    Reply(io::ErrorKind),
+    Deadline,
+    Cancelled,
+    Worker(FetchError),
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Offline => f.write_str("sharing worker lease is offline"),
+            Self::Connect(kind) => {
+                write!(f, "could not connect to the local sharing worker: {kind}")
             }
+            Self::WorkerIdentity => f.write_str("could not verify the local sharing worker's user"),
+            Self::Send(kind) => write!(
+                f,
+                "could not send the request to the local sharing worker: {kind}"
+            ),
+            Self::Reply(io::ErrorKind::UnexpectedEof) => {
+                f.write_str("local sharing worker closed the connection before replying")
+            }
+            Self::Reply(kind) => write!(f, "could not read the local sharing worker reply: {kind}"),
+            Self::Deadline => {
+                f.write_str("timed out waiting for the sharing worker to fetch the blob")
+            }
+            Self::Cancelled => f.write_str("sharing fetch was cancelled"),
+            Self::Worker(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for RequestError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Worker(error) => Some(error),
+            _ => None,
         }
     }
 }

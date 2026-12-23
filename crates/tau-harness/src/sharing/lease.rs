@@ -38,7 +38,10 @@ pub(crate) struct Lease {
 impl Lease {
     pub(super) fn fetch_once(&self, key: &tau_proto::BlobKey) -> io::Result<()> {
         let alive = AtomicBool::new(true);
-        match self.runtime.block_on(self.client().fetch(key, &alive)) {
+        match self
+            .runtime
+            .block_on(self.client().fetch_detailed(key, &alive))
+        {
             Ok(true) => Ok(()),
             Ok(false) => Err(io::Error::other(tau_proto::BlobError::NotFound)),
             Err(error) => Err(io::Error::other(error)),

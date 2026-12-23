@@ -235,7 +235,7 @@ fn sharing_override_is_lazy_and_only_used_for_standard_root_misses() {
         );
     };
     let missing = "tau-blob:000000000000000000000000";
-    fail(missing, &[], "sharing.identity_file");
+    fail(missing, &[], "fetching shared blob: sharing.identity_file");
     fail(missing, &["--harness-config=sharing=null"], "NotFound");
     fail(
         missing,
@@ -254,5 +254,9 @@ fn sharing_override_is_lazy_and_only_used_for_standard_root_misses() {
         .strip_prefix(root.join("state"))
         .expect("fixture object");
     fs::write(root.join("tau").join(relative).join("data"), b"damaged").expect("corrupt object");
-    fail(&uri, &[], "Integrity");
+    fail(
+        &uri,
+        &[],
+        "reading local blob: blob operation failed: Integrity",
+    );
 }

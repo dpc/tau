@@ -364,7 +364,7 @@ async fn fetch_reply(
 #[tokio::test]
 async fn sharing_fetch_local_publication_wins() -> io::Result<()> {
     use tau_proto::BlobValue;
-    for status in [0, 1, 2, 3] {
+    for status in [0, 1, 2, 3, fetch_error::FetchError::CacheBusy as u8] {
         assert!(matches!(
             fetch_reply(status, false, true).await?,
             Ok(BlobValue::Descriptor(_))
@@ -380,7 +380,15 @@ async fn sharing_fetch_local_publication_wins() -> io::Result<()> {
 #[tokio::test]
 async fn sharing_fetch_absence_requires_complete_negative() -> io::Result<()> {
     use tau_proto::BlobError;
-    for status in [3, 0, 1, 2] {
+    for status in [
+        3,
+        0,
+        1,
+        2,
+        fetch_error::FetchError::TransferMiss as u8,
+        fetch_error::FetchError::CacheBusy as u8,
+        u8::MAX,
+    ] {
         for open in [true, false] {
             let expected = match (status, open) {
                 (1, true) => BlobError::NotFound,
@@ -599,6 +607,9 @@ fn standalone_sharing_cold_and_warm_fetch_only() -> io::Result<()> {
     let mut source = BlobStore::new(&a);
     let (_, first) = put_fixture(&mut source, "owner", "conn", b"first", 1);
     let (_, second) = put_fixture(&mut source, "owner", "conn", b"second", 2);
+    let (_, damaged) = put_fixture(&mut source, "owner", "conn", b"damaged", 3);
+    let digest = damaged.identity.digest(b"damaged").to_hex();
+    fs::remove_file(a.join("blobs/blake3").join(digest.as_str()).join("data"))?;
     let missing = tau_proto::BlobKey::parse("123456789012345678901234").expect("key");
     let download = || plan(&b, 2)?.start_for(&b, &b, Default::default(), lease::Mode::Fetch);
     let cold = download()?;
@@ -615,6 +626,20 @@ fn standalone_sharing_cold_and_warm_fetch_only() -> io::Result<()> {
             .expect("published")
             .1,
         b"first"
+    );
+    // Locate sees valid metadata; GET fails on the missing payload. Check
+    // that the one-byte failure survives the peer and worker boundaries.
+    let diagnostic = cold
+        .fetch_once(&damaged.key)
+        .expect_err("damaged peer copy")
+        .to_string();
+    assert_eq!(
+        diagnostic,
+        "peer could not serve the blob transfer (busy or local store error)"
+    );
+    assert_eq!(
+        crate::download_local_blob(&b, damaged.key),
+        Err(tau_proto::BlobError::NotFound)
     );
     assert!(cold.runtime.block_on(cold.client().listen()).is_err());
     let probe = || {
@@ -701,6 +726,21 @@ async fn legacy_worker(replaced: bool) -> io::Result<()> {
                 control.write_all(&[7; 32]).await?;
                 let lease = task.await??;
                 assert_eq!(*lease.generation.borrow(), Some([7; 32]));
+                let fetch = tokio::task::spawn_blocking(move || {
+                    let key = tau_proto::BlobKey::parse("123456789012345678901234").expect("key");
+                    lease.fetch_once(&key)
+                });
+                // A legacy or overloaded worker may accept a request and
+                // close without a result. That's neither a miss nor a timeout.
+                let (mut request, _) = listener.accept().await?;
+                request
+                    .read_exact(&mut [0; lease::VERSION.len() + 1 + 32 + 24])
+                    .await?;
+                drop(request);
+                assert_eq!(
+                    fetch.await?.expect_err("missing reply").to_string(),
+                    "local sharing worker closed the connection before replying"
+                );
                 break;
             }
         }

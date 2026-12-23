@@ -176,11 +176,9 @@ async fn exercise() {
         target.path().to_owned(),
         tau_proto::BlobSize::new(1).expect("limit"),
     );
-    assert!(
-        limited
-            .fetch(fleet.clone(), descriptor.key.clone())
-            .await
-            .is_err()
+    assert_eq!(
+        limited.fetch(fleet.clone(), descriptor.key.clone()).await,
+        Err(FetchError::SizeLimit)
     );
     assert!(!target.path().join("blobs").exists());
     let destination = Catalog::new(
@@ -200,7 +198,7 @@ async fn exercise() {
             .clone()
             .fetch(fleet.clone(), descriptor.key.clone())
             .await,
-        Err(FetchError::Unavailable)
+        Err(FetchError::CacheBusy)
     );
     reader.disconnect("reader");
     crate::blob_store::put_fixture(&mut reader, "owner", "conn", b"original", 1);
@@ -221,7 +219,10 @@ async fn exercise() {
     // A failed authentication invalidates a negative, not a verified hit.
     let mixed = group(vec![c.addr(), b.addr()]);
     assert!(matches!(mixed.locate(r).await, Ok(Some(_))));
-    assert!(mixed.locate(absent).await.is_err());
+    assert!(matches!(
+        mixed.locate(absent).await,
+        Err(FetchError::PeerAuth)
+    ));
     assert!(group(vec![c.addr()]).locate(r).await.is_err());
     let outsider = keys(4, 9, &[2]);
     let d = local(&outsider).await;

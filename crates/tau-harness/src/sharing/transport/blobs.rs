@@ -19,13 +19,6 @@ pub(super) fn reference(key: &BlobKey) -> Reference {
     }
 }
 
-/// Only local admission pressure is safe for short Busy retries.
-#[derive(Debug, PartialEq, Eq)]
-pub(in crate::sharing) enum FetchError {
-    Busy,
-    Unavailable,
-}
-
 /// One local CAS, never a forwarded namespace. Separate send/receive slots
 /// bound private snapshots without deadlocking reciprocal fetches.
 pub(in crate::sharing) struct Catalog {
@@ -129,7 +122,10 @@ impl Catalog {
             .receives
             .try_acquire_many(2)
             .expect("all receive slots");
-        assert_eq!(self.clone().fetch(fleet, key).await, Err(FetchError::Busy));
+        assert_eq!(
+            self.clone().fetch(fleet, key).await,
+            Err(FetchError::ReceiveBusy)
+        );
     }
 
     /// A dropped future withdraws publication authority up to the commit cut.
@@ -142,12 +138,10 @@ impl Catalog {
             .receives
             .clone()
             .try_acquire_owned()
-            .map_err(|_| FetchError::Busy)?;
+            .map_err(|_| FetchError::ReceiveBusy)?;
         // Even a local publication conflict hereafter would retry a full
         // download.
-        self.download(fleet, key, slot)
-            .await
-            .map_err(|()| FetchError::Unavailable)
+        self.download(fleet, key, slot).await
     }
 
     async fn download(
@@ -155,32 +149,56 @@ impl Catalog {
         fleet: Arc<Fleet>,
         key: BlobKey,
         slot: tokio::sync::OwnedSemaphorePermit,
-    ) -> Result<bool> {
+    ) -> std::result::Result<bool, FetchError> {
         let r = reference(&key);
         let Some((link, query)) = fleet.locate(r).await? else {
             return Ok(false);
         };
-        let (mut tx, mut rx) = link.open_bi().await.map_err(|_| ())?;
+        let (mut tx, mut rx) = link
+            .open_bi()
+            .await
+            .map_err(|()| FetchError::TransferRequest)?;
         let mut header = GET.to_be_bytes().to_vec();
         header.push(KIND);
         header.extend(query.nonce);
         header.extend(query.request(&r.secret, GET, tx.id().index()).as_bytes());
-        tx.write_all(&header).await.map_err(|_| ())?;
-        tx.finish().map_err(|_| ())?;
-        let mut prelude = [0; 3];
-        rx.read_exact(&mut prelude).await.map_err(|_| ())?;
-        let len = u16::from_be_bytes([prelude[1], prelude[2]]) as usize;
-        if prelude[0] != HAVE || IDENTITY_LIMIT < len {
-            return Err(());
+        tx.write_all(&header)
+            .await
+            .map_err(|_| FetchError::TransferRequest)?;
+        tx.finish().map_err(|_| FetchError::TransferRequest)?;
+
+        // Negative GET replies carry only the status byte, not a prelude.
+        let mut status = [0; 1];
+        rx.read_exact(&mut status)
+            .await
+            .map_err(|_| FetchError::TransferInterrupted)?;
+        match status[0] {
+            HAVE => {}
+            BUSY => return Err(FetchError::TransferBusy),
+            MISS => return Err(FetchError::TransferMiss),
+            _ => return Err(FetchError::TransferReply),
+        }
+        let mut len = [0; 2];
+        rx.read_exact(&mut len)
+            .await
+            .map_err(|_| FetchError::TransferInterrupted)?;
+        let len = u16::from_be_bytes(len) as usize;
+        if IDENTITY_LIMIT < len {
+            return Err(FetchError::TransferReply);
         }
         let mut identity_bytes = vec![0; len];
-        rx.read_exact(&mut identity_bytes).await.map_err(|_| ())?;
-        let identity = tau_proto::decode_message_from_slice(&identity_bytes).map_err(|_| ())?;
+        rx.read_exact(&mut identity_bytes)
+            .await
+            .map_err(|_| FetchError::TransferInterrupted)?;
+        let identity = tau_proto::decode_message_from_slice(&identity_bytes)
+            .map_err(|_| FetchError::TransferReply)?;
         let mut size = [0; 8];
-        rx.read_exact(&mut size).await.map_err(|_| ())?;
-        let size = BlobSize::new(u64::from_be_bytes(size)).map_err(|_| ())?;
+        rx.read_exact(&mut size)
+            .await
+            .map_err(|_| FetchError::TransferInterrupted)?;
+        let size = BlobSize::new(u64::from_be_bytes(size)).map_err(|_| FetchError::SizeLimit)?;
         if size.get() > self.limit.get() {
-            return Err(());
+            return Err(FetchError::SizeLimit);
         }
         let descriptor = BlobDescriptor {
             key,
@@ -188,8 +206,13 @@ impl Catalog {
             identity,
         };
         let mut bytes = vec![0; size.get() as usize];
-        rx.read_exact(&mut bytes).await.map_err(|_| ())?;
-        rx.read_to_end(0).await.map_err(|_| ())?;
+        rx.read_exact(&mut bytes)
+            .await
+            .map_err(|_| FetchError::TransferInterrupted)?;
+        rx.read_to_end(0).await.map_err(|error| match error {
+            ReadToEndError::TooLong => FetchError::TransferReply,
+            _ => FetchError::TransferInterrupted,
+        })?;
         let (revoked, _live) = oneshot::channel::<()>();
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
@@ -197,8 +220,8 @@ impl Catalog {
                 .ingest(&descriptor, &bytes, || !revoked.is_closed())
         })
         .await
-        .map_err(|_| ())?
-        .map_err(|_| ())?;
+        .map_err(|_| FetchError::TaskFailed)?
+        .map_err(FetchError::cache)?;
         Ok(true)
     }
 }
