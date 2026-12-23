@@ -1836,6 +1836,7 @@ fn status_agent_work_title_matches_watched_agent_status_style() {
                 WatchedAgentActivity::Idle,
                 Some(&watched_status),
             ),
+            true,
         ),
         100,
     );
@@ -3079,7 +3080,7 @@ fn watched_agent_display_uses_tool_block_styles_and_counters() {
     let texts: Vec<&str> = display.suffixes.iter().map(|s| s.text.as_str()).collect();
     assert_eq!(texts, vec!["%2/3", "#133k/200k", "*123"]);
 
-    let block = render_tool_block(&theme, &display);
+    let block = render_tool_block(&theme, &display, true);
     let wide = priority_header_text(&block, 100);
     assert!(wide.starts_with("🚀💤 @engineer_1 (review) review changes "));
     assert!(wide.ends_with(" %2/3 #133k/200k *123"));
@@ -3220,7 +3221,7 @@ fn watched_agent_display_uses_tool_block_styles_and_counters() {
                     .last_mut()
                     .expect("task title")
                     .text = title.to_owned();
-                let block = render_tool_block(&theme, &display);
+                let block = render_tool_block(&theme, &display, true);
                 for width in 0..=140 {
                     let cells = priority_header_cells(&block, width);
                     let columns = cells.iter().map(|cell| cell.width).sum::<usize>();
@@ -3266,7 +3267,7 @@ fn watched_agent_display_uses_tool_block_styles_and_counters() {
     let texts: Vec<&str> = display.suffixes.iter().map(|s| s.text.as_str()).collect();
     assert_eq!(display.tool_name, "@engineer_1");
     assert_eq!(texts, vec!["-> @leaf", "%2/3", "#67%", "*123"]);
-    let block = render_tool_block(&theme, &display);
+    let block = render_tool_block(&theme, &display, true);
     let watching = priority_header_cells(&block, 100)
         .into_iter()
         .find(|cell| cell.ch == '@')
@@ -3326,7 +3327,7 @@ fn watched_agent_work_title_fits_wide_medium_and_tiny_rows() {
         WatchedAgentActivity::Running,
         Some(&status),
     );
-    let block = render_tool_block(&theme, &display);
+    let block = render_tool_block(&theme, &display, true);
 
     let wide = priority_header_text(&block, 120);
     assert!(wide.contains(&title), "{wide:?}");
@@ -3501,7 +3502,7 @@ fn running_shell_display_keeps_mode_separate_for_dedicated_style() {
     assert_eq!(rendered.mode, "rw");
     assert_eq!(rendered.args, "printf hello");
 
-    let block = render_tool_block(&theme, &rendered);
+    let block = render_tool_block(&theme, &rendered, true);
     let cells = priority_header_cells(&block, 80);
     let text: String = cells.iter().map(|cell| cell.ch).collect();
     let mode_start = text.find(" rw ").expect("mode span") + 1;
@@ -6555,7 +6556,7 @@ fn status_tool_header_preserves_semantics_and_outcome_when_narrow() {
         status_index,
         crate::tool_render::tool_duration_suffix(path_std_time::Duration::from_secs(12)),
     );
-    let block = render_tool_block(&cli_test_theme(), &display);
+    let block = render_tool_block(&cli_test_theme(), &display, true);
 
     assert_eq!(
         priority_header_text(&block, 100),
@@ -6618,7 +6619,7 @@ fn tool_error_line_degrades_at_exact_priority_boundaries() {
             ..Default::default()
         },
     );
-    let block = render_tool_block(&cli_test_theme(), &display);
+    let block = render_tool_block(&cli_test_theme(), &display, true);
 
     let at_all_minima = priority_header_text(&block, 25);
     assert_eq!(at_all_minima, "ex┄l ar┄yz @a┄yz err: ┄me");
@@ -6672,7 +6673,7 @@ fn tool_line_truncation_maxima_cover_every_category() {
             no_leading_space: false,
         });
     assert!(matches!(display.suffixes[0].status, ToolStatus::Agent));
-    let header = priority_header_text(&render_tool_block(&cli_test_theme(), &display), 300);
+    let header = priority_header_text(&render_tool_block(&cli_test_theme(), &display, true), 300);
     let fields: Vec<&str> = header.split_whitespace().collect();
 
     assert_eq!(fields[0].chars().count(), 32, "{header:?}");
@@ -6714,7 +6715,7 @@ fn tool_line_mode_and_range_minimum_boundaries_are_exact() {
             ..Default::default()
         },
     );
-    let block = render_tool_block(&cli_test_theme(), &display);
+    let block = render_tool_block(&cli_test_theme(), &display, true);
     let at_minima = priority_header_text(&block, 17);
     assert_eq!(at_minima, "tool m┄e ra┄.. ok");
 
@@ -6742,7 +6743,7 @@ fn tool_result_status_never_truncates_or_disappears_alone() {
                 ..Default::default()
             },
         );
-        let block = render_tool_block(&cli_test_theme(), &display);
+        let block = render_tool_block(&cli_test_theme(), &display, true);
         assert_eq!(priority_header_text(&block, exact_width), expected);
         assert_eq!(priority_header_text(&block, exact_width - 1), "");
     }
@@ -6776,7 +6777,8 @@ fn empty_tool_status_labels_receive_unambiguous_defaults() {
                 display.suffixes.last().map(|suffix| suffix.text.as_str()),
                 Some(expected)
             );
-            let header = priority_header_text(&render_tool_block(&cli_test_theme(), &display), 80);
+            let header =
+                priority_header_text(&render_tool_block(&cli_test_theme(), &display, true), 80);
             assert_eq!(header, format!("tool {expected}"));
         }
     }
@@ -6797,7 +6799,7 @@ fn tool_line_unicode_resize_restores_bounded_content() {
             ..Default::default()
         },
     );
-    let block = render_tool_block(&cli_test_theme(), &display);
+    let block = render_tool_block(&cli_test_theme(), &display, true);
     let wide = priority_header_text(&block, 40);
     let narrow = priority_header_text(&block, 13);
     assert!(wide.contains('界'));
@@ -6821,7 +6823,7 @@ fn tool_line_preserves_control_character_safety() {
             ..Default::default()
         },
     );
-    let header = priority_header_text(&render_tool_block(&cli_test_theme(), &display), 80);
+    let header = priority_header_text(&render_tool_block(&cli_test_theme(), &display, true), 80);
 
     assert!(!header.contains('\n'));
     assert!(!header.contains('\t'));
@@ -7434,7 +7436,7 @@ fn completed_compaction_styles_metrics_success_and_counts_independently() {
             total: None,
         })),
     );
-    let block = render_tool_block(&theme, &display);
+    let block = render_tool_block(&theme, &display, true);
     let cells = priority_header_cells(&block, 100);
     let text: String = cells.iter().map(|cell| cell.ch).collect();
     let metrics_start = text[..text.find("~#110k").expect("compaction metrics")]
@@ -7476,7 +7478,7 @@ fn tool_header_styles_queue_and_progress_independently_on_one_row() {
     let mut queued = compaction_tool_display("", CompactionStatus::Queued);
     let running = compaction_tool_display("2/5", CompactionStatus::Progress);
     queued.suffixes.extend(running.suffixes);
-    let block = render_tool_block(&theme, &queued);
+    let block = render_tool_block(&theme, &queued, true);
     let cells = priority_header_cells(&block, 100);
     let text: String = cells.iter().map(|cell| cell.ch).collect();
     for (label, key) in [
@@ -7800,6 +7802,114 @@ fn provider_tool_alias_labels_lifecycle_while_stray_starts_fall_back_to_internal
     ));
     sync(&handle);
     assert!(vt.screen_contains(100, "codex_image_2 0s pending"));
+}
+
+/// Both tool modes emit the complete clickable locator in the compact status
+/// row, with a plain URI fallback when terminal hyperlinks are disabled.
+#[test]
+fn blob_locators_are_clickable_in_direct_and_codemode_status_rows() {
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .expect("terminal capture")
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let source = "tau-blob:0123456789abcdef01234567";
+    let generated = "tau-blob:fedcba9876543210fedcba98";
+    let invalid = "tau-blob:not-an-id";
+    for nested in [false, true] {
+        for osc8 in [false, true] {
+            for width in [28, 120] {
+                let capture = Capture::default();
+                let (_term, handle, _input) = Term::new_virtual(
+                    width,
+                    24,
+                    "> ",
+                    Box::new(capture.clone()),
+                    tau_cli_term::CursorShape::Bar,
+                );
+                let mut renderer = EventRenderer::new(
+                    handle.clone(),
+                    tau_cli_term::CompletionData::new(),
+                    cli_test_theme(),
+                );
+                renderer.apply_setting("show-tools", "compact");
+                renderer.apply_setting("show-codemode-tools", "compact");
+                renderer.set_osc8_links(osc8);
+                if nested {
+                    renderer.handle(&tool_started("parent", "exec", CborValue::Null));
+                }
+                for (name, args, info_chips) in [
+                    ("view_image", source, vec![]),
+                    (
+                        "generate_image",
+                        generated,
+                        vec![source.into(), invalid.into()],
+                    ),
+                ] {
+                    let mut start = tool_started(name, name, CborValue::Null);
+                    let Event::ToolStarted(child) = &mut start else {
+                        unreachable!();
+                    };
+                    child.parent_call_id = nested.then(|| "parent".into());
+                    renderer.handle(&start);
+                    renderer.handle(&Event::ToolResultDisplay(tau_proto::ToolResultDisplay {
+                        call_id: name.into(),
+                        tool_name: tau_proto::ToolName::new(name),
+                        tool_type: tau_proto::ToolType::Function,
+                        kind: tau_proto::ToolResultKind::Final,
+                        display: Some(tau_proto::ToolUseState {
+                            args: args.into(),
+                            info_chips,
+                            status_text: "ok".into(),
+                            ..Default::default()
+                        }),
+                        originator: tau_proto::PromptOriginator::User,
+                    }));
+                }
+                sync(&handle);
+
+                let bytes = capture.0.lock().expect("terminal capture");
+                let ansi = std::str::from_utf8(&bytes).expect("terminal output is UTF-8");
+                let mut terminal = vt100::Parser::new(24, width as u16, 0);
+                terminal.process(&bytes);
+                let screen = terminal.screen();
+                for (name, locators) in [
+                    ("view_image", &[source][..]),
+                    ("generate_image", &[generated, source][..]),
+                ] {
+                    let row = screen
+                        .rows(0, width as u16)
+                        .find(|row| row.contains(name))
+                        .expect("tool status row");
+                    assert!(row.contains("ok"), "{row:?}");
+                    for locator in locators {
+                        assert_eq!(row.contains(locator), width == 120, "{row:?}");
+                        assert_eq!(
+                            ansi.contains(&format!("\x1b]8;;{locator}\x1b\\")),
+                            osc8 && width == 120,
+                            "nested={nested} osc8={osc8} width={width} {locator}"
+                        );
+                    }
+                    if width == 28 {
+                        assert!(!row.contains("tau-blob"), "{row:?}");
+                    }
+                }
+                assert!(!ansi.contains(&format!("\x1b]8;;{invalid}")));
+            }
+        }
+    }
 }
 
 /// Extension-owned image request metadata uses the generic compact/verbose
@@ -8160,7 +8270,7 @@ fn render_tool_block_paints_mode_with_dedicated_style() {
     assert_eq!(rendered.mode, "rw");
     assert_eq!(rendered.args, "printf hello");
 
-    let block = render_tool_block(&theme, &rendered);
+    let block = render_tool_block(&theme, &rendered, true);
     let cells = priority_header_cells(&block, 80);
     let text: String = cells.iter().map(|cell| cell.ch).collect();
     let mode_start = text.find(" rw ").expect("mode span") + 1;
@@ -8403,7 +8513,7 @@ fn render_diff_tool_block_uses_unified_diff_line_prefixes() {
         }],
     };
 
-    let block = render_diff_tool_block(&cli_test_theme(), &display, &diff, true);
+    let block = render_diff_tool_block(&cli_test_theme(), &display, &diff, true, true);
     let text: String = block
         .priority_line_body_content()
         .expect("priority body")
@@ -8515,7 +8625,7 @@ fn render_multi_diff_tool_block_preserves_file_boundaries() {
 
     let suffixes: Vec<&str> = display.suffixes.iter().map(|s| s.text.as_str()).collect();
     assert_eq!(suffixes, vec!["+1", "-1", "ok"]);
-    let block = render_multi_diff_tool_block(&cli_test_theme(), &display, &files, true);
+    let block = render_multi_diff_tool_block(&cli_test_theme(), &display, &files, true, true);
     let text: String = block
         .priority_line_body_content()
         .expect("priority body")
@@ -8567,7 +8677,7 @@ fn render_multi_diff_tool_block_labels_single_file_hunks_once() {
             ..Default::default()
         },
     );
-    let block = render_multi_diff_tool_block(&cli_test_theme(), &display, &files, true);
+    let block = render_multi_diff_tool_block(&cli_test_theme(), &display, &files, true, true);
     let text: String = block
         .priority_line_body_content()
         .expect("priority body")
@@ -8592,7 +8702,7 @@ fn fallback_error_status_is_abbreviated_only_by_renderer() {
     assert!(!display.status_text.contains('…'));
 
     let rendered = render_tool_use_state("ls", &display);
-    let block = render_tool_block(&cli_test_theme(), &rendered);
+    let block = render_tool_block(&cli_test_theme(), &rendered, true);
     let text = priority_header_text(&block, 80);
 
     assert!(text.contains('┄'));
@@ -8639,7 +8749,7 @@ fn render_tool_block_abbreviates_inline_args_and_error_but_preserves_payload() {
         ..Default::default()
     };
     let rendered = render_tool_use_state("grep", &display);
-    let block = render_tool_block(&cli_test_theme(), &rendered);
+    let block = render_tool_block(&cli_test_theme(), &rendered, true);
     let header = priority_header_text(&block, 200);
     let body: String = block
         .priority_line_body_content()

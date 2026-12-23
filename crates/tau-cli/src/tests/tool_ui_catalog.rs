@@ -71,9 +71,9 @@ fn render_tool_ui_catalog() {
         for width in [100, 36] {
             for full in [false, true] {
                 let block = if full {
-                    render_tool_block(&theme, &rendered)
+                    render_tool_block(&theme, &rendered, true)
                 } else {
-                    crate::tool_render::render_tool_header_block(&theme, &rendered)
+                    crate::tool_render::render_tool_header_block(&theme, &rendered, true)
                 };
                 let cells = priority_header_cells(&block, width);
                 assert_eq!(

@@ -377,7 +377,11 @@ impl ImageTools {
             unreachable!("upload phase");
         };
         if let Some(descriptor) = upload.descriptor() {
-            let display = request_display(&call.started, tau_proto::ToolUseStatus::Success, "ok");
+            let mut display =
+                request_display(&call.started, tau_proto::ToolUseStatus::Success, "ok");
+            if let Some(display) = &mut display {
+                display.args = tau_proto::blob_uri(&descriptor.key);
+            }
             return handle.report_tool_result(tau_proto::ToolResult {
                 captured_output: None,
                 call_id: call.started.call_id,
@@ -876,6 +880,7 @@ fn request_display(
         }
     }
     Some(tau_proto::ToolUseState {
+        info_chips: attachments.iter().map(tau_proto::blob_uri).collect(),
         stats: tau_proto::ToolUseStats {
             bytes: Some(prompt.len() as u64),
             ..Default::default()

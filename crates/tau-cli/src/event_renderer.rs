@@ -2133,7 +2133,11 @@ impl EventRenderer {
             activity,
             work_status,
         );
-        render_tool_block(&self.resources.theme, &display)
+        render_tool_block(
+            &self.resources.theme,
+            &display,
+            self.presentation.osc8_links,
+        )
     }
 
     fn retarget_prompt_draft(&self) {
@@ -2810,7 +2814,7 @@ impl EventRenderer {
         }
         match self.tool_visibility(display.is_nested) {
             path_tau_config_settings::ShowTools::Full => {
-                render_tool_block(&self.resources.theme, display)
+                render_tool_block(&self.resources.theme, display, self.presentation.osc8_links)
             }
             path_tau_config_settings::ShowTools::Compact => self.render_compact_tool_block(display),
             path_tau_config_settings::ShowTools::Off
@@ -2831,7 +2835,7 @@ impl EventRenderer {
     }
 
     fn render_compact_tool_block(&self, display: &ToolCallDisplay) -> tau_cli_term::StyledBlock {
-        render_tool_header_block(&self.resources.theme, display)
+        render_tool_header_block(&self.resources.theme, display, self.presentation.osc8_links)
     }
 
     fn render_diff_history_block(
@@ -2849,15 +2853,17 @@ impl EventRenderer {
                     display,
                     summary,
                     self.presentation.diffs_expanded,
+                    self.presentation.osc8_links,
                 ),
                 tau_proto::ToolUsePayload::Diffs { files } => render_multi_diff_tool_block(
                     &self.resources.theme,
                     display,
                     files,
                     self.presentation.diffs_expanded,
+                    self.presentation.osc8_links,
                 ),
                 tau_proto::ToolUsePayload::Text { .. } => {
-                    render_tool_block(&self.resources.theme, display)
+                    render_tool_block(&self.resources.theme, display, self.presentation.osc8_links)
                 }
             },
             path_tau_config_settings::ShowTools::Compact => self.render_compact_tool_block(display),
@@ -2875,7 +2881,11 @@ impl EventRenderer {
                     | tau_config::settings::ShowTools::SummarizePrompt
             )
         {
-            render_tool_block(&self.resources.theme, &build_tool_summary_display(summary))
+            render_tool_block(
+                &self.resources.theme,
+                &build_tool_summary_display(summary),
+                self.presentation.osc8_links,
+            )
         } else {
             Self::empty_block()
         }

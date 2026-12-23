@@ -185,7 +185,11 @@ impl EventRenderer {
             let mut display = build_tool_summary_display(&summary.stats);
             display.tool_name = "codemode".to_owned();
             display.mark_nested(true);
-            render_tool_block(&self.resources.theme, &display)
+            render_tool_block(
+                &self.resources.theme,
+                &display,
+                self.presentation.osc8_links,
+            )
         } else {
             Self::empty_block()
         };

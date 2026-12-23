@@ -265,6 +265,7 @@ fn image_request_display_survives_pending_and_terminal_reports() {
             );
             for display in displays {
                 assert!(display.args.is_empty());
+                assert_eq!(display.info_chips, vec![uri.clone(); count]);
                 assert_eq!(display.stats.bytes, Some(prompt.len() as u64));
                 assert_eq!(display.progress_counters.len(), usize::from(count != 0));
                 if count != 0 {
@@ -1074,7 +1075,7 @@ fn image_original_upload_returns_reference_without_path_or_inline_bytes() {
     assert_eq!(results.len(), 1);
     assert!(results[0].provider_content.is_empty());
     let display = results[0].display.as_ref().expect("success display");
-    assert!(display.args.is_empty());
+    assert_eq!(display.args, tau_proto::blob_uri(&descriptor.key));
     assert_eq!(display.stats.bytes, Some(18));
     assert!(display.progress_counters.is_empty());
     assert_eq!(display.status, tau_proto::ToolUseStatus::Success);

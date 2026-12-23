@@ -285,7 +285,9 @@ pub(crate) fn request_label(name: &str, arguments: &CborValue) -> String {
         WORKDIR_TOOL_NAME => text("path")
             .map(compact_label)
             .unwrap_or_else(|| "get".into()),
-        IMPORT_TOOL_NAME => field("key"),
+        IMPORT_TOOL_NAME => text("key")
+            .and_then(|text| tau_proto::parse_blob_reference(text).ok())
+            .map_or_else(|| field("key"), |key| tau_proto::blob_uri(&key)),
         EDIT_TOOL_NAME => match cbor_array_field(arguments, "edits") {
             Some(edits) => format!("{} {}", path(), format_requested_edit_line_ranges(edits)),
             None => path(),

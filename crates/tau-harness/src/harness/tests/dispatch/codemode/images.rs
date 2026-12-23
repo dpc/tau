@@ -136,6 +136,67 @@ fn send_report(h: &mut Harness, result: ToolResult) {
 }
 
 #[test]
+fn image_helper_terminal_displays_only_the_original_blob_locator() {
+    let original = "tau-blob:0123456789abcdef01234567";
+    for durable in [false, true] {
+        let temp = TempDir::new().expect("state");
+        let (mut h, prompt) = fixture(temp.path(), durable, true);
+        let sink = connect_test_client(&mut h, "media-ui", tau_proto::ClientKind::Ui);
+        let client = crate::test_connection_id("media-ui");
+        h.runtime_io
+            .bus
+            .set_protocol_version(&client, tau_proto::PROTOCOL_VERSION);
+        h.complete_subscription(
+            &client,
+            Vec::new(),
+            vec![EventSelector::Exact(
+                tau_proto::EventName::TOOL_RESULT_DISPLAY,
+            )],
+        )
+        .expect("subscribe");
+        drive_harness_until_history_complete(&mut h);
+        let code = format!("image('<{original}>')");
+        batch(&mut h, &prompt, &[("outer", "main", &code)]);
+        callback(&mut h);
+        let child = nested_calls(&h, "outer", "read_image")
+            .pop()
+            .expect("private call");
+        let mut result = prepared_result(&h, child.clone(), durable, dedup::encoded_test_png());
+        let utility_locator = match &result.provider_content[0] {
+            ToolResultContentPart::ImageReference(part) => tau_proto::blob_uri(&part.blob.key),
+            _ => "tau-blob:fedcba9876543210fedcba98".to_owned(),
+        };
+        assert_ne!(utility_locator, original);
+        result.display = Some(tau_proto::ToolUseState {
+            args: utility_locator.clone(),
+            info_chips: vec![utility_locator],
+            ..Default::default()
+        });
+        send_report(&mut h, result);
+        drive(&mut h, 1);
+        let displays: Vec<_> = sink
+            .lock()
+            .expect("deliveries")
+            .iter()
+            .filter_map(|frame| match frame.frame.delivered_event()? {
+                Event::ToolResultDisplay(result) if result.call_id == child => {
+                    result.display.clone()
+                }
+                _ => None,
+            })
+            .collect();
+        let [display] = displays.as_slice() else {
+            panic!("expected one media helper terminal display, got {displays:?}");
+        };
+        assert_eq!(display.args, original);
+        assert_eq!(display.status_text, "ok");
+        assert!(display.info_chips.is_empty());
+        assert!(display.payload.is_none());
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
 fn print_image_orders_labels_and_isolates_queued_snippets() {
     let temp = TempDir::new().expect("state");
     let (mut h, prompt) = fixture(temp.path(), false, true);

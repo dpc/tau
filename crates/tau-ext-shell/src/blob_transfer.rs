@@ -989,6 +989,12 @@ fn report_result(output: &Output, invoke: &ToolStarted, result: CborValue) -> bo
         tau_proto::cbor_int_field(&result, "size").and_then(|size| u64::try_from(size).ok());
     let reference = tau_proto::cbor_text_field(&result, "blob")
         .or_else(|| tau_proto::cbor_text_field(&invoke.arguments, "key"));
+    if let Some(key) = reference
+        .as_deref()
+        .and_then(|reference| tau_proto::parse_blob_reference(reference).ok())
+    {
+        display.info_chips.push(tau_proto::blob_uri(&key));
+    }
     display.payload = reference.map(|reference| tau_proto::ToolUsePayload::Text {
         text: format!("blob: {reference}"),
     });

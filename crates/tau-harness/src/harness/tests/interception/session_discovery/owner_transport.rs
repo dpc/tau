@@ -39,6 +39,7 @@ fn nested_skill_read_settles_once_after_owner_or_agent_changes()
             ExecChildOwner {
                 prompt: tau_proto::AgentPromptId::parse("skill-outer")?,
                 parent_call_id: "outer".into(),
+                media_source_key: None,
             },
         );
         runtime

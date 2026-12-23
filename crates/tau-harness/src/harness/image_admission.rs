@@ -190,26 +190,41 @@ impl Harness {
         {
             return;
         }
+        // Use the request's original key, not the utility's result, display,
+        // or prepared media reference. The terminal row has no media payload.
+        let source_display = self
+            .tool_routing
+            .tool_runtime
+            .exec_inner_calls
+            .get(&result.call_id)
+            .and_then(|child| child.media_source_key.as_ref())
+            .map(|key| tau_proto::ToolUseState {
+                args: tau_proto::blob_uri(key),
+                ..Default::default()
+            });
         if verification.is_ok()
             && let Some(part) = result.provider_content.pop()
             && self.runtime_io.codemode.stage_image(&result.call_id, part)
         {
-            // Settle runtime accounting only. Even metadata supplied by the
-            // utility is unnecessary for this private operation.
+            // Settle runtime accounting without forwarding utility metadata.
             result.result = CborValue::Null;
             result.captured_output = None;
-            result.display = None;
+            result.display = source_display.map(|mut display| {
+                display.status_text = "ok".to_owned();
+                display
+            });
             result.presentation = Default::default();
             self.publish_terminal_tool_result(None, Some(harness_connection_id()), result);
         } else {
-            self.publish_terminal_tool_error(
-                None,
-                Some(harness_connection_id()),
-                image_admission_error(
-                    &result,
-                    verification.err().unwrap_or("media preparation failed"),
-                ),
+            let mut error = image_admission_error(
+                &result,
+                verification.err().unwrap_or("media preparation failed"),
             );
+            error.display = source_display.map(|mut display| {
+                display.status = tau_proto::ToolUseStatus::Error;
+                display
+            });
+            self.publish_terminal_tool_error(None, Some(harness_connection_id()), error);
         }
     }
 

@@ -154,7 +154,8 @@ Worker tests cover canceled/failed extraction cleanup and aggregate reservation
 release; storage tests cover larger chunked originals, restart and configured
 Begin/Open rejection.
 Terminal display coverage keeps the export source or import destination path,
-verified byte size, and blob reference visible without displaying file contents.
+verified byte size, and canonical blob URI visible in the status line without
+displaying file contents.
 the removed GPT `cwd` spelling appears only in an explicitly named legacy
 compatibility test.
 Allowlist coverage distinguishes absent from empty configuration, validates

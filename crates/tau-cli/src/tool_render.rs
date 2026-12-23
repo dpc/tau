@@ -1080,7 +1080,7 @@ pub(crate) fn render_compaction_block(
     status_text: impl Into<String>,
     status: CompactionStatus,
 ) -> tau_cli_term::StyledBlock {
-    render_tool_header_block(theme, &compaction_tool_display(status_text, status))
+    render_tool_header_block(theme, &compaction_tool_display(status_text, status), false)
 }
 
 /// Priority bands for one-line tool-call presentation elements.
@@ -1257,8 +1257,9 @@ fn tool_suffix_element(status: ToolStatus) -> ToolLineElement {
 pub(crate) fn render_tool_block(
     theme: &tau_themes::Theme,
     display: &ToolCallDisplay,
+    osc8_links: bool,
 ) -> tau_cli_term::StyledBlock {
-    render_tool_block_with_payload(theme, display, true)
+    render_tool_block_with_payload(theme, display, true, osc8_links)
 }
 
 /// Paints only the adaptive header of a [`ToolCallDisplay`] without cloning or
@@ -1266,8 +1267,35 @@ pub(crate) fn render_tool_block(
 pub(crate) fn render_tool_header_block(
     theme: &tau_themes::Theme,
     display: &ToolCallDisplay,
+    osc8_links: bool,
 ) -> tau_cli_term::StyledBlock {
-    render_tool_block_with_payload(theme, display, false)
+    render_tool_block_with_payload(theme, display, false, osc8_links)
+}
+
+/// Recognizes a complete canonical UI blob locator, not arbitrary prose or
+/// URLs.
+fn is_blob_locator(text: &str) -> bool {
+    text.strip_prefix(tau_proto::BLOB_REFERENCE_SCHEME)
+        .and_then(|key| key.strip_prefix(':'))
+        .is_some_and(|key| tau_proto::BlobKey::parse(key).is_ok())
+}
+
+/// Uses the complete locator as both visible label and terminal link target.
+fn blob_locator_text(
+    theme: &tau_themes::Theme,
+    style_name: &str,
+    locator: &str,
+    osc8_links: bool,
+) -> tau_cli_term::StyledText {
+    if !osc8_links {
+        return tool_line_text(theme, style_name, locator);
+    }
+    use tau_cli_term::resolve::resolve;
+    let style = overlay_style(
+        resolve(theme, tau_themes::names::TOOL_OUTPUT),
+        resolve(theme, tau_themes::names::MARKDOWN_LINK),
+    );
+    tau_cli_term::StyledText::from(tau_cli_term::Span::new(locator, style).hyperlink(locator))
 }
 
 /// Paints a tool header and optionally attaches its text payload body.
@@ -1275,6 +1303,7 @@ fn render_tool_block_with_payload(
     theme: &tau_themes::Theme,
     display: &ToolCallDisplay,
     include_payload: bool,
+    osc8_links: bool,
 ) -> tau_cli_term::StyledBlock {
     use tau_cli_term::resolve::resolve;
     use tau_cli_term::{
@@ -1358,7 +1387,13 @@ fn render_tool_block_with_payload(
             MODE_BOUNDS,
         );
     }
-    if !display.args.is_empty() {
+    if is_blob_locator(&display.args) {
+        line.push(
+            ToolLineElement::Arguments.priority(),
+            left,
+            blob_locator_text(theme, names::TOOL_ARGS, &display.args, osc8_links),
+        );
+    } else if !display.args.is_empty() {
         line.push_truncated(
             ToolLineElement::Arguments.priority(),
             left,
@@ -1383,6 +1418,14 @@ fn render_tool_block_with_payload(
     }
     for suffix in &display.suffixes {
         let style_name = tool_status_style(suffix.status);
+        if matches!(suffix.status, ToolStatus::Info) && is_blob_locator(&suffix.text) {
+            line.push(
+                ToolLineElement::Arguments.priority(),
+                left,
+                blob_locator_text(theme, style_name, &suffix.text, osc8_links),
+            );
+            continue;
+        }
         if matches!(suffix.status, ToolStatus::Error) {
             let details = suffix.text.strip_prefix("err:").map(str::trim);
             line.push(
@@ -1464,13 +1507,14 @@ pub(crate) fn render_diff_tool_block(
     display: &ToolCallDisplay,
     diff: &tau_proto::DiffSummary,
     expanded: bool,
+    osc8_links: bool,
 ) -> tau_cli_term::StyledBlock {
     use tau_cli_term::resolve::resolve;
     use tau_cli_term::{Span, StyledText};
     use tau_themes::names;
 
     // Reuse the adaptive header and attach only the expanded diff detail body.
-    let header = render_tool_block(theme, display);
+    let header = render_tool_block(theme, display, osc8_links);
 
     if !expanded || diff.hunks.is_empty() {
         return header;
@@ -1532,12 +1576,13 @@ pub(crate) fn render_multi_diff_tool_block(
     display: &ToolCallDisplay,
     files: &[tau_proto::FileDiffSummary],
     expanded: bool,
+    osc8_links: bool,
 ) -> tau_cli_term::StyledBlock {
     use tau_cli_term::resolve::resolve;
     use tau_cli_term::{Span, StyledText};
     use tau_themes::names;
 
-    let header = render_tool_block(theme, display);
+    let header = render_tool_block(theme, display, osc8_links);
 
     if !expanded || files.iter().all(|file| file.diff.hunks.is_empty()) {
         return header;

@@ -2489,7 +2489,7 @@ fn watched_agent_indirect_attribution_respects_width_priorities() {
         WatchedAgentActivity::Idle,
         Some(&status),
     );
-    let block = render_tool_block(&theme, &display);
+    let block = render_tool_block(&theme, &display, true);
 
     assert_eq!(
         priority_header_text(&block, 100),

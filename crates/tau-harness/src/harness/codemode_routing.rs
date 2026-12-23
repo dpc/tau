@@ -994,6 +994,10 @@ impl Harness {
             intent.print_media.is_some(),
         );
         route.invoke.invocation_policy.prepared_image_storage = image_storage;
+        let media_source_key = intent
+            .print_media
+            .and_then(|_| tau_proto::cbor_text_field(&request.arguments, "key"))
+            .and_then(|key| tau_proto::parse_blob_reference(&key).ok());
         let runtime = &mut self.tool_routing.tool_runtime;
         runtime.pending_tools.insert(
             request.call_id.clone(),
@@ -1014,6 +1018,7 @@ impl Harness {
             super::tool_runtime::ExecChildOwner {
                 prompt: target.prompt,
                 parent_call_id: intent.outer().clone(),
+                media_source_key,
             },
         );
         runtime.tool_turn.record_nested_call_activity(

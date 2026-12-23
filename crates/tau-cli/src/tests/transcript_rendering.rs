@@ -4277,7 +4277,7 @@ fn workdir_result_modes_render_consistently() {
     };
     let rendered = render_tool_use_state("project_a__workdir", &display);
     let theme = cli_test_theme();
-    let block = render_tool_block(&theme, &rendered);
+    let block = render_tool_block(&theme, &rendered, true);
     let cells = priority_header_cells(&block, 120);
     let plain: String = cells.iter().map(|cell| cell.ch).collect();
     let mode_start = plain.find(" set ").expect("structural set mode") + 1;

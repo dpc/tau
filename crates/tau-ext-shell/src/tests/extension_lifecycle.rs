@@ -269,7 +269,9 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
         Some(if directory { "directory" } else { "file" })
     );
     let display = export.display.as_ref().expect("export display");
+    let locator = tau_proto::blob_uri(&key);
     assert_eq!(display.args, source_text);
+    assert_eq!(display.info_chips, [locator.as_str()]);
     assert_eq!(display.stats.bytes, None);
     assert_eq!(display.status, tau_proto::ToolUseStatus::Success);
     assert_eq!(
@@ -288,7 +290,7 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
         ))
         .expect("import");
     writer.flush().expect("flush import");
-    assert_pending(&mut reader, "import-call", reference.as_str());
+    assert_pending(&mut reader, "import-call", &locator);
     let open = next_blob_request(&mut reader);
     assert!(matches!(open.op, tau_proto::BlobOp::Open { .. }));
     send_blob_result(
@@ -348,6 +350,7 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
     }
     let display = imported.display.as_ref().expect("import display");
     assert_eq!(display.args, path.display().to_string());
+    assert_eq!(display.info_chips, [locator.as_str()]);
     assert_eq!(display.stats.bytes, Some(original.len() as u64));
     assert_eq!(display.status, tau_proto::ToolUseStatus::Success);
     assert_eq!(
@@ -2464,7 +2467,7 @@ fn registered_shell_tools_keep_safe_identity_when_cancelled() {
             EXPORT_TOOL_NAME | LS_TOOL_NAME => (one("path", "src"), "src"),
             IMPORT_TOOL_NAME => (
                 one("key", "0123456789abcdef01234567"),
-                "0123456789abcdef01234567",
+                "tau-blob:0123456789abcdef01234567",
             ),
             EDIT_TOOL_NAME => (
                 edit_arguments(Path::new("src"), vec![line_edit(1, 2, "secret")]),

@@ -2127,7 +2127,7 @@ fn blocker_error(tool_name: &str, call_id: &str) -> tau_proto::ToolError {
 }
 
 fn rendered_tool_header(display: &crate::tool_render::ToolCallDisplay) -> String {
-    crate::tool_render::render_tool_block(&crate::tests::cli_test_theme(), display)
+    crate::tool_render::render_tool_block(&crate::tests::cli_test_theme(), display, true)
         .priority_line_content()
         .expect("tool header")
         .layout(120)
@@ -2139,7 +2139,8 @@ fn rendered_tool_header(display: &crate::tool_render::ToolCallDisplay) -> String
 }
 
 fn rendered_tool_block_text(display: &crate::tool_render::ToolCallDisplay) -> String {
-    let block = crate::tool_render::render_tool_block(&crate::tests::cli_test_theme(), display);
+    let block =
+        crate::tool_render::render_tool_block(&crate::tests::cli_test_theme(), display, true);
     let header: String = block
         .priority_line_content()
         .expect("tool header")
@@ -2234,6 +2235,7 @@ fn large_diff_terminals_retain_one_payload_with_exact_legacy_header() {
                 let current = crate::tool_render::render_tool_block(
                     &crate::tests::cli_test_theme(),
                     &display,
+                    true,
                 )
                 .priority_line_content()
                 .expect("current header")
@@ -2241,6 +2243,7 @@ fn large_diff_terminals_retain_one_payload_with_exact_legacy_header() {
                 let legacy = crate::tool_render::render_tool_block(
                     &crate::tests::cli_test_theme(),
                     &legacy_display,
+                    true,
                 )
                 .priority_line_content()
                 .expect("legacy header")

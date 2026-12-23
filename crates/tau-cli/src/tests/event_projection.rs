@@ -1998,7 +1998,7 @@ fn structured_counters_outrank_generic_info() {
     assert!(matches!(display.suffixes[1].status, ToolStatus::Counter));
     assert!(matches!(display.suffixes[2].status, ToolStatus::Info));
 
-    let header = priority_header_text(&render_tool_block(&cli_test_theme(), &display), 18);
+    let header = priority_header_text(&render_tool_block(&cli_test_theme(), &display, true), 18);
     assert_eq!(header, "tool count: 1 2 ok");
 }
 

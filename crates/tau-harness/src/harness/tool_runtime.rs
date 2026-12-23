@@ -166,6 +166,8 @@ pub(super) struct ExecChildOwner {
     pub(super) prompt: tau_proto::AgentPromptId,
     /// Outer tool call that admitted the Python child.
     pub(super) parent_call_id: ToolCallId,
+    /// Original key supplied to a media helper, for its terminal UI row only.
+    pub(super) media_source_key: Option<tau_proto::BlobKey>,
 }
 
 /// Runtime-only ownership and coordination state for tool calls in the active
