@@ -83,6 +83,8 @@ pub(super) struct ImageCall {
     attachments: Vec<BlobKey>,
     /// Shared latched worker cancellation.
     cancel: Arc<GenerationCancellation>,
+    /// Shared across availability, attachment downloads and publication.
+    retry: tau_client::RetryBackoff,
     /// One monotonic cutoff, independent of timer delivery order.
     deadline_at: Instant,
     /// Dropping a completed call wakes its deadline thread immediately.
@@ -320,6 +322,7 @@ impl ImageTools {
                 prompt,
                 attachments,
                 cancel: Arc::new(GenerationCancellation::default()),
+                retry: Default::default(),
                 deadline_at,
                 deadline: None,
                 phase: Phase::Availability,
@@ -410,6 +413,38 @@ impl ImageTools {
         }
         let op = upload.next_op().expect("unfinished upload");
         self.submit_transfer(call, op, handle)
+    }
+
+    /// Earliest parked request across all live image calls.
+    pub(super) fn retry_deadline(&self) -> Option<Instant> {
+        self.calls
+            .values()
+            .filter_map(|call| call.retry.deadline())
+            .min()
+    }
+
+    /// Reissue only the rejected Blob operation, never the generator.
+    pub(super) fn retry_due(&mut self, now: Instant, handle: &ClientHandle) -> ClientResult<()> {
+        let due: Vec<_> = self
+            .calls
+            .iter_mut()
+            .filter_map(|(id, call)| call.retry.take_due(now).then(|| id.clone()))
+            .collect();
+        for id in due {
+            let call = self.calls.remove(&id).expect("parked call");
+            if call.expired() {
+                call.time_out(handle)?;
+                continue;
+            }
+            let op = match &call.phase {
+                Phase::Availability => BlobOp::Available,
+                Phase::Resolving(inputs) => inputs.next_op().expect("unfinished download"),
+                Phase::Uploading(upload) => upload.next_op().expect("unfinished upload"),
+                _ => unreachable!("only Blob operations can be parked"),
+            };
+            self.submit_transfer(call, op, handle)?;
+        }
+        Ok(())
     }
 
     fn submit_transfer(
@@ -550,6 +585,14 @@ pub(super) trait ImageRuntime {
             }
             abort_transfers(&call, handle);
             return report_error(&call.started, "image blob response exceeded limits", handle);
+        }
+        if matches!(result.result, Err(tau_proto::BlobError::Busy))
+            && call.retry.schedule(Instant::now())
+        {
+            self.tools()
+                .calls
+                .insert(call.started.call_id.clone(), call);
+            return Ok(());
         }
         // An Open may allocate even if its descriptor fails validation.
         let opened_read = match &result.result {

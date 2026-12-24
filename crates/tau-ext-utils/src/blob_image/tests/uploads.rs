@@ -178,6 +178,7 @@ fn complete_decode_result(
     manager.calls.insert(
         invoke.call_id.clone(),
         ActiveCall::Decoding {
+            retry: Default::default(),
             invoke: invoke.clone(),
             cancelled: Arc::clone(&cancelled),
         },
@@ -202,6 +203,11 @@ fn missing_image_source_reports_actionable_tool_error() {
     let (invoke, _, _, _) = prepared_fixture(PreparedImageStorage::Blob);
     let frames = with_manager(|manager| {
         manager.start(invoke.clone());
+        let first = request_id(manager, &invoke.call_id);
+        respond(manager, &invoke.call_id, Err(BlobError::Busy));
+        assert!(manager.requests.is_empty());
+        manager.retry_due(manager.retry_deadline().expect("parked Open"));
+        assert_ne!(first, request_id(manager, &invoke.call_id));
         respond(manager, &invoke.call_id, Err(BlobError::NotFound));
     });
     let terminal = terminals(&frames);
@@ -479,8 +485,7 @@ fn prepared_upload_cancellation_retires_every_transfer_stage() {
     }
 }
 
-/// Shared-store overload fails only this tool, never retries Begin or emits
-/// bytes inline.
+/// Persistent overload exhausts one finite budget without inline fallback.
 #[test]
 fn prepared_upload_busy_fails_once_without_inline_fallback() {
     for stage in 0..3 {
@@ -498,6 +503,11 @@ fn prepared_upload_busy_fails_once_without_inline_fallback() {
                 ),
                 _ => write_prepared(manager, &invoke.call_id, &prepared),
             }
+            for _ in 0..6 {
+                respond(manager, &invoke.call_id, Err(BlobError::Busy));
+                assert!(manager.requests.is_empty());
+                manager.retry_due(manager.retry_deadline().expect("parked"));
+            }
             respond(manager, &invoke.call_id, Err(BlobError::Busy));
             assert!(manager.calls.is_empty());
             assert!(manager.requests.is_empty());
@@ -513,7 +523,7 @@ fn prepared_upload_busy_fails_once_without_inline_fallback() {
             Some("blob storage is busy")
         );
         assert_eq!(frames.iter().filter(|frame| matches!(frame,
-            HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Begin { .. }))).count(), 1);
+            HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Begin { .. }))).count(), if stage == 0 { 7 } else { 1 });
     }
 }
 
@@ -576,6 +586,7 @@ fn stale_decoder_completion_cannot_claim_a_successor_invocation() {
                 manager.calls.insert(
                     successor.call_id.clone(),
                     ActiveCall::Decoding {
+                        retry: Default::default(),
                         invoke: successor.clone(),
                         cancelled: Arc::clone(&new_token),
                     },

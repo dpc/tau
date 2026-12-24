@@ -1323,6 +1323,9 @@ fn run_shell_manual_loop(
                 }
             }
             tau_client::ManualRuntimePoll::InputClosed => return Ok(()),
+            tau_client::ManualRuntimePoll::Empty if runtime.state_mut().retry_due_blobs() => {
+                continue;
+            }
             tau_client::ManualRuntimePoll::Empty => match runtime.state().wake_deadline() {
                 Some(at) => {
                     runtime.wait_for_wake_timeout(at.saturating_duration_since(Instant::now()))

@@ -541,3 +541,56 @@ fn parked_prompt_cannot_undo_newer_image_login() {
     );
     assert!(frames.iter().any(|f|matches!(input_event(f),Some(Event::ProviderAttemptAdmissionReported(report)) if report.admission_id=="parked" && report.stage==tau_proto::ProviderAttemptAdmissionStage::Prepared)));
 }
+
+/// A due Finalize must survive inter-frame worker drains without bypassing
+/// cancellation, and the absolute cutoff wins even before timer delivery.
+#[test]
+fn image_parked_finalize_yields_to_cancel_and_timeout() {
+    for timeout in [false, true] {
+        let frames = with_runtime(|runtime| {
+            let handle = runtime.handle();
+            let state = runtime.state_mut();
+            let mut upload = BlobUpload::new(b"original".to_vec()).expect("upload");
+            upload.accept(self::upload()).expect("begin");
+            upload
+                .accept(BlobValue::Written { next_offset: 8 })
+                .expect("write");
+            let mut parked = call(Phase::Uploading(upload));
+            assert!(
+                parked
+                    .retry
+                    .schedule(Instant::now() - Duration::from_secs(1))
+            );
+            state.images.tools.calls.insert(started().call_id, parked);
+            if timeout {
+                expire(state);
+            } else {
+                state
+                    .drain_workers_and_start_prompts(&handle)
+                    .expect("inter-frame drain");
+                state
+                    .handle_event(
+                        Event::ToolCancelRequest(tau_proto::ToolCancelRequest {
+                            target_call_id: started().call_id,
+                        }),
+                        &handle,
+                    )
+                    .expect("cancel");
+            }
+            state
+                .images
+                .tools
+                .retry_due(Instant::now(), &handle)
+                .expect("idle");
+            assert!(state.images.tools.calls.is_empty());
+        });
+        let ops: Vec<_> = frames
+            .iter()
+            .filter_map(|frame| match frame {
+                HarnessInputMessage::BlobRequest(request) => Some(&request.op),
+                _ => None,
+            })
+            .collect();
+        assert!(matches!(ops.as_slice(), [BlobOp::Abort { .. }]));
+    }
+}

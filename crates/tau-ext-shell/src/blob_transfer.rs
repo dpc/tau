@@ -10,7 +10,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tau_client::{BlobClient, BlobDownload, BlobUpload};
 use tau_proto::{
@@ -36,8 +36,6 @@ use self::failure::Failure;
 const IMPORT_WRITE_BYTES_LIMIT: u64 = BLOB_MAX_BYTES;
 /// Covers all scheduler-queued and running blob jobs without blocking them.
 const BLOB_COMMAND_LIMIT: usize = 96;
-/// Per-export backoff budget (1,575 ms total), shared across all upload ops.
-const EXPORT_BUSY_DELAYS_MS: [u64; 6] = [25, 50, 100, 200, 400, 800];
 
 /// Cloneable worker-side entry point for preparing blob operations.
 #[derive(Clone)]
@@ -125,8 +123,8 @@ enum Transfer {
         lifecycle: ToolLifecycle,
         /// Live typed upload helper.
         upload: BlobUpload,
-        /// Bounded backoff retained with the transfer, even between upload ops.
-        retry: ExportRetry,
+        /// Bounded backoff retained with the transfer, even between ops.
+        retry: tau_client::RetryBackoff,
     },
     /// Download of one validated key.
     Import {
@@ -138,6 +136,8 @@ enum Transfer {
         lifecycle: ToolLifecycle,
         /// Verified typed download helper.
         download: BlobDownload,
+        /// Backoff shared across all reads and Close.
+        retry: tau_client::RetryBackoff,
     },
     /// Verified bytes are being written to a private local temporary file.
     ImportWriting {
@@ -148,25 +148,6 @@ enum Transfer {
         /// Cancellation observed directly by the off-loop writer.
         cancel: Arc<AtomicBool>,
     },
-}
-
-#[derive(Default)]
-struct ExportRetry {
-    /// Index of the next unused delay in the per-export budget.
-    used: usize,
-    /// Time to resend the current op, while no request is outstanding.
-    at: Option<Instant>,
-}
-
-impl ExportRetry {
-    fn schedule(&mut self, now: Instant) -> bool {
-        let Some(&delay_ms) = EXPORT_BUSY_DELAYS_MS.get(self.used) else {
-            return false;
-        };
-        self.used += 1;
-        self.at = Some(now + Duration::from_millis(delay_ms));
-        true
-    }
 }
 
 /// Shared explicit admission budget for imported bytes owned by write jobs.
@@ -299,7 +280,7 @@ impl BlobTransferManager {
                             invoke,
                             lifecycle,
                             upload,
-                            retry: ExportRetry::default(),
+                            retry: tau_client::RetryBackoff::default(),
                         },
                     );
                     self.start_next(&call_id, output);
@@ -318,6 +299,7 @@ impl BlobTransferManager {
                     self.transfers.insert(
                         call_id.clone(),
                         Transfer::Import {
+                            retry: Default::default(),
                             reservation,
                             invoke,
                             lifecycle,
@@ -373,12 +355,12 @@ impl BlobTransferManager {
         let _ = scheduler;
     }
 
-    /// Returns the earliest parked export retry, if any.
+    /// Returns the earliest parked transfer retry, if any.
     pub(crate) fn retry_deadline(&self) -> Option<Instant> {
         self.transfers
             .values()
             .filter_map(|transfer| match transfer {
-                Transfer::Export { retry, .. } => retry.at,
+                Transfer::Export { retry, .. } | Transfer::Import { retry, .. } => retry.deadline(),
                 _ => None,
             })
             .min()
@@ -390,9 +372,8 @@ impl BlobTransferManager {
             .transfers
             .iter_mut()
             .filter_map(|(call_id, transfer)| match transfer {
-                Transfer::Export { retry, .. } if retry.at.is_some_and(|at| at <= now) => {
-                    retry.at = None;
-                    Some(call_id.clone())
+                Transfer::Export { retry, .. } | Transfer::Import { retry, .. } => {
+                    retry.take_due(now).then(|| call_id.clone())
                 }
                 _ => None,
             })
@@ -428,10 +409,13 @@ impl BlobTransferManager {
         }
         let value = match result.result {
             Ok(value) => value,
-            // A correlated Busy leaves the next upload op unchanged. Keep the
-            // bytes and any live upload ID, and let other requests make
+            // A correlated Busy leaves the next transfer op unchanged. Keep the
+            // bytes and any live transfer ID, and let other requests make
             // progress.
-            Err(BlobError::Busy) if let Transfer::Export { retry, .. } = &mut transfer => {
+            Err(BlobError::Busy)
+                if let Transfer::Export { retry, .. } | Transfer::Import { retry, .. } =
+                    &mut transfer =>
+            {
                 if retry.schedule(Instant::now()) {
                     self.transfers.insert(call_id, transfer);
                 } else {
@@ -481,6 +465,7 @@ impl BlobTransferManager {
                 lifecycle.finish();
             }
             Transfer::Import {
+                retry: _,
                 reservation: buffer_reservation,
                 invoke,
                 lifecycle,

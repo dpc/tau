@@ -840,6 +840,12 @@ impl TimerRuntime {
             .filter(|timer| self.replay_complete_agents.contains(&timer.agent_id))
             .filter_map(|timer| timer.next_fire_at())
             .map(|deadline| duration_until(deadline, now))
+            .chain(
+                self.blob_images
+                    .as_ref()
+                    .and_then(|images| images.retry_deadline())
+                    .map(|at| at.saturating_duration_since(std::time::Instant::now())),
+            )
             .min()
             .unwrap_or(MAX_TIMER_WAIT)
             .min(MAX_TIMER_WAIT)

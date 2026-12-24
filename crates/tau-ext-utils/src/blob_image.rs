@@ -115,6 +115,8 @@ impl From<String> for MediaFailure {
 enum ActiveCall {
     /// Blob bytes are still transferring and being verified.
     Downloading {
+        /// One contention budget across source and prepared media.
+        retry: tau_client::RetryBackoff,
         /// Original routed invocation identity.
         invoke: ToolStarted,
         /// Parsed preparation request.
@@ -124,6 +126,8 @@ enum ActiveCall {
     },
     /// Verified bytes are queued or executing in the decoder worker.
     Decoding {
+        /// One contention budget across source and prepared media.
+        retry: tau_client::RetryBackoff,
         /// Original routed invocation identity.
         invoke: ToolStarted,
         /// Cancellation observed directly by a running worker.
@@ -132,6 +136,8 @@ enum ActiveCall {
     /// Prepared bytes are uploading under the exact invocation's Blob
     /// policy.
     Uploading {
+        /// One contention budget across source and prepared media.
+        retry: tau_client::RetryBackoff,
         /// Original routed identity and captured image-storage policy.
         invoke: ToolStarted,
         /// One prepared payload and metadata awaiting verified publication.
@@ -279,6 +285,7 @@ impl BlobImageManager {
         self.calls.insert(
             call_id.clone(),
             ActiveCall::Downloading {
+                retry: Default::default(),
                 invoke,
                 request,
                 download,
@@ -321,6 +328,12 @@ impl BlobImageManager {
             );
             return;
         }
+        if matches!(result.result, Err(BlobError::Busy))
+            && call.retry_mut().schedule(std::time::Instant::now())
+        {
+            self.calls.insert(request.call_id, call);
+            return;
+        }
         let value = match result.result {
             Ok(value) => value,
             Err(error) => {
@@ -358,14 +371,15 @@ impl BlobImageManager {
         if call.is_complete() {
             match call {
                 ActiveCall::Downloading {
+                    retry,
                     invoke,
                     request,
                     download,
                 } => match (*download).into_bytes() {
-                    Ok(bytes) => self.queue_decode(invoke, request, bytes),
+                    Ok(bytes) => self.queue_decode(invoke, request, bytes, retry),
                     Err(error) => self.report_error(&invoke, error),
                 },
-                ActiveCall::Uploading { invoke, upload } => match (*upload).into_result() {
+                ActiveCall::Uploading { invoke, upload, .. } => match (*upload).into_result() {
                     Ok(result) => self.report_prepared_result(result),
                     Err(error) => self.report_error(&invoke, error),
                 },
@@ -452,8 +466,33 @@ impl BlobImageManager {
         }
     }
 
+    /// Earliest parked Blob operation across all media tools.
+    pub(crate) fn retry_deadline(&self) -> Option<std::time::Instant> {
+        self.calls
+            .values()
+            .filter_map(|call| match call {
+                ActiveCall::Downloading { retry, .. } | ActiveCall::Uploading { retry, .. } => {
+                    retry.deadline()
+                }
+                ActiveCall::Decoding { .. } => None,
+            })
+            .min()
+    }
+
+    fn retry_due(&mut self, now: std::time::Instant) {
+        let due: Vec<_> = self
+            .calls
+            .iter_mut()
+            .filter_map(|(id, call)| call.retry_mut().take_due(now).then(|| id.clone()))
+            .collect();
+        for id in due {
+            self.start_next(&id);
+        }
+    }
+
     /// Drains worker completions and starts the next queued decode.
     pub(crate) fn drain(&mut self) {
+        self.retry_due(std::time::Instant::now());
         loop {
             let completion = self
                 .completions
@@ -475,8 +514,11 @@ impl BlobImageManager {
                 self.start_queued_decode();
                 continue;
             }
-            let Some(ActiveCall::Decoding { invoke, cancelled }) =
-                self.calls.remove(&completion.call_id)
+            let Some(ActiveCall::Decoding {
+                invoke,
+                cancelled,
+                retry,
+            }) = self.calls.remove(&completion.call_id)
             else {
                 self.start_queued_decode();
                 continue;
@@ -486,7 +528,7 @@ impl BlobImageManager {
                 continue;
             }
             match completion.result {
-                Ok(output) => self.finish_prepared(invoke, output),
+                Ok(output) => self.finish_prepared(invoke, output, retry),
                 Err(message) => self.report_error(&invoke, message),
             }
             self.start_queued_decode();
@@ -494,7 +536,12 @@ impl BlobImageManager {
     }
 
     /// Chooses transport only from the captured harness invocation policy.
-    fn finish_prepared(&mut self, invoke: ToolStarted, output: ReadImageOutput) {
+    fn finish_prepared(
+        &mut self,
+        invoke: ToolStarted,
+        output: ReadImageOutput,
+        retry: tau_client::RetryBackoff,
+    ) {
         let result = ToolResult {
             captured_output: None,
             presentation: Default::default(),
@@ -515,6 +562,7 @@ impl BlobImageManager {
                     self.calls.insert(
                         call_id.clone(),
                         ActiveCall::Uploading {
+                            retry,
                             invoke,
                             upload: Box::new(upload),
                         },
@@ -589,11 +637,18 @@ impl BlobImageManager {
         }
     }
 
-    fn queue_decode(&mut self, invoke: ToolStarted, request: ReadRequest, bytes: Vec<u8>) {
+    fn queue_decode(
+        &mut self,
+        invoke: ToolStarted,
+        request: ReadRequest,
+        bytes: Vec<u8>,
+        retry: tau_client::RetryBackoff,
+    ) {
         let cancelled = Arc::new(AtomicBool::new(false));
         self.calls.insert(
             invoke.call_id.clone(),
             ActiveCall::Decoding {
+                retry,
                 invoke: invoke.clone(),
                 cancelled: Arc::clone(&cancelled),
             },
@@ -780,6 +835,14 @@ fn budget_prepared_result(
 }
 
 impl ActiveCall {
+    fn retry_mut(&mut self) -> &mut tau_client::RetryBackoff {
+        match self {
+            Self::Downloading { retry, .. }
+            | Self::Decoding { retry, .. }
+            | Self::Uploading { retry, .. } => retry,
+        }
+    }
+
     /// Returns the routed invocation identity shared by every state.
     fn invoke(&self) -> &ToolStarted {
         match self {

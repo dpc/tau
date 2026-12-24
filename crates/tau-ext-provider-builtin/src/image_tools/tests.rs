@@ -316,6 +316,7 @@ pub(super) fn call(phase: Phase) -> ImageCall {
         prompt: "leaf".into(),
         attachments: Vec::new(),
         cancel: Arc::new(GenerationCancellation::default()),
+        retry: Default::default(),
         deadline_at: Instant::now() + Duration::from_secs(420),
         deadline: None,
         phase,
@@ -544,8 +545,19 @@ fn image_edits_resolve_ordered_originals_before_one_worker() {
         runtime
             .start_image_call(attached(started(), &originals), handle)
             .expect("start");
+        reply(&mut runtime, Err(BlobError::Busy), handle);
+        let tools = &mut runtime.images.tools;
+        tools
+            .retry_due(tools.retry_deadline().expect("parked availability"), handle)
+            .expect("retry");
         reply(&mut runtime, Ok(BlobValue::Done), handle);
         for (index, bytes) in originals.iter().enumerate() {
+            reply(&mut runtime, Err(BlobError::Busy), handle);
+            let tools = &mut runtime.images.tools;
+            assert!(tools.allocations.is_empty());
+            tools
+                .retry_due(tools.retry_deadline().expect("parked Open"), handle)
+                .expect("retry");
             reply(
                 &mut runtime,
                 Ok(BlobValue::Opened {
@@ -589,16 +601,17 @@ fn image_edits_resolve_ordered_originals_before_one_worker() {
             _ => None,
         })
         .collect();
-    assert_eq!(ops.len(), 10);
-    assert_eq!(ops[0], &BlobOp::Available);
+    assert_eq!(ops.len(), 14);
+    assert_eq!(ops[..2], [&BlobOp::Available; 2]);
     for (index, bytes) in originals.iter().enumerate() {
         assert_eq!(
-            ops[1 + index * 3],
+            ops[2 + index * 4],
             &BlobOp::Open {
                 key: descriptor(bytes).key
             }
         );
-        assert!(matches!(ops[3 + index * 3], BlobOp::Close { .. }));
+        assert_eq!(ops[2 + index * 4], ops[3 + index * 4]);
+        assert!(matches!(ops[5 + index * 4], BlobOp::Close { .. }));
     }
 }
 
@@ -1029,6 +1042,13 @@ fn image_original_upload_returns_reference_without_path_or_inline_bytes() {
             },
             BlobValue::Descriptor(descriptor.clone()),
         ] {
+            if matches!(value, BlobValue::Descriptor(_)) {
+                reply(&mut runtime, Err(BlobError::Busy), handle);
+                let tools = &mut runtime.images.tools;
+                tools
+                    .retry_due(tools.retry_deadline().expect("parked finalize"), handle)
+                    .expect("retry");
+            }
             let request_id = runtime
                 .images
                 .tools

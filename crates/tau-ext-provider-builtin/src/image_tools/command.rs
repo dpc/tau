@@ -215,7 +215,17 @@ fn run<R: Read + Send + 'static, W: Write + Send + 'static>(
         match io.try_recv()? {
             ManualRuntimePoll::InputClosed
             | ManualRuntimePoll::Message(HarnessOutputMessage::Disconnect(_)) => break,
-            ManualRuntimePoll::Empty => io.wait_for_wake(),
+            ManualRuntimePoll::Empty => {
+                // Re-poll after every wake so a queued cancellation wins.
+                state.tools.retry_due(std::time::Instant::now(), &handle)?;
+                if let Some(at) = state.tools.retry_deadline() {
+                    io.wait_for_wake_timeout(
+                        at.saturating_duration_since(std::time::Instant::now()),
+                    );
+                } else {
+                    io.wait_for_wake();
+                }
+            }
             ManualRuntimePoll::Message(HarnessOutputMessage::BlobResult(result)) => {
                 state.handle_image_blob_result(*result, &handle)?
             }

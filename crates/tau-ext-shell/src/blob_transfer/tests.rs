@@ -894,7 +894,7 @@ fn export_transfer_fixture() -> (
             invoke,
             lifecycle,
             upload: BlobUpload::new(b"x".to_vec()).expect("upload"),
-            retry: ExportRetry::default(),
+            retry: tau_client::RetryBackoff::default(),
         },
     );
     let request_id: tau_proto::BlobRequestId = "oversized-response".parse().expect("request id");
@@ -1166,7 +1166,7 @@ fn pending_export(
             invoke: invoke.clone(),
             lifecycle,
             upload,
-            retry: ExportRetry::default(),
+            retry: tau_client::RetryBackoff::default(),
         },
     );
     (request_id, invoke, output, rx)
@@ -1179,7 +1179,7 @@ fn correlated_upload_error_aborts_known_upload_once() {
     for (error, retries, explanation) in [
         (
             BlobError::Busy,
-            EXPORT_BUSY_DELAYS_MS.len(),
+            6,
             "blob storage is still busy after retries; let other blob operations finish before retrying this tool call",
         ),
         (
@@ -1303,6 +1303,7 @@ fn correlated_download_error_closes_known_read_once() {
     manager.transfers.insert(
         invoke.call_id.clone(),
         Transfer::Import {
+            retry: Default::default(),
             reservation: None,
             invoke,
             lifecycle,
@@ -1358,7 +1359,7 @@ fn local_request_failure_releases_only_known_transfer_identity() {
             invoke: invoke.clone(),
             lifecycle,
             upload,
-            retry: ExportRetry::default(),
+            retry: tau_client::RetryBackoff::default(),
         },
     );
     manager.reject_next_request = true;
@@ -1384,7 +1385,7 @@ fn local_request_failure_releases_only_known_transfer_identity() {
             invoke: initial.clone(),
             lifecycle: initial_lifecycle,
             upload: BlobUpload::new(b"x".to_vec()).expect("upload"),
-            retry: ExportRetry::default(),
+            retry: tau_client::RetryBackoff::default(),
         },
     );
     manager.reject_next_request = true;
@@ -1448,7 +1449,7 @@ fn cleanup_admission_failure_preserves_original_terminal() {
             invoke,
             lifecycle,
             upload,
-            retry: ExportRetry::default(),
+            retry: tau_client::RetryBackoff::default(),
         },
     );
 
@@ -1529,6 +1530,7 @@ fn response_barriers_join_cancelled_import_write_and_cleanup() {
         manager.transfers.insert(
             id.clone(),
             Transfer::Import {
+                retry: Default::default(),
                 reservation: None,
                 invoke,
                 lifecycle,

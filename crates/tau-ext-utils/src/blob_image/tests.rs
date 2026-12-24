@@ -247,6 +247,7 @@ fn queued_cancellation_precedes_ready_decoder_completion() {
     images.calls.insert(
         call_id.clone(),
         ActiveCall::Decoding {
+            retry: Default::default(),
             invoke,
             cancelled: Arc::clone(&cancellation),
         },

@@ -1237,15 +1237,28 @@ impl ShellRuntime {
         }
     }
 
-    /// Drains blob filesystem completions and sends any due upload retries.
+    /// Drains blob filesystem completions.
     pub(super) fn drain_blob_commands(&mut self) -> tau_client::ClientResult<()> {
         let scheduler = self
             .scheduler
             .as_ref()
             .ok_or_else(|| tau_client::ClientError::handler("shell scheduler is shut down"))?;
         self.blob_transfers.drain(scheduler, &self.tx);
-        self.blob_transfers.retry_due(Instant::now(), &self.tx);
         Ok(())
+    }
+
+    /// Reissue due transfers after processing queued cancellation requests.
+    pub(super) fn retry_due_blobs(&mut self) -> bool {
+        let now = Instant::now();
+        if self
+            .blob_transfers
+            .retry_deadline()
+            .is_some_and(|at| at <= now)
+        {
+            self.blob_transfers.retry_due(now, &self.tx);
+            return true;
+        }
+        false
     }
 
     /// Returns the earliest pending deadline that needs to wake the shell loop.

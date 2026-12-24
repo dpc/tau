@@ -325,6 +325,11 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
     writer.flush().expect("flush import");
     assert_pending(&mut reader, "import-call", &locator);
     let open = next_blob_request(&mut reader);
+    let open = if !directory && !preencoded {
+        retry_busy_blob_op(&mut reader, &mut writer, open)
+    } else {
+        open
+    };
     assert!(matches!(open.op, tau_proto::BlobOp::Open { .. }));
     send_blob_result(
         &mut writer,
@@ -335,6 +340,11 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
         }),
     );
     let read = next_blob_request(&mut reader);
+    let read = if !directory && !preencoded {
+        retry_busy_blob_op(&mut reader, &mut writer, read)
+    } else {
+        read
+    };
     send_blob_result(
         &mut writer,
         read.request_id,
@@ -345,6 +355,11 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
         }),
     );
     let close = next_blob_request(&mut reader);
+    let close = if !directory && !preencoded {
+        retry_busy_blob_op(&mut reader, &mut writer, close)
+    } else {
+        close
+    };
     assert!(matches!(close.op, tau_proto::BlobOp::Close { .. }));
     send_blob_result(
         &mut writer,

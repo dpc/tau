@@ -3166,7 +3166,18 @@ where
         }
 
         if !handled_input {
-            runtime.wait_for_wake();
+            // Drain queued cancellation and disconnect before resending a
+            // parked Finalize.
+            runtime
+                .state_mut()
+                .images
+                .tools
+                .retry_due(Instant::now(), &handle)?;
+            if let Some(at) = runtime.state().images.tools.retry_deadline() {
+                runtime.wait_for_wake_timeout(at.saturating_duration_since(Instant::now()));
+            } else {
+                runtime.wait_for_wake();
+            }
         }
     }
 }
