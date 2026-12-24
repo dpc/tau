@@ -1,5 +1,7 @@
 //! Tests for extension lifecycle behavior.
 
+use std::collections::HashSet;
+
 use super::*;
 
 /// Keeps both shell surfaces focused on the active locking rule without
@@ -271,7 +273,7 @@ fn blob_buffer_contention_allows_import_finalization_and_wakes_waiters() {
     for close in closes {
         send_blob_result(&mut writer, close, Ok(BlobValue::Done));
     }
-    let mut completed = std::collections::HashSet::new();
+    let mut completed = HashSet::new();
     let mut opened = 0;
     let mut began = 0;
     while completed.len() < 4 || opened < 3 || began < 1 {
@@ -310,7 +312,7 @@ fn blob_buffer_contention_allows_import_finalization_and_wakes_waiters() {
     writer.flush().expect("flush disconnect");
     deadline
         .stream()
-        .shutdown(std::net::Shutdown::Write)
+        .shutdown(Shutdown::Write)
         .expect("close the harness input");
     while let Some(message) = reader.read_raw_message().expect("shutdown output") {
         if let HarnessInputMessage::BlobRequest(request) = message {

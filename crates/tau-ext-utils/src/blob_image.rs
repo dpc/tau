@@ -8,6 +8,7 @@ mod tests;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use prepared_upload::PreparedImageUpload;
 use tau_client::{BlobClient, BlobDownload, ClientHandle};
@@ -329,7 +330,7 @@ impl BlobImageManager {
             return;
         }
         if matches!(result.result, Err(BlobError::Busy))
-            && call.retry_mut().schedule(std::time::Instant::now())
+            && call.retry_mut().schedule(Instant::now())
         {
             self.calls.insert(request.call_id, call);
             return;
@@ -492,7 +493,7 @@ impl BlobImageManager {
 
     /// Drains worker completions and starts the next queued decode.
     pub(crate) fn drain(&mut self) {
-        self.retry_due(std::time::Instant::now());
+        self.retry_due(Instant::now());
         loop {
             let completion = self
                 .completions

@@ -5,6 +5,7 @@ use std::error::Error;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
+use std::time::Instant;
 
 use tau_client::{
     ClientError, ExtensionBuilder, ManualRuntimeInput, ManualRuntimePoll, ManualRuntimeWaker,
@@ -217,11 +218,9 @@ fn run<R: Read + Send + 'static, W: Write + Send + 'static>(
             | ManualRuntimePoll::Message(HarnessOutputMessage::Disconnect(_)) => break,
             ManualRuntimePoll::Empty => {
                 // Re-poll after every wake so a queued cancellation wins.
-                state.tools.retry_due(std::time::Instant::now(), &handle)?;
+                state.tools.retry_due(Instant::now(), &handle)?;
                 if let Some(at) = state.tools.retry_deadline() {
-                    io.wait_for_wake_timeout(
-                        at.saturating_duration_since(std::time::Instant::now()),
-                    );
+                    io.wait_for_wake_timeout(at.saturating_duration_since(Instant::now()));
                 } else {
                     io.wait_for_wake();
                 }

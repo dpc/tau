@@ -844,7 +844,7 @@ impl TimerRuntime {
                 self.blob_images
                     .as_ref()
                     .and_then(|images| images.retry_deadline())
-                    .map(|at| at.saturating_duration_since(std::time::Instant::now())),
+                    .map(|at| at.saturating_duration_since(Instant::now())),
             )
             .min()
             .unwrap_or(MAX_TIMER_WAIT)

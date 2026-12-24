@@ -1,6 +1,7 @@
 //! Prepared-image admission through real tool reports and the shared I/O
 //! worker.
 
+use std::fs::File;
 use std::sync::Condvar;
 
 use tau_core::ToolRouteTarget;
@@ -563,9 +564,8 @@ fn corrupt_prepared_object_notice_omits_digest_and_path() {
 }
 
 /// Contend with verification using the same lock as cleanup.
-fn block_verification(fixture: &ImageFixture) -> std::fs::File {
-    let lock =
-        std::fs::File::open(fixture.h.session_runtime.state_dir.join("blobs/.lock")).expect("lock");
+fn block_verification(fixture: &ImageFixture) -> File {
+    let lock = File::open(fixture.h.session_runtime.state_dir.join("blobs/.lock")).expect("lock");
     fs2::FileExt::try_lock_exclusive(&lock).expect("exclusive");
     lock
 }

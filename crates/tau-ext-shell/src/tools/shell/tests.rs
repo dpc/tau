@@ -103,8 +103,8 @@ fn transient_shell_spawn_recovers_without_replaying_nonzero_exit() {
     let mut child = spawn_retry::spawn_model_shell(Some(&cancel_rx), || {
         attempts += 1;
         match attempts {
-            1 => Err(std::io::Error::from_raw_os_error(libc::EAGAIN)),
-            2 => Err(std::io::Error::from_raw_os_error(libc::ETXTBSY)),
+            1 => Err(path_std_io::Error::from_raw_os_error(libc::EAGAIN)),
+            2 => Err(path_std_io::Error::from_raw_os_error(libc::ETXTBSY)),
             _ => ShellConfig::default().spawn_isolated(
                 "printf executed >> effects; exit 7",
                 ShellCommandOrigin::Agent,
@@ -131,7 +131,7 @@ fn shell_spawn_returns_final_errno_on_exhaustion_and_never_retries_permanent_err
         let mut attempts = 0;
         let outcome = spawn_retry::spawn_model_shell(None, || {
             attempts += 1;
-            Err(std::io::Error::from_raw_os_error(errno))
+            Err(path_std_io::Error::from_raw_os_error(errno))
         });
         assert_eq!(
             outcome.err().expect("spawn failed").raw_os_error(),
@@ -150,7 +150,7 @@ fn shell_spawn_cancellation_after_transient_error_stops_before_next_attempt() {
         attempts += 1;
         assert_eq!(attempts, 1);
         cancel_tx.send(()).expect("cancel while spawn fails");
-        Err(std::io::Error::from_raw_os_error(libc::EAGAIN))
+        Err(path_std_io::Error::from_raw_os_error(libc::EAGAIN))
     });
     assert!(matches!(outcome, Ok(None)));
     assert_eq!(attempts, 1);
