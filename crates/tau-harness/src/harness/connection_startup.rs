@@ -626,6 +626,13 @@ impl Harness {
             HarnessCommand::UserDiscoveryScanned(scan) => self.complete_user_scan(*scan),
             HarnessCommand::ExecCallback(cb) => self.exec_callback(*cb),
             HarnessCommand::ExecCompleted(done) => self.complete_exec(*done),
+            HarnessCommand::RetryTrace(job) => {
+                if job.request.owner.live_trace_call(self)
+                    && let Err(completed) = job.resume(self.runtime_io.blobs.as_ref())
+                {
+                    self.handle_harness_command(HarnessCommand::TraceCompleted(completed))?;
+                }
+            }
             HarnessCommand::TraceCompleted(completed) => {
                 let owner = &completed.owner;
                 let cid = owner.conversation_id();

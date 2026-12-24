@@ -17,6 +17,9 @@ use crate::blob_store::BlobStore;
 pub(crate) enum ImageVerificationCut {
     /// Exact agent deletion exclusion has been acquired, before CAS access.
     Guarded,
+    /// Busy returned and physical custody ended before the retry.
+    #[cfg(test)]
+    Retry,
     /// Actual media was validated, while scoped agent custody is held.
     Validated,
     /// All occurrences have been verified, before custody ends and completion

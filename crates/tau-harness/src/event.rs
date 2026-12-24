@@ -35,6 +35,8 @@ pub(crate) enum HarnessCommand {
     ExecCallback(Box<crate::codemode::Callback>),
     /// Complete an off-loop exec feed.
     ExecCompleted(Box<crate::codemode::Completed>),
+    /// Recheck trace ownership after a worker-side Busy delay.
+    RetryTrace(Box<crate::blob_worker::TraceJob>),
     /// Complete an agent trace export without exposing the journal.
     TraceCompleted(Box<crate::trace_export::Completed>),
     /// Consume an off-loop writer release or recovery for an unloaded agent.

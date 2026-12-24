@@ -107,12 +107,24 @@ fn trace_export_case(local: bool, success: bool, policy: impl FnOnce(&Path) -> s
         format!("agent_trace_export: {policy}\n"),
     )
     .expect("configure trace reader");
+    crate::retention_cleanup::finish_next_cleanup_during_startup();
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     let sink = connect_activated_blob_extension(&mut h);
     let cid = ensure_test_user_agent(&mut h);
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inspect".into()))
         .expect("dispatch export prompt");
     let prompt = read_nth_prompt_created(&h, 0);
+    // Hold an active read until the local export encounters a Busy
+    // Finalize. The same worker must still be able to service Close.
+    let mut blocker = local.then(|| {
+        let key = identity::upload(&mut h, &sink, "file", "text/plain", vec![1]).key;
+        let BlobValue::Opened { read, .. } =
+            rpc(&mut h, &sink, BlobOp::Open { key }).expect("open")
+        else {
+            panic!("expected a reader")
+        };
+        read
+    });
     let call_id = "export-attempt".to_owned();
     h.handle_provider_response_finished(dispatch::provider_tool_response(
         &prompt,
@@ -165,10 +177,19 @@ fn trace_export_case(local: bool, success: bool, policy: impl FnOnce(&Path) -> s
         if let Ok(HarnessEvent::Command(cmd)) =
             h.runtime_io.rx.recv_timeout(Duration::from_millis(20))
         {
+            if matches!(cmd, crate::event::HarnessCommand::RetryTrace(_))
+                && let Some(read) = blocker.take()
+            {
+                assert_eq!(
+                    rpc(&mut h, &sink, BlobOp::Close { read }),
+                    Ok(BlobValue::Done)
+                );
+            }
             h.handle_harness_command(cmd)
                 .expect("handle worker completion");
         }
     };
+    assert!(blocker.is_none(), "local export did not retry");
     assert_eq!(result.is_some(), success);
     if let Some((result, display)) = result {
         let result: serde_json::Value = result.deserialized().expect("structured trace receipt");

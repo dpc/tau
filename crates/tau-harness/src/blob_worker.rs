@@ -7,6 +7,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use tau_client::RetryBackoff;
 use tau_proto::{BlobError, BlobRequest, BlobResult, ConnectionId};
 use tokio::sync::Semaphore;
 
@@ -36,13 +37,84 @@ pub(crate) struct BlobWorker {
 /// Both work families share the same queue and outstanding-operation budget.
 enum Job {
     /// Session-authorized durable trace projection and publication.
-    Trace(Box<crate::trace_export::Request>, Permit),
+    Trace(Box<TraceJob>),
+    /// Return the delayed trace to the harness for a live ownership check.
+    RecheckTrace(Box<TraceJob>),
     /// Replay-derived compacted-prefix archive; no provider work.
     Recall(Box<crate::compaction_recall::RecallRequest>, Permit),
     /// Existing directed extension/UI transfer work.
     Blob(Box<BlobJob>),
     /// Internal prepared-image verification, never an extension pin operation.
     Image(Box<ImageJob>),
+}
+
+/// Retain the original authority and permit across Busy replies, never the
+/// potentially large projected bytes.
+pub(crate) struct TraceJob {
+    /// Immutable selection and owner for reauthorization.
+    pub(crate) request: crate::trace_export::Request,
+    /// Admission stays charged even while the harness rechecks ownership.
+    permit: Permit,
+    /// One bounded delay schedule per export.
+    retry: RetryBackoff,
+}
+
+impl TraceJob {
+    /// Return to the original worker only. A retired or failed worker cannot
+    /// transfer its permit to another generation.
+    pub(crate) fn resume(
+        self: Box<Self>,
+        worker: Option<&BlobWorker>,
+    ) -> Result<(), Box<crate::trace_export::Completed>> {
+        let job = if let Some(worker) = worker.filter(|w| Arc::ptr_eq(&w.pending, &self.permit.0)) {
+            match worker.tx.try_send(Job::Trace(self)) {
+                Ok(()) => return Ok(()),
+                Err(
+                    mpsc::TrySendError::Full(Job::Trace(job))
+                    | mpsc::TrySendError::Disconnected(Job::Trace(job)),
+                ) => job,
+                Err(_) => unreachable!("only sent a trace"),
+            }
+        } else {
+            self
+        };
+        Err(Box::new(crate::trace_export::Completed {
+            owner: job.request.owner,
+            args: job.request.args,
+            result: Err(BlobError::Unavailable),
+            _permit: job.permit,
+        }))
+    }
+}
+
+/// The worker must remain available for Close and disconnect while tools
+/// wait for storage locks. Leave at least one slot outside the delayed set.
+#[derive(Default)]
+struct Delayed {
+    /// At most REQUEST_LIMIT - 1 items; a linear minimum is sufficient.
+    jobs: Vec<(Instant, Job)>,
+}
+
+impl Delayed {
+    fn next_retry(&self, retry: &mut RetryBackoff) -> Option<Instant> {
+        if self.jobs.len() >= REQUEST_LIMIT - 1 {
+            return None;
+        }
+        Some(Instant::now() + retry.next_delay()?)
+    }
+
+    fn receive(&mut self, rx: &mpsc::Receiver<Job>) -> Result<Job, mpsc::RecvTimeoutError> {
+        let mut timeout = Duration::from_millis(250);
+        if let Some((index, (at, _))) = self.jobs.iter().enumerate().min_by_key(|(_, (at, _))| *at)
+        {
+            let remaining = at.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(self.jobs.swap_remove(index).1);
+            }
+            timeout = timeout.min(remaining);
+        }
+        rx.recv_timeout(timeout)
+    }
 }
 
 /// Directed request and its captured admission authority.
@@ -139,6 +211,8 @@ impl BlobJob {
 struct ImageJob {
     /// Exact tool result and its captured runtime/lease ownership.
     request: ImageVerificationRequest,
+    /// Shared across verification attempts for this terminal.
+    retry: RetryBackoff,
     /// Revoked independently when this configured connection disconnects.
     alive: Arc<AtomicBool>,
     /// Shared permit retained through completion consumption.
@@ -236,6 +310,7 @@ impl BlobWorker {
         thread::Builder::new()
             .name("tau-blobs".to_owned())
             .spawn(move || {
+                let mut delayed = Delayed::default();
                 let remote_slots = Arc::new(Semaphore::new(2));
                 let mut connections = HashMap::<ConnectionId, Arc<AtomicBool>>::new();
                 loop {
@@ -248,18 +323,30 @@ impl BlobWorker {
                         }
                     });
                     store.expire(Instant::now());
-                    let job = match rx.recv_timeout(Duration::from_millis(250)) {
+                    let job = match delayed.receive(&rx) {
                         Ok(job) => job,
                         Err(mpsc::RecvTimeoutError::Timeout) => continue,
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     };
                     let command = match job {
-                        Job::Trace(request, permit) => {
+                        Job::RecheckTrace(job) => HarnessCommand::RetryTrace(job),
+                        Job::Trace(mut job) => {
                             let result =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    request.run(&mut store)
+                                    job.request.run(&mut store)
                                 }))
                                 .unwrap_or(Err(BlobError::Unavailable));
+                            // Busy precedes publication and put_original has
+                            // released staging. Never repeat an uncertain put.
+                            if matches!(result, Err(BlobError::Busy))
+                                && let Some(at) = delayed.next_retry(&mut job.retry)
+                            {
+                                delayed.jobs.push((at, Job::RecheckTrace(job)));
+                                continue;
+                            }
+                            let TraceJob {
+                                request, permit, ..
+                            } = *job;
                             HarnessCommand::TraceCompleted(Box::new(
                                 crate::trace_export::Completed {
                                     owner: request.owner,
@@ -296,7 +383,7 @@ impl BlobWorker {
                             };
                             HarnessCommand::BlobCompleted(completed)
                         }
-                        Job::Image(job) => {
+                        Job::Image(mut job) => {
                             connections.insert(
                                 job.request.owner.connection.clone(),
                                 Arc::clone(&job.alive),
@@ -316,6 +403,20 @@ impl BlobWorker {
                                     })
                                 }))
                                 .unwrap_or(Err(BlobError::Io));
+                            if matches!(outcome, Err(BlobError::Busy))
+                                && matches!(
+                                    job.request.terminal,
+                                    crate::image_verification::ImageVerificationTerminal::Tool(_)
+                                )
+                                && let Some(at) = delayed.next_retry(&mut job.retry)
+                            {
+                                #[cfg(test)]
+                                if let Some(hook) = &image_hook {
+                                    hook(ImageVerificationCut::Retry);
+                                }
+                                delayed.jobs.push((at, Job::Image(job)));
+                                continue;
+                            }
                             HarnessCommand::ImageVerificationCompleted(Box::new(
                                 ImageVerificationCompleted {
                                     request: job.request,
@@ -395,6 +496,7 @@ impl BlobWorker {
         self.tx
             .try_send(Job::Image(Box::new(ImageJob {
                 request,
+                retry: RetryBackoff::default(),
                 alive,
                 permit,
             })))
@@ -408,7 +510,11 @@ impl BlobWorker {
     ) -> Result<(), BlobError> {
         let permit = self.reserve()?;
         self.tx
-            .try_send(Job::Trace(Box::new(request), permit))
+            .try_send(Job::Trace(Box::new(TraceJob {
+                request,
+                permit,
+                retry: RetryBackoff::default(),
+            })))
             .map_err(|_| BlobError::Busy)
     }
 

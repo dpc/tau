@@ -562,11 +562,41 @@ fn corrupt_prepared_object_notice_omits_digest_and_path() {
     );
 }
 
+/// Contend with verification using the same lock as cleanup.
+fn block_verification(fixture: &ImageFixture) -> std::fs::File {
+    let lock =
+        std::fs::File::open(fixture.h.session_runtime.state_dir.join("blobs/.lock")).expect("lock");
+    fs2::FileExt::try_lock_exclusive(&lock).expect("exclusive");
+    lock
+}
+
+/// Verification recovers without another producer report, or fails the
+/// original tool once after bounded retries under persistent contention.
+#[test]
+fn image_admission_retries_busy_verification() {
+    for recover in [true, false] {
+        let mut fixture = ImageFixture::new();
+        let (result, _) = fixture.image("busy-image");
+        let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Retry);
+        let mut lock = Some(block_verification(&fixture));
+        fixture.report(result);
+        pause.wait();
+        if recover {
+            drop(lock.take());
+        }
+        pause.release();
+        fixture.complete();
+        assert_eq!(fixture.successes("busy-image"), usize::from(recover));
+        assert_eq!(fixture.errors("busy-image"), usize::from(!recover));
+    }
+}
+
 /// Once the producer has finished, a lifecycle cancel request must still settle
 /// harness verification once. Late I/O cannot revive it.
 #[test]
 fn image_admission_cancel_request_settles_before_late_completion() {
     for cut in [
+        ImageVerificationCut::Retry,
         ImageVerificationCut::Validated,
         ImageVerificationCut::Finished,
     ] {
@@ -583,8 +613,10 @@ fn image_admission_cancel_request_settles_before_late_completion() {
             )
             .expect("future explicit schedule");
         let pause = ImagePause::install(&mut fixture, cut);
+        let lock = (cut == ImageVerificationCut::Retry).then(|| block_verification(&fixture));
         fixture.report(result);
         pause.wait();
+        drop(lock);
         fixture.h.publish_event(
             Some(crate::harness::harness_connection_id()),
             Event::ToolCancelRequest(tau_proto::ToolCancelRequest {

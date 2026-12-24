@@ -98,7 +98,7 @@ fn blob_rpc_audio_upload_matches_producer_hash() {
 }
 
 /// Runs the real SDK upload to completion through harness RPC.
-fn upload(
+pub(super) fn upload(
     h: &mut Harness,
     sink: &Arc<Mutex<Vec<RoutedFrame>>>,
     name: &str,
