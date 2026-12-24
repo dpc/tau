@@ -4489,7 +4489,11 @@ pub(super) fn bounded_permitted_message_target(
     policy: &super::peer_access::Access,
 ) -> Result<crate::runtime_dir::MessageTargetLookup, crate::runtime_dir::FindHarnessForSessionError>
 {
-    let Some(permit) = RuntimeLookupPermit::try_acquire() else {
+    let Some(permit) = path_crate_runtime_dir::wait_for_lookup_capacity(
+        deadline,
+        cancelled,
+        RuntimeLookupPermit::try_acquire,
+    ) else {
         return Err(
             path_crate_runtime_dir::FindHarnessForSessionError::Incomplete {
                 session_id: session_id.to_owned(),
@@ -4501,6 +4505,13 @@ pub(super) fn bounded_permitted_message_target(
     let worker_session_id = owned_session_id.clone();
     let worker_cancelled = Arc::clone(cancelled);
     let worker_policy = policy.clone();
+    if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+        return Err(
+            path_crate_runtime_dir::FindHarnessForSessionError::Incomplete {
+                session_id: owned_session_id,
+            },
+        );
+    }
     std::thread::spawn(move || {
         let _permit = permit;
         let result = crate::runtime_dir::find_permitted_message_target_until(

@@ -274,6 +274,8 @@ independent and expose `termination_reason: timeout`, not a duplicate `timed_out
 For the live model shell's best-effort check just before spawn, use the focused
 `queued_model_shell_cancellation_skips_spawn` test: a queued request cancels,
 while a disconnected channel still reaches the configured shell's start error.
+Use the Unix `shell_spawn` regressions to check transient spawn recovery,
+cancellation before the retry, and a single execution even on nonzero exit.
 On Unix, verify cancellation while stdout is continuously writing, and verify
 that foreground exit settles even when an escaped descendant keeps writing.
 Check that cancellation waits for the foreground reap even with closed output.

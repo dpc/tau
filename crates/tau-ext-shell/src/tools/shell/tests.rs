@@ -93,6 +93,69 @@ fn queued_model_shell_cancellation_skips_spawn() {
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn transient_shell_spawn_recovers_without_replaying_nonzero_exit() {
+    let directory = tempfile::tempdir().expect("directory");
+    let mut attempts = 0;
+    let (cancel_tx, cancel_rx) = mpsc::channel();
+    drop(cancel_tx);
+    let mut child = spawn_retry::spawn_model_shell(Some(&cancel_rx), || {
+        attempts += 1;
+        match attempts {
+            1 => Err(std::io::Error::from_raw_os_error(libc::EAGAIN)),
+            2 => Err(std::io::Error::from_raw_os_error(libc::ETXTBSY)),
+            _ => ShellConfig::default().spawn_isolated(
+                "printf executed >> effects; exit 7",
+                ShellCommandOrigin::Agent,
+                Some(directory.path()),
+                false,
+                false,
+            ),
+        }
+    })
+    .expect("spawn after transient errors")
+    .expect("not cancelled");
+    assert_eq!(child.child.wait().expect("child exit").code(), Some(7));
+    assert_eq!(attempts, 3);
+    assert_eq!(
+        std::fs::read(directory.path().join("effects")).expect("effect file"),
+        b"executed"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn shell_spawn_returns_final_errno_on_exhaustion_and_never_retries_permanent_errors() {
+    for (errno, expected_attempts) in [(libc::ENOENT, 1), (libc::EAGAIN, 4)] {
+        let mut attempts = 0;
+        let outcome = spawn_retry::spawn_model_shell(None, || {
+            attempts += 1;
+            Err(std::io::Error::from_raw_os_error(errno))
+        });
+        assert_eq!(
+            outcome.err().expect("spawn failed").raw_os_error(),
+            Some(errno)
+        );
+        assert_eq!(attempts, expected_attempts);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn shell_spawn_cancellation_after_transient_error_stops_before_next_attempt() {
+    let (cancel_tx, cancel_rx) = mpsc::channel();
+    let mut attempts = 0;
+    let outcome = spawn_retry::spawn_model_shell(Some(&cancel_rx), || {
+        attempts += 1;
+        assert_eq!(attempts, 1);
+        cancel_tx.send(()).expect("cancel while spawn fails");
+        Err(std::io::Error::from_raw_os_error(libc::EAGAIN))
+    });
+    assert!(matches!(outcome, Ok(None)));
+    assert_eq!(attempts, 1);
+}
+
 /// Even without WouldBlock, one pass yields with its reader open, and the
 /// next pass captures the unread tail before closing at EOF.
 #[cfg(unix)]

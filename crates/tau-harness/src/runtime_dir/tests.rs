@@ -1455,6 +1455,56 @@ fn timed_out_target_captures_remain_charged_until_worker_exit() {
     drop(claim);
 }
 
+#[test]
+fn lookup_capacity_wait_recovers_once_a_slot_is_released() {
+    let mut slots = 0;
+    let mut attempts = 0;
+    let permit = wait_for_lookup_capacity(
+        Instant::now() + Duration::from_secs(5),
+        &AtomicBool::new(false),
+        || {
+            attempts += 1;
+            let permit = usize::checked_sub(slots, 1).map(|remaining| slots = remaining);
+            // Simulate another worker releasing a slot after a failed
+            // acquisition.
+            if attempts == 1 {
+                slots += 1;
+            }
+            permit
+        },
+    );
+    assert_eq!(permit, Some(()));
+    assert_eq!(attempts, 2);
+    assert_eq!(slots, 0);
+}
+
+#[test]
+fn lookup_capacity_wait_stops_on_cancellation_deadline_or_exhaustion() {
+    let mut attempts = 0;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        wait_for_lookup_capacity(deadline, &AtomicBool::new(false), || {
+            attempts += 1;
+            None::<()>
+        }),
+        None
+    );
+    assert_eq!(attempts, 4);
+
+    let cancelled = AtomicBool::new(false);
+    assert_eq!(
+        wait_for_lookup_capacity(deadline, &cancelled, || {
+            assert!(!cancelled.swap(true, Ordering::AcqRel));
+            None::<()>
+        }),
+        None
+    );
+    assert_eq!(
+        wait_for_lookup_capacity(Instant::now(), &AtomicBool::new(false), || Some(())),
+        None
+    );
+}
+
 /// Ensures an exact known session id cannot bypass the outbound project-root
 /// denylist and the hidden target resolves like an absent daemon.
 #[test]

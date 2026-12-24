@@ -44,6 +44,10 @@ handoffs, including [late waiter registration](SPEC-tau-ext-shell-directory-lock
 Cancellation before the shared effect-start transition prevents spawn
 and reports one cancelled terminal; once effect start wins, cancellation retains
 the platform behavior above and does not promise rollback.
+Model shells may briefly retry Unix spawn failures from resource contention
+(`EAGAIN`) or an executable open for writing (`ETXTBSY`). This wait remains
+cancellable and runs within the original call. Once spawned, the command is
+never retried.
 Before spawning either a model or user shell command, the shared boundary
 normally applies the protected non-interactive pager environment. Agent-issued
 commands default \`AI_AGENT\` to \`tau\` when the inherited value is absent or

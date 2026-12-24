@@ -122,6 +122,9 @@ Outbound and inbound socket jobs retain bounded global admission and absolute
 deadlines. A 64 KiB message limit bounds accepted peer text. Disconnect and
 final daemon shutdown cancel live work; generation-tagged completions cannot
 enter a retired runtime.
+An admitted worker can wait briefly for local lookup or claim-capture capacity
+under its original deadline. The wait only retries admission, not a lookup
+result or a peer exchange.
 Claim listing and opted-in peer probing share one whole-call deadline. A timed
 out or failed opted-in probe is omitted without suppressing successfully
 verified peers, and each candidate exchange has a smaller bound within that

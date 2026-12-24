@@ -200,6 +200,9 @@ scheduling regressions cover replacement, immediate expiry, frozen capability,
 ownership, completion races, and the distinction between informational updates
 and effective cooperative requests. Shell lifecycle tests cover cancellation
 before effect start and after output, plus natural completion without a timeout.
+The Unix `shell_spawn` tests inject transient and permanent start errors,
+checking bounded retries, cancellation, and one execution despite a nonzero
+exit.
 On Unix, a synthetic always-ready reader checks bounded passes and exact tail
 capture on resume. A live writer exercises cancellation and the post-exit drain.
 Closed-output tests pause before reap to check cancellation ordering and before

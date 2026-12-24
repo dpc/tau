@@ -146,7 +146,7 @@ pub(crate) struct DiscoveryCallPermit {
 
 struct DiscoveryCallLease;
 
-/// Non-queued process-wide admission retained by a detached target-capture
+/// Process-wide admission retained by a detached target-capture
 /// helper until its filesystem operation actually terminates.
 struct TargetCapturePermit;
 
@@ -165,6 +165,37 @@ impl TargetCapturePermit {
 impl Drop for TargetCapturePermit {
     fn drop(&mut self) {
         ACTIVE_TARGET_CAPTURE_JOBS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Waits briefly in an already-admitted peer worker for local lookup capacity.
+/// Only retries the permit acquisition, never the work it admits.
+pub(crate) fn wait_for_lookup_capacity<T>(
+    deadline: Instant,
+    cancelled: &AtomicBool,
+    mut try_acquire: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    let mut delays = [25, 50, 100].into_iter().map(Duration::from_millis);
+    loop {
+        if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return None;
+        }
+        if let Some(permit) = try_acquire() {
+            return Some(permit);
+        }
+        let delay = delays.next()?;
+        // Cancellation is a flag here. Check it throughout longer backoffs.
+        let wake = (Instant::now() + delay).min(deadline);
+        loop {
+            if cancelled.load(Ordering::Acquire) {
+                return None;
+            }
+            let remaining = wake.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(25)));
+        }
     }
 }
 
@@ -1175,15 +1206,14 @@ fn stable_claim_and_socket(
     deadline: Instant,
     cancelled: &AtomicBool,
 ) -> Result<Option<(ClaimRecord, FileIdentity)>, FindHarnessForSessionError> {
-    ensure_lookup_active(session_id, deadline, cancelled)?;
-    let Some(permit) = TargetCapturePermit::try_acquire() else {
-        return Err(incomplete(session_id.as_str()));
-    };
+    let permit = wait_for_lookup_capacity(deadline, cancelled, TargetCapturePermit::try_acquire)
+        .ok_or_else(|| incomplete(session_id.as_str()))?;
     let claim_path = claim_path.to_path_buf();
     let session_id = session_id.clone();
     let worker_session_id = session_id.clone();
     let harness_path = harness_path.to_path_buf();
     let (tx, rx) = mpsc::sync_channel(1);
+    ensure_lookup_active(&session_id, deadline, cancelled)?;
     std::thread::spawn(move || {
         let _permit = permit;
         #[cfg(test)]

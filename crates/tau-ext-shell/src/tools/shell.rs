@@ -10,6 +10,7 @@ mod foreground;
 #[cfg(unix)]
 use foreground::{Foreground, ShellWaitEvent};
 mod output_stream;
+mod spawn_retry;
 #[cfg(all(test, unix))]
 mod streaming_control_tests;
 #[cfg(test)]
@@ -414,39 +415,36 @@ fn run_command_live_for_surface_with_authorized_cwd(
         cwd = ?cwd,
         "starting shell command"
     );
-    if control
-        .cancel_rx
-        .as_ref()
-        .is_some_and(|rx| rx.try_recv().is_ok())
-    {
-        return Ok(CommandOutcome::Cancelled { output: None });
-    }
-    let child = shell_config
-        .spawn_isolated(
+    let child = spawn_retry::spawn_model_shell(control.cancel_rx.as_ref(), || {
+        shell_config.spawn_isolated(
             &command,
             ShellCommandOrigin::Agent,
             cwd.as_deref(),
             command_mode.access() == ShellAccessMode::ReadOnly,
             enforce_ro_bind,
         )
-        .map_err(|error| {
-            ToolFailure::from(format!("failed to start shell command: {error}"))
-                .with_args(display_args.clone())
-                .with_mode(display_mode)
-                .with_payload(display_payload.clone())
-                .with_details(command_details_value(CommandDetails {
-                    status: None,
-                    signal: None,
-                    duration_seconds: None,
-                    termination_reason: ShellTerminationReason::StartError,
-                    total_lines: None,
-                    total_bytes: None,
-                    output: String::new(),
-                    truncated: false,
-                    valid_utf8: true,
-                    saved_output: None,
-                }))
-        })?;
+    })
+    .map_err(|error| {
+        ToolFailure::from(format!("failed to start shell command: {error}"))
+            .with_args(display_args.clone())
+            .with_mode(display_mode)
+            .with_payload(display_payload.clone())
+            .with_details(command_details_value(CommandDetails {
+                status: None,
+                signal: None,
+                duration_seconds: None,
+                termination_reason: ShellTerminationReason::StartError,
+                total_lines: None,
+                total_bytes: None,
+                output: String::new(),
+                truncated: false,
+                valid_utf8: true,
+                saved_output: None,
+            }))
+    })?;
+    let Some(child) = child else {
+        return Ok(CommandOutcome::Cancelled { output: None });
+    };
 
     let child_id = child.child.id();
     debug!(child_id, "shell command spawned");
