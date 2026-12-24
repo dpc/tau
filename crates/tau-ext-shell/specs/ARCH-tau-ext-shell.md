@@ -22,8 +22,12 @@ before any upload starts.
 Verified originals waiting for or executing temp-file writes share a separate
 512 MiB hard admission budget. A separate reservation spans preparation,
 transfer and result publication: at most 128 MiB concurrently or one larger
-configured original alone. The accepted Configure policy sets independent stored
-and expanded limits, each defaulting to 32 MiB. Workers observe cancellation and
+configured original alone. On temporary reservation contention, new transfers
+wait briefly in the bounded scheduler queue instead of occupying workers.
+An admitted import retains its queue slot until it can schedule the final
+local write, even when new preparations fill the queue. The accepted Configure
+policy sets independent stored and expanded limits, each defaulting to 32 MiB.
+Workers observe cancellation and
 shutdown and attempt best-effort removal of unreported files and directory
 trees; removal may fail.
 

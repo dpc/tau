@@ -1967,41 +1967,81 @@ fn schedule_tool_started(
     let lifecycle_for_error = lifecycle.clone();
     let identity_for_error = identity;
     let cwd_state_for_error = cwd_state.clone();
-    scheduler
-        .enqueue(priority, meta, move || {
-            #[cfg(test)]
-            lifecycle.test_pause_after_dequeue();
-            if let Err(message) = tx_for_job.check_grants(&lock_manager, &invoke.agent_id) {
-                if lifecycle.claim_terminal_before_effect() {
-                    let _ = send_tool_failure(
-                        invoke,
-                        path_crate_display::ToolFailure::new(message),
-                        &tx_for_job,
-                    );
-                }
-            } else if is_socket_tool(invoke.tool_name.as_str()) {
-                #[cfg(unix)]
-                if lifecycle.start_effect() {
-                    tx_for_job.report_initial(&invoke);
-                    sockets.expect("socket caller").dispatch(
-                        invoke,
-                        &config,
-                        &tx_for_job,
-                        &lifecycle,
-                    );
-                }
-            } else if invoke.tool_name == DIR_LOCK_TOOL_NAME {
-                if lifecycle.start_effect() {
-                    crate::dir_lock::dispatch_dir_lock_tool(
-                        invoke,
-                        &lock_manager,
-                        config.dir_lock.enable,
-                        &tx_for_job,
-                        lifecycle.clone(),
-                    );
-                }
-            } else if config.dir_lock.enable && is_dir_lock_update_tool(invoke.tool_name.as_str()) {
-                dispatch_locked_tool_invoke(
+    let import = invoke.tool_name == IMPORT_TOOL_NAME;
+    let blob_admission = matches!(
+        invoke.tool_name.as_str(),
+        EXPORT_TOOL_NAME | IMPORT_TOOL_NAME
+    )
+    .then(|| blob_control.clone());
+    let job = move |preparation| {
+        #[cfg(test)]
+        lifecycle.test_pause_after_dequeue();
+        if let Err(message) = tx_for_job.check_grants(&lock_manager, &invoke.agent_id) {
+            if lifecycle.claim_terminal_before_effect() {
+                let _ = send_tool_failure(
+                    invoke,
+                    path_crate_display::ToolFailure::new(message),
+                    &tx_for_job,
+                );
+            }
+        } else if is_socket_tool(invoke.tool_name.as_str()) {
+            #[cfg(unix)]
+            if lifecycle.start_effect() {
+                tx_for_job.report_initial(&invoke);
+                sockets
+                    .expect("socket caller")
+                    .dispatch(invoke, &config, &tx_for_job, &lifecycle);
+            }
+        } else if invoke.tool_name == DIR_LOCK_TOOL_NAME {
+            if lifecycle.start_effect() {
+                crate::dir_lock::dispatch_dir_lock_tool(
+                    invoke,
+                    &lock_manager,
+                    config.dir_lock.enable,
+                    &tx_for_job,
+                    lifecycle.clone(),
+                );
+            }
+        } else if config.dir_lock.enable && is_dir_lock_update_tool(invoke.tool_name.as_str()) {
+            dispatch_locked_tool_invoke(
+                invoke,
+                ToolDispatchContext {
+                    shell_config: config.shell,
+                    tx: tx_for_job.clone(),
+                    running_calls: Arc::clone(&cancellation.running_calls),
+                    enforce_ro_bind: config.dir_lock.enforce_ro_bind,
+                    cwd_state: cwd_state.clone(),
+                    lifecycle: lifecycle.clone(),
+                },
+                &lock_manager,
+                match &workdir_snapshot {
+                    WorkdirSnapshot::Valid(cwd) => cwd.clone(),
+                    WorkdirSnapshot::Invalid => {
+                        unreachable!("locked tools require a valid workdir")
+                    }
+                    WorkdirSnapshot::ReplayFailed => {
+                        unreachable!("replay failures return above")
+                    }
+                },
+            );
+        } else if invoke.tool_name == EXPORT_TOOL_NAME || invoke.tool_name == IMPORT_TOOL_NAME {
+            if blob_control.dispatch_preparation(
+                preparation,
+                invoke,
+                lifecycle.clone(),
+                match &workdir_snapshot {
+                    WorkdirSnapshot::Valid(cwd) => cwd,
+                    WorkdirSnapshot::Invalid | WorkdirSnapshot::ReplayFailed => {
+                        unreachable!("blob tools require a valid workdir")
+                    }
+                },
+                &tx_for_job,
+            ) {
+                return;
+            }
+        } else {
+            if lifecycle.start_effect() {
+                dispatch_tool_invoke(
                     invoke,
                     ToolDispatchContext {
                         shell_config: config.shell,
@@ -2011,67 +2051,32 @@ fn schedule_tool_started(
                         cwd_state: cwd_state.clone(),
                         lifecycle: lifecycle.clone(),
                     },
-                    &lock_manager,
-                    match &workdir_snapshot {
-                        WorkdirSnapshot::Valid(cwd) => cwd.clone(),
-                        WorkdirSnapshot::Invalid => {
-                            unreachable!("locked tools require a valid workdir")
-                        }
-                        WorkdirSnapshot::ReplayFailed => {
-                            unreachable!("replay failures return above")
-                        }
-                    },
+                    None,
+                    config
+                        .dir_lock
+                        .enable
+                        .then_some(ShellCommandMode::visible(ShellAccessMode::ReadOnly)),
+                    workdir_snapshot.clone(),
                 );
-            } else if invoke.tool_name == EXPORT_TOOL_NAME || invoke.tool_name == IMPORT_TOOL_NAME {
-                if lifecycle.start_effect() {
-                    tx_for_job.report_initial(&invoke);
-                    if blob_control.prepare(
-                        invoke,
-                        lifecycle.clone(),
-                        match &workdir_snapshot {
-                            WorkdirSnapshot::Valid(cwd) => cwd,
-                            WorkdirSnapshot::Invalid | WorkdirSnapshot::ReplayFailed => {
-                                unreachable!("blob tools require a valid workdir")
-                            }
-                        },
-                        &tx_for_job,
-                    ) {
-                        return;
-                    }
-                }
-            } else {
-                if lifecycle.start_effect() {
-                    dispatch_tool_invoke(
-                        invoke,
-                        ToolDispatchContext {
-                            shell_config: config.shell,
-                            tx: tx_for_job.clone(),
-                            running_calls: Arc::clone(&cancellation.running_calls),
-                            enforce_ro_bind: config.dir_lock.enforce_ro_bind,
-                            cwd_state: cwd_state.clone(),
-                            lifecycle: lifecycle.clone(),
-                        },
-                        None,
-                        config
-                            .dir_lock
-                            .enable
-                            .then_some(ShellCommandMode::visible(ShellAccessMode::ReadOnly)),
-                        workdir_snapshot.clone(),
-                    );
-                }
             }
-            if !tx_for_job.mandatory_output_failed() {
-                lifecycle.finish();
-            }
-        })
-        .map_err(|error| {
-            lifecycle_for_error.finish();
-            cwd_state_for_error.take_pending_workdir_by_call(&identity_for_error.call_id);
-            Box::new((
-                identity_for_error,
-                path_crate_display::ToolFailure::new(error.message),
-            ))
-        })
+        }
+        if !tx_for_job.mandatory_output_failed() {
+            lifecycle.finish();
+        }
+    };
+    let enqueue = if let Some(blob) = blob_admission {
+        blob.enqueue_preparation(scheduler, meta, import, job)
+    } else {
+        scheduler.enqueue(priority, meta, move || job(None))
+    };
+    enqueue.map_err(|error| {
+        lifecycle_for_error.finish();
+        cwd_state_for_error.take_pending_workdir_by_call(&identity_for_error.call_id);
+        Box::new((
+            identity_for_error,
+            path_crate_display::ToolFailure::new(error.message),
+        ))
+    })
 }
 
 /// Frozen resources needed to enqueue one UI shell command.

@@ -32,6 +32,57 @@ fn enqueue_respects_total_limit() {
     assert!(err.message.contains("queue limit is 1"));
 }
 
+/// An in-flight continuation counts against even a cross-lane queue limit.
+/// It can spend its own slot or return it without running another job.
+#[test]
+fn cheap_continuation_preserves_and_releases_aggregate_slot() {
+    use std::time::Duration;
+
+    let scheduler = WorkScheduler::new(SchedulerConfig {
+        total_limit: 1,
+        control_workers: 0,
+        user_workers: 0,
+        cheap_workers: 1,
+        general_workers: 0,
+        ..SchedulerConfig::default()
+    });
+    let reserve = |call| {
+        let (tx, rx) = mpsc::channel();
+        scheduler
+            .enqueue_when_ready(
+                test_meta(call),
+                Instant::now() + Duration::from_secs(2),
+                true,
+                || Some(()),
+                move |resource, slot| {
+                    resource.expect("ready");
+                    tx.send(slot.expect("retained slot")).expect("handoff");
+                },
+            )
+            .expect("original job");
+        rx.recv_timeout(Duration::from_secs(2)).expect("dispatch")
+    };
+    let slot = reserve("continues");
+    let err = scheduler
+        .enqueue(WorkPriority::Control, test_meta("overflow"), || {})
+        .expect_err("slot is in use");
+    assert!(err.message.contains("queue limit is 1"));
+    let (tx, rx) = mpsc::channel();
+    slot.enqueue(
+        "continues".into(),
+        AgentId::parse("agent-a").expect("agent id"),
+        move || tx.send(()).expect("signal continuation"),
+    )
+    .expect("handoff into original slot");
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("continuation runs");
+
+    drop(reserve("abandons"));
+    scheduler
+        .enqueue(WorkPriority::Control, test_meta("new-work"), || {})
+        .expect("slot returned");
+}
+
 /// Ensures scheduler handoff cleanup removes queued work before it can run;
 /// lifecycle cancellation owns terminal reporting separately.
 #[test]

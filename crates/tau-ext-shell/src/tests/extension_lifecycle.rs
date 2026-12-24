@@ -145,6 +145,187 @@ fn retry_busy_blob_op(
     retry
 }
 
+/// Fill the original-byte budget with four tiny imports. A burst of blocked
+/// imports and exports must leave a worker free to finalize an active import.
+#[test]
+fn blob_buffer_contention_allows_import_finalization_and_wakes_waiters() {
+    use tau_proto::{BlobDescriptor, BlobIdentity, BlobOp, BlobValue};
+
+    let (mut reader, mut writer, done) = spawn_extension_with_exit();
+    let deadline = reader.arm_deadline(Instant::now() + Duration::from_secs(5));
+    drain_startup(&mut reader);
+    writer
+        .write_event(&Event::SessionStarted(tau_proto::SessionStarted {
+            session_id: "blob-session".parse().expect("session id"),
+            reason: tau_proto::SessionStartReason::Initial,
+        }))
+        .expect("session start");
+
+    let root = TempDir::new().expect("source directory");
+    let source = root.path().join("waiter.txt");
+    fs::write(&source, b"export after capacity returns").expect("source file");
+    let bytes = b"tiny import";
+    let descriptor = BlobDescriptor::from_bytes(
+        bytes,
+        BlobIdentity::metadata(Some("import.txt".into()), None).expect("metadata"),
+    )
+    .expect("descriptor");
+    let key = descriptor.key.to_string();
+    let mut closes = Vec::new();
+    for index in 0..4 {
+        let call_id = format!("holding-{index}");
+        writer
+            .write_event(&tool_started(
+                &call_id,
+                IMPORT_TOOL_NAME,
+                cbor_text_map(vec![("key", &key)]),
+                &call_id,
+            ))
+            .expect("holding import");
+        writer.flush().expect("flush import");
+        let open = next_blob_request(&mut reader);
+        assert!(matches!(open.op, BlobOp::Open { .. }));
+        send_blob_result(
+            &mut writer,
+            open.request_id,
+            Ok(BlobValue::Opened {
+                read: format!("read-{index}").parse().expect("read id"),
+                descriptor: descriptor.clone(),
+            }),
+        );
+        let read = next_blob_request(&mut reader);
+        assert!(matches!(read.op, BlobOp::Read { .. }));
+        send_blob_result(
+            &mut writer,
+            read.request_id,
+            Ok(BlobValue::Chunk {
+                offset: 0,
+                bytes: bytes.to_vec(),
+                eof: true,
+            }),
+        );
+        let close = next_blob_request(&mut reader);
+        assert!(matches!(close.op, BlobOp::Close { .. }));
+        closes.push(close.request_id);
+    }
+
+    // Fill the 32 Cheap slots: four are retained by the live imports.
+    // Submit from distinct agents to bypass per-agent ordering.
+    for index in 0..28 {
+        let call_id = format!("waiting-{index}");
+        let (tool, args) = if index == 1 {
+            (
+                EXPORT_TOOL_NAME,
+                cbor_text_map(vec![("path", source.to_str().expect("path"))]),
+            )
+        } else {
+            (IMPORT_TOOL_NAME, cbor_text_map(vec![("key", &key)]))
+        };
+        writer
+            .write_event(&tool_started(&call_id, tool, args, &call_id))
+            .expect("queue blob waiter");
+    }
+    writer
+        .write_event(&Event::ToolCancelRequest(tau_proto::ToolCancelRequest {
+            target_call_id: "waiting-0".into(),
+        }))
+        .expect("cancel parked import");
+    for id in ["replacement", "overflow"] {
+        writer
+            .write_event(&tool_started(
+                id,
+                IMPORT_TOOL_NAME,
+                cbor_text_map(vec![("key", &key)]),
+                id,
+            ))
+            .expect("fill or overflow lane");
+    }
+    writer.flush().expect("flush waiters");
+
+    let mut cancelled = 0;
+    loop {
+        match reader
+            .read_raw_message()
+            .expect("waiter progress")
+            .expect("message")
+        {
+            HarnessInputMessage::Emit(emit) => match *emit.event {
+                Event::ToolCancelledReported(event) if event.call_id.as_str() == "waiting-0" => {
+                    cancelled += 1;
+                }
+                Event::ToolErrorReported(error) if error.call_id.as_str() == "overflow" => {
+                    assert!(error.explanation().contains("queue limit is 32"));
+                    break;
+                }
+                Event::ToolErrorReported(error) => panic!("premature error: {error:?}"),
+                _ => {}
+            },
+            HarnessInputMessage::BlobRequest(request) => {
+                panic!("new transfer without capacity: {:?}", request.op);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(cancelled, 1);
+
+    for close in closes {
+        send_blob_result(&mut writer, close, Ok(BlobValue::Done));
+    }
+    let mut completed = std::collections::HashSet::new();
+    let mut opened = 0;
+    let mut began = 0;
+    while completed.len() < 4 || opened < 3 || began < 1 {
+        match reader
+            .read_raw_message()
+            .expect("import finalization")
+            .expect("message")
+        {
+            HarnessInputMessage::Emit(emit) => match *emit.event {
+                Event::ToolResultReported(event) => {
+                    assert!(event.call_id.as_str().starts_with("holding-"));
+                    assert!(completed.insert(event.call_id));
+                    let path =
+                        Path::new(cbor_map_text(&event.result, "path").expect("private path"));
+                    assert_eq!(fs::read(path).expect("imported bytes"), bytes);
+                    fs::remove_dir_all(path.parent().expect("private parent")).expect("cleanup");
+                }
+                Event::ToolCancelledReported(event) if event.call_id.as_str() == "waiting-0" => {
+                    panic!("duplicate cancellation");
+                }
+                Event::ToolErrorReported(error) => panic!("unexpected transfer error: {error:?}"),
+                _ => {}
+            },
+            HarnessInputMessage::BlobRequest(request) => match request.op {
+                BlobOp::Begin { .. } => began += 1,
+                BlobOp::Open { .. } => opened += 1,
+                op => panic!("unexpected transfer operation: {op:?}"),
+            },
+            _ => {}
+        }
+    }
+    assert_eq!((began, opened), (1, 3));
+    writer
+        .write_frame(&disconnect_frame(None))
+        .expect("disconnect");
+    writer.flush().expect("flush disconnect");
+    deadline
+        .stream()
+        .shutdown(std::net::Shutdown::Write)
+        .expect("close the harness input");
+    while let Some(message) = reader.read_raw_message().expect("shutdown output") {
+        if let HarnessInputMessage::BlobRequest(request) = message {
+            assert!(
+                !matches!(request.op, BlobOp::Begin { .. } | BlobOp::Open { .. }),
+                "shutdown released capacity before retiring parked calls",
+            );
+        }
+    }
+    done.recv_timeout(Duration::from_secs(2))
+        .expect("scheduler shutdown")
+        .expect("clean exit");
+    deadline.finish();
+}
+
 /// Ensures export preserves original bytes and import produces a private local
 /// file for ordinary filesystem consumers.
 #[test]

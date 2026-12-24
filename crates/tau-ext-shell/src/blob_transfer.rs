@@ -10,7 +10,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tau_client::{BlobClient, BlobDownload, BlobUpload};
 use tau_proto::{
@@ -20,7 +20,7 @@ use tau_proto::{
 
 use crate::Output;
 use crate::display::{ToolFailure, ok_display};
-use crate::scheduler::{WorkMeta, WorkPriority, WorkScheduler};
+use crate::scheduler::{Continuation, EnqueueError, WorkMeta, WorkPriority, WorkScheduler};
 use crate::tool_lifecycle::ToolLifecycle;
 use crate::tools::{EXPORT_TOOL_NAME, IMPORT_TOOL_NAME};
 
@@ -36,6 +36,18 @@ use self::failure::Failure;
 const IMPORT_WRITE_BYTES_LIMIT: u64 = BLOB_MAX_BYTES;
 /// Covers all scheduler-queued and running blob jobs without blocking them.
 const BLOB_COMMAND_LIMIT: usize = 96;
+/// Allow short bursts to drain without extending tool admission indefinitely.
+const BUFFER_WAIT: Duration = Duration::from_secs(2);
+
+/// Startup policy and capacity obtained together before preparation begins.
+pub(crate) struct Preparation {
+    /// Limits used to compute the charge and to prepare local inputs.
+    limits: tau_blob::Limits,
+    /// Original-byte capacity held until the transfer finishes.
+    reservation: buffer_budget::Reservation,
+    /// Imports retain their scheduler slot for the final private write.
+    continuation: Option<Continuation>,
+}
 
 /// Cloneable worker-side entry point for preparing blob operations.
 #[derive(Clone)]
@@ -73,8 +85,6 @@ pub(crate) struct BlobTransferManager {
 enum Command {
     /// A local regular file has been read and bounded.
     StartExport {
-        /// Capacity retained through preparation and upload completion.
-        reservation: Option<buffer_budget::Reservation>,
         /// Whether the original encodes a directory rather than a regular file.
         directory: bool,
         /// Original invocation identity.
@@ -83,17 +93,21 @@ enum Command {
         lifecycle: ToolLifecycle,
         /// Live upload state.
         upload: BlobUpload,
+        /// Release capacity after dropping the original.
+        reservation: Option<buffer_budget::Reservation>,
     },
     /// A key has been validated and is ready to open.
     StartImport {
-        /// Capacity retained through download and private extraction.
-        reservation: Option<buffer_budget::Reservation>,
         /// Original invocation identity.
         invoke: ToolStarted,
         /// Lifecycle retained until the terminal is flushed.
         lifecycle: ToolLifecycle,
         /// Verified download state.
         download: BlobDownload,
+        /// Queue capacity for finalization.
+        continuation: Option<Continuation>,
+        /// Release capacity after dropping the original.
+        reservation: Option<buffer_budget::Reservation>,
     },
     /// Imported bytes have been written to a private local temporary file.
     ImportWritten {
@@ -113,8 +127,6 @@ enum Command {
 enum Transfer {
     /// Upload of one already-read original.
     Export {
-        /// Capacity retained while the upload owns original bytes.
-        reservation: Option<buffer_budget::Reservation>,
         /// Whether the original encodes a directory rather than a regular file.
         directory: bool,
         /// Original invocation identity.
@@ -125,11 +137,11 @@ enum Transfer {
         upload: BlobUpload,
         /// Bounded backoff retained with the transfer, even between ops.
         retry: tau_client::RetryBackoff,
+        /// Release capacity after dropping the original.
+        reservation: Option<buffer_budget::Reservation>,
     },
     /// Download of one validated key.
     Import {
-        /// Capacity retained while the download accumulates original bytes.
-        reservation: Option<buffer_budget::Reservation>,
         /// Original invocation identity.
         invoke: ToolStarted,
         /// Lifecycle retained until terminal publication.
@@ -138,6 +150,10 @@ enum Transfer {
         download: BlobDownload,
         /// Backoff shared across all reads and Close.
         retry: tau_client::RetryBackoff,
+        /// Queue capacity for finalization.
+        continuation: Option<Continuation>,
+        /// Release capacity after dropping the original.
+        reservation: Option<buffer_budget::Reservation>,
     },
     /// Verified bytes are being written to a private local temporary file.
     ImportWriting {
@@ -290,6 +306,7 @@ impl BlobTransferManager {
                     invoke,
                     lifecycle,
                     download,
+                    continuation,
                 } => {
                     if lifecycle.effect_cancel_requested() {
                         report_cancelled(output, invoke, lifecycle);
@@ -304,6 +321,7 @@ impl BlobTransferManager {
                             invoke,
                             lifecycle,
                             download,
+                            continuation,
                         },
                     );
                     self.start_next(&call_id, output);
@@ -470,6 +488,7 @@ impl BlobTransferManager {
                 invoke,
                 lifecycle,
                 download,
+                continuation,
             } if download.next_op().is_none() => {
                 let identity = download
                     .descriptor()
@@ -501,20 +520,16 @@ impl BlobTransferManager {
                                 cancel: Arc::clone(&cancel),
                             },
                         );
-                        let meta = WorkMeta {
-                            call_id: Some(call_id.clone()),
-                            agent_id: Some(invoke.agent_id.clone()),
-                            queued_bytes: 0,
-                        };
                         let worker = lifecycle.clone();
-                        let enqueue = scheduler.enqueue(WorkPriority::Cheap, meta, move || {
+                        let job = move || {
                             #[cfg(test)]
                             worker.test_pause_after_dequeue();
-                            let result =
-                                write_import(&bytes, &cancel, limits, &identity).map(|mut temp| {
-                                    temp.reservation = buffer_reservation;
-                                    temp
-                                });
+                            let result = write_import(&bytes, &cancel, limits, &identity);
+                            drop(bytes);
+                            let result = result.map(|mut temp| {
+                                temp.reservation = buffer_reservation;
+                                temp
+                            });
                             drop(reservation);
                             let _ = tx.send(Command::ImportWritten {
                                 call_id,
@@ -522,7 +537,24 @@ impl BlobTransferManager {
                                 result,
                                 dispatch: worker.response_dispatch(),
                             });
-                        });
+                        };
+                        let enqueue = if let Some(continuation) = continuation {
+                            continuation.enqueue(
+                                invoke.call_id.clone(),
+                                invoke.agent_id.clone(),
+                                job,
+                            )
+                        } else {
+                            scheduler.enqueue(
+                                WorkPriority::Cheap,
+                                WorkMeta {
+                                    call_id: Some(invoke.call_id.clone()),
+                                    agent_id: Some(invoke.agent_id.clone()),
+                                    queued_bytes: 0,
+                                },
+                                job,
+                            )
+                        };
                         if let Err(error) = enqueue {
                             self.transfers.remove(&invoke.call_id);
                             report_error(output, &invoke, error.message);
@@ -642,10 +674,67 @@ impl BlobTransferManager {
 }
 
 impl BlobTransferControl {
-    /// Reads or validates local inputs off-loop and hands typed state to the
-    /// main loop.
-    ///
-    /// Returns true when the main loop now owns the lifecycle.
+    /// Park preparation in the bounded shell queue until capacity is available.
+    /// Import writers remain runnable even when every reservation is held.
+    pub(crate) fn enqueue_preparation(
+        &self,
+        scheduler: &WorkScheduler,
+        meta: WorkMeta,
+        needs_finalization: bool,
+        job: impl FnOnce(Option<Preparation>) + Send + 'static,
+    ) -> Result<(), EnqueueError> {
+        let limits = *self.limits.lock().expect("blob limits poisoned");
+        let buffers = self.buffers.clone();
+        let wake = scheduler.eligibility_wake();
+        scheduler.enqueue_when_ready(
+            meta,
+            Instant::now() + BUFFER_WAIT,
+            needs_finalization,
+            move || {
+                buffers.try_reserve(
+                    limits.stored_bytes.max(limits.expanded_bytes),
+                    Some(wake.clone()),
+                )
+            },
+            move |reservation, continuation| {
+                job(reservation.map(|reservation| Preparation {
+                    limits,
+                    reservation,
+                    continuation,
+                }));
+            },
+        )
+    }
+
+    /// Begin local preparation after admission, or finish the call if the
+    /// buffer wait expired. Returns true on handoff to the blob runtime.
+    pub(crate) fn dispatch_preparation(
+        &self,
+        preparation: Option<Preparation>,
+        invoke: ToolStarted,
+        lifecycle: ToolLifecycle,
+        workdir: &Path,
+        output: &Output,
+    ) -> bool {
+        let Some(preparation) = preparation else {
+            if lifecycle.claim_terminal_before_effect() {
+                report_error(
+                    output,
+                    &invoke,
+                    "blob buffer capacity is still busy; let other blob transfers finish"
+                        .to_owned(),
+                );
+            }
+            return false;
+        };
+        if !lifecycle.start_effect() {
+            return false;
+        }
+        output.report_initial(&invoke);
+        self.prepare_reserved(preparation, invoke, lifecycle, workdir, output)
+    }
+
+    #[cfg(test)]
     pub(crate) fn prepare(
         &self,
         invoke: ToolStarted,
@@ -653,18 +742,37 @@ impl BlobTransferControl {
         workdir: &Path,
         output: &Output,
     ) -> bool {
-        let failure_invoke = invoke.clone();
         let limits = *self.limits.lock().expect("blob limits poisoned");
-        let reservation = match self
+        let reservation = self
             .buffers
-            .reserve(limits.stored_bytes.max(limits.expanded_bytes))
-        {
-            Ok(reservation) => reservation,
-            Err(message) => {
-                report_error(output, &invoke, message);
-                return false;
-            }
-        };
+            .try_reserve(limits.stored_bytes.max(limits.expanded_bytes), None)
+            .expect("uncontended direct test preparation");
+        self.prepare_reserved(
+            Preparation {
+                limits,
+                reservation,
+                continuation: None,
+            },
+            invoke,
+            lifecycle,
+            workdir,
+            output,
+        )
+    }
+
+    fn prepare_reserved(
+        &self,
+        Preparation {
+            limits,
+            reservation,
+            continuation,
+        }: Preparation,
+        invoke: ToolStarted,
+        lifecycle: ToolLifecycle,
+        workdir: &Path,
+        output: &Output,
+    ) -> bool {
+        let failure_invoke = invoke.clone();
         let command = if invoke.tool_name == EXPORT_TOOL_NAME {
             prepare_export_with_limits(invoke, lifecycle, workdir, limits)
         } else if invoke.tool_name == IMPORT_TOOL_NAME {
@@ -678,10 +786,15 @@ impl BlobTransferControl {
                 match &mut command {
                     Command::StartExport {
                         reservation: slot, ..
-                    }
-                    | Command::StartImport {
-                        reservation: slot, ..
                     } => *slot = Some(reservation),
+                    Command::StartImport {
+                        reservation: slot,
+                        continuation: finish,
+                        ..
+                    } => {
+                        *slot = Some(reservation);
+                        *finish = continuation;
+                    }
                     Command::ImportWritten { .. } => unreachable!("preparation starts transfers"),
                 }
                 if self.send(command).is_ok() {
@@ -893,6 +1006,7 @@ fn prepare_import_with_limit(
         .into_key();
     Ok(Command::StartImport {
         reservation: None,
+        continuation: None,
         invoke,
         lifecycle,
         download: BlobDownload::with_max_bytes(

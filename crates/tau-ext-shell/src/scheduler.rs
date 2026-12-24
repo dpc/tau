@@ -10,8 +10,9 @@ mod tests;
 use std::collections::VecDeque;
 #[cfg(test)]
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use tau_proto::{AgentId, ToolCallId};
 use tracing::warn;
@@ -51,19 +52,36 @@ pub(crate) struct WorkMeta {
 
 struct WorkItem {
     meta: WorkMeta,
-    job: Box<dyn FnOnce() + Send + 'static>,
+    job: QueuedJob,
+}
+
+type Job = Box<dyn FnOnce(Option<Continuation>) + Send + 'static>;
+
+struct Runnable {
+    job: Job,
+    retain_slot: bool,
+}
+
+enum QueuedJob {
+    Ready(Option<Job>),
+    Waiting {
+        /// Maximum time this item may remain blocked on its resource.
+        deadline: Instant,
+        /// Nonblocking acquisition; `true` also allows dispatch on expiry.
+        try_start: Box<dyn FnMut(bool) -> Option<Runnable> + Send>,
+    },
 }
 
 /// Tunable hard bounds for scheduler queues and workers.
 #[derive(Clone, Debug)]
 pub(crate) struct SchedulerConfig {
-    /// Maximum number of queued items across all lanes.
+    /// Maximum number of queued items and reserved continuations across lanes.
     pub(crate) total_limit: usize,
     /// Maximum queued control-lane items such as non-update `dir_lock` calls.
     pub(crate) control_limit: usize,
     /// Maximum queued user-shell items from `!` / `!!`.
     pub(crate) user_limit: usize,
-    /// Maximum queued cheap/read-only model-visible tool items.
+    /// Maximum queued cheap/read-only tool items and reserved continuations.
     pub(crate) cheap_limit: usize,
     /// Maximum queued bulk model work, including mutating tools and model
     /// shells.
@@ -108,6 +126,75 @@ pub(crate) struct WorkScheduler {
     worker_handles: Vec<JoinHandle<()>>,
 }
 
+/// Wake eligible workers when an external resource becomes available.
+#[derive(Clone)]
+pub(crate) struct EligibilityWake(Weak<Inner>);
+
+impl EligibilityWake {
+    /// Recheck queued work after releasing the resource's own lock.
+    pub(crate) fn wake(&self) {
+        if let Some(inner) = self.0.upgrade() {
+            // Pair with the check under the scheduler lock so a release
+            // between the eligibility check and Condvar::wait isn't lost.
+            let _state = inner.state.lock().expect("scheduler state poisoned");
+            inner.changed.notify_all();
+        }
+    }
+}
+
+/// A dequeued cheap job's place in the queue, kept for its local continuation.
+pub(crate) struct Continuation {
+    /// Weak so a reserved slot never keeps the scheduler alive.
+    inner: Weak<Inner>,
+    /// False after the original slot has been exchanged for queued work.
+    held: bool,
+}
+
+impl Continuation {
+    /// Resume using the held slot, with no new arguments to charge.
+    pub(crate) fn enqueue(
+        mut self,
+        call_id: ToolCallId,
+        agent_id: AgentId,
+        job: impl FnOnce() + Send + 'static,
+    ) -> Result<(), EnqueueError> {
+        let stopped = || EnqueueError {
+            message: "shell scheduler is shut down".to_owned(),
+        };
+        let inner = self.inner.upgrade().ok_or_else(stopped)?;
+        let mut state = inner.state.lock().expect("scheduler state poisoned");
+        state.cheap_continuations -= 1;
+        self.held = false;
+        if state.shutdown {
+            return Err(stopped());
+        }
+        state.cheap.push_back(WorkItem {
+            meta: WorkMeta {
+                call_id: Some(call_id),
+                agent_id: Some(agent_id),
+                queued_bytes: 0,
+            },
+            job: QueuedJob::Ready(Some(Box::new(move |_| job()))),
+        });
+        inner.changed.notify_all();
+        Ok(())
+    }
+}
+
+impl Drop for Continuation {
+    fn drop(&mut self) {
+        if self.held
+            && let Some(inner) = self.inner.upgrade()
+        {
+            inner
+                .state
+                .lock()
+                .expect("scheduler state poisoned")
+                .cheap_continuations -= 1;
+        }
+    }
+}
+
 struct Inner {
     state: Mutex<State>,
     changed: Condvar,
@@ -120,6 +207,8 @@ struct State {
     user: VecDeque<WorkItem>,
     cheap: VecDeque<WorkItem>,
     bulk: VecDeque<WorkItem>,
+    /// Cheap and total slots already owned by in-flight continuations.
+    cheap_continuations: usize,
     queued_bytes: usize,
     shutdown: bool,
 }
@@ -159,16 +248,72 @@ impl WorkScheduler {
         meta: WorkMeta,
         job: impl FnOnce() + Send + 'static,
     ) -> Result<(), EnqueueError> {
+        self.enqueue_job(
+            priority,
+            meta,
+            QueuedJob::Ready(Some(Box::new(move |_| job()))),
+        )
+    }
+
+    /// Queue cheap work that needs a prerequisite before occupying a worker.
+    /// If requested, successful admission retains its slot for a continuation.
+    /// The acquisition probe runs under the scheduler lock and must never
+    /// call back into the scheduler.
+    pub(crate) fn enqueue_when_ready<T: Send + 'static>(
+        &self,
+        meta: WorkMeta,
+        deadline: Instant,
+        retain_slot: bool,
+        mut try_acquire: impl FnMut() -> Option<T> + Send + 'static,
+        job: impl FnOnce(Option<T>, Option<Continuation>) + Send + 'static,
+    ) -> Result<(), EnqueueError> {
+        let mut job = Some(job);
+        self.enqueue_job(
+            WorkPriority::Cheap,
+            meta,
+            QueuedJob::Waiting {
+                deadline,
+                try_start: Box::new(move |expired| {
+                    let resource = try_acquire();
+                    if resource.is_none() && !expired {
+                        return None;
+                    }
+                    let job = job.take().expect("queued job is started once");
+                    Some(Runnable {
+                        retain_slot: retain_slot && resource.is_some(),
+                        job: Box::new(move |continuation| job(resource, continuation)),
+                    })
+                }),
+            },
+        )
+    }
+
+    /// Return a handle used by resource owners to announce changes.
+    pub(crate) fn eligibility_wake(&self) -> EligibilityWake {
+        EligibilityWake(Arc::downgrade(&self.inner))
+    }
+
+    fn enqueue_job(
+        &self,
+        priority: WorkPriority,
+        meta: WorkMeta,
+        job: QueuedJob,
+    ) -> Result<(), EnqueueError> {
         let mut state = self.inner.state.lock().expect("scheduler state poisoned");
         let config = &self.inner.config;
-        let lane_len = state.lane(priority).len();
+        let lane_len = state.lane(priority).len()
+            + if priority == WorkPriority::Cheap {
+                state.cheap_continuations
+            } else {
+                0
+            };
         let lane_limit = match priority {
             WorkPriority::Control => config.control_limit,
             WorkPriority::User => config.user_limit,
             WorkPriority::Cheap => config.cheap_limit,
             WorkPriority::Bulk => config.bulk_limit,
         };
-        if config.total_limit <= state.total_len() {
+        if config.total_limit <= state.total_len() + state.cheap_continuations {
             return Err(EnqueueError {
                 message: format!(
                     "too many queued shell tool calls; queue limit is {}",
@@ -194,10 +339,7 @@ impl WorkScheduler {
         }
 
         state.queued_bytes = state.queued_bytes.saturating_add(meta.queued_bytes);
-        state.lane_mut(priority).push_back(WorkItem {
-            meta,
-            job: Box::new(job),
-        });
+        state.lane_mut(priority).push_back(WorkItem { meta, job });
         self.inner.changed.notify_all();
         Ok(())
     }
@@ -216,16 +358,25 @@ impl WorkScheduler {
 
     /// Remove queued work for an unloaded/finished agent.
     pub(crate) fn cancel_agent(&self, agent_id: &AgentId) -> usize {
-        let mut state = self.inner.state.lock().expect("scheduler state poisoned");
-        state.remove_agent(agent_id)
+        let removed = self
+            .inner
+            .state
+            .lock()
+            .expect("scheduler state poisoned")
+            .remove_agent(agent_id);
+        // Jobs may hold resources whose release wakes this scheduler.
+        removed.len()
     }
 
     /// Remove all queued work for session shutdown/disconnect cleanup.
     pub(crate) fn cancel_all_queued(&self) -> usize {
-        let mut state = self.inner.state.lock().expect("scheduler state poisoned");
-        let removed = state.total_len();
-        state.clear_queues();
-        removed
+        let removed = self
+            .inner
+            .state
+            .lock()
+            .expect("scheduler state poisoned")
+            .take_queues();
+        removed.total_len()
     }
 
     fn spawn_workers(&mut self) {
@@ -253,12 +404,13 @@ impl WorkScheduler {
 
 impl Drop for WorkScheduler {
     fn drop(&mut self) {
-        {
+        let queued = {
             let mut state = self.inner.state.lock().expect("scheduler state poisoned");
             state.shutdown = true;
-            state.clear_queues();
             self.inner.changed.notify_all();
-        }
+            state.take_queues()
+        };
+        drop(queued);
         let handles = std::mem::take(&mut self.worker_handles);
         for handle in handles {
             if handle.join().is_err() {
@@ -291,29 +443,46 @@ impl State {
         }
     }
 
-    fn pop_for(&mut self, kind: WorkerKind) -> Option<WorkItem> {
-        match kind {
-            WorkerKind::Control => self.pop_priority(&[WorkPriority::Control]),
-            WorkerKind::User => self.pop_priority(&[WorkPriority::Control, WorkPriority::User]),
-            WorkerKind::Cheap => self.pop_priority(&[
+    fn pop_for(
+        &mut self,
+        kind: WorkerKind,
+        next_deadline: &mut Option<Instant>,
+    ) -> Option<(WorkItem, Runnable)> {
+        let priorities: &[_] = match kind {
+            WorkerKind::Control => &[WorkPriority::Control],
+            WorkerKind::User => &[WorkPriority::Control, WorkPriority::User],
+            WorkerKind::Cheap => &[
                 WorkPriority::Control,
                 WorkPriority::User,
                 WorkPriority::Cheap,
-            ]),
-            WorkerKind::General => self.pop_priority(&[
+            ],
+            WorkerKind::General => &[
                 WorkPriority::Control,
                 WorkPriority::User,
                 WorkPriority::Cheap,
                 WorkPriority::Bulk,
-            ]),
-        }
+            ],
+        };
+        self.pop_priority(priorities, Instant::now(), next_deadline)
     }
 
-    fn pop_priority(&mut self, priorities: &[WorkPriority]) -> Option<WorkItem> {
+    fn pop_priority(
+        &mut self,
+        priorities: &[WorkPriority],
+        now: Instant,
+        next_deadline: &mut Option<Instant>,
+    ) -> Option<(WorkItem, Runnable)> {
         for priority in priorities {
-            if let Some(item) = self.lane_mut(*priority).pop_front() {
+            let lane = self.lane_mut(*priority);
+            let ready = lane.iter_mut().enumerate().find_map(|(index, item)| {
+                item.job
+                    .try_start(now, next_deadline)
+                    .map(|job| (index, job))
+            });
+            if let Some((index, job)) = ready {
+                let item = lane.remove(index).expect("ready item exists");
                 self.queued_bytes = self.queued_bytes.saturating_sub(item.meta.queued_bytes);
-                return Some(item);
+                return Some((item, job));
             }
         }
         None
@@ -339,8 +508,8 @@ impl State {
         None
     }
 
-    fn remove_agent(&mut self, agent_id: &AgentId) -> usize {
-        let mut removed = 0usize;
+    fn remove_agent(&mut self, agent_id: &AgentId) -> Vec<WorkItem> {
+        let mut removed = Vec::new();
         let mut removed_bytes = 0usize;
         for priority in [
             WorkPriority::Control,
@@ -353,7 +522,7 @@ impl State {
             while let Some(item) = lane.pop_front() {
                 if item.meta.agent_id.as_ref() == Some(agent_id) {
                     removed_bytes = removed_bytes.saturating_add(item.meta.queued_bytes);
-                    removed += 1;
+                    removed.push(item);
                 } else {
                     kept.push_back(item);
                 }
@@ -364,29 +533,72 @@ impl State {
         removed
     }
 
-    fn clear_queues(&mut self) {
-        self.control.clear();
-        self.user.clear();
-        self.cheap.clear();
-        self.bulk.clear();
-        self.queued_bytes = 0;
+    fn take_queues(&mut self) -> Self {
+        Self {
+            control: std::mem::take(&mut self.control),
+            user: std::mem::take(&mut self.user),
+            cheap: std::mem::take(&mut self.cheap),
+            bulk: std::mem::take(&mut self.bulk),
+            queued_bytes: std::mem::take(&mut self.queued_bytes),
+            ..Self::default()
+        }
+    }
+}
+
+impl QueuedJob {
+    fn try_start(&mut self, now: Instant, next_deadline: &mut Option<Instant>) -> Option<Runnable> {
+        match self {
+            Self::Ready(job) => job.take().map(|job| Runnable {
+                job,
+                retain_slot: false,
+            }),
+            Self::Waiting {
+                deadline,
+                try_start,
+            } => {
+                let job = try_start(*deadline <= now);
+                if job.is_none() {
+                    *next_deadline =
+                        Some(next_deadline.map_or(*deadline, |next| next.min(*deadline)));
+                }
+                job
+            }
+        }
     }
 }
 
 fn worker_loop(inner: Arc<Inner>, kind: WorkerKind) {
     loop {
-        let item = {
+        let (item, job, continuation) = {
             let mut state = inner.state.lock().expect("scheduler state poisoned");
             loop {
                 if state.shutdown {
                     return;
                 }
-                if let Some(item) = state.pop_for(kind) {
-                    break item;
+                let mut next_deadline = None;
+                if let Some((item, runnable)) = state.pop_for(kind, &mut next_deadline) {
+                    let continuation = runnable.retain_slot.then(|| {
+                        state.cheap_continuations += 1;
+                        Continuation {
+                            inner: Arc::downgrade(&inner),
+                            held: true,
+                        }
+                    });
+                    break (item, runnable.job, continuation);
                 }
-                state = inner.changed.wait(state).expect("scheduler state poisoned");
+                state = match next_deadline {
+                    Some(deadline) => {
+                        inner
+                            .changed
+                            .wait_timeout(state, deadline.saturating_duration_since(Instant::now()))
+                            .expect("scheduler state poisoned")
+                            .0
+                    }
+                    None => inner.changed.wait(state).expect("scheduler state poisoned"),
+                };
             }
         };
-        (item.job)();
+        drop(item);
+        job(continuation);
     }
 }

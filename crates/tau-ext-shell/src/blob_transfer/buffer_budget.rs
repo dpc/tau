@@ -2,6 +2,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::scheduler::EligibilityWake;
+
 /// Shared original-byte capacity; large transfers run alone rather than
 /// multiplying the configured object maximum by the command queue length.
 #[derive(Clone, Default)]
@@ -17,21 +19,28 @@ pub(super) struct Reservation {
     budget: BufferBudget,
     /// Maximum bytes reserved before local preparation or download.
     bytes: u64,
+    /// Scheduler that may have newly runnable preparations.
+    wake: Option<EligibilityWake>,
 }
 
 impl BufferBudget {
     /// Admits up to 128 MiB concurrently, or one larger bounded object alone.
-    pub(super) fn reserve(&self, bytes: u64) -> Result<Reservation, String> {
+    pub(super) fn try_reserve(
+        &self,
+        bytes: u64,
+        wake: Option<EligibilityWake>,
+    ) -> Option<Reservation> {
         let mut used = self.used.lock().expect("blob buffer budget poisoned");
         if bytes > tau_proto::BLOB_MAX_BYTES
             || (used.saturating_add(bytes) > 128 * 1024 * 1024 && *used != 0)
         {
-            return Err("blob buffer capacity is busy; retry this tool call".to_owned());
+            return None;
         }
         *used += bytes;
-        Ok(Reservation {
+        Some(Reservation {
             budget: self.clone(),
             bytes,
+            wake,
         })
     }
 }
@@ -44,5 +53,9 @@ impl Drop for Reservation {
             .lock()
             .expect("blob buffer budget poisoned");
         *used -= self.bytes;
+        drop(used);
+        if let Some(wake) = &self.wake {
+            wake.wake();
+        }
     }
 }

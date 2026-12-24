@@ -216,6 +216,8 @@ impl ShellRuntime {
     }
 
     pub(super) fn shutdown(&mut self) {
+        // Retire effects before releasing capacity that can wake workers.
+        self.cancellation.lifecycles.prepare_shutdown();
         self.orders.revoke_barriers();
         self.orders = Default::default();
         #[cfg(unix)]
@@ -228,7 +230,6 @@ impl ShellRuntime {
         self.shutdown_generation_counter.advance();
         // Dir-lock waiters must be woken before the scheduler is dropped,
         // because scheduler drop joins workers that may be blocked on locks.
-        self.cancellation.lifecycles.prepare_shutdown();
         #[cfg(test)]
         self.cancellation.lifecycles.test_before_lock_sweep();
         self.lock_manager.shutdown();

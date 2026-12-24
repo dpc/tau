@@ -191,18 +191,97 @@ fn directory_import_cleanup_and_type_identity() {
 #[test]
 fn original_buffer_reservations_bound_concurrency() {
     let budget = buffer_budget::BufferBudget::default();
-    let a = budget.reserve(64 * 1024 * 1024).expect("first reservation");
+    let a = budget
+        .try_reserve(64 * 1024 * 1024, None)
+        .expect("first reservation");
     let b = budget
-        .reserve(64 * 1024 * 1024)
+        .try_reserve(64 * 1024 * 1024, None)
         .expect("second reservation");
-    assert!(budget.reserve(1).is_err());
+    assert!(budget.try_reserve(1, None).is_none());
     drop((a, b));
     let large = budget
-        .reserve(BLOB_MAX_BYTES)
+        .try_reserve(BLOB_MAX_BYTES, None)
         .expect("exclusive large reservation");
-    assert!(budget.reserve(1).is_err());
+    assert!(budget.try_reserve(1, None).is_none());
     drop(large);
-    assert!(budget.reserve(BLOB_MAX_BYTES).is_ok());
+    assert!(budget.try_reserve(BLOB_MAX_BYTES, None).is_some());
+}
+
+/// A preparation that cannot obtain capacity reports one error at the end of
+/// its wait, without opening the source or handing off an RPC.
+#[test]
+fn export_buffer_admission_expires_before_source_io() {
+    let root = tempfile::tempdir().expect("source directory");
+    let missing_source = root.path().join("missing");
+    let manager = BlobTransferManager::unavailable();
+    let scheduler = WorkScheduler::new(crate::scheduler::SchedulerConfig {
+        control_workers: 0,
+        user_workers: 0,
+        cheap_workers: 1,
+        general_workers: 0,
+        ..Default::default()
+    });
+    let control = manager.control();
+    let capacity = control
+        .buffers
+        .try_reserve(BLOB_MAX_BYTES, Some(scheduler.eligibility_wake()))
+        .expect("exclusive reservation");
+    let (invoke, lifecycle, output, rx, _) = export_preparation_fixture(&missing_source);
+    // The direct preparation fixture has started its effect; use a fresh
+    // lifecycle to exercise the original cancellation/dispatch boundary.
+    drop(lifecycle);
+    let registry = ToolLifecycleRegistry::default();
+    let lifecycle = registry.admit(
+        invoke.call_id.clone(),
+        invoke.tool_name.clone(),
+        invoke.agent_id.clone(),
+        output.clone(),
+    );
+    let worker = control.clone();
+    control
+        .enqueue_preparation(
+            &scheduler,
+            WorkMeta {
+                call_id: Some(invoke.call_id.clone()),
+                agent_id: Some(invoke.agent_id.clone()),
+                queued_bytes: 0,
+            },
+            false,
+            move |preparation| {
+                assert!(!worker.dispatch_preparation(
+                    preparation,
+                    invoke,
+                    lifecycle.clone(),
+                    root.path(),
+                    &output,
+                ));
+                lifecycle.finish();
+            },
+        )
+        .expect("parked export");
+
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_millis(50)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    let tau_proto::HarnessInputMessage::Emit(emit) = rx
+        .recv_timeout(BUFFER_WAIT + Duration::from_secs(2))
+        .expect("admission timeout")
+    else {
+        panic!("expected terminal emit");
+    };
+    let Event::ToolErrorReported(error) = *emit.event else {
+        panic!("expected tool error");
+    };
+    assert!(
+        error
+            .explanation()
+            .contains("blob buffer capacity is still busy")
+    );
+    drop(capacity);
+    drop(scheduler);
+    assert!(rx.try_recv().is_err(), "expiry is the only terminal");
+    assert!(control.queue.lock().expect("blob queue").is_empty());
 }
 
 /// Harness-supplied limits reach off-loop export preparation before upload
@@ -1305,6 +1384,7 @@ fn correlated_download_error_closes_known_read_once() {
         Transfer::Import {
             retry: Default::default(),
             reservation: None,
+            continuation: None,
             invoke,
             lifecycle,
             download,
@@ -1532,6 +1612,7 @@ fn response_barriers_join_cancelled_import_write_and_cleanup() {
             Transfer::Import {
                 retry: Default::default(),
                 reservation: None,
+                continuation: None,
                 invoke,
                 lifecycle,
                 download,
