@@ -87,7 +87,10 @@ byte/decode budgets, then performs one finite Images request and returns
 original PNG bytes privately. It does not save files, publish events, or retry
 generation or editing. Pending Open and Begin requests retain admission slots after
 cancellation until their reply or connection closure. Late allocations trigger
-best-effort Close or Abort. Canceled workers retain slots until completion. Blob failures terminate the call without account fallback;
+best-effort Close or Abort. Canceled workers retain slots until completion.
+A valid, matching Blob `Busy` reply means storage refused the RPC. The caller
+can retry just that RPC within the original call's bounded retry budget.
+Other blob failures end the call without account fallback;
 publication racing cancellation may leave a shared original. See
 [SPEC-shared-blobs](../../../specs/SPEC-shared-blobs.md) and
 [SPEC-tool-declarations-and-canonical-state](../../../specs/SPEC-tool-declarations-and-canonical-state.md).

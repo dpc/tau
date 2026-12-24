@@ -219,8 +219,10 @@ An upload ID belongs to its live connection. The harness consumes the ID as
 soon as publication starts. Finalize returns `Unavailable` if the harness
 has consumed the ID, the owning connection has closed, or the upload has expired.
 That also applies after restart, including to IDs in legacy receipts.
-While an ID is live, clients can
-retry a matching Write or a Finalize that returned `Busy`. A lost Finalize reply
+A matching `Busy` reply means the harness refused the RPC and left the transfer
+state unchanged. While the transfer is live, the client can retry that RPC with
+a fresh request ID. The client can also resend an identical Write while its
+upload ID is live. A lost Finalize reply
 may mean the harness published the original. To repeat an export, send a fresh
 Begin and reuse the available original bytes without rerunning the producer.
 Uploading the same bytes and immutable metadata returns the same descriptor

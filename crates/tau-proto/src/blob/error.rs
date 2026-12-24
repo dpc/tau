@@ -11,6 +11,11 @@ pub enum BlobError {
     /// Invalid identifier, offset, size, frame, or operation shape.
     Invalid,
     /// Transfer capacity or cross-process coordination is currently busy.
+    ///
+    /// A matching `Busy` reply to a transfer RPC means the operation was not
+    /// accepted and the current transfer state was not advanced by it. While
+    /// the transfer is live, the consumer may retry the same operation with a
+    /// fresh request ID and bounded backoff.
     Busy,
     /// Object or bounded transfer no longer exists.
     Unavailable,

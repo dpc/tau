@@ -324,8 +324,12 @@ late allocations. Canceled workers retain admission slots until completion.
 An authenticated Available blob reply must precede the paid effect. The
 fixed subscription endpoint and `gpt-image-2` model never fall back to another
 account, an API key, or another generation attempt. Quota, authentication,
-transport and storage failures do not retry. Response bytes and PNG decoding are
-bounded; output original bytes cross only the backend response and typed blob
+transport and storage failures terminate the call. A valid, matching Blob
+`Busy` reply means storage refused that RPC. Tau can retry just that RPC
+within the original call's bounded retry budget, reusing any bytes it already
+has. Tau never repeats the Images request or retries an ambiguous storage
+outcome. Tau bounds response bytes and PNG decoding; output original bytes
+cross only the backend response and typed blob
 upload, not ordinary tool-result payloads, transcripts, or diagnostic logs.
 The result contains only a hash key, size and MIME type. Shared originals retain
 the blob store's session-independent lifetime, including ephemeral sessions.

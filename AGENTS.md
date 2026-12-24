@@ -54,6 +54,15 @@
 
 ## General guidance
 
+- Handle brief transient failures within the original tool call. Wait for a
+  capacity notification if available; otherwise use bounded backoff. Preserve
+  the call's deadline, cancellation handling, authority, resource limits, and
+  single terminal outcome. Retry only the smallest operation you know did not
+  take effect or that is explicitly safe to repeat. An error string, timeout,
+  or disconnect alone does not establish that a side effect did not happen.
+  Keep runtime loops responsive and test recovery, retry exhaustion,
+  cancellation, and absence of duplicate effects.
+
 - Before adding or modifying model-visible tool results or context formatting,
   read [SPEC-context-output-formatting](crates/tau-harness/specs/SPEC-context-output-formatting.md).
   Producers provide semantic values. Shared `ToolResponse` serialization and
