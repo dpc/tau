@@ -275,7 +275,7 @@ impl InternalToolHandler for BuiltinTools {
              {{else}}Use a commentary trailer. {{/if}}\
              Skip the start report for very short tasks.\n\n\
              `tau-status: <state> - <description>`\n\n\
-             End your final response with a `done` trailer when finished. In between, report only meaningful changes, such as `waiting` (you expect an event), `blocked` (you need external help), or returning to `working`. Keep descriptions short and understandable on their own.",
+             End your final response with a `done` trailer when finished. In between, report only meaningful changes, such as `waiting` (you expect an event), `blocked` (you need external help), or returning to `working`. Skip the status trailer on routine updates that leave your status unchanged. Keep descriptions short and understandable on their own. End each trailer line immediately after the last visible character.",
         ))
     }
 

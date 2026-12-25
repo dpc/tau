@@ -146,11 +146,13 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
                 enabled,
                 "{mode:?}: sandbox signature"
             );
-            assert_eq!(
-                prompt.system_prompt.contains("### Reporting work status"),
-                enabled,
-                "{mode:?}: trailer guidance"
-            );
+            for guidance in [
+                "### Reporting work status",
+                "Skip the status trailer on routine updates that leave your status unchanged.",
+                "End each trailer line immediately after the last visible character.",
+            ] {
+                assert_eq!(prompt.system_prompt.contains(guidance), enabled, "{mode:?}");
+            }
             assert!(
                 !prompt
                     .tools
@@ -174,7 +176,7 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
                 &[(
                     "report",
                     "main",
-                    "await tools.status(state='working', description=' Checking the revision ')",
+                    r"await tools.status(state='working', description=' Checking the revision\u2063\u2063\x01 ')",
                 )],
             );
             if enabled {

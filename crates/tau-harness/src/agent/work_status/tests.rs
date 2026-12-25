@@ -18,8 +18,42 @@ fn report_validation_rejects_non_model_phases_and_titles() {
     ] {
         assert!(WorkStatusReport::new(phase, "invalid".to_owned()).is_err());
     }
-    for title in ["", "two\nlines", "line\u{2028}separator"] {
-        assert!(WorkStatusReport::new(AgentWorkStatusPhase::Working, title.to_owned()).is_err());
+    for title in [
+        "",
+        "two\nlines",
+        "line\u{2028}separator",
+        "\u{2063}\u{2063}",
+        "\u{2063}\u{1}",
+        "bare SOH\u{1}",
+        "not adjacent\u{2063} \u{1}",
+        "interior LF\n\u{2063}",
+        "interior line separator\u{2028}\u{2063}",
+        "interior SOH\u{2063}\u{1}more text",
+        "two SOHs\u{2063}\u{1}\u{1}",
+    ] {
+        assert!(
+            WorkStatusReport::new(AgentWorkStatusPhase::Working, title.to_owned()).is_err(),
+            "{title:?}"
+        );
+    }
+}
+
+#[test]
+fn report_recovers_invisible_suffix_without_changing_interior_text() {
+    let visible = "検証 🧑‍🔬 f(x\u{2063}y)";
+    for suffix in [
+        "",
+        "\u{2063}\u{2063}",
+        "\u{2063}\u{1}",
+        "\u{2063} \u{2063}\u{1}",
+    ] {
+        let report = WorkStatusReport::new(
+            AgentWorkStatusPhase::Waiting,
+            format!(" {visible}{suffix}\t"),
+        )
+        .expect("valid status title");
+        assert_eq!(report.title(), visible);
+        assert_eq!(report.snapshot().title(), Some(visible));
     }
 }
 

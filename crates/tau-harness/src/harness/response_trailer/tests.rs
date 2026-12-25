@@ -14,7 +14,8 @@ fn final_response_trailer_requires_a_valid_standalone_last_line() {
         "tau-status: unknown - Nope".into(),
         "tau-status: done - ".into(),
         "tau-status: done - Bad\u{7}label".into(),
-        format!("tau-status: done - {}", "λ".repeat(81)),
+        "tau-request-attention: Example\u{2063}\u{1}".into(),
+        format!("tau-status: done - {}\u{2063}\u{1}", "λ".repeat(81)),
     ] {
         assert!(trailer_lines(&body, 0).is_empty(), "{body:?}");
     }

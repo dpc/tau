@@ -84,17 +84,21 @@ impl WorkStatusReport {
         ) {
             return Err("status state must be working, done, blocked, or waiting".to_owned());
         }
-        let canonical = title.trim();
+        let title = title.trim();
+        // Some provider completions pad trailers with invisible separators,
+        // sometimes ending the run with SOH. Recover just that suffix; a
+        // bare or interior control still fails validation.
+        let without_soh = title.strip_suffix("\u{2063}\u{1}").unwrap_or(title);
+        let canonical = without_soh.trim_end_matches(|c: char| {
+            c == '\u{2063}' || (c.is_whitespace() && !is_forbidden_title_char(c))
+        });
         if canonical.is_empty() {
             return Err("status description must not be empty".to_owned());
         }
         if 160 < canonical.len() {
             return Err("status description must be at most 160 UTF-8 bytes".to_owned());
         }
-        if canonical
-            .chars()
-            .any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'))
-        {
+        if canonical.chars().any(is_forbidden_title_char) {
             return Err(
                 "status description must be one line without control characters".to_owned(),
             );
@@ -120,6 +124,11 @@ impl WorkStatusReport {
         tau_proto::WorkStatusSnapshot::new(self.phase, Some(self.title.clone()))
             .expect("accepted report has a canonical phase and title")
     }
+}
+
+/// Whether a character cannot appear inside a one-line title.
+fn is_forbidden_title_char(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 /// Gate decision for one no-tool final with unresolved status.

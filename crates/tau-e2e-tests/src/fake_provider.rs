@@ -43,7 +43,7 @@ const ATTENTION_GUIDANCE: &str = "### Requesting user attention\n\n\
 const STATUS_GUIDANCE: &str = "### Reporting work status\n\n\
     For substantive work, report `working` once at the start. Use a commentary trailer. Skip the start report for very short tasks.\n\n\
     `tau-status: <state> - <description>`\n\n\
-    End your final response with a `done` trailer when finished. In between, report only meaningful changes, such as `waiting` (you expect an event), `blocked` (you need external help), or returning to `working`. Keep descriptions short and understandable on their own.";
+    End your final response with a `done` trailer when finished. In between, report only meaningful changes, such as `waiting` (you expect an event), `blocked` (you need external help), or returning to `working`. Skip the status trailer on routine updates that leave your status unchanged. Keep descriptions short and understandable on their own. End each trailer line immediately after the last visible character.";
 const STATUS_TASK: &str = "Exercise current status policy";
 const INVALID_WORKING_TRAILER: &str = "tau-status: working - bad\u{7}label";
 const WORKING_PROSE: &str = "Starting the status policy exercise.";

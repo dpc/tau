@@ -569,7 +569,7 @@ fn final_response_trailer_cannot_escape_its_text_or_tool_authority() {
     h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
     let cid = ensure_test_user_agent(&mut h);
     let id = durable_agent_id_for_conversation(&h, &cid);
-    let line = "tau-status: done - Example";
+    let line = "tau-status: done - Example\u{2063}\u{1}";
     for (before, last, phase, visible) in [
         ("```\n", line, None, true),
         ("Previous.", "inline tau-status: done - Example", None, true),

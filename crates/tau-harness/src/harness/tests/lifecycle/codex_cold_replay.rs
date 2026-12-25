@@ -122,10 +122,11 @@ fn codex_live_wire_chains_after_accepted_trailers() {
     h.dispatch_prompt_for_agent(&agent, PendingPrompt::user("first".into()))
         .expect("dispatch");
     let first = read_nth_prompt_created(&h, 0);
+    let description = "Final validation and follow-up checks are underway";
     let emitted = [
         json!({"type":"message","role":"assistant","phase":"final_answer","content":[
-        {"type":"output_text","text":"Résumé.\r\ntau-status: done - Ready\r\n"},
-        {"type":"output_text","text":"tau-request-attention: Approve?\r\n"}]}),
+        {"type":"output_text","text":format!("Résumé.\r\ntau-status: waiting - {description}")},
+        {"type":"output_text","text":format!("{}\u{1}\r\ntau-request-attention: Approve?\r\n", "\u{2063}".repeat(68))}]}),
     ];
     let frames = std::thread::scope(|scope| {
         let server = scope.spawn(|| serve(&listener, &[&emitted, &[]]));
@@ -135,6 +136,11 @@ fn codex_live_wire_chains_after_accepted_trailers() {
         response.provider_response_id = Some("resp_fixture".into());
         h.handle_provider_response_finished(response)
             .expect("commit");
+        let status = &h.agent_runtime.agent_registry.agents[&agent]
+            .turn
+            .work_status;
+        assert_eq!(status.phase(), tau_proto::AgentWorkStatusPhase::Waiting);
+        assert_eq!(status.title(), Some(description));
         let canonical = event_log_events(&h)
             .into_iter()
             .find_map(|event| match event {
@@ -201,7 +207,7 @@ fn codex_full_wire_replays_ordered_output_items_after_journal_restart() {
         json!({"type":"message","role":"assistant","phase":"future_phase","foobar":"bazinga","content":[{"type":"output_text","text":"Observed.","foobar":"bazinga"},{"type":"future_part","foobar":"bazinga"}]}),
         json!({"type":"foobar","foobar":"bazinga"}),
         json!({"type":"message","role":"assistant","content":[{"type":"future_part","foobar":"bazinga"}]}),
-        json!({"type":"message","role":"assistant","internal_chat_message_metadata_passthrough":{"content_token_count":31,"cell_id":"unattested","executed_tool_calls":[],"tool_calls_complete":true,"foobar":"bazinga"},"content":[{"type":"output_text","text":"tau-status: done - Finished","content_token_count":5}]}),
+        json!({"type":"message","role":"assistant","internal_chat_message_metadata_passthrough":{"content_token_count":31,"cell_id":"unattested","executed_tool_calls":[],"tool_calls_complete":true,"foobar":"bazinga"},"content":[{"type":"output_text","text":"tau-status: done - Finished\u{2063}\u{2063}\u{1}","content_token_count":5}]}),
     ];
     let mut h = quiet_provider_harness(&state).expect("harness");
     h.install_internal_tool_handlers(vec![Arc::new(RejectingStatusTool)]);
