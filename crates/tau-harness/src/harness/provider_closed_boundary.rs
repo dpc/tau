@@ -289,7 +289,7 @@ impl Harness {
                 tree.contains_head_ancestry(accepted.request.requested_target_head, current_head)
                     && (blocked_recovery.is_some()
                         || tree.closed_provider_prefix_at_or_before(current_head) == current_head)
-                    && tree.ordinary_inference_generation() == accepted.request.target_generation
+                    && tree.matches_ui_compaction_generation(accepted.request.target_generation)
             } else if accepted.request.required_tool_source().resume_inference {
                 tree.contains_head_ancestry(accepted.request.requested_target_head, current_head)
                     && tree.has_complete_tool_round_for(

@@ -284,7 +284,10 @@ UI `:compact` durably accepts one target-scoped manual intent. Its typed lifecyc
 drives transient UI queue presentation rather than a separate success notice.
 A second request coalesces without another durable fact.
 The request pins the selected agent, branch ancestry, ordinary generation, and
-provider-qualified model. While an ordinary prompt or tool round is active, the
+provider-qualified model. A queued request remains eligible across consecutive
+ordinary generations of the same provider retry episode, including manual
+retries. A new episode invalidates that pin even within the same outer turn.
+While an ordinary prompt or tool round is active, the
 harness claims the request at the first provider-closed boundary: a complete
 normal or cancelled turn, or a complete call/result round before post-tool
 continuation inference. Already queued ordinary activation remains behind the

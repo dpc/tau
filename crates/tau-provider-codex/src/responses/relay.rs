@@ -167,22 +167,29 @@ pub fn sanitized_failure(event: &Value) -> Value {
     } else {
         super::stream_error_retry_hint(event, SystemTime::now())
     };
-    let code = CanonicalIdentifierFamily::from_provider_event(event)
-        .classified()
-        .filter(|code| {
-            classify_error_code(code) != RetryClass::Unknown
-                || RequestRejectionReason::from_code(Some(code)).is_some()
-                || matches!(
-                    *code,
-                    "context_length_exceeded"
-                        | "upgrade_required"
-                        | "websocket_connection_limit_reached"
-                        | "previous_response_not_found"
-                        | "previous_response_id_not_found"
-                        | "invalid_previous_response_id"
-                )
-        });
-    let mut error = json!({"code":code,"message":"upstream failed"});
+    let classified = CanonicalIdentifierFamily::from_provider_event(event).classified();
+    let code = classified.filter(|code| {
+        classify_error_code(code) != RetryClass::Unknown
+            || RequestRejectionReason::from_code(Some(code)).is_some()
+            || matches!(
+                *code,
+                "context_length_exceeded"
+                    | "upgrade_required"
+                    | "websocket_connection_limit_reached"
+                    | "previous_response_not_found"
+                    | "previous_response_id_not_found"
+                    | "invalid_previous_response_id"
+            )
+    });
+    let mut error = if super::event_request_rejection(event, classified)
+        == Some(RequestRejectionReason::RequestBlocked)
+    {
+        // Reconstruct the fixed signature without forwarding provider prose.
+        json!({"code":"invalid_request_error","type":"invalid_request_error",
+            "message":"Request blocked.","param":null})
+    } else {
+        json!({"code":code,"message":"upstream failed"})
+    };
     if let Some(delay) = retry {
         error["headers"] = json!({"retry-after":delay.as_secs()});
     }

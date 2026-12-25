@@ -6726,6 +6726,60 @@ fn invalid_prompt_policy_rejection_has_safe_display_category() {
     }
 }
 
+/// Only the structured block is terminal, not generic invalid requests,
+/// echoed diagnostics or conflicting transient evidence.
+#[test]
+fn explicit_request_block_is_terminal() {
+    use serde_json::json;
+    let block = json!({"code":"invalid_request_error","type":"invalid_request_error",
+        "message":"Request blocked.","param":null});
+    let classify = |event| {
+        apply_event(
+            &mut path_crate_common::StreamState::new(),
+            &event,
+            &mut |_| {},
+        )
+        .expect_err("provider failure")
+    };
+    for event in [
+        json!({"type":"error","error":block}),
+        json!({"type":"response.failed","response":{"error":block}}),
+    ] {
+        let once = relay::sanitized_failure(&event);
+        let twice = relay::sanitized_failure(&once);
+        for error in [classify(event), classify(once), classify(twice)] {
+            assert_eq!(error.retry_decision(), None);
+            assert_eq!(
+                error.failure_kind(),
+                Some(tau_proto::ProviderFailureKind::RequestRejected)
+            );
+            assert_eq!(
+                error.error_category(),
+                tau_proto::ProviderErrorCategory::RequestRejected
+            );
+        }
+    }
+    for event in [
+        json!({"type":"error","status":503,"error":block}),
+        json!({"type":"error","code":"rate_limit_exceeded","error":block}),
+        json!({"type":"error","message":"Request blocked.","echo":block}),
+        json!({"type":"error","error":{"message":"Request blocked."}}),
+    ] {
+        let twice = relay::sanitized_failure(&relay::sanitized_failure(&event));
+        assert!(classify(twice).retry_decision().is_some());
+        assert!(classify(event).retry_decision().is_some());
+    }
+    for key in ["code", "type", "param", "message"] {
+        let mut other = block.clone();
+        other[key] = json!("other");
+        assert!(
+            classify(json!({"type":"error","error":other}))
+                .retry_decision()
+                .is_some()
+        );
+    }
+}
+
 /// Model absence is a terminal request rejection only for canonical error
 /// fields and upstream-supported status shapes, never provider prose.
 #[test]

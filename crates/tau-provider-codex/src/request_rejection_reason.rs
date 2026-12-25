@@ -15,6 +15,8 @@ pub(crate) enum RequestRejectionReason {
     InvalidPromptFlagged,
     /// The requested model does not exist or is unavailable to this account.
     ModelNotFound,
+    /// The provider explicitly blocked the request without naming a policy.
+    RequestBlocked,
 }
 
 impl RequestRejectionReason {
@@ -60,6 +62,7 @@ impl RequestRejectionReason {
             Self::MisalignmentPolicy => "misalignment_policy_violation",
             Self::InvalidPrompt | Self::InvalidPromptFlagged => "invalid_prompt",
             Self::ModelNotFound => "model_not_found",
+            Self::RequestBlocked => "request_blocked",
         }
     }
 }

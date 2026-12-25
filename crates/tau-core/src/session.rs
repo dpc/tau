@@ -707,6 +707,11 @@ pub struct AgentTree {
     pub(crate) next_event_seq: PersistedAgentEventSeq,
     /// Number of ordinary inference prompts, excluding compaction operations.
     ordinary_inference_generation: InferenceGeneration,
+    /// Stable episode and first generation of its current uninterrupted run.
+    ordinary_episode: Option<(
+        tau_proto::AgentPromptId,
+        tau_proto::MaterializedPromptGeneration,
+    )>,
     /// Unique content-free materialization facts keyed by provider prompt id.
     prompt_starts: HashMap<tau_proto::AgentPromptId, tau_proto::AgentPromptStarted>,
     /// Failed finite attempts and their atomically committed retry obligations.
@@ -3651,6 +3656,7 @@ impl AgentTree {
             initialization_context: None,
             next_event_seq: PersistedAgentEventSeq::new(0),
             ordinary_inference_generation: InferenceGeneration::default(),
+            ordinary_episode: None,
             prompt_starts: HashMap::new(),
             provider_retries: provider_retry::ProviderRetryFold::default(),
             outer_turns: OuterTurnState::default(),
@@ -3685,6 +3691,21 @@ impl AgentTree {
     #[must_use]
     pub fn next_event_seq(&self) -> PersistedAgentEventSeq {
         self.next_event_seq
+    }
+
+    /// A queued UI request may cross materializations only within one retry
+    /// episode. Acceptance and rate guards still count each prompt separately.
+    #[must_use]
+    pub fn matches_ui_compaction_generation(
+        &self,
+        generation: tau_proto::MaterializedPromptGeneration,
+    ) -> bool {
+        let current = self.ordinary_inference_generation();
+        let first = self
+            .ordinary_episode
+            .as_ref()
+            .map_or(current, |(_, first)| *first);
+        (first..=current).contains(&generation)
     }
 
     /// Returns target-owned ordinary inference progress for manual rate guards.
@@ -4594,6 +4615,15 @@ impl AgentTree {
                 if started.operation == tau_proto::PromptOperation::Inference {
                     self.ordinary_inference_generation =
                         self.ordinary_inference_generation.saturating_next();
+                    let episode = self.provider_episode_id(&started.agent_prompt_id);
+                    if self
+                        .ordinary_episode
+                        .as_ref()
+                        .is_none_or(|(id, _)| id != episode)
+                    {
+                        self.ordinary_episode =
+                            Some((episode.clone(), self.ordinary_inference_generation()));
+                    }
                 }
             }
             Event::ProviderResponseFinished(response) => {
@@ -6682,10 +6712,7 @@ impl AgentTree {
                 )
                 || accepted.target_agent_id != started.agent_id
                 || accepted.model != started.model
-                || accepted.target_generation
-                    != self
-                        .ordinary_inference_generation
-                        .materialized_prompt_generation()
+                || !self.matches_ui_compaction_generation(accepted.target_generation)
                 || !eligible_automatic_finished
                 || !valid_cut
             {

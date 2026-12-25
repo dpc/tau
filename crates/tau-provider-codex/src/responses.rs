@@ -2293,6 +2293,27 @@ fn event_request_rejection(
     event: &serde_json::Value,
     code: Option<&str>,
 ) -> Option<RequestRejectionReason> {
+    // The generic invalid-request identifier alone is not terminal. Match
+    // only the exact block in the canonical error object, after transient
+    // and context identifiers have had priority.
+    if code == Some("invalid_request_error")
+        && event
+            .get("status")
+            .is_none_or(|s| matches!(s.as_u64(), Some(400 | 403)))
+    {
+        let error = match event["type"].as_str()? {
+            "error" => &event["error"],
+            "response.failed" => &event["response"]["error"],
+            _ => return None,
+        };
+        if error["code"] == "invalid_request_error"
+            && error["type"] == "invalid_request_error"
+            && error["message"] == "Request blocked."
+            && error.get("param").is_some_and(serde_json::Value::is_null)
+        {
+            return Some(RequestRejectionReason::RequestBlocked);
+        }
+    }
     let reason = RequestRejectionReason::from_code(code)?;
     if reason == RequestRejectionReason::ModelNotFound
         && event

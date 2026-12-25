@@ -460,6 +460,91 @@ pub(in crate::harness::tests) fn fail_transport(
     .expect("failure");
 }
 
+/// A UI intent queued in backoff survives multiple fresh prompt IDs but
+/// still claims just one closed boundary, including after cancellation.
+#[test]
+fn queued_ui_compaction_follows_provider_retry_episode() {
+    for cancel in [false, true] {
+        let temp = TempDir::new().expect("temp");
+        let (mut h, cid, original) = parked_retry_fixture(temp.path());
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        enable_remote_compaction_for_test_model(&mut h);
+        h.provider_runtime
+            .model_info
+            .get_mut(&"test/model".into())
+            .expect("model")
+            .supports_standalone_compaction = true;
+        h.handle_compact_request(
+            crate::harness::harness_connection_id(),
+            test_session_id("s1"),
+            Some(id.as_str()),
+        );
+        assert!(h.retry_provider_attempt_now(&cid, Some(&original)));
+        let second = read_nth_prompt_created(&h, 1).agent_prompt_id;
+        fail_transport(&mut h, id.clone(), &second);
+        make_retry_due(&mut h, &cid);
+        let last = read_nth_prompt_created(&h, 2).agent_prompt_id;
+        assert_eq!(
+            event_log_count(&h, |e| matches!(
+                e,
+                Event::AgentStandaloneCompactionStarted(_)
+            )),
+            0
+        );
+        if cancel {
+            h.handle_cancel_prompt(
+                crate::harness::harness_connection_id(),
+                &tau_proto::UiCancelPrompt {
+                    session_id: h.session_runtime.current_session_id.clone(),
+                    target_agent_id: Some(id.clone()),
+                    agent_prompt_id: Some(last.clone()),
+                },
+            );
+            assert_eq!(
+                event_log_count(&h, |e| matches!(
+                    e,
+                    Event::AgentStandaloneCompactionStarted(_)
+                )),
+                1
+            );
+            let before = event_log_count(&h, |e| matches!(e, Event::ProviderResponseFinished(_)));
+            h.handle_provider_response_finished(provider_text_response(&last, id.clone(), "late"))
+                .expect("ignore late response");
+            assert_eq!(
+                event_log_count(&h, |e| matches!(e, Event::ProviderResponseFinished(_))),
+                before
+            );
+        } else {
+            h.handle_provider_response_finished(provider_text_response(&last, id.clone(), "done"))
+                .expect("finish");
+        }
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(id.as_str())
+            .expect("journal");
+        let replay =
+            tau_core::AgentTree::try_from_events(id.clone(), &records).expect("cold replay");
+        assert_eq!(replay.provider_episode_id(&last), &original);
+        assert_eq!(records.iter().filter(|r| matches!(&r.event,
+            Event::AgentStandaloneCompactionStarted(start) if matches!(start.trigger, tau_proto::StandaloneCompactionTrigger::ManualUi { .. })
+        )).count(), 1);
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// A length continuation starts a different provider episode even though
+/// it retains the outer turn, model, and branch.
+#[test]
+fn ui_compaction_generation_pin_excludes_previous_episode() {
+    let temp = TempDir::new().expect("temp");
+    let (mut h, cid, _) = parked_retry_fixture_for(temp.path(), FailureSite::OutputLength);
+    let tree = agent_tree_for_conversation(&h, &cid);
+    let first = tau_proto::MaterializedPromptGeneration::from_inference_generation(1);
+    assert!(!tree.matches_ui_compaction_generation(first));
+    h.shutdown().expect("shutdown");
+}
+
 /// Canceling parked work closes its owner once and makes later timer wakes
 /// inert.
 #[test]
