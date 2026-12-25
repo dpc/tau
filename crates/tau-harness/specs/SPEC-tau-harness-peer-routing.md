@@ -54,11 +54,12 @@ main need live message access. Tau rechecks sender authority at callback and
 the receiver's selection at commit. A local revoke removes assignments for that
 peer.
 
-When a worker tries to message an exact peer actor without a local grant, Tau
-commits the unsent text as an ordinary local message to the worker's main and
-returns a send error. Tau does not contact the peer or retain a send. If the
-local commit fails, the error does not claim local delivery. A standing
-targeted denial blocks repeat attempts without notifying main again.
+If a worker tries to message a bare peer session or an exact peer actor
+without a local grant, Tau commits the unsent text as an ordinary activating
+local note to the worker's loaded local main and returns a send error. Tau
+makes no delivery attempt to the peer and retains no send. If the local commit
+fails, the error does not claim local delivery. An existing targeted denial
+blocks repeat attempts to that exact actor without notifying main again.
 
 When main adds, removes, or changes a route directed to a worker, Tau wakes
 that worker with an ordinary local note. Each note describes the route change,

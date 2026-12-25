@@ -1,6 +1,8 @@
 //! One protected local unsent draft. Completion consumes
 //! only the foreground tool; no continuation can dispatch the attempted send.
 
+use tau_proto::ExternalAgentMessageRecipient;
+
 use super::*;
 use crate::harness::subagents_tool;
 
@@ -63,12 +65,11 @@ impl Harness {
         )
     }
 
-    /// A refused exact send is a local message, not a saved request or a remote
-    /// probe.
+    /// An unauthorized worker send is a local message, not a saved request or
+    /// a remote probe.
     pub(in crate::harness) fn report_unsent_peer_message(
         &mut self,
         request: &tau_proto::ExternalAgentMessageRequest,
-        target: &AgentId,
         call: (ToolCallId, ToolName, tau_proto::ToolType),
         display: tau_proto::ToolUseState,
     ) -> Result<(), String> {
@@ -85,10 +86,14 @@ impl Harness {
         }
         let main = self.peer_member(owner).ok_or("main unavailable")?;
         let worker = self.peer_member(caller).ok_or("worker unavailable")?;
+        let target = match &request.recipient {
+            ExternalAgentMessageRecipient::BareEntrypoint => None,
+            ExternalAgentMessageRecipient::Exact(target) => Some(target),
+        };
         for lane in self
             .peer_lanes()
             .iter()
-            .filter(|l| l.peer == *peer && l.actor() == Some(target))
+            .filter(|l| l.peer == *peer && l.actor() == target)
         {
             if lane.denies_worker(caller) {
                 return Err("Your main denied this route. Message not sent.".into());
@@ -100,12 +105,20 @@ impl Harness {
                 );
             }
         }
+        let (address, operation, scope_hint) = match target {
+            Some(target) => (format!("&{peer}/@{target}"), "forward or deny", ""),
+            None => (
+                format!("&{peer}"),
+                "forward",
+                " This also forwards unmatched incoming messages from that session.",
+            ),
+        };
         let body = format!(
-            "My message to &{peer}/@{target} was not authorized and was not sent. Use route forward or deny with source &{peer}/@{target}, target {caller} and a purpose. Original message:\n\n{}",
+            "My message to {address} was not authorized and was not sent. You can relay it yourself or use route {operation} with source {address}, target {caller} and a purpose.{scope_hint} Original message:\n\n{}",
             request.message.body()
         );
         let refused = format!(
-            "Not authorized; message not sent. @{owner} received your attempt and must forward or deny the route. You’ll get a route-change note. Send again only if granted."
+            "Not authorized; message not sent. @{owner} received your attempt and can relay it or grant the route. If the route changes, you’ll get a route-change note. Send again only if granted."
         );
         self.publish_route_report(
             DraftCompletion {

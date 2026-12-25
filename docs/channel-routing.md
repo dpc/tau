@@ -96,18 +96,24 @@ after the mains connect. B looks up a receive assignment by authenticated
 sending session and agent. If B finds no assignment, it selects its
 canonical main.
 
-If Alice tries to message `&B/@bob` without a local grant, Tau sends the
-attempted text only to A's main as an ordinary note marked not authorized and
-not sent. Alice's call fails. A's main can grant the route by calling `route`:
+If Alice tries to message `&B` or `&B/@bob` without a local grant, Tau returns
+a send error and passes the unsent text to A's loaded local main as an
+ordinary activating note. Tau makes no delivery attempt to B and keeps no
+pending send. If the local commit fails, the error does not claim local
+delivery. A's main can relay the message or grant a route. For an exact
+actor, use `route`:
 
 ```json
 {"operation":"forward","source":"&B/@bob","target":"alice","purpose":"Discuss the build failure with Bob"}
 ```
 
-For peer routes, `forward` without `current` works like `assign`. Use `deny` with
-the same arguments to stop Alice from contacting Bob instead. Denial stands
-until cleared, without sending repeated attempts to main. Use `route list` to
-find the generation for `clear` before switching between these two rules.
+For peer routes, `forward` without `current` works like `assign`. To block
+Alice's sends to `&B/@bob`, use `deny` with the same arguments. Until cleared,
+the denial blocks repeat attempts to that exact address without notifying main.
+Use `route list` to find the generation for `clear` before switching rules.
+For a bare session address, use `forward` with `source: "&B"` to set the session
+default, which also forwards unmatched incoming messages from B. A bare
+session address is invalid as the source of a targeted `deny`.
 Tau wakes Alice with a normal note each time main adds, removes, or changes a
 route directed to her. The note reports the route change without referring to a
 send attempt. After a grant, Alice makes a fresh `message` call.

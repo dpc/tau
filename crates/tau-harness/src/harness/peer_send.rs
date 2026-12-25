@@ -167,12 +167,9 @@ impl Harness {
             return Err("peer message must be ordinary, nonempty and at most 64 KiB".into());
         }
         let Some(sender) = self.peer_author(&request, retained.is_some()) else {
-            if retained.is_none()
-                && let Recipient::Exact(target) = &request.recipient
-            {
+            if retained.is_none() {
                 return self.report_unsent_peer_message(
                     &request,
-                    target,
                     (call.call_id, call.tool_name, call.tool_type),
                     crate::message_tool_display(&call.details),
                 );
