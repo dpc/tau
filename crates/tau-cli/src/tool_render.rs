@@ -6,7 +6,9 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use tau_proto::{CborValue, ToolUsePayload, ToolUseState, ToolUseStatus};
+use tau_proto::{
+    CborValue, ToolUseBlob, ToolUseBlobOutput, ToolUsePayload, ToolUseState, ToolUseStatus,
+};
 
 #[cfg(test)]
 use crate::turn_stats_projection::TurnStatsPredecessor;
@@ -494,6 +496,10 @@ pub(crate) struct ToolCallDisplay {
     pub(crate) leading_segments: Vec<ToolLineSegment>,
     pub(crate) mode: String,
     pub(crate) args: String,
+    /// Ordered blob links included in the row.
+    pub(crate) blobs: Vec<ToolUseBlob>,
+    /// Optional directional output.
+    pub(crate) blob_output: Option<ToolUseBlobOutput>,
     pub(crate) range: Option<String>,
     /// Accepted source-item count, present only after nonterminal streaming.
     pub(crate) stream_items: Option<u64>,
@@ -605,6 +611,8 @@ pub(crate) fn pending_tool_call_display(tool_name: &str) -> ToolCallDisplay {
         leading_segments: Vec::new(),
         mode: String::new(),
         args: String::new(),
+        blobs: Vec::new(),
+        blob_output: None,
         range: None,
         stream_items: None,
         suffixes: vec![tool_suffix("pending".to_owned(), ToolStatus::Pending)],
@@ -828,6 +836,8 @@ fn render_tool_use_state_inner(
         leading_segments: Vec::new(),
         mode: display.mode.clone(),
         args: display.args.clone(),
+        blobs: display.blobs.clone(),
+        blob_output: display.blob_output.clone(),
         range: display.range.as_ref().and_then(format_tool_use_range),
         stream_items: None,
         suffixes,
@@ -1020,6 +1030,8 @@ pub(crate) fn build_tool_summary_display(summary: &ToolSummaryDisplay) -> ToolCa
         leading_segments: Vec::new(),
         mode: String::new(),
         args: format!("{}/{}", summary.completed, summary.total),
+        blobs: Vec::new(),
+        blob_output: None,
         range: None,
         stream_items: None,
         suffixes,
@@ -1098,6 +1110,8 @@ pub(crate) enum ToolLineElement {
     ResultStatus,
     /// Human-readable text following an exact `err` status.
     ErrorDetails,
+    /// A directional blob result, including its arrow.
+    BlobOutput,
     /// Primary tool arguments.
     Arguments,
     /// Stable `@agent-id` information.
@@ -1125,6 +1139,7 @@ impl ToolLineElement {
             Self::Identity => 0,
             Self::ResultStatus => 10,
             Self::ErrorDetails => 20,
+            Self::BlobOutput => 29,
             Self::Arguments => 30,
             Self::AgentId | Self::AgentContext => 40,
             Self::Mode => 50,
@@ -1272,30 +1287,38 @@ pub(crate) fn render_tool_header_block(
     render_tool_block_with_payload(theme, display, false, osc8_links)
 }
 
-/// Recognizes a complete canonical UI blob locator, not arbitrary prose or
-/// URLs.
-fn is_blob_locator(text: &str) -> bool {
-    text.strip_prefix(tau_proto::BLOB_REFERENCE_SCHEME)
-        .and_then(|key| key.strip_prefix(':'))
-        .is_some_and(|key| tau_proto::BlobKey::parse(key).is_ok())
+/// Reads legacy rows that put complete locators in argument or info text.
+fn parse_blob_locator(text: &str) -> Option<ToolUseBlob> {
+    let key = text
+        .strip_prefix(tau_proto::BLOB_REFERENCE_SCHEME)?
+        .strip_prefix(':')?;
+    tau_proto::BlobKey::parse(key).ok().map(ToolUseBlob::from)
 }
 
-/// Uses the complete locator as both visible label and terminal link target.
-fn blob_locator_text(
+/// Paints a compact label while preserving the full canonical link target.
+fn blob_label(
     theme: &tau_themes::Theme,
     style_name: &str,
-    locator: &str,
+    blob: &ToolUseBlob,
     osc8_links: bool,
 ) -> tau_cli_term::StyledText {
-    if !osc8_links {
-        return tool_line_text(theme, style_name, locator);
-    }
     use tau_cli_term::resolve::resolve;
+    let label = blob
+        .filename
+        .as_deref()
+        .map(normalize_inline_text)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| blob.key.to_string());
+    if !osc8_links {
+        return tool_line_text(theme, style_name, label);
+    }
     let style = overlay_style(
         resolve(theme, tau_themes::names::TOOL_OUTPUT),
         resolve(theme, tau_themes::names::MARKDOWN_LINK),
     );
-    tau_cli_term::StyledText::from(tau_cli_term::Span::new(locator, style).hyperlink(locator))
+    tau_cli_term::StyledText::from(
+        tau_cli_term::Span::new(label, style).hyperlink(tau_proto::blob_uri(&blob.key)),
+    )
 }
 
 /// Paints a tool header and optionally attaches its text payload body.
@@ -1312,6 +1335,9 @@ fn render_tool_block_with_payload(
     use tau_themes::names;
 
     const IDENTITY_BOUNDS: PriorityLineTruncation = PriorityLineTruncation::new(4, 32);
+    const BLOB_BOUNDS: PriorityLineTruncation = PriorityLineTruncation::new(5, usize::MAX);
+    // Preserve the arrow prefix when the combined arrow/output item shrinks.
+    const BLOB_OUTPUT_BOUNDS: PriorityLineTruncation = PriorityLineTruncation::new(9, usize::MAX);
     const ERROR_BOUNDS: PriorityLineTruncation = PriorityLineTruncation::new(5, 48);
     const ARGUMENT_BOUNDS: PriorityLineTruncation = PriorityLineTruncation::new(5, 48);
     const AGENT_ID_BOUNDS: PriorityLineTruncation = PriorityLineTruncation::new(5, 32);
@@ -1387,11 +1413,12 @@ fn render_tool_block_with_payload(
             MODE_BOUNDS,
         );
     }
-    if is_blob_locator(&display.args) {
-        line.push(
+    if let Some(blob) = parse_blob_locator(&display.args) {
+        line.push_truncated(
             ToolLineElement::Arguments.priority(),
             left,
-            blob_locator_text(theme, names::TOOL_ARGS, &display.args, osc8_links),
+            blob_label(theme, names::TOOL_ARGS, &blob, osc8_links),
+            BLOB_BOUNDS,
         );
     } else if !display.args.is_empty() {
         line.push_truncated(
@@ -1399,6 +1426,32 @@ fn render_tool_block_with_payload(
             left,
             tool_line_text(theme, names::TOOL_ARGS, display.args.clone()),
             ARGUMENT_BOUNDS,
+        );
+    }
+    for blob in &display.blobs {
+        line.push_truncated(
+            ToolLineElement::Arguments.priority(),
+            left,
+            blob_label(theme, names::TOOL_ARGS, blob, osc8_links),
+            BLOB_BOUNDS,
+        );
+    }
+    if let Some(output) = &display.blob_output {
+        let mut text = tool_line_text(theme, names::TOOL_ARGS, "-> ");
+        let label = match output {
+            ToolUseBlobOutput::Pending => tool_line_text(theme, names::TOOL_ARGS, "?"),
+            ToolUseBlobOutput::Ready(blob) => blob_label(theme, names::TOOL_ARGS, blob, osc8_links),
+        };
+        for span in label.spans() {
+            text.push(span.clone());
+        }
+        // Keep the output before input links when very little space is
+        // available.
+        line.push_truncated(
+            ToolLineElement::BlobOutput.priority(),
+            left,
+            text,
+            BLOB_OUTPUT_BOUNDS,
         );
     }
     if let Some(range) = &display.range {
@@ -1418,11 +1471,14 @@ fn render_tool_block_with_payload(
     }
     for suffix in &display.suffixes {
         let style_name = tool_status_style(suffix.status);
-        if matches!(suffix.status, ToolStatus::Info) && is_blob_locator(&suffix.text) {
-            line.push(
+        if matches!(suffix.status, ToolStatus::Info)
+            && let Some(blob) = parse_blob_locator(&suffix.text)
+        {
+            line.push_truncated(
                 ToolLineElement::Arguments.priority(),
                 left,
-                blob_locator_text(theme, style_name, &suffix.text, osc8_links),
+                blob_label(theme, style_name, &blob, osc8_links),
+                BLOB_BOUNDS,
             );
             continue;
         }

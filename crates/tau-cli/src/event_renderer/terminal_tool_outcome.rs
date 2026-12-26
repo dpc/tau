@@ -1,4 +1,4 @@
-use tau_proto::{CborValue, ToolCallId, ToolName, ToolUseState, ToolUseStatus};
+use tau_proto::{CborValue, ToolCallId, ToolName, ToolUseBlobOutput, ToolUseState, ToolUseStatus};
 
 use crate::tool_render::synthesize_fallback_display;
 
@@ -49,7 +49,8 @@ pub(super) struct BorrowedToolError<'a> {
 /// Results carry output, not proof that the underlying operation succeeded:
 /// completed error and warning descriptors retain their severity and labels.
 /// Stale progress becomes success. Error and cancellation events override
-/// conflicting hints, without changing unrelated presentation metadata.
+/// conflicting hints and clear stale pending output slots without dropping
+/// ready blob links or other presentation metadata.
 pub(super) fn normalize_terminal_tool_use_state(
     mut descriptor: ToolUseState,
     outcome: TerminalToolOutcome<'_>,
@@ -90,6 +91,9 @@ pub(super) fn normalize_terminal_tool_use_state(
         TerminalToolOutcome::Cancelled => {
             descriptor.status_text = "cancelled".to_owned();
         }
+    }
+    if matches!(descriptor.blob_output, Some(ToolUseBlobOutput::Pending)) {
+        descriptor.blob_output = None;
     }
     descriptor.status = status;
     descriptor

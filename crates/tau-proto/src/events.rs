@@ -1845,6 +1845,44 @@ impl From<ToolBackgroundErrorOutcome> for crate::ToolCompletionOutcome {
     }
 }
 
+/// A blob link displayed in a tool status row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolUseBlob {
+    /// Canonical link target, independent of the visible label.
+    pub key: crate::BlobKey,
+    /// Optional original filename to show in place of the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+}
+
+impl From<crate::BlobKey> for ToolUseBlob {
+    fn from(key: crate::BlobKey) -> Self {
+        Self {
+            key,
+            filename: None,
+        }
+    }
+}
+
+impl From<&crate::BlobDescriptor> for ToolUseBlob {
+    fn from(descriptor: &crate::BlobDescriptor) -> Self {
+        Self {
+            key: descriptor.key.clone(),
+            filename: descriptor.identity.filename().map(str::to_owned),
+        }
+    }
+}
+
+/// Output slot for a tool whose row distinguishes inputs from its output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolUseBlobOutput {
+    /// The tool is still producing a blob.
+    Pending,
+    /// The tool produced this blob.
+    Ready(ToolUseBlob),
+}
+
 /// Generic UI state for one tool use at one point in its lifecycle.
 ///
 /// # Tool status line guidelines
@@ -1918,6 +1956,12 @@ pub struct ToolUseState {
     /// field or typed counter instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub info_chips: Vec<String>,
+    /// Ordered blob links; when `blob_output` is present these are inputs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blobs: Vec<ToolUseBlob>,
+    /// Optional directional output slot. Omit for nondirectional blob lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob_output: Option<ToolUseBlobOutput>,
     /// Severity of the trailing status chip. Picks its themed color.
     pub status: ToolUseStatus,
     /// Status word/message rendered as the last chip. Successfully completed

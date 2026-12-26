@@ -15,8 +15,8 @@ use tau_client::{BlobClient, BlobDownload, ClientHandle};
 use tau_proto::{
     BlobError, BlobKey, BlobReference, BlobRequestId, BlobResult, CborValue, Event,
     HarnessOutputMessage, PROGRESS_INDICATOR_TEXT, ToolCallId, ToolCancelled, ToolError,
-    ToolProgress, ToolResult, ToolResultKind, ToolStarted, ToolType, ToolUseState, ToolUseStatus,
-    blob_uri,
+    ToolProgress, ToolResult, ToolResultKind, ToolStarted, ToolType, ToolUseBlob, ToolUseState,
+    ToolUseStatus, blob_uri,
 };
 
 use crate::read_image::{MAX_SOURCE_BYTES, ReadImageOutput, ReadImageRequest};
@@ -177,6 +177,8 @@ struct DecodeJob {
     invoke: ToolStarted,
     /// Parsed preparation request.
     request: ReadRequest,
+    /// Original blob metadata for the status link.
+    source: ToolUseBlob,
     /// Complete verified original bytes.
     bytes: Vec<u8>,
     /// Cancellation shared with the main loop.
@@ -376,10 +378,13 @@ impl BlobImageManager {
                     invoke,
                     request,
                     download,
-                } => match (*download).into_bytes() {
-                    Ok(bytes) => self.queue_decode(invoke, request, bytes, retry),
-                    Err(error) => self.report_error(&invoke, error),
-                },
+                } => {
+                    let source = download.descriptor().expect("completed download").into();
+                    match (*download).into_bytes() {
+                        Ok(bytes) => self.queue_decode(invoke, request, source, bytes, retry),
+                        Err(error) => self.report_error(&invoke, error),
+                    }
+                }
                 ActiveCall::Uploading { invoke, upload, .. } => match (*upload).into_result() {
                     Ok(result) => self.report_prepared_result(result),
                     Err(error) => self.report_error(&invoke, error),
@@ -642,6 +647,7 @@ impl BlobImageManager {
         &mut self,
         invoke: ToolStarted,
         request: ReadRequest,
+        source: ToolUseBlob,
         bytes: Vec<u8>,
         retry: tau_client::RetryBackoff,
     ) {
@@ -657,6 +663,7 @@ impl BlobImageManager {
         self.queued_decodes.push_back(DecodeJob {
             invoke,
             request,
+            source,
             bytes,
             cancelled,
         });
@@ -676,7 +683,13 @@ impl BlobImageManager {
             let waker = self.waker.clone();
             std::thread::spawn(move || {
                 let call_id = job.invoke.call_id.clone();
-                let result = job.request.prepare(&job.bytes);
+                let result = job.request.prepare(&job.bytes).map(|mut output| {
+                    if job.source.filename.is_some() {
+                        output.display.args.clear();
+                        output.display.blobs.push(job.source);
+                    }
+                    output
+                });
                 completions
                     .lock()
                     .expect("read_image completion queue poisoned")

@@ -2644,6 +2644,11 @@ fn terminal_builders_render_canonical_status_wording() {
         kind: tau_proto::ToolResultKind::Final,
         display: Some(tau_proto::ToolUseState {
             args: "terminal-args".to_owned(),
+            blobs: vec![tau_proto::ToolUseBlob {
+                key: "0123456789abcdef01234567".parse().expect("input key"),
+                filename: Some("input.png".into()),
+            }],
+            blob_output: Some(tau_proto::ToolUseBlobOutput::Pending),
             status: tau_proto::ToolUseStatus::Error,
             status_text: "7".to_owned(),
             ..Default::default()
@@ -2656,7 +2661,7 @@ fn terminal_builders_render_canonical_status_wording() {
             result.display.as_ref(),
             None,
         )),
-        "generic terminal-args err: 7"
+        "generic terminal-args input.png err: 7"
     );
 
     let error = tau_proto::ToolError {
@@ -3097,7 +3102,19 @@ fn blocker_actions_survive_live_and_terminal_tool_lifecycles() {
                 call_id: "blocker-cancel".into(),
                 tool_name: tau_proto::ToolName::new(tool_name),
                 tool_type: tau_proto::ToolType::Function,
-                display: None,
+                display: Some(tau_proto::ToolUseState {
+                    blobs: vec![tau_proto::ToolUseBlob {
+                        key: "0123456789abcdef01234567".parse().expect("input key"),
+                        filename: Some("private input".into()),
+                    }],
+                    blob_output: Some(tau_proto::ToolUseBlobOutput::Ready(
+                        tau_proto::ToolUseBlob {
+                            key: "aabbccddeeff001122334455".parse().expect("output key"),
+                            filename: Some("private output".into()),
+                        },
+                    )),
+                    ..Default::default()
+                }),
             }),
             tau_proto::UnixMicros::new(5),
             RendererDeliveryId::new(5),

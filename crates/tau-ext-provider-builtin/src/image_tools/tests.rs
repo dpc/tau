@@ -263,9 +263,12 @@ fn image_request_display_survives_pending_and_terminal_reports() {
                     tau_proto::ToolUseStatus::Warning
                 }
             );
+            let key = tau_proto::parse_blob_reference(&reference).expect("attachment key");
+            assert_eq!(displays[0].blob_output, Some(ToolUseBlobOutput::Pending));
+            assert_eq!(displays[1].blob_output, None);
             for display in displays {
                 assert!(display.args.is_empty());
-                assert_eq!(display.info_chips, vec![uri.clone(); count]);
+                assert_eq!(display.blobs, vec![key.clone().into(); count]);
                 assert_eq!(display.stats.bytes, Some(prompt.len() as u64));
                 assert_eq!(display.progress_counters.len(), usize::from(count != 0));
                 if count != 0 {
@@ -315,6 +318,7 @@ pub(super) fn call(phase: Phase) -> ImageCall {
         provider: Some(ProviderName::new("selected")),
         prompt: "leaf".into(),
         attachments: Vec::new(),
+        input_labels: Vec::new(),
         cancel: Arc::new(GenerationCancellation::default()),
         retry: Default::default(),
         deadline_at: Instant::now() + Duration::from_secs(420),
@@ -411,7 +415,7 @@ fn attached(mut call: ToolStarted, originals: &[Vec<u8>]) -> ToolStarted {
 fn descriptor(bytes: &[u8]) -> BlobDescriptor {
     BlobDescriptor::from_bytes(
         bytes,
-        tau_proto::BlobIdentity::metadata(None, Some("image/png".into()))
+        tau_proto::BlobIdentity::metadata(Some("original.png".into()), Some("image/png".into()))
             .expect("valid PNG blob identity"),
     )
     .expect("descriptor")
@@ -594,6 +598,28 @@ fn image_edits_resolve_ordered_originals_before_one_worker() {
         assert!(runtime.images.tools.calls.is_empty());
         assert!(runtime.images.tools.workers.is_empty());
     });
+    let expected: Vec<ToolUseBlob> = originals
+        .iter()
+        .map(|bytes| (&descriptor(bytes)).into())
+        .collect();
+    let displays: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match frame {
+            HarnessInputMessage::Emit(emit) => match emit.event.as_ref() {
+                tau_proto::Event::ToolProgressReported(progress) => progress.display.as_ref(),
+                tau_proto::Event::ToolErrorReported(error) => error.display.as_ref(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(displays.len(), 3);
+    assert!(displays[0].blobs.iter().all(|blob| blob.filename.is_none()));
+    assert_eq!(displays[1].blobs, expected);
+    assert_eq!(displays[1].blob_output, Some(ToolUseBlobOutput::Pending));
+    assert_eq!(displays[2].blobs, expected);
+    assert_eq!(displays[2].blob_output, None);
+
     let ops: Vec<_> = frames
         .iter()
         .filter_map(|frame| match frame {
@@ -1095,7 +1121,10 @@ fn image_original_upload_returns_reference_without_path_or_inline_bytes() {
     assert_eq!(results.len(), 1);
     assert!(results[0].provider_content.is_empty());
     let display = results[0].display.as_ref().expect("success display");
-    assert_eq!(display.args, tau_proto::blob_uri(&descriptor.key));
+    assert_eq!(
+        display.blob_output,
+        Some(ToolUseBlobOutput::Ready((&descriptor).into()))
+    );
     assert_eq!(display.stats.bytes, Some(18));
     assert!(display.progress_counters.is_empty());
     assert_eq!(display.status, tau_proto::ToolUseStatus::Success);

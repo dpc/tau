@@ -8758,6 +8758,8 @@ impl EventRenderer {
             stats: display.stats,
             progress_counters: display.progress_counters.clone(),
             info_chips: display.info_chips.clone(),
+            blobs: display.blobs.clone(),
+            blob_output: display.blob_output.clone(),
             status: display.status,
             status_text: display.status_text.clone(),
             conversation_text: None,

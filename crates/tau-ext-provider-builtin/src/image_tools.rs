@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use tau_client::{BlobClient, BlobUpload, ClientHandle, ClientResult, ToolNameScope};
 use tau_proto::{
     BlobKey, BlobOp, BlobRequestId, BlobResult, BlobValue, CborValue, ProviderName, SessionId,
-    ToolCallId, ToolName, ToolStarted,
+    ToolCallId, ToolName, ToolStarted, ToolUseBlob, ToolUseBlobOutput, ToolUseStatus,
 };
 use tau_provider_codex::image_generation::{
     self, GenerationCancellation, GenerationError, InputImage,
@@ -81,6 +81,8 @@ pub(super) struct ImageCall {
     prompt: String,
     /// Ordered blob occurrences, consumed after availability.
     attachments: Vec<BlobKey>,
+    /// Display labels for verified originals in attachment order.
+    input_labels: Vec<ToolUseBlob>,
     /// Shared latched worker cancellation.
     cancel: Arc<GenerationCancellation>,
     /// Shared across availability, attachment downloads and publication.
@@ -141,6 +143,27 @@ impl Allocation {
 }
 
 impl ImageCall {
+    /// Projects current UI state, using verified labels once originals are
+    /// resolved.
+    fn display(&self, status: ToolUseStatus, label: &str) -> Option<tau_proto::ToolUseState> {
+        let mut display = request_display(&self.started, status, label)?;
+        if !self.input_labels.is_empty() {
+            display.blobs.clone_from(&self.input_labels);
+        }
+        Some(display)
+    }
+
+    /// Reports a terminal error with the same input labels the running row
+    /// used.
+    fn report_error(&self, message: &str, handle: &ClientHandle) -> ClientResult<()> {
+        report_error_with_display(
+            &self.started,
+            message,
+            self.display(ToolUseStatus::Error, message),
+            handle,
+        )
+    }
+
     fn expired(&self) -> bool {
         Instant::now() >= self.deadline_at
     }
@@ -148,8 +171,7 @@ impl ImageCall {
     fn time_out(self, handle: &ClientHandle) -> ClientResult<()> {
         self.cancel.cancel();
         abort_transfers(&self, handle);
-        report_error(
-            &self.started,
+        self.report_error(
             "image generation or blob publication timed out; generation will not be retried",
             handle,
         )
@@ -321,6 +343,7 @@ impl ImageTools {
                 provider,
                 prompt,
                 attachments,
+                input_labels: Vec::new(),
                 cancel: Arc::new(GenerationCancellation::default()),
                 retry: Default::default(),
                 deadline_at,
@@ -363,10 +386,10 @@ impl ImageTools {
         }
         let bytes = match result {
             Ok(bytes) => bytes,
-            Err(error) => return report_error(&call.started, &error, handle),
+            Err(error) => return call.report_error(&error, handle),
         };
         let Ok(upload) = BlobUpload::with_metadata(bytes, None, Some("image/png".into())) else {
-            return report_error(&call.started, "generated image exceeds blob limits", handle);
+            return call.report_error("generated image exceeds blob limits", handle);
         };
         call.phase = Phase::Uploading(upload);
         self.submit_upload(call, handle)
@@ -380,10 +403,9 @@ impl ImageTools {
             unreachable!("upload phase");
         };
         if let Some(descriptor) = upload.descriptor() {
-            let mut display =
-                request_display(&call.started, tau_proto::ToolUseStatus::Success, "ok");
+            let mut display = call.display(ToolUseStatus::Success, "ok");
             if let Some(display) = &mut display {
-                display.args = tau_proto::blob_uri(&descriptor.key);
+                display.blob_output = Some(ToolUseBlobOutput::Ready(descriptor.into()));
             }
             return handle.report_tool_result(tau_proto::ToolResult {
                 captured_output: None,
@@ -481,11 +503,7 @@ impl ImageTools {
         self.requests.retain(|_, owner| owner != id);
         call.cancel.cancel();
         abort_transfers(&call, handle);
-        let display = request_display(
-            &call.started,
-            tau_proto::ToolUseStatus::Warning,
-            "cancelled",
-        );
+        let display = call.display(ToolUseStatus::Warning, "cancelled");
         handle.report_tool_cancelled(tau_proto::ToolCancelled {
             output: None,
             captured_output: None,
@@ -584,7 +602,7 @@ pub(super) trait ImageRuntime {
                 return call.time_out(handle);
             }
             abort_transfers(&call, handle);
-            return report_error(&call.started, "image blob response exceeded limits", handle);
+            return call.report_error("image blob response exceeded limits", handle);
         }
         if matches!(result.result, Err(tau_proto::BlobError::Busy))
             && call.retry.schedule(Instant::now())
@@ -605,8 +623,7 @@ pub(super) trait ImageRuntime {
         };
         let Ok(value) = result.result else {
             abort_transfers(&call, handle);
-            return report_error(
-                &call.started,
+            return call.report_error(
                 "image blob storage is unavailable; generation will not be retried",
                 handle,
             );
@@ -627,8 +644,7 @@ pub(super) trait ImageRuntime {
                         close_read(&call.session, BlobOp::Close { read }, handle);
                     }
                     abort_transfers(&call, handle);
-                    return report_error(
-                        &call.started,
+                    return call.report_error(
                         "image attachment transfer failed; no image request sent",
                         handle,
                     );
@@ -638,15 +654,14 @@ pub(super) trait ImageRuntime {
             Phase::Uploading(upload) => {
                 if upload.accept(value).is_err() {
                     abort_transfers(&call, handle);
-                    return report_error(
-                        &call.started,
+                    return call.report_error(
                         "image blob publication failed; generation will not be retried",
                         handle,
                     );
                 }
                 self.tools().submit_upload(call, handle)
             }
-            _ => report_error(&call.started, "unexpected image blob response", handle),
+            _ => call.report_error("unexpected image blob response", handle),
         }
     }
 
@@ -670,9 +685,24 @@ pub(super) trait ImageRuntime {
                 unreachable!("input phase")
             };
             match inputs.into_originals() {
-                Ok(originals) => self.start_available_image(call, originals, handle),
-                Err(_) => report_error(
-                    &call.started,
+                Ok(inputs) => {
+                    call.input_labels = inputs.labels;
+                    if call
+                        .input_labels
+                        .iter()
+                        .any(|label| label.filename.is_some())
+                    {
+                        handle.report_tool_progress(tau_proto::ToolProgress {
+                            call_id: call.started.call_id.clone(),
+                            tool_name: call.started.tool_name.clone(),
+                            message: None,
+                            progress: None,
+                            display: call.display(ToolUseStatus::InProgress, "pending"),
+                        })?;
+                    }
+                    self.start_available_image(call, inputs.originals, handle)
+                }
+                Err(_) => call.report_error(
                     "image attachment verification failed; no image request sent",
                     handle,
                 ),
@@ -771,8 +801,7 @@ where
             if !matches!(current, crate::CredentialObservation::Contents(_))
                 || observations.get(provider) != Some(&current)
             {
-                return report_error(
-                    &call.started,
+                return call.report_error(
                     "selected image account changed during credential lookup",
                     handle,
                 );
@@ -809,27 +838,19 @@ where
         let provider = call.provider.as_ref().expect("selected account");
         let Some(BuiltinProviderProfile::Chatgpt(profile)) = profiles.providers.get(provider)
         else {
-            return report_error(
-                &call.started,
-                "selected image account is unavailable",
-                handle,
-            );
+            return call.report_error("selected image account is unavailable", handle);
         };
         if profile.auth.access_token.is_empty()
             || (profile.auth.expires_at_ms != 0 && profile.auth.expires_at_ms <= crate::now_ms())
         {
-            return report_error(
-                &call.started,
-                "selected image account requires authentication",
-                handle,
-            );
+            return call.report_error("selected image account requires authentication", handle);
         }
         let credentials = tau_provider_codex::ResolvedCredentials::new(
             profile.auth.access_token.clone(),
             profile.auth.account_id.clone(),
         );
         let Some(waker) = self.worker_waker.clone() else {
-            return report_error(&call.started, "image worker is unavailable", handle);
+            return call.report_error("image worker is unavailable", handle);
         };
         let tx = self.worker_tx.clone();
         let network = self.codex_runtime.network_arc();
@@ -923,7 +944,8 @@ fn request_display(
         }
     }
     Some(tau_proto::ToolUseState {
-        info_chips: attachments.iter().map(tau_proto::blob_uri).collect(),
+        blobs: attachments.into_iter().map(ToolUseBlob::from).collect(),
+        blob_output: (status == ToolUseStatus::InProgress).then_some(ToolUseBlobOutput::Pending),
         stats: tau_proto::ToolUseStats {
             bytes: Some(prompt.len() as u64),
             ..Default::default()
@@ -968,6 +990,20 @@ fn close_read(session: &SessionId, op: BlobOp, handle: &ClientHandle) {
     }
 }
 fn report_error(started: &ToolStarted, message: &str, handle: &ClientHandle) -> ClientResult<()> {
+    report_error_with_display(
+        started,
+        message,
+        request_display(started, ToolUseStatus::Error, message),
+        handle,
+    )
+}
+
+fn report_error_with_display(
+    started: &ToolStarted,
+    message: &str,
+    display: Option<tau_proto::ToolUseState>,
+    handle: &ClientHandle,
+) -> ClientResult<()> {
     handle.report_tool_error(tau_proto::ToolError {
         captured_output: None,
         call_id: started.call_id.clone(),
@@ -981,7 +1017,7 @@ fn report_error(started: &ToolStarted, message: &str, handle: &ClientHandle) -> 
                 .expect("valid image generation diagnostic"),
         ),
         presentation: Default::default(),
-        display: request_display(started, tau_proto::ToolUseStatus::Error, message),
+        display,
         originator: started.originator.clone(),
     })
 }

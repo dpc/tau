@@ -4004,19 +4004,13 @@ fn self_compaction_reuses_its_tool_row_through_background_completion() {
     renderer.handle(&Event::AgentPromptStarted(continuation.clone()));
     sync(&handle);
     let archived = vt.screen_text(100).join("\n");
-    assert!(
-        archived.contains("tau-blob:0123456789abcdef01234567"),
-        "{archived}"
-    );
+    assert!(archived.contains("0123456789abcdef01234567"), "{archived}");
     assert_eq!(archived.matches("~#47k/~#150k").count(), 1, "{archived}");
     renderer.switch_agent(agent_id("other"));
     renderer.switch_agent(agent_id("main"));
     sync(&handle);
     let restored = vt.screen_text(100).join("\n");
-    assert!(
-        restored.contains("tau-blob:0123456789abcdef01234567"),
-        "{restored}"
-    );
+    assert!(restored.contains("0123456789abcdef01234567"), "{restored}");
 
     renderer.handle(&Event::AgentInferenceDispatchStarted(
         compaction_continuation_started("main", "ct-self", "ap-after-self"),
@@ -7825,12 +7819,33 @@ fn blob_locators_are_clickable_in_direct_and_codemode_status_rows() {
         }
     }
 
-    let source = "tau-blob:0123456789abcdef01234567";
-    let generated = "tau-blob:fedcba9876543210fedcba98";
+    use tau_proto::{ToolUseBlob, ToolUseBlobOutput, ToolUseState, ToolUseStatus};
+
+    let source = "0123456789abcdef01234567";
+    let second = "aabbccddeeff001122334455";
+    let generated = "fedcba9876543210fedcba98";
     let invalid = "tau-blob:not-an-id";
+    let filename = "subject-reference-photograph-for-edit.png";
+    let named = ToolUseBlob {
+        key: source.parse().expect("source key"),
+        filename: Some(filename.into()),
+    };
+    let pending = ToolUseState {
+        blobs: vec![
+            named,
+            second
+                .parse::<tau_proto::BlobKey>()
+                .expect("second source key")
+                .into(),
+        ],
+        blob_output: Some(ToolUseBlobOutput::Pending),
+        status: ToolUseStatus::InProgress,
+        status_text: "pending".into(),
+        ..Default::default()
+    };
     for nested in [false, true] {
         for osc8 in [false, true] {
-            for width in [28, 120] {
+            for width in [45, 120] {
                 let capture = Capture::default();
                 let (_term, handle, _input) = Term::new_virtual(
                     width,
@@ -7850,61 +7865,109 @@ fn blob_locators_are_clickable_in_direct_and_codemode_status_rows() {
                 if nested {
                     renderer.handle(&tool_started("parent", "exec", CborValue::Null));
                 }
-                for (name, args, info_chips) in [
-                    ("view_image", source, vec![]),
-                    (
-                        "generate_image",
-                        generated,
-                        vec![source.into(), invalid.into()],
-                    ),
-                ] {
+                let screen_row = |name: &str| {
+                    sync(&handle);
+                    let bytes = capture.0.lock().expect("terminal capture");
+                    let mut terminal = vt100::Parser::new(24, width as u16, 0);
+                    terminal.process(&bytes);
+                    terminal
+                        .screen()
+                        .rows(0, width as u16)
+                        .find(|row| row.contains(name))
+                        .expect("tool status row")
+                };
+                let started = |name: &str| {
                     let mut start = tool_started(name, name, CborValue::Null);
                     let Event::ToolStarted(child) = &mut start else {
                         unreachable!();
                     };
                     child.parent_call_id = nested.then(|| "parent".into());
-                    renderer.handle(&start);
-                    renderer.handle(&Event::ToolResultDisplay(tau_proto::ToolResultDisplay {
+                    start
+                };
+                let final_display = |name: &str, display: ToolUseState| {
+                    Event::ToolResultDisplay(tau_proto::ToolResultDisplay {
                         call_id: name.into(),
                         tool_name: tau_proto::ToolName::new(name),
                         tool_type: tau_proto::ToolType::Function,
                         kind: tau_proto::ToolResultKind::Final,
-                        display: Some(tau_proto::ToolUseState {
-                            args: args.into(),
-                            info_chips,
-                            status_text: "ok".into(),
-                            ..Default::default()
-                        }),
+                        display: Some(display),
                         originator: tau_proto::PromptOriginator::User,
-                    }));
+                    })
+                };
+                // Pre-existing displays still link a canonical argument
+                // locator.
+                renderer.handle(&started("view_image"));
+                renderer.handle(&final_display(
+                    "view_image",
+                    ToolUseState {
+                        args: format!("tau-blob:{source}"),
+                        info_chips: vec![invalid.into()],
+                        status_text: "ok".into(),
+                        ..Default::default()
+                    },
+                ));
+                let view = screen_row("view_image");
+                assert!(!view.contains("->"), "{view:?}");
+                assert_eq!(view.contains(source), width == 120, "{view:?}");
+                assert_eq!(view.contains('┄'), width == 45, "{view:?}");
+                assert!(!view.contains(&format!("tau-blob:{source}")), "{view:?}");
+
+                renderer.handle(&started("generate_image"));
+                renderer.handle(&Event::ToolProgress(tau_proto::ToolProgress {
+                    call_id: "generate_image".into(),
+                    tool_name: tau_proto::ToolName::new("generate_image"),
+                    message: None,
+                    progress: None,
+                    display: Some(pending.clone()),
+                }));
+                let running = screen_row("generate_image");
+                assert!(running.contains("-> ?"), "{running:?}");
+                assert_eq!(running.contains(filename), width == 120, "{running:?}");
+                assert_eq!(running.contains('┄'), width == 45, "{running:?}");
+                if width == 120 {
+                    assert!(
+                        running.contains(&format!("{filename} {second} -> ?")),
+                        "{running:?}"
+                    );
                 }
-                sync(&handle);
+
+                renderer.handle(&final_display(
+                    "generate_image",
+                    ToolUseState {
+                        blob_output: Some(ToolUseBlobOutput::Ready(
+                            generated
+                                .parse::<tau_proto::BlobKey>()
+                                .expect("output key")
+                                .into(),
+                        )),
+                        status: ToolUseStatus::Success,
+                        status_text: "ok".into(),
+                        ..pending.clone()
+                    },
+                ));
+                let done = screen_row("generate_image");
+                assert!(done.contains("-> ") && done.contains("ok"), "{done:?}");
+                assert!(
+                    !done.contains("-> ?") && !done.contains("tau-blob:"),
+                    "{done:?}"
+                );
+                if width == 120 {
+                    assert!(
+                        done.contains(&format!("{filename} {second} -> {generated}")),
+                        "{done:?}"
+                    );
+                } else {
+                    assert!(done.contains('┄'), "{done:?}");
+                }
 
                 let bytes = capture.0.lock().expect("terminal capture");
                 let ansi = std::str::from_utf8(&bytes).expect("terminal output is UTF-8");
-                let mut terminal = vt100::Parser::new(24, width as u16, 0);
-                terminal.process(&bytes);
-                let screen = terminal.screen();
-                for (name, locators) in [
-                    ("view_image", &[source][..]),
-                    ("generate_image", &[generated, source][..]),
-                ] {
-                    let row = screen
-                        .rows(0, width as u16)
-                        .find(|row| row.contains(name))
-                        .expect("tool status row");
-                    assert!(row.contains("ok"), "{row:?}");
-                    for locator in locators {
-                        assert_eq!(row.contains(locator), width == 120, "{row:?}");
-                        assert_eq!(
-                            ansi.contains(&format!("\x1b]8;;{locator}\x1b\\")),
-                            osc8 && width == 120,
-                            "nested={nested} osc8={osc8} width={width} {locator}"
-                        );
-                    }
-                    if width == 28 {
-                        assert!(!row.contains("tau-blob"), "{row:?}");
-                    }
+                for key in [source, second, generated] {
+                    assert_eq!(
+                        ansi.contains(&format!("\x1b]8;;tau-blob:{key}\x1b\\")),
+                        osc8,
+                        "nested={nested} osc8={osc8} width={width} {key}"
+                    );
                 }
                 assert!(!ansi.contains(&format!("\x1b]8;;{invalid}")));
             }

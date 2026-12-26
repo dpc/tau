@@ -145,6 +145,8 @@ pub(super) fn sanitize_blocker_display(
     display.mode.clear();
     display.args = action.map_or_else(String::new, |action| action.as_str().to_owned());
     display.range = None;
+    display.blobs.clear();
+    display.blob_output = None;
     display.suffixes.retain(|suffix| {
         matches!(
             suffix.status,

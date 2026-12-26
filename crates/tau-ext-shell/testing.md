@@ -35,9 +35,9 @@ UI labels. Existing partial-patch, saved-output, cancellation, lock-progress and
 terminal-budget fixtures retain their outcome and UI evidence while error
 diagnostics move from headers into payloads.
 
-Blob round-trip lifecycle coverage requires export's `blob` field and
-rendered header to contain a bare key. Import accepts that key, a plain URI, or
-a Markdown autolink through shared `BlobReference` deserialization.
+Blob round-trip coverage checks that model-facing export results keep the bare
+key and that import and export status links carry the original filename.
+Import accepts a bare key, URI, or Markdown autolink through `BlobReference`.
 
 User-endpoint tests distinguish execution intent from live authenticated activity
 acquisition acknowledgement. They check that effects wait for acknowledgement,

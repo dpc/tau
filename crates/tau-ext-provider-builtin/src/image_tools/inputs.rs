@@ -3,8 +3,16 @@
 use std::collections::VecDeque;
 
 use tau_client::BlobDownload;
-use tau_proto::{BlobError, BlobKey, BlobOp, BlobValue};
+use tau_proto::{BlobError, BlobKey, BlobOp, BlobValue, ToolUseBlob};
 use tau_provider_codex::image_generation::MAX_INPUT_BYTES;
+
+/// Verified originals and their UI labels, both in attachment order.
+pub(super) struct ResolvedInputs {
+    /// Original payloads to send to the selected provider.
+    pub(super) originals: Vec<Vec<u8>>,
+    /// Status-row labels that never go to the selected provider.
+    pub(super) labels: Vec<ToolUseBlob>,
+}
 
 /// One call's ordered original resolution, before selected-account dispatch.
 pub(super) struct Inputs {
@@ -14,6 +22,8 @@ pub(super) struct Inputs {
     download: BlobDownload,
     /// Verified originals, never preview bytes or caller-provided metadata.
     originals: Vec<Vec<u8>>,
+    /// Display labels for the corresponding originals, in attachment order.
+    labels: Vec<ToolUseBlob>,
     /// Completed original bytes charged against the aggregate allowance.
     completed_bytes: usize,
 }
@@ -27,6 +37,7 @@ impl Inputs {
             remaining,
             download,
             originals: Vec::new(),
+            labels: Vec::new(),
             completed_bytes: 0,
         }
     }
@@ -49,9 +60,11 @@ impl Inputs {
             && let Some(key) = self.remaining.pop_front()
         {
             let finished = std::mem::replace(&mut self.download, BlobDownload::new(key));
+            let label = finished.descriptor().expect("completed original").into();
             let bytes = finished.into_bytes()?;
             self.completed_bytes += bytes.len();
             self.originals.push(bytes);
+            self.labels.push(label);
         }
         Ok(())
     }
@@ -62,8 +75,17 @@ impl Inputs {
     }
 
     /// Moves only digest-verified originals whose Close was acknowledged.
-    pub(super) fn into_originals(mut self) -> Result<Vec<Vec<u8>>, BlobError> {
+    pub(super) fn into_originals(mut self) -> Result<ResolvedInputs, BlobError> {
+        self.labels.push(
+            self.download
+                .descriptor()
+                .expect("completed original")
+                .into(),
+        );
         self.originals.push(self.download.into_bytes()?);
-        Ok(self.originals)
+        Ok(ResolvedInputs {
+            originals: self.originals,
+            labels: self.labels,
+        })
     }
 }

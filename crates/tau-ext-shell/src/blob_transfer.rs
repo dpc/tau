@@ -16,6 +16,7 @@ use tau_client::{BlobClient, BlobDownload, BlobUpload};
 use tau_proto::{
     BLOB_MAX_BYTES, BlobError, BlobReference, BlobRequestId, BlobResult, CborValue, Event,
     HarnessOutputMessage, ToolCancelled, ToolError, ToolResult, ToolResultKind, ToolStarted,
+    ToolUseBlob,
 };
 
 use crate::Output;
@@ -157,6 +158,8 @@ enum Transfer {
     },
     /// Verified bytes are being written to a private local temporary file.
     ImportWriting {
+        /// Verified input link and its original filename.
+        source: ToolUseBlob,
         /// Original invocation identity.
         invoke: ToolStarted,
         /// Lifecycle retained until terminal publication.
@@ -333,6 +336,7 @@ impl BlobTransferManager {
                     dispatch: _dispatch,
                 } => {
                     let Some(Transfer::ImportWriting {
+                        source,
                         invoke,
                         lifecycle,
                         cancel,
@@ -359,7 +363,8 @@ impl BlobTransferManager {
                             if let Some(mime_type) = &temp.mime_type {
                                 entries.push(text_entry("mime_type", mime_type.clone()));
                             }
-                            let reported = report_result(output, &invoke, CborValue::Map(entries));
+                            let reported =
+                                report_result(output, &invoke, CborValue::Map(entries), source);
                             if reported {
                                 let _ = temp.publish();
                             }
@@ -479,7 +484,7 @@ impl BlobTransferManager {
                     ),
                     text_entry("blob", descriptor.key.to_string()),
                 ];
-                report_result(output, &invoke, CborValue::Map(entries));
+                report_result(output, &invoke, CborValue::Map(entries), descriptor.into());
                 lifecycle.finish();
             }
             Transfer::Import {
@@ -490,11 +495,11 @@ impl BlobTransferManager {
                 download,
                 continuation,
             } if download.next_op().is_none() => {
-                let identity = download
+                let descriptor = download
                     .descriptor()
-                    .expect("completed download descriptor")
-                    .identity
-                    .clone();
+                    .expect("completed download descriptor");
+                let source = descriptor.into();
+                let identity = descriptor.identity.clone();
                 let size = download
                     .into_bytes()
                     .map(|bytes| (bytes.len() as u64, bytes));
@@ -515,6 +520,7 @@ impl BlobTransferManager {
                         self.transfers.insert(
                             call_id.clone(),
                             Transfer::ImportWriting {
+                                source,
                                 invoke: invoke.clone(),
                                 lifecycle: lifecycle.clone(),
                                 cancel: Arc::clone(&cancel),
@@ -1151,7 +1157,12 @@ fn finish_error(output: &Output, transfer: Transfer, message: String) {
     lifecycle.finish();
 }
 
-fn report_result(output: &Output, invoke: &ToolStarted, result: CborValue) -> bool {
+fn report_result(
+    output: &Output,
+    invoke: &ToolStarted,
+    result: CborValue,
+    blob: ToolUseBlob,
+) -> bool {
     let mut display = ok_display(
         tau_proto::cbor_text_field(&result, "path").unwrap_or_else(|| invocation_args(invoke)),
     );
@@ -1159,12 +1170,10 @@ fn report_result(output: &Output, invoke: &ToolStarted, result: CborValue) -> bo
         tau_proto::cbor_int_field(&result, "size").and_then(|size| u64::try_from(size).ok());
     let reference = tau_proto::cbor_text_field(&result, "blob")
         .or_else(|| tau_proto::cbor_text_field(&invoke.arguments, "key"));
-    if let Some(key) = reference
-        .as_deref()
-        .and_then(|reference| tau_proto::parse_blob_reference(reference).ok())
-    {
-        display.info_chips.push(tau_proto::blob_uri(&key));
+    if blob.filename.as_deref() == Some(display.args.as_str()) {
+        display.args.clear();
     }
+    display.blobs.push(blob);
     display.payload = reference.map(|reference| tau_proto::ToolUsePayload::Text {
         text: format!("blob: {reference}"),
     });

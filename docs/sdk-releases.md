@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Tool status displays can set `ToolUseState.blobs` to show named blob links
+and `blob_output` to distinguish an output from its inputs. Both fields can
+be omitted; exhaustive Rust struct literals must initialize them.
+
 Update both harness and client to protocol 30.3 to prevent duplicate execution
 after a tool name collision. SDK tool handlers skip observer deliveries
 automatically. Raw executors can use `EventDelivery::executable_tool_start()`;

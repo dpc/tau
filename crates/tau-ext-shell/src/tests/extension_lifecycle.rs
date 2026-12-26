@@ -485,9 +485,9 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
         Some(if directory { "directory" } else { "file" })
     );
     let display = export.display.as_ref().expect("export display");
-    let locator = tau_proto::blob_uri(&key);
     assert_eq!(display.args, source_text);
-    assert_eq!(display.info_chips, [locator.as_str()]);
+    assert_eq!(display.blobs, [(&descriptor).into()]);
+    assert_eq!(display.blob_output, None);
     assert_eq!(display.stats.bytes, None);
     assert_eq!(display.status, tau_proto::ToolUseStatus::Success);
     assert_eq!(
@@ -506,7 +506,7 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
         ))
         .expect("import");
     writer.flush().expect("flush import");
-    assert_pending(&mut reader, "import-call", &locator);
+    assert_pending(&mut reader, "import-call", &tau_proto::blob_uri(&key));
     let open = next_blob_request(&mut reader);
     let open = if !directory && !preencoded {
         retry_busy_blob_op(&mut reader, &mut writer, open)
@@ -581,7 +581,8 @@ fn blob_roundtrip(directory: bool, preencoded: bool) {
     }
     let display = imported.display.as_ref().expect("import display");
     assert_eq!(display.args, path.display().to_string());
-    assert_eq!(display.info_chips, [locator.as_str()]);
+    assert_eq!(display.blobs, [(&descriptor).into()]);
+    assert_eq!(display.blob_output, None);
     assert_eq!(display.stats.bytes, Some(original.len() as u64));
     assert_eq!(display.status, tau_proto::ToolUseStatus::Success);
     assert_eq!(
