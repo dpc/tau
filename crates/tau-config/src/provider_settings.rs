@@ -7,7 +7,7 @@ use std::io::{self, Read as _};
 use std::path::Path;
 
 use serde::Serialize;
-use tau_proto::{ExtensionDataPath, ProviderName};
+use tau_proto::ExtensionDataPath;
 
 mod instance_lock;
 
@@ -61,7 +61,6 @@ pub fn read_provider_profile(
     Ok(contents)
 }
 
-#[cfg(unix)]
 fn open_provider_profile(
     path: &Path,
     leaf_symlink_policy: ProviderProfileLeafSymlinkPolicy,
@@ -76,14 +75,6 @@ fn open_provider_profile(
         .read(true)
         .custom_flags(libc::O_NONBLOCK | no_follow)
         .open(path)
-}
-
-#[cfg(not(unix))]
-fn open_provider_profile(
-    path: &Path,
-    _leaf_symlink_policy: ProviderProfileLeafSymlinkPolicy,
-) -> io::Result<File> {
-    File::open(path)
 }
 
 /// The only credential slots owned by a built-in provider profile.
@@ -205,6 +196,17 @@ pub enum ProviderCredential {
     Keyless,
 }
 
+impl ProviderCredential {
+    /// Serialize the selected authentication mode into provider settings JSON.
+    #[must_use]
+    pub fn to_value(&self) -> serde_json::Value {
+        match self {
+            Self::Stored(reference) => reference.to_value(),
+            Self::Keyless => serde_json::json!({"kind": "none"}),
+        }
+    }
+}
+
 /// Error returned for an invalid stored or keyless provider credential
 /// selection.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -313,10 +315,9 @@ struct SerializedReference<'a> {
 /// Parse the only credential reference form accepted in one provider settings
 /// object. The caller retains ownership of all non-credential settings fields.
 pub fn parse_provider_credential_reference(
-    _provider: &ProviderName,
     settings: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<ProviderCredentialReference, ProviderCredentialError> {
-    match parse_provider_credential(_provider, settings)? {
+    match parse_provider_credential(settings)? {
         ProviderCredential::Stored(reference) => Ok(reference),
         ProviderCredential::Keyless => Err(invalid(
             "provider settings select keyless authentication".to_owned(),
@@ -326,7 +327,6 @@ pub fn parse_provider_credential_reference(
 
 /// Parse the closed stored-credential or explicitly keyless provider schema.
 pub fn parse_provider_credential(
-    _provider: &ProviderName,
     settings: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<ProviderCredential, ProviderCredentialError> {
     if settings.contains_key("auth")
@@ -385,9 +385,8 @@ pub fn parse_provider_credential(
             let name = source
                 .get("name")
                 .and_then(serde_json::Value::as_str)
-                .filter(|name| crate::secret_sources::validate_secret_name(name).is_ok())
                 .ok_or_else(|| invalid("provider credential source is invalid".to_owned()))?;
-            Some(name.to_owned())
+            Some(name)
         }
         Some(_) => {
             return Err(invalid(
@@ -400,8 +399,7 @@ pub fn parse_provider_credential(
             "provider credential reference has unknown fields".to_owned(),
         ));
     }
-    ProviderCredentialReference::new(identity, slot, named_source.as_deref())
-        .map(ProviderCredential::Stored)
+    ProviderCredentialReference::new(identity, slot, named_source).map(ProviderCredential::Stored)
 }
 
 #[cfg(test)]

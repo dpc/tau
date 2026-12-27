@@ -46,7 +46,7 @@ fn registration_survives_unfinished_model_selection() {
     let retained = store.snapshot(&instance).expect("retained");
     assert_eq!(retained.profiles.len(), 1);
     let (profile, crate::ProviderCredential::Stored(reference)) =
-        crate::parse_settings_profile(&name, &retained.profiles[0].contents).expect("profile")
+        crate::parse_settings_profile(&retained.profiles[0].contents).expect("profile")
     else {
         panic!("stored registration");
     };
@@ -128,7 +128,7 @@ fn model_selection_preserves_concurrent_rotation_and_logout() {
         let selected = store.snapshot(&instance).expect("picker snapshot");
         let previous = &selected.profiles[0];
         let (_, crate::ProviderCredential::Stored(reference)) =
-            crate::parse_settings_profile(&name, &previous.contents).expect("profile")
+            crate::parse_settings_profile(&previous.contents).expect("profile")
         else {
             panic!("stored registration");
         };
@@ -180,8 +180,7 @@ fn model_selection_preserves_concurrent_rotation_and_logout() {
         );
         let configured = store.snapshot(&instance).expect("settings");
         let (BuiltinProviderProfile::ChatgptPlan(profile), _) =
-            crate::parse_settings_profile(&name, &configured.profiles[0].contents)
-                .expect("profile")
+            crate::parse_settings_profile(&configured.profiles[0].contents).expect("profile")
         else {
             panic!("plan");
         };

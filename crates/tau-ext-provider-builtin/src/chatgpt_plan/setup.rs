@@ -37,7 +37,7 @@ pub(crate) fn add(
     let snapshot = store.snapshot(instance)?;
     let existing = snapshot.profiles.iter().find(|profile| profile.provider == name)
         .map(|profile| -> Result<Credential, Box<dyn std::error::Error>> {
-            let (parsed, reference) = crate::parse_settings_profile(&name, profile.settings()?)
+            let (parsed, reference) = crate::parse_settings_profile(profile.settings()?)
                 .map_err(|_| "invalid existing provider profile")?;
             if !matches!(parsed, BuiltinProviderProfile::ChatgptPlan(_)) {
                 return Err("Use a separate provider name; existing non-plan credentials are not imported".into());
@@ -132,7 +132,7 @@ fn retain_registration(
         .find(|profile| profile.provider == *name)
     {
         let (BuiltinProviderProfile::ChatgptPlan(_), crate::ProviderCredential::Stored(reference)) =
-            crate::parse_settings_profile(name, previous.settings()?)
+            crate::parse_settings_profile(previous.settings()?)
                 .map_err(|_| "invalid previous registration")?
         else {
             return Err("existing provider is not a ChatGPT plan registration".into());
@@ -192,7 +192,7 @@ fn publish_registration(
     let mut selected = None;
     if let Some(previous) = previous {
         let (_, crate::ProviderCredential::Stored(reference)) =
-            crate::parse_settings_profile(name, previous.settings()?)
+            crate::parse_settings_profile(previous.settings()?)
                 .map_err(|_| "invalid previous registration")?
         else {
             return Err("existing registration has no stored credential".into());
@@ -306,7 +306,7 @@ pub(crate) fn logout(
     let [profile] = profiles.as_slice() else {
         return Err("provider profile is missing or duplicated".into());
     };
-    let (parsed, reference) = crate::parse_settings_profile(&name, profile.settings()?)
+    let (parsed, reference) = crate::parse_settings_profile(profile.settings()?)
         .map_err(|_| "invalid provider profile")?;
     if !matches!(parsed, BuiltinProviderProfile::ChatgptPlan(_)) {
         return Ok(false);

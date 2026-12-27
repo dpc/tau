@@ -1203,13 +1203,12 @@ fn offer_login_for_existing_config_profile_in(
     if profile.source != setup_store::ProfileSource::Config {
         return Ok(false);
     }
-    let (parsed, credential) =
-        parse_settings_profile(name, profile.settings()?).map_err(|reason| {
-            format!(
-                "provider profile '{name}' is invalid: {reason} (source=config, path={})",
-                profile.path.display()
-            )
-        })?;
+    let (parsed, credential) = parse_settings_profile(profile.settings()?).map_err(|reason| {
+        format!(
+            "provider profile '{name}' is invalid: {reason} (source=config, path={})",
+            profile.path.display()
+        )
+    })?;
     if !matches!(parsed, BuiltinProviderProfile::Chatgpt(_)) {
         return Err(format!("provider '{name}' already exists in config").into());
     }
@@ -1304,14 +1303,13 @@ fn login_profile(
             );
         }
     };
-    let (parsed, credential) =
-        parse_settings_profile(name, profile.settings()?).map_err(|reason| {
-            format!(
-                "provider profile '{name}' is invalid: {reason} (source={}, path={})",
-                profile.source.label(),
-                profile.path.display()
-            )
-        })?;
+    let (parsed, credential) = parse_settings_profile(profile.settings()?).map_err(|reason| {
+        format!(
+            "provider profile '{name}' is invalid: {reason} (source={}, path={})",
+            profile.source.label(),
+            profile.path.display()
+        )
+    })?;
     let ProviderCredential::Stored(reference) = credential else {
         return Err(
             format!("provider profile '{name}' is keyless and does not require login").into(),
@@ -1585,15 +1583,15 @@ fn cmd_list_from_store(
         .into_iter()
         .filter(|profile| source_filter.is_none_or(|wanted| wanted == profile.source))
     {
-        let (parsed, credential) = parse_settings_profile(&profile.provider, profile.settings()?)
-            .map_err(|reason| {
-            format!(
-                "provider profile '{}' is invalid: {reason} (source={}, path={})",
-                profile.provider,
-                profile.source.label(),
-                profile.path.display()
-            )
-        })?;
+        let (parsed, credential) =
+            parse_settings_profile(profile.settings()?).map_err(|reason| {
+                format!(
+                    "provider profile '{}' is invalid: {reason} (source={}, path={})",
+                    profile.provider,
+                    profile.source.label(),
+                    profile.path.display()
+                )
+            })?;
         displayed += 1;
         let name = &profile.provider;
         let source = profile.source.label();
@@ -2179,40 +2177,34 @@ fn provider_setup_payload(
     ) {
         return Err("OpenRouter requires an API key".into());
     }
-    let reference = (!keyless)
-        .then(|| {
-            ProviderCredentialReference::new(
-                ProviderCredentialIdentity::random(),
-                slot,
-                match api_key_source.as_ref() {
-                    Some(
-                        ApiKeySource::ConfiguredNamed { name, .. }
-                        | ApiKeySource::DeferredNamed { name },
-                    ) => Some(name.as_str()),
-                    None | Some(ApiKeySource::Direct(_) | ApiKeySource::Keyless) => None,
-                },
-            )
-        })
-        .transpose()?;
-    object.insert(
-        "credential".to_owned(),
-        reference.as_ref().map_or_else(
-            || serde_json::json!({"kind": "none"}),
-            ProviderCredentialReference::to_value,
-        ),
-    );
+    let credential = if keyless {
+        ProviderCredential::Keyless
+    } else {
+        ProviderCredential::Stored(ProviderCredentialReference::new(
+            ProviderCredentialIdentity::random(),
+            slot,
+            match api_key_source.as_ref() {
+                Some(
+                    ApiKeySource::ConfiguredNamed { name, .. }
+                    | ApiKeySource::DeferredNamed { name },
+                ) => Some(name.as_str()),
+                None | Some(ApiKeySource::Direct(_) | ApiKeySource::Keyless) => None,
+            },
+        )?)
+    };
+    object.insert("credential".to_owned(), credential.to_value());
     Ok(ProviderSetupPayload {
         settings: serde_json::to_vec_pretty(&settings)?,
-        credential: match reference {
-            None => setup_store::CredentialSetup::Keyless,
-            Some(reference)
+        credential: match credential {
+            ProviderCredential::Keyless => setup_store::CredentialSetup::Keyless,
+            ProviderCredential::Stored(reference)
                 if matches!(api_key_source, Some(ApiKeySource::DeferredNamed { .. })) =>
             {
                 setup_store::CredentialSetup::DeferredNamed {
                     path: reference.path().clone(),
                 }
             }
-            Some(reference) => setup_store::CredentialSetup::Stored {
+            ProviderCredential::Stored(reference) => setup_store::CredentialSetup::Stored {
                 secret: setup_store::SecretWrite {
                     path: reference.path().clone(),
                     contents: setup_store::SecretBytes::new(
@@ -2289,12 +2281,11 @@ fn insert_settings_profile(
     name: ProviderName,
     contents: &[u8],
 ) -> Result<(), ProviderSettingsValidationError> {
-    let (profile, credential) = parse_settings_profile(&name, contents).map_err(|reason| {
-        ProviderSettingsValidationError {
+    let (profile, credential) =
+        parse_settings_profile(contents).map_err(|reason| ProviderSettingsValidationError {
             provider: name.clone(),
             reason,
-        }
-    })?;
+        })?;
     profiles.credentials.insert(name.clone(), credential);
     profiles.providers.insert(name, profile);
     Ok(())
@@ -2319,7 +2310,6 @@ fn validate_configure_settings(
 }
 
 fn parse_settings_profile(
-    name: &ProviderName,
     contents: &[u8],
 ) -> Result<(BuiltinProviderProfile, ProviderCredential), ProviderSettingsValidationReason> {
     let mut value: serde_json::Value = serde_json::from_slice(contents)
@@ -2334,7 +2324,7 @@ fn parse_settings_profile(
         return Err(ProviderSettingsValidationReason::CredentialFieldsPresent);
     }
     reject_obsolete_local_summary_fields(object)?;
-    let credential = parse_provider_credential(name, object)
+    let credential = parse_provider_credential(object)
         .map_err(|_| ProviderSettingsValidationReason::InvalidCredentialReference)?;
     object
         .remove("credential")

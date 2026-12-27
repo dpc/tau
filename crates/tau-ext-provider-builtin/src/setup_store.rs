@@ -1252,7 +1252,7 @@ fn credential_from_settings(profile: &SetupProfile) -> path_std_io::Result<Provi
             "provider profile is not a JSON object",
         )
     })?;
-    parse_provider_credential(&profile.provider, settings)
+    parse_provider_credential(settings)
         .map_err(|error| path_std_io::Error::new(path_std_io::ErrorKind::InvalidData, error))
 }
 

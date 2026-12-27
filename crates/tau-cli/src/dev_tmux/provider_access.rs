@@ -304,7 +304,7 @@ fn copy_provider_target(
     let object = value.as_object().ok_or_else(|| {
         CliError::Participant("opted-in provider profile is not a JSON object".to_owned())
     })?;
-    let credential = parse_provider_credential(&target.provider, object)
+    let credential = parse_provider_credential(object)
         .map_err(|error| CliError::Participant(error.to_string()))?;
     let mut scratch_settings = settings;
     if let ProviderCredential::Stored(reference) = credential {

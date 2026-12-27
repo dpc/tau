@@ -29,8 +29,7 @@ fn forwarded_chatgpt_rejects_nonlocal_or_credentialed_settings() {
         let mut profile = settings(Path::new("/local/socket"));
         profile[key] = value;
         assert!(
-            parse_settings_profile(&ProviderName::new("bench"), profile.to_string().as_bytes())
-                .is_err(),
+            parse_settings_profile(profile.to_string().as_bytes()).is_err(),
             "{key}"
         );
     }
@@ -47,10 +46,9 @@ fn forwarded_chatgpt_negotiates_catalog_and_backend_per_model() {
     ]);
     let name = ProviderName::new("bench");
     profile["lite_models"] = json!(["gpt-5.3-codex"]);
-    assert!(parse_settings_profile(&name, profile.to_string().as_bytes()).is_err());
+    assert!(parse_settings_profile(profile.to_string().as_bytes()).is_err());
     profile["lite_models"] = json!(["gpt-5.6-sol", "gpt-6.2-sol"]);
-    let (profile, _) =
-        parse_settings_profile(&name, profile.to_string().as_bytes()).expect("profile");
+    let (profile, _) = parse_settings_profile(profile.to_string().as_bytes()).expect("profile");
     let mut profiles = BuiltinProviderProfiles::default();
     profiles.providers.insert(name.clone(), profile);
     for rules in [
@@ -89,7 +87,7 @@ fn forwarded_chatgpt_chains_native_turns_on_one_keyless_unix_socket() {
     let listener = UnixListener::bind(&path).expect("listen");
     let name = ProviderName::new("bench");
     let (profile, credential) =
-        parse_settings_profile(&name, settings(&path).to_string().as_bytes()).expect("profile");
+        parse_settings_profile(settings(&path).to_string().as_bytes()).expect("profile");
     let mut profiles = BuiltinProviderProfiles::default();
     profiles.providers.insert(name.clone(), profile);
     profiles.credentials.insert(name, credential);

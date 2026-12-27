@@ -12,9 +12,9 @@ use tau_config::provider_profile_inheritance::{
     declared_provider_profile_parent, has_provider_profile_parent,
 };
 use tau_config::provider_settings::{
-    MAX_PROVIDER_PROFILE_FILES, MAX_PROVIDER_PROFILE_SNAPSHOT_BYTES, ProviderCredential,
-    ProviderCredentialReference, ProviderCredentialSlot, ProviderProfileLeafSymlinkPolicy,
-    ProviderSettingsInstanceLock, parse_provider_credential, read_provider_profile,
+    MAX_PROVIDER_PROFILE_FILES, MAX_PROVIDER_PROFILE_SNAPSHOT_BYTES, ProviderCredentialReference,
+    ProviderCredentialSlot, ProviderProfileLeafSymlinkPolicy, ProviderSettingsInstanceLock,
+    parse_provider_credential_reference, read_provider_profile,
 };
 use tau_config::secret_sources::{SecretSourceError, SecretSources, resolve_declared_secret};
 use tau_config::settings::BuiltinComponentIdentity;
@@ -244,11 +244,7 @@ fn api_key_binding(
     let profile = ProviderName::try_new(file_name.trim_end_matches(".json").to_owned())
         .expect("bounded settings loader validates provider file names");
     let settings = serde_json::from_slice::<serde_json::Value>(contents).ok()?;
-    let ProviderCredential::Stored(reference) =
-        parse_provider_credential(&profile, settings.as_object()?).ok()?
-    else {
-        return None;
-    };
+    let reference = parse_provider_credential_reference(settings.as_object()?).ok()?;
     (reference.slot() == ProviderCredentialSlot::ApiKey).then_some((profile, reference))
 }
 

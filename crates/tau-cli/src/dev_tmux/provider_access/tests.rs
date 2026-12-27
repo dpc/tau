@@ -264,8 +264,7 @@ fn assert_named_source_becomes_scratch_snapshot(config_owned: bool) {
     assert!(scratch_value["credential"].get("source").is_none());
     let scratch_object = scratch_value.as_object().expect("scratch object");
     let ProviderCredential::Stored(reference) =
-        parse_provider_credential(&tau_proto::ProviderName::new("deepseek"), scratch_object)
-            .expect("scratch credential")
+        parse_provider_credential(scratch_object).expect("scratch credential")
     else {
         panic!("scratch credential must remain stored");
     };

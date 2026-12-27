@@ -880,7 +880,6 @@ fn keyless_cache_refresh_hands_off_without_a_secret() {
             let mut profiles = BuiltinProviderProfiles::default();
             let name = prompt().model.provider;
             let (profile, credential) = parse_settings_profile(
-                &name,
                 br#"{
                 "kind":"forwarded_chatgpt","credential":{"kind":"none"},
                 "unix_socket":"/local/socket","base_url":"http://localhost/v1",

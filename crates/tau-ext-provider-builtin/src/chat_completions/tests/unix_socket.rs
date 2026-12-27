@@ -38,11 +38,9 @@ fn settings(socket: &Path, base_url: &str) -> Value {
 }
 
 fn parse_profile(settings: &Value) -> ChatCompletionsProvider {
-    let (profile, credential) = parse_settings_profile(
-        &ProviderName::new("local"),
-        &serde_json::to_vec(settings).expect("serialize settings"),
-    )
-    .expect("valid profile");
+    let (profile, credential) =
+        parse_settings_profile(&serde_json::to_vec(settings).expect("serialize settings"))
+            .expect("valid profile");
     assert_eq!(credential, ProviderCredential::Keyless);
     let BuiltinProviderProfile::ChatCompletions(profile) = profile else {
         panic!("not a Chat Completions profile");
@@ -725,11 +723,8 @@ fn unix_socket_profile_validation_is_opt_in() {
     ] {
         let profile = settings(Path::new(socket), url);
         assert!(
-            parse_settings_profile(
-                &ProviderName::new("local"),
-                &serde_json::to_vec(&profile).expect("serialize settings"),
-            )
-            .is_err()
+            parse_settings_profile(&serde_json::to_vec(&profile).expect("serialize settings"))
+                .is_err()
         );
     }
     let mut profile = settings(Path::new("/run/llama.sock"), "https://localhost/v1");

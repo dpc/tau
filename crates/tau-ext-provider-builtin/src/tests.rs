@@ -500,8 +500,7 @@ fn provider_list_shows_actionable_chatgpt_login_remediation() {
         .contents;
     let expected_remediation =
         "login: tau provider --extension provider-work login portable-chatgpt";
-    let (_, credential) =
-        parse_settings_profile(&provider, &settings).expect("valid profile credential");
+    let (_, credential) = parse_settings_profile(&settings).expect("valid profile credential");
     let ProviderCredential::Stored(reference) = credential else {
         panic!("ChatGPT profile requires stored credentials");
     };
@@ -839,7 +838,6 @@ fn provider_setup_component_identity_is_exact() {
 /// path, while omission and unsupported keyless provider kinds fail closed.
 #[test]
 fn provider_settings_accept_only_explicit_supported_keyless_profiles() {
-    let provider = ProviderName::new("local");
     let settings = serde_json::to_vec(&serde_json::json!({
         "kind": "chat_completions",
         "models": [{"id": "local-model"}],
@@ -847,7 +845,7 @@ fn provider_settings_accept_only_explicit_supported_keyless_profiles() {
     }))
     .expect("keyless settings");
     let (profile, credential) =
-        parse_settings_profile(&provider, &settings).expect("explicit keyless profile");
+        parse_settings_profile(&settings).expect("explicit keyless profile");
     assert!(matches!(
         profile,
         BuiltinProviderProfile::ChatCompletions(_)
@@ -861,7 +859,7 @@ fn provider_settings_accept_only_explicit_supported_keyless_profiles() {
     }))
     .expect("keyless Responses settings");
     assert!(matches!(
-        parse_settings_profile(&provider, &responses),
+        parse_settings_profile(&responses),
         Ok((
             BuiltinProviderProfile::Responses(_),
             ProviderCredential::Keyless
@@ -884,11 +882,8 @@ fn provider_settings_accept_only_explicit_supported_keyless_profiles() {
         }),
     ] {
         assert!(
-            parse_settings_profile(
-                &provider,
-                &serde_json::to_vec(&invalid).expect("invalid settings")
-            )
-            .is_err()
+            parse_settings_profile(&serde_json::to_vec(&invalid).expect("invalid settings"))
+                .is_err()
         );
     }
 }
@@ -1105,14 +1100,13 @@ fn credential_records_validate_versions_while_decoding() {
 /// select a slot inconsistent with the provider kind.
 #[test]
 fn provider_settings_credential_reference_is_authoritative_and_exact() {
-    let provider = ProviderName::new("chatgpt");
     for settings in [
         br#"{"kind":"chatgpt","credential":{"kind":"oauth","secret_path":"providers/other/oauth.json"}}"#
             .as_slice(),
         br#"{"kind":"chatgpt","credential":{"kind":"api_key","secret_path":"providers/chatgpt/api-key.json"}}"#
             .as_slice(),
     ] {
-        assert!(parse_settings_profile(&provider, settings).is_err());
+        assert!(parse_settings_profile(settings).is_err());
     }
 }
 
@@ -1940,8 +1934,7 @@ fn assert_compact_reconciliation(sibling_before: bool, sibling_after: bool, rota
     };
     let mut profiles = profiles_with_chatgpt_auth(auth.clone());
     let plan = cli_setup_plan("sibling");
-    let (profile, credential) =
-        parse_settings_profile(&sibling, &plan.settings).expect("sibling settings");
+    let (profile, credential) = parse_settings_profile(&plan.settings).expect("sibling settings");
     profiles.providers.insert(sibling.clone(), profile);
     profiles.credentials.insert(sibling.clone(), credential);
     let credential_path = |provider: &ProviderName| match &profiles.credentials[provider] {
@@ -2408,11 +2401,9 @@ fn local_summary_compaction_omission_and_empty_object_match_for_all_provider_kin
             "credential": credential
         });
         let provider_name = ProviderName::new(kind);
-        let (profile, _) = parse_settings_profile(
-            &provider_name,
-            &serde_json::to_vec(&settings).expect("settings JSON"),
-        )
-        .expect("compatible profile");
+        let (profile, _) =
+            parse_settings_profile(&serde_json::to_vec(&settings).expect("settings JSON"))
+                .expect("compatible profile");
         let models = match profile {
             BuiltinProviderProfile::ChatCompletions(provider) => {
                 chat_models_for_provider(&provider_name, &provider)
@@ -2540,8 +2531,7 @@ fn configure_rejects_hosted_tool_capabilities_for_chat_completions_routes() {
             "id": "route/model",
             "hosted_tool_capabilities": []
         }]));
-        parse_settings_profile(&ProviderName::new("route"), &valid)
-            .expect("an empty capability list is valid");
+        parse_settings_profile(&valid).expect("an empty capability list is valid");
         let invalid = settings(serde_json::json!([{
             "id": "route/model",
             "hosted_tool_capabilities": [{

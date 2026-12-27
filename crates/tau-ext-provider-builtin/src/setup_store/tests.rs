@@ -41,9 +41,7 @@ fn provider_inheritance_management_protects_parent_and_effective_settings() {
         .find(|profile| profile.provider == provider())
         .expect("child selected");
     assert_eq!(profile.contents, bytes);
-    assert!(
-        crate::parse_settings_profile(&provider(), profile.settings().expect("resolved")).is_ok()
-    );
+    assert!(crate::parse_settings_profile(profile.settings().expect("resolved")).is_ok());
     let parent_name = tau_proto::ProviderName::new("ren");
     assert!(
         store

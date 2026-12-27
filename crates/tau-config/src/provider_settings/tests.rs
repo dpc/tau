@@ -2,16 +2,12 @@ use std::process::Command;
 
 use super::*;
 
-fn provider() -> ProviderName {
-    ProviderName::new("deepseek")
-}
-
 fn identity() -> ProviderCredentialIdentity {
     ProviderCredentialIdentity::parse("0123456789abcdef0123456789abcdef").expect("identity")
 }
 
 fn parse(value: serde_json::Value) -> Result<ProviderCredentialReference, String> {
-    parse_provider_credential_reference(&provider(), value.as_object().expect("settings object"))
+    parse_provider_credential_reference(value.as_object().expect("settings object"))
         .map_err(|error| error.to_string())
 }
 
@@ -19,26 +15,23 @@ fn parse(value: serde_json::Value) -> Result<ProviderCredentialReference, String
 /// missing marker and keyless objects carrying Secret authority remain invalid.
 #[test]
 fn parses_only_explicit_closed_keyless_credentials() {
-    let keyless = serde_json::json!({"credential": {"kind": "none"}});
+    let marker = ProviderCredential::Keyless.to_value();
+    assert_eq!(marker, serde_json::json!({"kind": "none"}));
+    let keyless = serde_json::json!({"credential": marker});
     assert_eq!(
-        parse_provider_credential(
-            &provider(),
-            keyless.as_object().expect("keyless settings object")
-        )
-        .expect("explicit keyless credential"),
+        parse_provider_credential(keyless.as_object().expect("keyless settings object"))
+            .expect("explicit keyless credential"),
         ProviderCredential::Keyless
     );
+    assert!(parse(keyless).is_err());
     for invalid in [
         serde_json::json!({}),
         serde_json::json!({"credential": {"kind": "none", "identity": "0123456789abcdef0123456789abcdef"}}),
         serde_json::json!({"credential": {"kind": "none", "source": {"kind": "named_secret", "name": "key"}}}),
     ] {
         assert!(
-            parse_provider_credential(
-                &provider(),
-                invalid.as_object().expect("invalid settings object")
-            )
-            .is_err()
+            parse_provider_credential(invalid.as_object().expect("invalid settings object"))
+                .is_err()
         );
     }
 }
@@ -114,18 +107,16 @@ fn rejects_noncanonical_references() {
 /// Proves setup's serializer emits the exact schema accepted by the shared
 /// parser, preventing writer/reader drift.
 #[test]
-fn serialized_reference_round_trips_through_shared_parser() {
+fn serialized_stored_credential_round_trips_through_shared_parser() {
     for source in [None, Some("deepseek_api_key")] {
-        let credential =
+        let credential = ProviderCredential::Stored(
             ProviderCredentialReference::new(identity(), ProviderCredentialSlot::ApiKey, source)
-                .expect("valid reference")
-                .to_value();
-        let parsed = parse(serde_json::json!({"credential": credential})).expect("round trip");
-        assert_eq!(parsed.named_source(), source);
-        assert_eq!(
-            parsed.path(),
-            &ProviderCredentialSlot::ApiKey.path(&identity())
+                .expect("valid reference"),
         );
+        let settings = serde_json::json!({"credential": credential.to_value()});
+        let parsed = parse_provider_credential(settings.as_object().expect("settings object"))
+            .expect("round trip");
+        assert_eq!(parsed, credential);
     }
 }
 

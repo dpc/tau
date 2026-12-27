@@ -42,7 +42,7 @@ pub(crate) fn login_profiles(access: &str, subject: &str) -> BuiltinProviderProf
 /// Parse and hydrate through the same closed settings and Secret machinery.
 fn profiles(credential: &Credential) -> BuiltinProviderProfiles {
     let provider = ProviderName::new("grok");
-    let (profile, reference) = parse_settings_profile(&provider, &settings()).expect("settings");
+    let (profile, reference) = parse_settings_profile(&settings()).expect("settings");
     let mut profiles = BuiltinProviderProfiles {
         providers: BTreeMap::from([(provider.clone(), profile)]),
         credentials: BTreeMap::from([(provider, reference)]),
@@ -121,7 +121,7 @@ fn grok_profile_keeps_credentials_separate_and_declares_exact_snapshot() {
         let wrong = String::from_utf8(settings())
             .expect("UTF-8")
             .replace("grok_oauth", replacement);
-        assert!(parse_settings_profile(&ProviderName::new("grok"), wrong.as_bytes()).is_err());
+        assert!(parse_settings_profile(wrong.as_bytes()).is_err());
     }
 }
 
