@@ -43,7 +43,7 @@ const ATTENTION_GUIDANCE: &str = "### Requesting user attention\n\n\
 const STATUS_GUIDANCE: &str = "### Reporting work status\n\n\
     For substantive work, report `working` once at the start. Use a commentary trailer. Skip the start report for very short tasks.\n\n\
     `tau-status: <state> - <description>`\n\n\
-    End your final response with a `done` trailer when finished. In between, report only meaningful changes, such as `waiting` (you expect an event), `blocked` (you need external help), or returning to `working`. Skip the status trailer on routine updates that leave your status unchanged. Keep descriptions short and understandable on their own. End each trailer line immediately after the last visible character.";
+    Report `done` only when the requested work is complete. In between, report only meaningful changes, such as `waiting` (you expect an event), `blocked` (you need external help), or returning to `working`. If you are still `working` and need to yield, report the actual transition to `waiting`, `blocked`, or `done` first. If you are not `working` and a routine update needs neither a reply nor a status change, end the turn without text or a status trailer. Keep descriptions short and understandable on their own. End each trailer line immediately after the last visible character.";
 const STATUS_TASK: &str = "Exercise current status policy";
 const INVALID_WORKING_TRAILER: &str = "tau-status: working - bad\u{7}label";
 const WORKING_PROSE: &str = "Starting the status policy exercise.";
@@ -802,19 +802,26 @@ impl FakeState {
             },
         ))?;
         let consumes_action = next_progress == expected.len();
-        let terminal_response = if consumes_action {
+        let items = if consumes_action {
             self.watch_progress.remove(&prompt.agent_id);
-            response
+            if response.is_empty() {
+                if !prompt.system_prompt.contains(STATUS_GUIDANCE) {
+                    return Err(self.mismatch(cursor, "quiet watch turn lacks status guidance"));
+                }
+                Vec::new()
+            } else {
+                vec![assistant_message(response)]
+            }
         } else {
             self.watch_progress
                 .insert(prompt.agent_id.clone(), next_progress);
-            "watch notification accepted".to_owned()
+            vec![assistant_message("watch notification accepted".to_owned())]
         };
         Ok(WatchPromptPlan::batch(
             consumes_action,
             Event::ProviderResponseFinishedReported(finished(
                 prompt,
-                vec![assistant_message(terminal_response)],
+                items,
                 ProviderStopReason::EndTurn,
             )),
         ))

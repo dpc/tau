@@ -148,10 +148,16 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
             );
             for guidance in [
                 "### Reporting work status",
-                "Skip the status trailer on routine updates that leave your status unchanged.",
+                "When already calling `exec`, prefer its `status` tool to a separate status message.",
+                "If you are still `working` and need to yield, report the actual transition",
+                "end the turn without text or a status trailer.",
                 "End each trailer line immediately after the last visible character.",
             ] {
-                assert_eq!(prompt.system_prompt.contains(guidance), enabled, "{mode:?}");
+                assert_eq!(
+                    prompt.system_prompt.contains(guidance),
+                    enabled,
+                    "{mode:?}: {guidance}"
+                );
             }
             assert!(
                 !prompt

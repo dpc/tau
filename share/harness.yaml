@@ -613,7 +613,9 @@ agents:
 
                 ## Task coordination
 
-                After dispatching runnable work, yield control. If the requested work is still underway, report `waiting` status; use `done` when requested outcomes are complete. Do not call `wait` solely to await sub-agents progress.
+                After dispatching runnable work, yield control. If progress depends on an expected event, transition to `waiting` before yielding. Use `done` only when the requested outcomes are complete. Do not call `wait` solely to await sub-agent progress.
+
+                When you are not `working` and no status change is needed, end a routine child update silently if it needs no action or user-facing reply: no text, status trailer, or placeholder acknowledgement.
 
                 Assign each sub-agent one coherent task. Reuse it only for follow-ups within that task. Start a fresh agent for unrelated work—even a small read-only check, and even when an existing agent is idle or blocked. Do not repurpose blocked agents.
 

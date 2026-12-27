@@ -494,7 +494,8 @@ pub enum ScenarioActionV2 {
     WatchNotifications {
         /// Ordered logical batch; a pull-only notice rides with its response.
         notifications: Vec<WatchNotificationV2>,
-        /// Complete assistant response after consuming the batch.
+        /// Complete assistant response after consuming the batch, or empty
+        /// for an end turn with no assistant message.
         response: String,
     },
     /// Request the closed Gate 2 relative `workdir("project")` operation.

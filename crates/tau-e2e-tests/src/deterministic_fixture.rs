@@ -112,6 +112,8 @@ enum FixtureMode {
     WaitAllMixed,
     SessionRestore,
     SessionRestoreWatch,
+    /// A main watching a status-enabled coordinator that watches its worker.
+    QuietWatch,
     SessionRestoreMultipleWorkers,
     SessionRestoreInterruptedTool,
     SessionRestoreMixed,
@@ -337,6 +339,29 @@ impl DeterministicFixture {
             fake_provider_bin,
             FixtureToolSurface::default(),
             FixtureMode::SessionRestoreWatch,
+        )
+    }
+
+    /// Creates an observer, a status-enabled coordinator, and a tool-free
+    /// worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if fixture configuration or private state cannot be
+    /// prepared.
+    pub fn new_quiet_watch(
+        name: &str,
+        scenario: &ScenarioV2,
+        fake_provider_bin: impl AsRef<Path>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::new_serialized(
+            name,
+            serde_json::to_value(scenario)?,
+            scenario.lanes.iter().map(|lane| lane.actions.len()).sum(),
+            scenario.lanes.len(),
+            fake_provider_bin,
+            FixtureToolSurface::default(),
+            FixtureMode::QuietWatch,
         )
     }
 
@@ -741,6 +766,7 @@ impl DeterministicFixture {
             mode,
             FixtureMode::SessionRestore
                 | FixtureMode::SessionRestoreWatch
+                | FixtureMode::QuietWatch
                 | FixtureMode::SessionRestoreMultipleWorkers
                 | FixtureMode::SessionRestoreInterruptedTool
                 | FixtureMode::SessionRestoreMixed
@@ -782,7 +808,12 @@ impl DeterministicFixture {
                     },
                 }
             });
-            if mode == FixtureMode::SessionRestoreMultipleWorkers {
+            if mode == FixtureMode::QuietWatch {
+                roles["deterministic-coordinator"] = serde_json::json!({
+                    "model": "fake/test",
+                    "tools": ["agent_start", "status"],
+                });
+            } else if mode == FixtureMode::SessionRestoreMultipleWorkers {
                 let roles = roles
                     .as_object_mut()
                     .expect("literal role configuration is an object");

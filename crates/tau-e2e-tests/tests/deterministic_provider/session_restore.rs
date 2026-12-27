@@ -45,6 +45,8 @@ mod mixed_state;
 mod multiple_workers;
 #[path = "session_restore/observer.rs"]
 mod observer;
+#[path = "session_restore/quiet_watch.rs"]
+mod quiet_watch;
 use observer::{Observed, SessionRestoreObserver};
 
 const SESSION: &str = "deterministic-e2e-session";
