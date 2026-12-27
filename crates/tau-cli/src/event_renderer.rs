@@ -1643,7 +1643,7 @@ impl EventRenderer {
                     if this.skip_provider_event(prepared.event()) {
                         return;
                     }
-                    this.learn_agent_metadata(&prepared);
+                    this.learn_agent_metadata(prepared.event());
                     this.handle_recorded_at_for_visible_agent(&prepared, recorded_at);
                 });
             }
@@ -1670,7 +1670,7 @@ impl EventRenderer {
                     self.handle_deferred_provider_finished(&prepared, recorded_at);
                 } else {
                     let publish = |renderer: &mut Self| {
-                        renderer.learn_agent_metadata(&prepared);
+                        renderer.learn_agent_metadata(prepared.event());
                         renderer.handle_recorded_at_for_visible_agent(&prepared, recorded_at);
                     };
                     if Self::is_lifecycle_terminal(prepared.event()) {
@@ -1699,7 +1699,7 @@ impl EventRenderer {
         let handle = self.resources.handle.terminal_handle();
         self.final_publication_in_progress = true;
         handle.with_redraw_suppressed(|| {
-            self.learn_agent_metadata(prepared);
+            self.learn_agent_metadata(prepared.event());
             self.handle_recorded_at_for_visible_agent(prepared, recorded_at);
         });
         self.final_publication_in_progress = false;
@@ -4690,10 +4690,7 @@ impl EventRenderer {
         let observation = delivery_id
             .zip(presentation_fact(event))
             .filter(|_| self.resources.handle.presentation_observation_interest());
-        if let Event::ProviderResponseFinished(finished) = event {
-            let (_, calls) = prepared
-                .finished()
-                .expect("prepared provider terminal preserves projection");
+        if let Some((finished, calls)) = prepared.finished() {
             let agent_id = &finished.agent_id;
             let selected = self.selection.current_agent_id.is_some()
                 && self.selection.displayed_agent_id.as_ref() == Some(agent_id);
@@ -4826,7 +4823,7 @@ impl EventRenderer {
         if self.replaying_prompt_start
             && let Event::AgentPromptStarted(prompt) = event
         {
-            self.learn_deferred_routing_metadata(&prepared);
+            self.learn_deferred_routing_metadata(event);
             self.handle_recorded_at_for_snapshot_owner(
                 &prepared,
                 recorded_at,
@@ -4862,9 +4859,9 @@ impl EventRenderer {
             .filter(|target_agent_id| self.defers_initial_discovery(target_agent_id));
         let removed_attention = !replay && self.remove_retired_attention(event);
         if deferred_metadata_target.is_none() {
-            self.learn_agent_metadata(&prepared);
+            self.learn_agent_metadata(event);
         } else {
-            self.learn_deferred_routing_metadata(&prepared);
+            self.learn_deferred_routing_metadata(event);
         }
         if removed_attention {
             self.resources.handle.redraw();
@@ -5233,7 +5230,7 @@ impl EventRenderer {
             }
             UiSnapshotOwner::NoAgent => {
                 self.handle_recorded_at_for_hidden_no_agent(
-                    event,
+                    prepared,
                     recorded_at,
                     is_global_message_fact,
                 );
@@ -5308,7 +5305,7 @@ impl EventRenderer {
 
     fn handle_recorded_at_for_hidden_no_agent(
         &mut self,
-        event: &Event,
+        prepared: &PreparedRendererEvent<'_>,
         recorded_at: UnixMicros,
         is_global_message_fact: bool,
     ) {
@@ -5317,8 +5314,7 @@ impl EventRenderer {
             .suppress_selected_delivery_observation();
         self.update_hidden_no_agent_state(|this| {
             this.transcript.ownership.contains_global_message_fact |= is_global_message_fact;
-            let prepared = PreparedRendererEvent::new(event);
-            this.handle_recorded_at_for_visible_agent(&prepared, recorded_at);
+            this.handle_recorded_at_for_visible_agent(prepared, recorded_at);
         });
     }
 
@@ -5398,15 +5394,14 @@ impl EventRenderer {
         );
     }
 
-    fn learn_agent_metadata(&mut self, prepared: &PreparedRendererEvent<'_>) {
-        let event = prepared.event();
+    fn learn_agent_metadata(&mut self, event: &Event) {
         if self.learn_agent_lifecycle_metadata(event) {
             return;
         }
         if self.learn_agent_prompt_metadata(event) {
             return;
         }
-        if self.learn_provider_tool_metadata(prepared) {
+        if self.learn_provider_tool_metadata(event) {
             return;
         }
         if self.learn_shell_metadata(event) {
@@ -5417,8 +5412,7 @@ impl EventRenderer {
 
     /// Retains only ownership correlations needed to route later events while
     /// transcript-visible metadata waits for deferred discovery replay.
-    fn learn_deferred_routing_metadata(&mut self, prepared: &PreparedRendererEvent<'_>) {
-        let event = prepared.event();
+    fn learn_deferred_routing_metadata(&mut self, event: &Event) {
         match event {
             Event::ProviderResponseUpdated(update) => {
                 self.event_owners
@@ -5665,8 +5659,7 @@ impl EventRenderer {
         self.mark_agent_prompt_active(&agent_id, agent_prompt_id);
     }
 
-    fn learn_provider_tool_metadata(&mut self, prepared: &PreparedRendererEvent<'_>) -> bool {
-        let event = prepared.event();
+    fn learn_provider_tool_metadata(&mut self, event: &Event) -> bool {
         match event {
             Event::ProviderResponseFinished(finished) => {
                 self.mark_agent_prompt_inactive(&finished.agent_prompt_id);

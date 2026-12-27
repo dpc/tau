@@ -143,7 +143,7 @@ impl EventRenderer {
             .standalone_shell_terminals
             .insert(finished.command_id.clone());
         let prepared = PreparedRendererEvent::new(&event);
-        self.learn_agent_metadata(&prepared);
+        self.learn_agent_metadata(&event);
         tracing::trace!(
             target: "tau_cli::frontend_progress",
             delivery_id = delivery_id.get(),

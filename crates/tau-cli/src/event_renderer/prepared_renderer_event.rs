@@ -102,7 +102,14 @@ impl DeferredRendererEvent {
     ) -> T {
         match self.inner {
             DeferredRendererEventKind::Ordinary { event, recorded_at } => {
-                run(PreparedRendererEvent::new(&event), recorded_at)
+                debug_assert!(!matches!(event, Event::ProviderResponseFinished(_)));
+                run(
+                    PreparedRendererEvent {
+                        event: &event,
+                        tool_calls: None,
+                    },
+                    recorded_at,
+                )
             }
             DeferredRendererEventKind::ProviderFinished {
                 finished,
