@@ -213,6 +213,8 @@ pub(super) enum Outcome {
     ReaderTaskGone,
     /// The response exceeded a bounded resource ceiling.
     ResponseResourceLimit,
+    /// An ordinary response kept completing reasoning items without progress.
+    ReasoningItemRunLimit,
     /// A text frame was not valid Responses JSON.
     MalformedText,
     /// A provider terminal event completed successfully.
@@ -252,6 +254,7 @@ impl Outcome {
             Self::ResponseIdleTimeout => "response_idle_timeout",
             Self::ReaderTaskGone => "reader_task_gone",
             Self::ResponseResourceLimit => "response_resource_limit",
+            Self::ReasoningItemRunLimit => "reasoning_item_run_limit",
             Self::MalformedText => "malformed_text",
             Self::Completed => "completed",
             Self::WebSocketClosed => "websocket_closed",

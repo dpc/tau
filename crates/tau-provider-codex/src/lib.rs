@@ -545,6 +545,8 @@ impl std::fmt::Display for CodexError {
             common::LlmError::InvalidResponse(_) => {
                 formatter.write_str("provider returned an invalid response")
             }
+            common::LlmError::ResponseResourceLimit
+            | common::LlmError::ReasoningItemRunLimit => self.0.fmt(formatter),
             common::LlmError::Io(_) => formatter.write_str("provider transport failed"),
             common::LlmError::Json(_) => {
                 formatter.write_str("provider returned malformed structured data")

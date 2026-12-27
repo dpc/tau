@@ -31,6 +31,7 @@
 //! back from the reader.
 
 mod envelope_diagnostics;
+mod reasoning_item_run;
 mod request_difference;
 
 use std::future::Future;
@@ -43,6 +44,7 @@ use envelope_diagnostics::{EnvelopeDiagnostics, Outcome};
 use futures_util::Sink as FuturesSink;
 use futures_util::sink::SinkExt;
 use futures_util::stream::{SplitSink, SplitStream, StreamExt};
+use reasoning_item_run::ReasoningItemRun;
 pub use request_difference::configure_request_difference_capture;
 use request_difference::{RequestDifference, RequestIdentity};
 use tau_provider::debug_capture_writer::{ProviderDebugCapture, submit_provider_debug_capture};
@@ -125,20 +127,6 @@ const MAX_WS_EVENT_BYTES: usize = 1024 * 1024;
 const MAX_ATTEMPT_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum logical retained semantic state admitted by one finite attempt.
 const MAX_RETAINED_STATE_BYTES: u64 = 64 * 1024 * 1024;
-/// Fixed content-free error for either finite-attempt resource ceiling.
-const RESPONSE_RESOURCE_LIMIT_ERROR: &str = "Codex WebSocket response resource limit exceeded";
-
-fn response_resource_limit_error() -> LlmError {
-    LlmError::InvalidResponse(RESPONSE_RESOURCE_LIMIT_ERROR.to_owned())
-}
-
-fn is_response_resource_limit(error: &LlmError) -> bool {
-    matches!(
-        error.root_error(),
-        LlmError::InvalidResponse(message) if message == RESPONSE_RESOURCE_LIMIT_ERROR
-    )
-}
-
 fn checked_attempt_response_bytes(current: u64, event: usize) -> Option<u64> {
     current
         .checked_add(u64::try_from(event).ok()?)
@@ -259,7 +247,7 @@ fn apply_ws_json_event_observed_with_limit(
     }
     let retained_state_bytes = projected_retained_state_bytes(state, event, raw_item_json)?;
     if retained_state_limit < retained_state_bytes {
-        return Err(response_resource_limit_error());
+        return Err(LlmError::ResponseResourceLimit);
     }
     let application = apply_parsed_json_event_observed(state, event, raw_item_json, on_update)?;
     state.commit_retained_state_bytes(retained_state_bytes);
@@ -1193,6 +1181,9 @@ impl WsConn {
         }
 
         let mut state = StreamState::new();
+        let mut reasoning_item_run = (execution.response_mode == ResponseMode::Ordinary
+            && envelope.generate != Some(false))
+        .then(ReasoningItemRun::default);
         let mut compact_shape =
             (execution.response_mode == ResponseMode::Compact).then(CompactStreamShape::default);
         state.provider_evidence_mode = execution.evidence_mode;
@@ -1328,7 +1319,7 @@ impl WsConn {
                         self.reader_abort.abort();
                         self.writer_abort.abort();
                         diagnostics.set_outcome(Outcome::ResponseResourceLimit);
-                        return Err(response_resource_limit_error());
+                        return Err(LlmError::ResponseResourceLimit);
                     };
                     state.record_transport_response_bytes(text.len());
                     diagnostics.record_frame(text.len(), read_at, now);
@@ -1401,11 +1392,26 @@ impl WsConn {
                         decoded.raw_item(),
                         MAX_RETAINED_STATE_BYTES,
                         &mut observed_update,
-                    );
-                    if application.as_ref().is_err_and(is_response_resource_limit) {
+                    )
+                    .and_then(|application| {
+                        if let Some(run) = reasoning_item_run.as_mut() {
+                            run.observe(&state, decoded.value())?;
+                        }
+                        Ok(application)
+                    });
+                    let limit_outcome = match &application {
+                        Err(LlmError::ResponseResourceLimit) => {
+                            Some(Outcome::ResponseResourceLimit)
+                        }
+                        Err(LlmError::ReasoningItemRunLimit) => {
+                            Some(Outcome::ReasoningItemRunLimit)
+                        }
+                        _ => None,
+                    };
+                    if let Some(outcome) = limit_outcome {
                         self.reader_abort.abort();
                         self.writer_abort.abort();
-                        diagnostics.set_outcome(Outcome::ResponseResourceLimit);
+                        diagnostics.set_outcome(outcome);
                     }
                     let application = application?;
                     observe_accepted_timing_milestones(private_trace, decoded.value());
@@ -1461,7 +1467,7 @@ impl WsConn {
                     self.reader_abort.abort();
                     self.writer_abort.abort();
                     diagnostics.set_outcome(Outcome::ResponseResourceLimit);
-                    return Err(response_resource_limit_error());
+                    return Err(LlmError::ResponseResourceLimit);
                 }
             }
         }
@@ -1990,6 +1996,8 @@ pub(super) fn run_replay(
     on_update: &mut impl FnMut(&StreamState),
 ) -> Result<StreamState, LlmError> {
     let mut state = StreamState::new();
+    let mut reasoning_item_run =
+        (response_mode == ResponseMode::Ordinary).then(ReasoningItemRun::default);
     let mut compact_shape =
         (response_mode == ResponseMode::Compact).then(CompactStreamShape::default);
     for (index, event) in stream.raw_events.iter().enumerate() {
@@ -2010,6 +2018,9 @@ pub(super) fn run_replay(
             }
         }
         let terminal = apply_ws_replay_decoded_event(&mut state, &decoded, on_update)?;
+        if let Some(run) = reasoning_item_run.as_mut() {
+            run.observe(&state, decoded.value())?;
+        }
         if terminal {
             if index + 1 != stream.raw_events.len() {
                 return Err(super::replay_unconsumed_frames_error(

@@ -124,6 +124,11 @@ pub enum LlmError {
     ReloadableConfig(String),
     /// Provider response was syntactically readable but unsafe to accept.
     InvalidResponse(String),
+    /// A locally enforced WebSocket response size or retained-state limit.
+    ResponseResourceLimit,
+    /// An ordinary response completed too many reasoning items without
+    /// progress.
+    ReasoningItemRunLimit,
     #[allow(dead_code)]
     Io(std::io::Error),
     Json(serde_json::Error),
@@ -164,6 +169,12 @@ impl std::fmt::Display for LlmError {
             Self::Canceled => write!(f, "cancelled by harness"),
             Self::ReloadableConfig(error) => write!(f, "local request construction: {error}"),
             Self::InvalidResponse(error) => write!(f, "invalid provider response: {error}"),
+            Self::ResponseResourceLimit => {
+                f.write_str("Codex WebSocket response resource limit exceeded")
+            }
+            Self::ReasoningItemRunLimit => f.write_str(
+                "Codex response stopped after too many reasoning items without assistant or tool output",
+            ),
             Self::Io(e) => write!(f, "I/O error: {e}"),
             Self::Json(e) => write!(f, "JSON error: {e}"),
             Self::Vcr(e) => write!(f, "VCR error: {e}"),
@@ -195,6 +206,8 @@ impl std::error::Error for LlmError {
             | Self::RequestRejected { .. }
             | Self::Canceled
             | Self::InvalidResponse(_)
+            | Self::ResponseResourceLimit
+            | Self::ReasoningItemRunLimit
             | Self::ReloadableConfig(_)
             | Self::HttpStatus(_, _)
             | Self::HttpStatusRetryAfter(_, _, _)
@@ -322,7 +335,9 @@ impl LlmError {
             | Self::RequestRejected { .. }
             | Self::Canceled => None,
             Self::ReloadableConfig(_) => Some(RetryDecision::new(RetryClass::Auth)),
-            Self::InvalidResponse(_) => None,
+            Self::InvalidResponse(_)
+            | Self::ResponseResourceLimit
+            | Self::ReasoningItemRunLimit => None,
             Self::HttpStatus(code, body) => classify_http_status(*code, body, None),
             Self::HttpStatusRetryAfter(code, body, hint) => {
                 classify_http_status(*code, body, Some(*hint))

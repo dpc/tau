@@ -14,6 +14,7 @@ mod connection_diagnostics;
 mod direct_target_canary;
 mod media_omission;
 mod owner_timing;
+mod reasoning_item_run;
 mod reported;
 mod request_difference;
 mod response_capture;
@@ -1218,8 +1219,14 @@ impl TurnAbort for AbortOnWakerRegistration {
 }
 
 fn test_ws_conn() -> (WsConn, InboundSender, UnboundedReceiver<WsCommand>) {
+    test_ws_conn_with_inbound_capacity(16)
+}
+
+fn test_ws_conn_with_inbound_capacity(
+    capacity: usize,
+) -> (WsConn, InboundSender, UnboundedReceiver<WsCommand>) {
     let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel();
-    let (inbound_tx, inbound_rx) = mpsc::channel(16);
+    let (inbound_tx, inbound_rx) = mpsc::channel(capacity);
     let inbound_control = Arc::new(InboundControl::new());
     let inbound_sender = InboundSender {
         tx: inbound_tx,
@@ -2889,10 +2896,7 @@ fn production_fragmented_message_accepts_equality_and_retires_on_excess() {
             first: excess[..midpoint].to_owned(),
             second: excess[midpoint..].to_owned(),
         });
-    assert!(matches!(
-        result,
-        Err(LlmError::InvalidResponse(message)) if message == RESPONSE_RESOURCE_LIMIT_ERROR
-    ));
+    assert!(matches!(result, Err(LlmError::ResponseResourceLimit)));
     assert!(reader_retired && writer_retired);
 }
 
@@ -2910,10 +2914,7 @@ fn production_frame_accepts_equality_and_retires_on_excess() {
     let (result, reader_retired, writer_retired) = run_local_resource_script(ServerScript::Frames(
         vec![padded_json(completion, MAX_WS_EVENT_BYTES + 1)],
     ));
-    assert!(matches!(
-        result,
-        Err(LlmError::InvalidResponse(message)) if message == RESPONSE_RESOURCE_LIMIT_ERROR
-    ));
+    assert!(matches!(result, Err(LlmError::ResponseResourceLimit)));
     assert!(reader_retired && writer_retired);
 }
 
@@ -2955,10 +2956,7 @@ fn production_attempt_budget_accepts_equality_and_rejects_first_excess() {
     excess.push("{}".to_owned());
     let (result, reader_retired, writer_retired) =
         run_local_resource_script(ServerScript::Frames(excess));
-    assert!(matches!(
-        result,
-        Err(LlmError::InvalidResponse(message)) if message == RESPONSE_RESOURCE_LIMIT_ERROR
-    ));
+    assert!(matches!(result, Err(LlmError::ResponseResourceLimit)));
     assert!(reader_retired && writer_retired);
 }
 
@@ -3008,11 +3006,7 @@ fn carried_repair_bytes_share_the_production_attempt_budget() {
             &mut |_| {},
         );
         if excess {
-            assert!(matches!(
-                result,
-                Err(LlmError::InvalidResponse(message))
-                    if message == RESPONSE_RESOURCE_LIMIT_ERROR
-            ));
+            assert!(matches!(result, Err(LlmError::ResponseResourceLimit)));
         } else {
             assert_eq!(
                 result
@@ -3049,16 +3043,21 @@ fn retained_state_budget_accepts_equality_and_rejects_before_mutation() {
     let error =
         apply_ws_json_event_with_limit(&mut excess, &event, None, exact - 1, &mut |_| updates += 1)
             .expect_err("first excess is terminal");
-    assert!(matches!(
-        error,
-        LlmError::InvalidResponse(message) if message == RESPONSE_RESOURCE_LIMIT_ERROR
-    ));
+    assert!(matches!(error, LlmError::ResponseResourceLimit));
+    assert_eq!(
+        crate::CodexError(LlmError::ResponseResourceLimit).to_string(),
+        "Codex WebSocket response resource limit exceeded"
+    );
+    assert_eq!(
+        crate::CodexError(LlmError::InvalidResponse("private provider data".into())).to_string(),
+        "provider returned an invalid response"
+    );
     assert!(
-        response_resource_limit_error().retry_decision().is_none(),
+        error.retry_decision().is_none(),
         "resource excess must not enter logical retry"
     );
     assert_eq!(
-        super::super::pool::recovery_decision(&response_resource_limit_error(), false),
+        super::super::pool::recovery_decision(&error, false),
         super::super::pool::RecoveryDecision::Surface,
         "resource excess must not spend transparent repair"
     );
@@ -3125,14 +3124,10 @@ fn citation_retained_bytes_are_admitted_before_message_mutation() {
     let mut excess = StreamState::new();
     let mut updates = 0;
     assert!(matches!(
-        apply_ws_json_event_with_limit(
-            &mut excess,
-            &event,
-            Some(&raw),
-            expected - 1,
-            &mut |_| updates += 1
-        ),
-        Err(LlmError::InvalidResponse(message)) if message == RESPONSE_RESOURCE_LIMIT_ERROR
+        apply_ws_json_event_with_limit(&mut excess, &event, Some(&raw), expected - 1, &mut |_| {
+            updates += 1
+        }),
+        Err(LlmError::ResponseResourceLimit)
     ));
     assert!(excess.output_items.is_empty());
     assert_eq!(excess.admitted_retained_state_bytes(), 0);
@@ -3406,11 +3401,7 @@ fn production_retained_state_limit_accepts_equality_and_rejects_first_excess() {
         state.commit_retained_state_bytes(MAX_RETAINED_STATE_BYTES - growth + u64::from(excess));
         let result = apply_ws_json_event(&mut state, &event, None, &mut |_| {});
         if excess {
-            assert!(matches!(
-                result,
-                Err(LlmError::InvalidResponse(message))
-                    if message == RESPONSE_RESOURCE_LIMIT_ERROR
-            ));
+            assert!(matches!(result, Err(LlmError::ResponseResourceLimit)));
             assert!(state.output_items.is_empty());
             assert!(state.assistant_text_bytes() == 0);
         } else {
@@ -3482,10 +3473,7 @@ fn production_stream_reaches_exact_retained_limit_and_retires_on_excess() {
 
     let (result, reader_retired, writer_retired) =
         run_local_resource_script(ServerScript::Frames(frames(exact_text + 1)));
-    assert!(matches!(
-        result,
-        Err(LlmError::InvalidResponse(message)) if message == RESPONSE_RESOURCE_LIMIT_ERROR
-    ));
+    assert!(matches!(result, Err(LlmError::ResponseResourceLimit)));
     assert!(reader_retired && writer_retired);
 }
 
@@ -3576,11 +3564,10 @@ fn reasoning_summaries_preserve_exact_retained_state_admission() {
             let snapshot = state.output_items_snapshot();
             let mut updates = 0;
             assert!(matches!(
-                apply_ws_json_event_with_limit(
-                    &mut state, &event, None, exact - 1, &mut |_| updates += 1
-                ),
-                Err(LlmError::InvalidResponse(message))
-                    if message == RESPONSE_RESOURCE_LIMIT_ERROR
+                apply_ws_json_event_with_limit(&mut state, &event, None, exact - 1, &mut |_| {
+                    updates += 1
+                }),
+                Err(LlmError::ResponseResourceLimit)
             ));
             assert_eq!(state.output_items_snapshot(), snapshot);
             assert_eq!(state.admitted_retained_state_bytes(), before);
@@ -4014,9 +4001,7 @@ fn tool_reconciliation_retained_limit_matches_live_slots() {
                     panic!("published over limit")
                 })
                 .expect_err("over limit");
-            assert!(
-                matches!(error,LlmError::InvalidResponse(message) if message == RESPONSE_RESOURCE_LIMIT_ERROR)
-            );
+            assert!(matches!(error, LlmError::ResponseResourceLimit));
             assert_eq!(admitted.logical_retained_bytes(), before);
             apply_ws_json_event_with_limit(&mut admitted, &event, None, exact, &mut |_| {})
                 .expect("accept exact projection");
