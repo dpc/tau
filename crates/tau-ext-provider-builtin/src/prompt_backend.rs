@@ -154,21 +154,21 @@ where
             let credential = session.credential(selected, context.runtime.network(), &mut || {
                 TurnAbort::is_aborted(retry_ctx)
             });
-            let mut provider = profile.responses();
-            match credential {
-                Ok(credential) => provider.api_key = credential.access_token()?.to_owned(),
+            let credential = match credential {
+                Ok(credential) => credential,
                 Err(reason) => {
                     return public_backends::finish_chatgpt_credential_failure(
                         agent_prompt_id,
                         prompt,
-                        &provider,
                         reason,
                         writer,
                         retry_ctx,
                         context,
                     );
                 }
-            }
+            };
+            let mut provider = profile.responses();
+            provider.api_key = credential.access_token()?.to_owned();
             handle_public_responses_backend(
                 agent_prompt_id,
                 prompt,

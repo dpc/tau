@@ -277,6 +277,7 @@ pub fn models_for_provider(
 }
 
 /// Runs and samples one finite generic public Responses attempt.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn run_prompt_attempt<S: ProviderReportSink>(
     agent_prompt_id: &tau_proto::AgentPromptId,
@@ -295,34 +296,6 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
         provider,
         model,
         Route::Generic,
-        debug_provider_requests,
-        writer,
-        is_canceled,
-        network,
-        provider_attempt,
-    )
-}
-
-/// Reuse sampling and summary validation with native Grok request policy.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_grok_prompt_attempt<S: ProviderReportSink>(
-    agent_prompt_id: &tau_proto::AgentPromptId,
-    prompt: &tau_proto::AgentPromptCreated,
-    provider: &ResponsesProvider,
-    model: &ResponsesModel,
-    grok: &crate::GrokModel,
-    debug_provider_requests: bool,
-    writer: &mut S,
-    is_canceled: &mut impl FnMut() -> bool,
-    network: &tau_provider::OutboundNetworkPolicy,
-    provider_attempt: tau_proto::ProviderAttempt,
-) -> PromptAttemptOutcome {
-    run_selected_prompt_attempt(
-        agent_prompt_id,
-        prompt,
-        provider,
-        model,
-        Route::Grok(grok),
         debug_provider_requests,
         writer,
         is_canceled,
@@ -891,7 +864,7 @@ fn validate_responses_narrative_output(
     )
 }
 
-pub(crate) fn invalid_compaction(
+fn invalid_compaction(
     agent_prompt_id: &tau_proto::AgentPromptId,
     prompt: &tau_proto::AgentPromptCreated,
     provider: &ResponsesProvider,

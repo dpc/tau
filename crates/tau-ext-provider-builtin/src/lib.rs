@@ -6845,7 +6845,7 @@ fn finish_retry_attempt<S: ProviderReportSink>(
     decision: RetryDecision,
     has_partial_output: bool,
     terminal_backend: Option<ProviderBackend>,
-) -> Result<Option<PromptAttemptRetry>, Box<dyn Error>> {
+) -> Result<PromptAttemptRetry, Box<dyn Error>> {
     clear_partial_backend_response(
         agent_prompt_id,
         prompt,
@@ -6853,14 +6853,14 @@ fn finish_retry_attempt<S: ProviderReportSink>(
         has_partial_output,
         "provider stream interrupted after partial output; preparing retry",
     )?;
-    Ok(Some(PromptAttemptRetry {
+    Ok(PromptAttemptRetry {
         decision,
         live_detail: None,
         canonical_unauthorized: false,
         terminal_backend,
         terminal_accounting: None,
         ws_pool_delta: None,
-    }))
+    })
 }
 
 /// Finishes a cancellation after clearing any rendered partial response.

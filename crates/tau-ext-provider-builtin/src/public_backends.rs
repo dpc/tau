@@ -92,14 +92,12 @@ where
                     context.prior_backend,
                 ),
             )?;
-            if let Some(retry) = retry.as_mut() {
-                retry.live_detail = live_detail.map(crate::LiveRetryDetail::ChatCompletions);
-                retry.terminal_accounting = Some(tau_provider_codex::ResponseAccounting {
-                    usage: accounting.usage,
-                    provider_response_id: accounting.provider_response_id,
-                });
-            }
-            Ok(retry)
+            retry.live_detail = live_detail.map(crate::LiveRetryDetail::ChatCompletions);
+            retry.terminal_accounting = Some(tau_provider_codex::ResponseAccounting {
+                usage: accounting.usage,
+                provider_response_id: accounting.provider_response_id,
+            });
+            Ok(Some(retry))
         }
         ChatCompletionsAttemptOutcome::Canceled { progress, facts } => finish_canceled_attempt(
             agent_prompt_id,
@@ -142,43 +140,18 @@ where
             context.logical_attempt.provider_attempt(),
         );
     }
-    let outcome = match route {
-        responses::Route::Generic => responses::run_prompt_attempt(
-            agent_prompt_id,
-            prompt,
-            provider,
-            model,
-            context.debug_provider_requests,
-            writer,
-            &mut || TurnAbort::is_aborted(retry_ctx),
-            context.runtime.network(),
-            context.logical_attempt.provider_attempt(),
-        ),
-        responses::Route::Grok(grok) => responses::run_grok_prompt_attempt(
-            agent_prompt_id,
-            prompt,
-            provider,
-            model,
-            grok,
-            context.debug_provider_requests,
-            writer,
-            &mut || TurnAbort::is_aborted(retry_ctx),
-            context.runtime.network(),
-            context.logical_attempt.provider_attempt(),
-        ),
-        responses::Route::ChatGptPlan => responses::run_selected_prompt_attempt(
-            agent_prompt_id,
-            prompt,
-            provider,
-            model,
-            route,
-            context.debug_provider_requests,
-            writer,
-            &mut || TurnAbort::is_aborted(retry_ctx),
-            context.runtime.network(),
-            context.logical_attempt.provider_attempt(),
-        ),
-    };
+    let outcome = responses::run_selected_prompt_attempt(
+        agent_prompt_id,
+        prompt,
+        provider,
+        model,
+        route,
+        context.debug_provider_requests,
+        writer,
+        &mut || TurnAbort::is_aborted(retry_ctx),
+        context.runtime.network(),
+        context.logical_attempt.provider_attempt(),
+    );
     finish_responses_attempt(
         agent_prompt_id,
         prompt,
@@ -248,15 +221,13 @@ pub(crate) fn finish_responses_attempt(
                     prior_backend,
                 ),
             )?;
-            if let Some(retry) = retry.as_mut() {
-                retry.terminal_accounting = Some(tau_provider_codex::ResponseAccounting {
-                    usage: progress.accounting.usage,
-                    provider_response_id: progress.accounting.provider_response_id,
-                });
-                retry.canonical_unauthorized =
-                    matches!(route, responses::Route::Grok(_)) && canonical_unauthorized;
-            }
-            Ok(retry)
+            retry.terminal_accounting = Some(tau_provider_codex::ResponseAccounting {
+                usage: progress.accounting.usage,
+                provider_response_id: progress.accounting.provider_response_id,
+            });
+            retry.canonical_unauthorized =
+                matches!(route, responses::Route::Grok(_)) && canonical_unauthorized;
+            Ok(Some(retry))
         }
         ResponsesAttemptOutcome::Canceled {
             progress,
@@ -278,11 +249,9 @@ pub(crate) fn finish_responses_attempt(
 
 /// Credential failures stop the selected ChatGPT request rather than entering
 /// a generic retry loop or changing accounts/billing.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn finish_chatgpt_credential_failure<R: TurnAbort, S: ProviderReportSink>(
     agent_prompt_id: &tau_proto::AgentPromptId,
     prompt: &tau_proto::AgentPromptCreated,
-    provider: &ResponsesProvider,
     reason: &str,
     writer: &mut S,
     retry_ctx: &mut R,
@@ -298,16 +267,14 @@ pub(crate) fn finish_chatgpt_credential_failure<R: TurnAbort, S: ProviderReportS
             context.logical_attempt.provider_attempt(),
         );
     }
-    let ResponsesAttemptOutcome::Terminal { mut finished, .. } = responses::invalid_compaction(
-        agent_prompt_id,
-        prompt,
-        provider,
+    let mut finished = crate::simple_finished(
+        agent_prompt_id.clone(),
+        prompt.agent_id.clone(),
+        prompt.originator.clone(),
         reason,
-        false,
-        context.logical_attempt.provider_attempt(),
-    ) else {
-        unreachable!("explicit request rejection is terminal")
-    };
-    finished.backend = observed_backend(finished.backend.take(), context.prior_backend);
-    finish_terminal_attempt(agent_prompt_id, prompt, writer, *finished, false)
+    );
+    finished.failure_kind = Some(tau_proto::ProviderFailureKind::RequestRejected);
+    finished.backend = context.prior_backend.cloned();
+    finished.provider_attempt = context.logical_attempt.provider_attempt();
+    finish_terminal_attempt(agent_prompt_id, prompt, writer, finished, false)
 }
