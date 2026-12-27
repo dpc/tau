@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+The Rust SDK removes `ContextVisibility::selector_bytes`. To check whether a
+skill catalog fits the admission budget, use `SkillCatalog::check_size`, which
+measures the full encoded catalog rather than just selector text. The wire
+format is unchanged.
+
 Tool status displays can set `ToolUseState.blobs` to show named blob links
 and `blob_output` to distinguish an output from its inputs. Both fields can
 be omitted; exhaustive Rust struct literals must initialize them.

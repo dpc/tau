@@ -24,20 +24,6 @@ pub struct ContextVisibility {
 }
 
 impl ContextVisibility {
-    /// Count selector text bytes for the discovery snapshot admission budget.
-    #[must_use]
-    pub fn selector_bytes(&self) -> usize {
-        self.only_roles
-            .iter()
-            .flatten()
-            .chain(self.only_role_groups.iter().flatten())
-            .chain(self.except_roles.iter())
-            .chain(self.except_role_groups.iter())
-            .fold(0usize, |bytes, selector| {
-                bytes.saturating_add(selector.len())
-            })
-    }
-
     /// Test a finalized role and its configured group (or role-name fallback).
     #[must_use]
     pub fn allows(&self, role: &str, group: &str) -> bool {
