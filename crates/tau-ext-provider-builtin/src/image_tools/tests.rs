@@ -719,7 +719,7 @@ fn image_input_failures_terminalize_before_paid_work() {
         });
         assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::Emit(emit) if matches!(*emit.event, tau_proto::Event::ToolErrorReported(_)))).count(), 1);
         if !matches!(fault, Fault::UnavailableStorage | Fault::MissingOriginal) {
-            assert!(frames.iter().any(|frame| matches!(frame, HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Close { .. }))));
+            assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::BlobRequest(request) if matches!(&request.op, BlobOp::Close { read } if read.as_str() == "input-read"))).count(), 1);
         }
     }
 }
@@ -944,10 +944,16 @@ fn image_original_aggregate_budget_precedes_next_read() {
         |frame| matches!(frame, HarnessInputMessage::BlobRequest(request)
         if matches!(&request.op, BlobOp::Read { read, .. } if read.as_str() == "second"))
     ));
-    assert!(frames.iter().any(
-        |frame| matches!(frame, HarnessInputMessage::BlobRequest(request)
+    assert_eq!(
+        frames
+            .iter()
+            .filter(
+                |frame| matches!(frame, HarnessInputMessage::BlobRequest(request)
         if matches!(&request.op, BlobOp::Close { read } if read.as_str() == "second"))
-    ));
+            )
+            .count(),
+        1
+    );
 }
 
 /// A canceled finite worker retains capacity and identity until completion, so

@@ -642,8 +642,9 @@ pub(super) trait ImageRuntime {
                 if inputs.accept(value).is_err() {
                     if let Some(read) = opened_read {
                         close_read(&call.session, BlobOp::Close { read }, handle);
+                    } else {
+                        abort_transfers(&call, handle);
                     }
-                    abort_transfers(&call, handle);
                     return call.report_error(
                         "image attachment transfer failed; no image request sent",
                         handle,
