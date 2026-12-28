@@ -34,6 +34,10 @@
 
 - Use `cargo check --workspace --all-targets` to check Rust code.
 - Use `cargo nextest run` for tests and `treefmt` for formatting.
+- To verify which tests a filter selects, use `cargo nextest list --no-pager`
+  or add `--status-level pass` to the focused run.
+- For Cargo and nextest `-p`, use the manifest's `[package].name`
+  (e.g. `dpc-tau-cli`, not the directory name `tau-cli`).
 - Cover relevant edge cases in the first focused test pass. For lifecycle
   changes, exercise the replay boundary and late completions after retirement.
   For optional integrations, assert that the disabled path makes no attempts
