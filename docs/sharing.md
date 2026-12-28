@@ -75,8 +75,31 @@ Protect the worker socket under the harness runtime mask. The first participant
 starts a shared endpoint worker, and the worker stops when the last participant
 closes. A standalone download joins only after Tau confirms a local miss. It
 can fetch originals, but only a participating session enables inbound service.
-Stop all participants before changing credentials, membership or software.
 Don't clone a host identity.
+
+### Upgrade sharing participants
+
+For a compatible Tau update, install the new version and restart participants
+when convenient. You don't need to stop them all at once.
+
+Use the same runtime directory and keep the sharing policy unchanged: host
+identity, CA, certificate contents, group key, membership, canonical state
+root, and both stored and expanded blob limits. Check that both Tau versions can
+use the same local worker protocol and interoperate with peers over the sharing
+transport.
+
+Installing Tau doesn't replace the running worker. Participants on the new
+version can join the existing worker, which normally runs until the last
+participant disconnects. If the worker crashes during the rollout, a
+participating session on either version can start a replacement if its Tau
+executable is still available.
+
+Stop all participants on the affected host before changing credentials,
+membership, or other settings that make the worker policy incompatible. Do the
+same before running software that can't use the existing worker. If the peer
+protocols cannot interoperate, coordinate stopping all participants and
+replacing the workers across the affected hosts, even if the local worker
+protocol is unchanged.
 
 ## What crosses the network
 
