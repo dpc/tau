@@ -15,96 +15,11 @@ use tau_proto::AgentId;
 use super::{AgentStoreError, records_begin_with_creation};
 use crate::agent_checkpoint::read_journal_bound_checkpoint;
 use crate::record_log::{MAX_RECORD_BYTES, read_record_length};
-use crate::{AgentTree, PersistedAgentEvent, PersistedAgentEventSeq};
+use crate::{AgentEventValidationError, AgentTree, PersistedAgentEvent, PersistedAgentEventSeq};
 
 /// Maximum checkpoint/journal identity observations during an atomic
 /// replacement race.
 const LIVE_CHECKPOINT_ATTEMPTS: usize = 3;
-
-/// An acquired lexical journal lock set that exposes no unvalidated records.
-#[derive(Debug)]
-pub struct AgentJournalLocks {
-    /// Root containing every locked journal.
-    agents_dir: std::path::PathBuf,
-    /// Locked identities in lexical order.
-    agent_ids: BTreeSet<AgentId>,
-    /// Shared lock handles retained for the snapshot lifetime.
-    _locks: Vec<File>,
-}
-
-impl AgentJournalLocks {
-    /// Acquires existing journal locks in lexical order without reading
-    /// records.
-    ///
-    /// Acquisition is nonblocking and never creates a directory, lock, or
-    /// journal. Duplicate IDs coalesce into one lock; an empty iterator returns
-    /// an empty acquired set.
-    ///
-    /// Callers that discover a multi-agent workflow can recheck discovery under
-    /// these retained locks before invoking [`Self::validate`].
-    pub fn acquire(
-        agents_dir: &Path,
-        agent_ids: impl IntoIterator<Item = AgentId>,
-    ) -> Result<Self, AgentStoreError> {
-        let agent_ids = agent_ids.into_iter().collect::<BTreeSet<_>>();
-        let mut locks = Vec::with_capacity(agent_ids.len());
-        for agent_id in &agent_ids {
-            let lock_path = agents_dir.join(agent_id.as_str()).join("lock");
-            let mut lock = open_existing_lock(&lock_path)?;
-            if Fs2FileExt::try_lock_shared(&lock).is_err() {
-                let mut holder = String::new();
-                let _ = lock.by_ref().take(4 * 1024).read_to_string(&mut holder);
-                return Err(AgentStoreError::Locked {
-                    path: lock_path,
-                    holder,
-                });
-            }
-            locks.push(lock);
-        }
-
-        Ok(Self {
-            agents_dir: agents_dir.to_path_buf(),
-            agent_ids,
-            _locks: locks,
-        })
-    }
-
-    /// Strictly validates every complete journal while retaining all locks.
-    ///
-    /// Validation is all-or-nothing: the method returns no readable snapshot
-    /// unless every requested journal passes framing, sequence, creation, and
-    /// semantic replay checks.
-    ///
-    /// Records from one journal are dropped before the next is decoded,
-    /// bounding validation memory by the largest included journal rather
-    /// than the workflow.
-    pub fn validate(self) -> Result<AgentJournalSnapshot, AgentStoreError> {
-        let Self {
-            agents_dir,
-            agent_ids,
-            _locks,
-        } = self;
-        let mut journals = BTreeMap::new();
-        for agent_id in &agent_ids {
-            let path = agents_dir.join(agent_id.as_str()).join("events.cbor");
-            let file = open_existing_journal(&path)?;
-            let covered_bytes = journal_len(&file, &path)?;
-            journals.insert(
-                agent_id.clone(),
-                SnapshotJournal {
-                    path,
-                    file,
-                    covered_bytes,
-                },
-            );
-        }
-        AgentJournalSnapshot {
-            journals,
-            _inactive_locks: _locks,
-        }
-        .validate()
-    }
-}
 
 /// One opened journal and the exact finite prefix selected for a snapshot.
 #[derive(Debug)]
@@ -118,6 +33,11 @@ struct SnapshotJournal {
 }
 
 impl SnapshotJournal {
+    /// Opens a reader for this pinned prefix without changing the file cursor.
+    fn reader(&self) -> AgentJournalReader<'_> {
+        AgentJournalReader::from_complete_prefix(&self.path, &self.file, self.covered_bytes)
+    }
+
     /// Check the pinned byte boundary before decoding its first frame.
     fn check_budget(&self, max_bytes: u64) -> Result<(), AgentStoreError> {
         if self.covered_bytes > max_bytes {
@@ -139,7 +59,7 @@ pub struct AgentJournalSnapshot {
     _inactive_locks: Vec<File>,
 }
 
-/// Streaming reader for one already-opened, globally validated journal prefix.
+/// Streaming reader for a finite prefix of an already-opened journal.
 pub struct AgentJournalReader<'snapshot> {
     /// Journal path retained for typed diagnostics.
     path: &'snapshot Path,
@@ -161,8 +81,7 @@ impl<'snapshot> AgentJournalReader<'snapshot> {
         self.offset
     }
 
-    /// Selects a worker-proven complete prefix without opening or seeking a
-    /// file.
+    /// Selects a finite prefix without opening the file or changing its cursor.
     pub(crate) fn from_complete_prefix(
         path: &'snapshot Path,
         file: &'snapshot File,
@@ -293,6 +212,7 @@ impl AgentJournalSnapshot {
     ) -> Result<Self, AgentStoreError> {
         let agent_ids = agent_ids.into_iter().collect::<BTreeSet<_>>();
         let mut journals = BTreeMap::new();
+        let mut live_validation = BTreeMap::new();
         let mut inactive_locks = Vec::with_capacity(agent_ids.len());
         for agent_id in &agent_ids {
             let agent_dir = agents_dir.join(agent_id.as_str());
@@ -304,19 +224,20 @@ impl AgentJournalSnapshot {
                 Ok(()) => {
                     let file = open_existing_journal(&journal_path)?;
                     let covered_bytes = journal_len(&file, &journal_path)?;
-                    (
-                        SnapshotJournal {
-                            path: journal_path,
-                            file,
-                            covered_bytes,
-                        },
-                        Some(lock),
-                    )
+                    let journal = SnapshotJournal {
+                        path: journal_path,
+                        file,
+                        covered_bytes,
+                    };
+                    journal.check_budget(max_bytes)?;
+                    (journal, Some(lock))
                 }
-                Err(source) if source.kind() == io::ErrorKind::WouldBlock => (
-                    capture_live_journal(&agent_dir, agent_id, &journal_path, max_bytes)?,
-                    None,
-                ),
+                Err(source) if source.kind() == io::ErrorKind::WouldBlock => {
+                    let (journal, invalid_event) =
+                        capture_live_journal(&agent_dir, agent_id, &journal_path, max_bytes)?;
+                    live_validation.insert(agent_id.clone(), invalid_event);
+                    (journal, None)
+                }
                 Err(source) => {
                     return Err(AgentStoreError::Open {
                         path: lock_path,
@@ -324,7 +245,6 @@ impl AgentJournalSnapshot {
                     });
                 }
             };
-            journal.check_budget(max_bytes)?;
             journals.insert(agent_id.clone(), journal);
             inactive_locks.extend(retained_lock);
         }
@@ -332,7 +252,7 @@ impl AgentJournalSnapshot {
             journals,
             _inactive_locks: inactive_locks,
         }
-        .validate()
+        .validate(live_validation)
     }
 
     /// Runs one capture with a deterministic pre-lock race hook.
@@ -355,14 +275,7 @@ impl AgentJournalSnapshot {
                 agent_id: agent_id.clone(),
             });
         };
-        Ok(AgentJournalReader {
-            path: &journal.path,
-            file: &journal.file,
-            offset: 0,
-            remaining_bytes: journal.covered_bytes,
-            expected: PersistedAgentEventSeq::new(0),
-            finished: false,
-        })
+        Ok(journal.reader())
     }
 
     /// Returns included agent identities in lexical order.
@@ -376,36 +289,51 @@ impl AgentJournalSnapshot {
         self.journals.contains_key(agent_id)
     }
 
-    /// Strictly validates every selected prefix before exposing the snapshot.
-    fn validate(self) -> Result<Self, AgentStoreError> {
-        for agent_id in self.journals.keys() {
-            let mut records = self.records(agent_id)?;
-            let mut tree = AgentTree::try_from_events(agent_id.clone(), &[])
-                .expect("an empty replay initializes a valid tree");
-            let mut first = true;
-            for record in &mut records {
-                let record = record?;
-                if first && !records_begin_with_creation(agent_id, std::slice::from_ref(&record)) {
-                    return Err(AgentStoreError::InvalidEvent {
-                        source: crate::AgentEventValidationError::new(format!(
-                            "agent journal `{agent_id}` does not begin with its agent.started fact"
-                        )),
-                    });
-                }
-                first = false;
-                tree.apply_persisted_record(&record)
-                    .map_err(|source| AgentStoreError::InvalidEvent { source })?;
-            }
-            if first {
-                return Err(AgentStoreError::InvalidEvent {
-                    source: crate::AgentEventValidationError::new(format!(
-                        "agent journal `{agent_id}` is empty"
-                    )),
-                });
+    /// Checks semantic outcomes in journal order, validating inactive journals
+    /// under their retained locks and reusing the results for live journals.
+    fn validate(
+        self,
+        mut live_validation: BTreeMap<AgentId, Option<AgentEventValidationError>>,
+    ) -> Result<Self, AgentStoreError> {
+        for (agent_id, journal) in &self.journals {
+            match live_validation.remove(agent_id) {
+                Some(Some(source)) => return Err(AgentStoreError::InvalidEvent { source }),
+                Some(None) => {}
+                None => validate_journal(agent_id, &mut journal.reader())?,
             }
         }
         Ok(self)
     }
+}
+
+/// Validates creation and replays one journal, leaving the reader at the first
+/// failure so a live capture can finish checking frames without replaying them.
+fn validate_journal(
+    agent_id: &AgentId,
+    records: &mut AgentJournalReader<'_>,
+) -> Result<(), AgentStoreError> {
+    let mut tree = AgentTree::try_from_events(agent_id.clone(), &[])
+        .expect("an empty replay initializes a valid tree");
+    let mut first = true;
+    for record in records {
+        let record = record?;
+        if first && !records_begin_with_creation(agent_id, std::slice::from_ref(&record)) {
+            return Err(AgentStoreError::InvalidEvent {
+                source: AgentEventValidationError::new(format!(
+                    "agent journal `{agent_id}` does not begin with its agent.started fact"
+                )),
+            });
+        }
+        first = false;
+        tree.apply_persisted_record(&record)
+            .map_err(|source| AgentStoreError::InvalidEvent { source })?;
+    }
+    if first {
+        return Err(AgentStoreError::InvalidEvent {
+            source: AgentEventValidationError::new(format!("agent journal `{agent_id}` is empty")),
+        });
+    }
+    Ok(())
 }
 
 /// Captures one exact checkpoint-bound journal prefix while its writer remains
@@ -415,7 +343,7 @@ fn capture_live_journal(
     agent_id: &AgentId,
     journal_path: &Path,
     max_bytes: u64,
-) -> Result<SnapshotJournal, AgentStoreError> {
+) -> Result<(SnapshotJournal, Option<AgentEventValidationError>), AgentStoreError> {
     capture_live_journal_with_before_attempt(agent_dir, agent_id, journal_path, max_bytes, |_| {})
 }
 
@@ -426,7 +354,7 @@ fn capture_live_journal_with_before_attempt(
     journal_path: &Path,
     max_bytes: u64,
     mut before_attempt: impl FnMut(usize),
-) -> Result<SnapshotJournal, AgentStoreError> {
+) -> Result<(SnapshotJournal, Option<AgentEventValidationError>), AgentStoreError> {
     let checkpoint_path = agent_dir.join("meta.json");
     let mut last_inconsistent = None;
     for attempt in 0..LIVE_CHECKPOINT_ATTEMPTS {
@@ -440,8 +368,23 @@ fn capture_live_journal_with_before_attempt(
                     covered_bytes: checkpoint.journal.covered_bytes,
                 };
                 journal.check_budget(max_bytes)?;
-                if checkpoint_sequence_matches(&journal, checkpoint.journal.next_seq)? {
-                    return Ok(journal);
+                let mut reader = journal.reader();
+                let invalid_event = match validate_journal(agent_id, &mut reader) {
+                    Ok(()) => None,
+                    Err(AgentStoreError::InvalidEvent { source }) => {
+                        // The full prefix and checkpoint cursor must be checked
+                        // before reporting a semantic failure.
+                        for record in reader.by_ref() {
+                            record?;
+                        }
+                        Some(source)
+                    }
+                    Err(error) => return Err(error),
+                };
+                if reader.expected == checkpoint.journal.next_seq {
+                    // Defer semantic errors until all prefixes are selected,
+                    // preserving the ordering of multi-journal failures.
+                    return Ok((journal, invalid_event));
                 }
                 last_inconsistent = Some(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -489,27 +432,10 @@ pub(super) fn capture_live_journal_for_test(
         u64::MAX,
         before_attempt,
     )
-    .map(|journal| journal.covered_bytes)
-}
-
-/// Verifies the checkpoint cursor while preserving journal framing/decode
-/// errors.
-fn checkpoint_sequence_matches(
-    journal: &SnapshotJournal,
-    checkpoint_next_seq: PersistedAgentEventSeq,
-) -> Result<bool, AgentStoreError> {
-    let mut reader = AgentJournalReader {
-        path: &journal.path,
-        file: &journal.file,
-        offset: 0,
-        remaining_bytes: journal.covered_bytes,
-        expected: PersistedAgentEventSeq::new(0),
-        finished: false,
-    };
-    for record in reader.by_ref() {
-        record?;
-    }
-    Ok(reader.expected == checkpoint_next_seq)
+    .and_then(|(journal, invalid_event)| match invalid_event {
+        Some(source) => Err(AgentStoreError::InvalidEvent { source }),
+        None => Ok(journal.covered_bytes),
+    })
 }
 
 /// Opens one existing lock file for read-only shared-lock synchronization.

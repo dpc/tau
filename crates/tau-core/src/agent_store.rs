@@ -34,9 +34,7 @@ use loaded_tool_call_ids::LoadedToolCallIds;
 pub use preparation::{AgentPreparation, RecoveredAgent};
 use retirement::RetiredAgentFacts;
 use serde::Deserialize;
-pub use snapshot::{
-    AgentJournalLocks, AgentJournalReader, AgentJournalSnapshot, read_agent_creation_record,
-};
+pub use snapshot::{AgentJournalReader, AgentJournalSnapshot, read_agent_creation_record};
 use tau_proto::{
     AgentId, AgentIdParseError, Event, EventName, MessageAgentTarget, NodeId, UnixMicros,
 };

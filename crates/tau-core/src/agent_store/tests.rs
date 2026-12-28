@@ -2858,6 +2858,76 @@ fn journal_snapshot_rejects_lock_held_checkpoint_sequence_mismatch() {
         .expect("writer survives failed trace");
 }
 
+/// Live capture reports a creation failure only after checking the complete
+/// frame sequence and checkpoint cursor.
+#[test]
+fn journal_snapshot_live_checkpoint_errors_precede_invalid_creation() {
+    use crate::agent_checkpoint::{journal_position, write_checkpoint_atomic};
+    use crate::{AgentCheckpoint, AgentSummary};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let agent_id = AgentId::parse("live-invalid-creation").expect("agent id");
+    let agent_dir = temp.path().join(agent_id.as_str());
+    fs::create_dir(&agent_dir).expect("agent directory");
+    let lock = File::create(agent_dir.join("lock")).expect("writer lock");
+    fs2::FileExt::lock_exclusive(&lock).expect("hold writer lock");
+    let journal_path = agent_dir.join("events.cbor");
+    let checkpoint_path = agent_dir.join("meta.json");
+    let write_journal_and_checkpoint = |second_seq, next_seq| {
+        let mut journal = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&journal_path)
+            .expect("journal");
+        for record in [
+            history_record(0, display_name_event(&agent_id, "before creation")),
+            history_record(second_seq, started_event(&agent_id)),
+        ] {
+            let mut payload = Vec::new();
+            ciborium::into_writer(&record, &mut payload).expect("encode record");
+            journal
+                .write_all(&(payload.len() as u64).to_le_bytes())
+                .expect("frame length");
+            journal.write_all(&payload).expect("frame payload");
+        }
+        let checkpoint = AgentCheckpoint::new(
+            agent_id.clone(),
+            AgentSummary::default(),
+            PersistedAgentEventSeq::new(next_seq),
+            &journal_position(&mut journal).expect("bind journal"),
+        );
+        write_checkpoint_atomic(&checkpoint_path, &checkpoint).expect("publish checkpoint");
+    };
+    let capture = || AgentJournalSnapshot::capture(temp.path(), [agent_id.clone()]);
+
+    write_journal_and_checkpoint(1, 2);
+    assert!(matches!(
+        capture(),
+        Err(AgentStoreError::InvalidEvent { .. })
+    ));
+    let missing = AgentId::parse("missing-after-live").expect("agent id");
+    assert!(matches!(
+        AgentJournalSnapshot::capture(temp.path(), [agent_id.clone(), missing.clone()]),
+        Err(AgentStoreError::JournalMissing { path })
+            if path == temp.path().join(missing.as_str()).join("lock")
+    ));
+
+    write_journal_and_checkpoint(1, 3);
+    assert!(matches!(
+        capture(),
+        Err(AgentStoreError::Read { path, source })
+            if path == checkpoint_path && source.kind() == io::ErrorKind::InvalidData
+    ));
+
+    write_journal_and_checkpoint(2, 3);
+    assert!(matches!(
+        capture(),
+        Err(AgentStoreError::InvalidSequence { path, .. }) if path == journal_path
+    ));
+}
+
 /// Checkpoint production and validation share one fallible platform file
 /// identity, so a writer can immediately read its own bound checkpoint.
 #[test]
