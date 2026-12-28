@@ -700,8 +700,8 @@ impl Harness {
         complete_only: bool,
         now: Instant,
     ) -> Option<&crate::agent::PendingMessageWake> {
-        let complete_only = complete_only || self.suppresses_tool_update_wakes(cid);
-        let selected_nodes = self.notification_selected_branch_nodes(cid);
+        let mut suppress_updates = None;
+        let mut selected_nodes = None;
         self.agent_runtime
             .agent_registry
             .agents
@@ -710,17 +710,20 @@ impl Harness {
             .pending_message_wakes
             .iter()
             .find(|wake| {
-                !(complete_only
-                    && matches!(
-                        wake.source,
-                        crate::agent::PendingMessageWakeSource::ToolOutput {
-                            terminal: false,
-                            ..
-                        }
-                    ))
-                    && wake
-                        .node_id
-                        .is_none_or(|node| selected_nodes.contains(&node))
+                !(matches!(
+                    wake.source,
+                    crate::agent::PendingMessageWakeSource::ToolOutput {
+                        terminal: false,
+                        ..
+                    }
+                ) && (complete_only
+                    || *suppress_updates
+                        .get_or_insert_with(|| self.suppresses_tool_update_wakes(cid))))
+                    && wake.node_id.is_none_or(|node| {
+                        selected_nodes
+                            .get_or_insert_with(|| self.notification_selected_branch_nodes(cid))
+                            .contains(&node)
+                    })
                     && wake
                         .delivery_schedule
                         .as_ref()

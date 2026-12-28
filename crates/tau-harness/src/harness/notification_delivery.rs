@@ -8,9 +8,20 @@ use tau_proto::{AgentId, AgentWorkStatusPhase, ObservationId};
 use super::Harness;
 use super::subagents_tool::InstalledWaitKind;
 use crate::agent::{
-    AgentMessageActivationClass, AgentTurnState, DeliveryDeadlineKind, DeliverySchedule,
-    PendingMessageWakeSource, PendingPromptSource,
+    AgentDispatchState, AgentMessageActivationClass, AgentTurnState, DeliveryDeadlineKind,
+    DeliverySchedule, PendingMessageWake, PendingMessageWakeSource, PendingPromptSource,
 };
+
+fn has_scheduled_notifications(dispatch: &AgentDispatchState) -> bool {
+    dispatch
+        .pending_prompts
+        .iter()
+        .any(|prompt| prompt.delivery_schedule.is_some())
+        || dispatch
+            .pending_message_wakes
+            .iter()
+            .any(|wake| wake.delivery_schedule.is_some())
+}
 
 /// Deferred side effects for one occurrence that became trigger-ready.
 struct ReadyDelivery {
@@ -28,8 +39,11 @@ impl Harness {
     /// independently retained wake is created by an empty UI submission.
     pub(super) fn flush_pending_input(&mut self, agent_id: &AgentId) {
         let now = Instant::now();
-        let selected_nodes = self.notification_selected_branch_nodes(agent_id);
-        let suppress_updates = self.suppresses_tool_update_wakes(agent_id);
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(agent_id) else {
+            return;
+        };
+        let (selected_nodes, suppress_updates) =
+            self.notification_wake_filters(agent_id, agent.dispatch.pending_message_wakes.iter());
         let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(agent_id) else {
             return;
         };
@@ -347,15 +361,10 @@ impl Harness {
         {
             return DeliveryDeadlineKind::Unavailable;
         }
-        match agent.turn.work_status.phase() {
-            AgentWorkStatusPhase::Waiting => DeliveryDeadlineKind::WaitAny,
-            AgentWorkStatusPhase::Done | AgentWorkStatusPhase::Blocked => {
-                DeliveryDeadlineKind::Idle
-            }
-            _ if matches!(agent.turn.turn_state, AgentTurnState::Idle) => {
-                DeliveryDeadlineKind::Idle
-            }
-            _ => DeliveryDeadlineKind::Unavailable,
+        if agent.turn.work_status.phase() == AgentWorkStatusPhase::Waiting {
+            DeliveryDeadlineKind::WaitAny
+        } else {
+            DeliveryDeadlineKind::Idle
         }
     }
 
@@ -366,28 +375,26 @@ impl Harness {
             .agents
             .iter()
             .flat_map(|(agent_id, agent)| {
-                let kind = self.notification_scheduling_kind_for(agent_id);
+                let mut kind = None;
                 agent
                     .dispatch
                     .pending_prompts
                     .iter()
-                    .filter_map(move |prompt| {
-                        prompt
-                            .delivery_schedule
-                            .as_ref()
-                            .and_then(|schedule| schedule.deadline(kind))
-                    })
+                    .filter_map(|prompt| prompt.delivery_schedule.as_ref())
                     .chain(
                         agent
                             .dispatch
                             .pending_message_wakes
                             .iter()
-                            .filter_map(move |wake| {
-                                wake.delivery_schedule
-                                    .as_ref()
-                                    .and_then(|schedule| schedule.deadline(kind))
-                            }),
+                            .filter_map(|wake| wake.delivery_schedule.as_ref()),
                     )
+                    .filter_map(move |schedule| {
+                        schedule.deadline(
+                            *kind.get_or_insert_with(|| {
+                                self.notification_scheduling_kind_for(agent_id)
+                            }),
+                        )
+                    })
             })
             .min()
     }
@@ -409,8 +416,9 @@ impl Harness {
             .agent_runtime
             .agent_registry
             .agents
-            .keys()
-            .cloned()
+            .iter()
+            .filter(|(_, agent)| has_scheduled_notifications(&agent.dispatch))
+            .map(|(agent_id, _)| agent_id.clone())
             .collect();
         let mut activations = Vec::new();
         let mut remaining = MAX_READY_PER_CYCLE;
@@ -419,8 +427,17 @@ impl Harness {
                 break;
             }
             let kind = self.notification_scheduling_kind_for(&agent_id);
-            let selected_nodes = self.notification_selected_branch_nodes(&agent_id);
-            let suppress_updates = self.suppresses_tool_update_wakes(&agent_id);
+            let Some(agent) = self.agent_runtime.agent_registry.agents.get(&agent_id) else {
+                continue;
+            };
+            let (selected_nodes, suppress_updates) = self.notification_wake_filters(
+                &agent_id,
+                agent
+                    .dispatch
+                    .pending_message_wakes
+                    .iter()
+                    .filter(|wake| wake.delivery_schedule.is_some()),
+            );
             let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&agent_id) else {
                 continue;
             };
@@ -446,11 +463,11 @@ impl Harness {
                 if remaining == 0 {
                     break;
                 }
-                let applies = wake
-                    .node_id
-                    .is_none_or(|node| selected_nodes.contains(&node));
                 if let Some(schedule) = wake.delivery_schedule.as_mut() {
                     schedule.mark_ready_at(kind, now);
+                    let applies = wake
+                        .node_id
+                        .is_none_or(|node| selected_nodes.contains(&node));
                     let suppressed = suppress_updates
                         && matches!(
                             wake.source,
@@ -548,7 +565,31 @@ impl Harness {
             })
     }
 
-    /// Materialize selected-branch membership before mutating queued schedules.
+    /// Compute only the wake filters the caller needs before mutating queued
+    /// schedules.
+    fn notification_wake_filters<'a>(
+        &self,
+        agent_id: &AgentId,
+        mut wakes: impl Iterator<Item = &'a PendingMessageWake> + Clone,
+    ) -> (HashSet<tau_core::NodeId>, bool) {
+        let selected_nodes = if wakes.clone().any(|wake| wake.node_id.is_some()) {
+            self.notification_selected_branch_nodes(agent_id)
+        } else {
+            HashSet::new()
+        };
+        let suppress_updates = wakes.any(|wake| {
+            matches!(
+                wake.source,
+                PendingMessageWakeSource::ToolOutput {
+                    terminal: false,
+                    ..
+                }
+            )
+        }) && self.suppresses_tool_update_wakes(agent_id);
+        (selected_nodes, suppress_updates)
+    }
+
+    /// Materialize selected-branch membership for node-backed wakes.
     pub(super) fn notification_selected_branch_nodes(
         &self,
         agent_id: &AgentId,
