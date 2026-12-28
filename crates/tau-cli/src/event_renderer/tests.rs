@@ -714,6 +714,29 @@ fn visible_block_count(renderer: &mut super::EventRenderer) -> usize {
 }
 
 #[test]
+fn detached_snapshot_round_trip_preserves_visible_output() {
+    let (_term, terminal, vt) = crate::tests::setup(100, 24);
+    let mut handle = crate::renderer_handle::RendererHandle::new(terminal.clone());
+    handle.print_output("visible", tau_cli_term::StyledBlock::new("visible row"));
+    let mut detached = tau_cli_term::OutputSnapshot::default();
+    detached.print_output("hidden", tau_cli_term::StyledBlock::new("hidden row"));
+    handle.select_detached(detached);
+
+    let mut snapshot = handle.take_output_snapshot();
+    assert_eq!(snapshot.block_count(), 1);
+    snapshot.print_output(
+        "new-hidden",
+        tau_cli_term::StyledBlock::new("new hidden row"),
+    );
+    handle.replace_output_snapshot(snapshot);
+    assert_eq!(handle.take_detached().block_count(), 2);
+
+    terminal.redraw_sync();
+    assert!(vt.screen_contains(100, "visible row"));
+    assert!(!vt.screen_contains(100, "hidden row"));
+}
+
+#[test]
 fn detached_prompt_terminal_does_not_rebuild_selected_status() {
     let (_term, handle, vt) = crate::tests::setup(100, 24);
     let mut renderer = crate::tests::marker_test_renderer(handle.clone());
@@ -1637,6 +1660,27 @@ fn disabled_presentation_trace_bypasses_registration_seam() {
             .presentation_observations_for_test()
             .is_empty()
     );
+}
+
+#[test]
+fn selected_output_mutations_only_count_for_tracked_deliveries() {
+    let mut renderer = renderer_for_agent_id_tests();
+    let handle = &mut renderer.resources.handle;
+    for track in [true, false] {
+        handle.begin_selected_delivery(track);
+        handle.print_output("printed", tau_cli_term::StyledBlock::new("printed row"));
+        assert_eq!(handle.selected_delivery_mutated(), track);
+
+        let snapshot = handle.take_output_snapshot();
+        handle.begin_selected_delivery(track);
+        handle.replace_output_snapshot(snapshot);
+        assert_eq!(handle.selected_delivery_mutated(), track);
+
+        let id = handle.new_block("history", tau_cli_term::StyledBlock::new("history row"));
+        handle.begin_selected_delivery(track);
+        handle.push_history(id);
+        assert_eq!(handle.selected_delivery_mutated(), track);
+    }
 }
 
 /// Repeating an empty response update against an existing pending row must not

@@ -198,12 +198,9 @@ impl EventRenderer {
         command_id: &tau_proto::ShellCommandId,
         target: Option<&tau_proto::AgentId>,
     ) {
-        let mut remove = |state: &mut super::AgentUiState| {
+        let remove = |state: &mut super::AgentUiState| {
             if let Some(shell) = state.transcript.runtime.shell_blocks.remove(command_id) {
-                let handle = &mut self.resources.handle;
-                handle.select_detached(std::mem::take(&mut state.output));
-                handle.remove_block(shell.block_id);
-                state.output = handle.take_detached();
+                state.output.remove_block(shell.block_id);
             }
         };
         if let Some(target) = target {

@@ -66,6 +66,10 @@ impl RendererHandle {
 
     /// Selects a detached transcript as the current mutation target.
     pub(crate) fn select_detached(&mut self, snapshot: tau_cli_term::OutputSnapshot) {
+        assert!(
+            self.detached.is_none(),
+            "detached transcript already selected"
+        );
         self.detached = Some(Mutex::new(snapshot));
     }
 
@@ -83,10 +87,10 @@ impl RendererHandle {
             .expect(MUTEX_POISONED)
     }
 
-    /// Transfers the current target's output model by ownership.
+    /// Takes the current target's output model without changing the target.
     pub(crate) fn take_output_snapshot(&mut self) -> tau_cli_term::OutputSnapshot {
-        if let Some(output) = self.detached.take() {
-            output.into_inner().expect(MUTEX_POISONED)
+        if let Some(output) = self.detached.as_mut() {
+            std::mem::take(output.get_mut().expect(MUTEX_POISONED))
         } else {
             self.terminal.take_output_snapshot()
         }
@@ -160,12 +164,8 @@ impl RendererHandle {
         if let Some(output) = &self.detached {
             output.lock().expect(MUTEX_POISONED).push_history(id);
         } else {
-            if self.selected_delivery_tracking.get() {
-                self.terminal.push_history(id);
-                self.mark_selected_delivery_mutated();
-            } else {
-                self.terminal.push_history(id);
-            }
+            self.terminal.push_history(id);
+            self.mark_selected_delivery_mutated();
         }
     }
 
@@ -304,9 +304,12 @@ impl RendererHandle {
         self.selected_delivery_mutated.get() && !self.selected_delivery_suppressed.get()
     }
 
-    /// Marks one selected output-model mutation during the current handler.
+    /// Marks a selected output-model mutation if the current delivery is
+    /// tracked.
     fn mark_selected_delivery_mutated(&self) {
-        self.selected_delivery_mutated.set(true);
+        if self.selected_delivery_tracking.get() {
+            self.selected_delivery_mutated.set(true);
+        }
     }
 
     /// Requests a redraw only when the current target is visible.
