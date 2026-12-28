@@ -260,7 +260,7 @@ async fn relay(
     mut c: impl AsyncRead + Unpin,
     mut d: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
-    b.write_u8(0).await?;
+    timeout(SETUP, b.write_u8(0)).await??;
     tokio::select! {
         r = pump(&mut a,&mut d) => r?,
         r = pump(&mut c,b) => r?,
