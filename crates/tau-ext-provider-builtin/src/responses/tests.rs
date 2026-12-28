@@ -106,13 +106,18 @@ const LOOPBACK_REQUEST_BODY_LIMIT: usize = 1024 * 1024;
 const LOOPBACK_SOCKET_TIMEOUT: path_std_time::Duration = path_std_time::Duration::from_secs(5);
 
 /// Minimal borrowed projection used to exercise the production sampler seam.
+#[derive(Default)]
 struct FakeSamplingProgress<'a> {
     /// Cumulative byte count.
     bytes: u64,
+    /// Whether the progress has yet to qualify for semantic timing.
+    nonsemantic: bool,
     /// Assistant text.
     message: &'a str,
     /// Reasoning text.
     reasoning: &'a str,
+    /// Optional assertion at entry to the borrowed display visitor.
+    on_visit: Option<&'a dyn Fn()>,
 }
 
 impl sampling::SamplingProgress for FakeSamplingProgress<'_> {
@@ -121,7 +126,7 @@ impl sampling::SamplingProgress for FakeSamplingProgress<'_> {
     }
 
     fn has_timed_semantic_output(&self) -> bool {
-        true
+        !self.nonsemantic
     }
 
     fn visit_display_output(
@@ -133,6 +138,9 @@ impl sampling::SamplingProgress for FakeSamplingProgress<'_> {
             tau_provider_responses::DisplayGeneration,
         ),
     ) {
+        if let Some(on_visit) = self.on_visit {
+            on_visit();
+        }
         visit(
             0,
             tau_provider_responses::DisplayOutputKind::Message,
@@ -158,21 +166,90 @@ fn disabled_output_cost_sampler_performs_no_diagnostic_traversal() {
         .with_writer(path_std_io::sink)
         .finish();
     tracing::subscriber::with_default(subscriber, || {
-        crate::output_cost_observation::reset_diagnostic_traversals();
+        use crate::output_cost_observation::{reset_sampler_activity, sampler_activity};
+
+        reset_sampler_activity();
         let prompt = crate::openai_tests::prompt();
         let mut sampler = ResponsesResponseSampler::new();
-        sampler.latest_bytes = 1;
         let mut output = Vec::new();
         let mut writer = tau_proto::PeerOutputWriter::new(&mut output);
-        sampler.emit_at(
+        sampler.flush_from(
             &prompt.agent_prompt_id,
             &prompt,
+            &FakeSamplingProgress {
+                bytes: 1,
+                message: "a",
+                ..Default::default()
+            },
             &mut writer,
-            path_std_time::Instant::now(),
-            true,
         );
-        assert_eq!(crate::output_cost_observation::diagnostic_traversals(), 0);
+        assert_eq!(sampler_activity(), (0, 0));
+        assert_eq!(read_sampled_updates(&output)[0].deltas.len(), 1);
     });
+}
+
+/// The enabled materialization timer surrounds borrowed display extraction on
+/// both the nonterminal due path and the terminal flush.
+#[test]
+fn output_cost_sampler_times_borrowed_display_extraction() {
+    use crate::output_cost_observation::{reset_sampler_activity, sampler_activity};
+
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter("provider-builtin.output-cost=trace")
+        .without_time()
+        .with_writer(path_std_io::sink)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        reset_sampler_activity();
+        let prompt = crate::openai_tests::prompt();
+        let mut sampler = ResponsesResponseSampler::new();
+        let mut output = Vec::new();
+        let mut writer = tau_proto::PeerOutputWriter::new(&mut output);
+
+        sampler.emit_if_due_from(
+            &prompt.agent_prompt_id,
+            &prompt,
+            &FakeSamplingProgress {
+                bytes: 1,
+                message: "a",
+                on_visit: Some(&|| assert_eq!(sampler_activity(), (1, 0))),
+                ..Default::default()
+            },
+            &mut writer,
+        );
+        assert_eq!(sampler_activity(), (1, 1));
+
+        sampler.flush_from(
+            &prompt.agent_prompt_id,
+            &prompt,
+            &FakeSamplingProgress {
+                bytes: 2,
+                message: "ab",
+                on_visit: Some(&|| assert_eq!(sampler_activity(), (2, 1))),
+                ..Default::default()
+            },
+            &mut writer,
+        );
+        assert_eq!(sampler_activity(), (2, 2));
+        let updates = read_sampled_updates(&output);
+        assert_eq!(updates.len(), 2);
+        assert!(updates.iter().all(|update| update.deltas.len() == 1));
+    });
+}
+
+fn read_sampled_updates(bytes: &[u8]) -> Vec<tau_proto::ProviderResponseUpdated> {
+    let mut reader = tau_proto::HarnessInputReader::new(path_std_io::BufReader::new(bytes));
+    let mut updates = Vec::new();
+    while let Some(message) = reader.read_message().expect("decode response update") {
+        let tau_proto::HarnessInputMessage::Emit(emit) = message else {
+            panic!("sampler must emit a transient event");
+        };
+        let tau_proto::Event::ProviderResponseUpdatedReported(update) = *emit.event else {
+            panic!("sampler must emit a provider update report");
+        };
+        updates.push(update);
+    }
+    updates
 }
 
 /// The production due-sample seam publishes borrowed message/reasoning
@@ -191,6 +268,7 @@ fn due_borrowed_projection_publishes_initial_and_unicode_suffix_deltas() {
                 bytes: 2,
                 message: "a",
                 reasoning: "r",
+                ..Default::default()
             },
             &mut writer,
         );
@@ -203,20 +281,12 @@ fn due_borrowed_projection_publishes_initial_and_unicode_suffix_deltas() {
                 bytes: 7,
                 message: "a雪",
                 reasoning: "rλ",
+                ..Default::default()
             },
             &mut writer,
         );
     }
-    let mut reader =
-        tau_proto::HarnessInputReader::new(path_std_io::BufReader::new(bytes.as_slice()));
-    let mut updates = Vec::new();
-    while let Some(message) = reader.read_message().expect("decode response update") {
-        if let tau_proto::HarnessInputMessage::Emit(emit) = message
-            && let tau_proto::Event::ProviderResponseUpdatedReported(update) = *emit.event
-        {
-            updates.push(update);
-        }
-    }
+    let updates = read_sampled_updates(&bytes);
     assert_eq!(updates.len(), 2);
     assert_eq!(updates[0].deltas.len(), 2);
     assert_eq!(
@@ -1094,61 +1164,34 @@ fn standalone_summary_progress_is_stats_only() {
     let mut prompt = crate::openai_tests::prompt();
     prompt.operation = tau_proto::PromptOperation::StandaloneCompaction;
     let mut sampler = ResponsesResponseSampler::new();
-    sampler.latest_items = vec![
-        tau_provider_responses::AttemptOutputItem {
-            output_index: 0,
-            display_generation: Default::default(),
-            item: tau_proto::ContextItem::Message(tau_proto::MessageItem {
-                provider_content: Vec::new(),
-                role: tau_proto::ContextRole::Assistant,
-                content: vec![tau_proto::ContentPart::Text {
-                    text: "private narrative".to_owned(),
-                }],
-                phase: None,
-                responses_raw_json: None,
-            }),
-        },
-        tau_provider_responses::AttemptOutputItem {
-            output_index: 1,
-            display_generation: Default::default(),
-            item: tau_proto::ContextItem::ReasoningText(tau_proto::ReasoningTextItem {
-                kind: tau_proto::ReasoningTextKind::Full,
-                text: "private reasoning".to_owned(),
-            }),
-        },
-    ];
-    sampler.latest_bytes = 42;
+    let progress = FakeSamplingProgress {
+        bytes: 42,
+        nonsemantic: false,
+        message: "private narrative",
+        reasoning: "private reasoning",
+        on_visit: Some(&|| panic!("standalone compaction must not visit display output")),
+    };
     let mut bytes = Vec::new();
     let mut writer = tau_proto::PeerOutputWriter::new(&mut bytes);
-    sampler.emit_at(
+    sampler.emit_if_due_from(&prompt.agent_prompt_id, &prompt, &progress, &mut writer);
+    sampler.flush_from(
         &prompt.agent_prompt_id,
         &prompt,
+        &FakeSamplingProgress {
+            bytes: 84,
+            ..progress
+        },
         &mut writer,
-        path_std_time::Instant::now(),
-        true,
     );
 
-    let mut reader =
-        tau_proto::HarnessInputReader::new(path_std_io::BufReader::new(bytes.as_slice()));
-    let message = reader
-        .read_message()
-        .expect("decode response update")
-        .expect("one response update");
-    let tau_proto::HarnessInputMessage::Emit(emit) = message else {
-        panic!("sampler must emit a transient event");
-    };
-    let tau_proto::Event::ProviderResponseUpdatedReported(update) = *emit.event else {
-        panic!("sampler must emit a provider update report");
-    };
-    assert!(update.deltas.is_empty());
-    assert_eq!(
-        update
-            .response_stats
-            .expect("content-free stats")
-            .current
-            .response_bytes_received,
-        42
-    );
+    let updates = read_sampled_updates(&bytes);
+    assert_eq!(updates.len(), 2);
+    for (update, (previous, current)) in updates.iter().zip([(0, 42), (42, 84)]) {
+        assert!(update.deltas.is_empty());
+        let stats = update.response_stats.as_ref().expect("content-free stats");
+        assert_eq!(stats.previous.response_bytes_received, previous);
+        assert_eq!(stats.current.response_bytes_received, current);
+    }
 }
 
 /// Public Responses excludes arbitrary local lowering time and includes only
@@ -1157,7 +1200,9 @@ fn standalone_summary_progress_is_stats_only() {
 fn dispatch_reanchors_semantic_timing_without_changing_update_schema() {
     let attempt_started = path_std_time::Instant::now();
     let dispatched_at = attempt_started + path_std_time::Duration::from_secs(91);
+    let initial_at = dispatched_at + path_std_time::Duration::from_millis(5);
     let semantic_at = dispatched_at + path_std_time::Duration::from_millis(17);
+    let terminal_at = dispatched_at + path_std_time::Duration::from_millis(23);
 
     for operation in [
         tau_proto::PromptOperation::Inference,
@@ -1167,34 +1212,58 @@ fn dispatch_reanchors_semantic_timing_without_changing_update_schema() {
         prompt.operation = operation;
         let mut sampler = ResponsesResponseSampler::new_at(attempt_started);
         sampler.mark_dispatched(dispatched_at);
-        sampler.observe_progress_at(semantic_at, true);
-        sampler.latest_bytes = 1;
 
         let mut bytes = Vec::new();
         let mut writer = tau_proto::PeerOutputWriter::new(&mut bytes);
-        sampler.emit_at(
+        sampler.emit_from_at(
             &prompt.agent_prompt_id,
             &prompt,
+            &FakeSamplingProgress {
+                bytes: 1,
+                nonsemantic: true,
+                ..Default::default()
+            },
+            &mut writer,
+            initial_at,
+            false,
+        );
+        sampler.emit_from_at(
+            &prompt.agent_prompt_id,
+            &prompt,
+            &FakeSamplingProgress {
+                bytes: 2,
+                message: "a",
+                on_visit: Some(&|| {
+                    panic!("cadence-suppressed progress must not visit display output")
+                }),
+                ..Default::default()
+            },
             &mut writer,
             semantic_at,
+            false,
+        );
+        sampler.emit_from_at(
+            &prompt.agent_prompt_id,
+            &prompt,
+            &FakeSamplingProgress {
+                bytes: 3,
+                message: "ab",
+                ..Default::default()
+            },
+            &mut writer,
+            terminal_at,
             true,
         );
 
-        let mut reader =
-            tau_proto::HarnessInputReader::new(path_std_io::BufReader::new(bytes.as_slice()));
-        let message = reader
-            .read_message()
-            .expect("decode response update")
-            .expect("one response update");
-        let tau_proto::HarnessInputMessage::Emit(emit) = message else {
-            panic!("sampler must emit a transient event");
-        };
-        let tau_proto::Event::ProviderResponseUpdatedReported(update) = *emit.event else {
-            panic!("sampler must retain the existing response-update event");
-        };
-        let stats = update.response_stats.expect("existing stats payload");
-        assert_eq!(stats.current.elapsed_micros, 17_000);
-        assert_eq!(stats.first_semantic_output_elapsed_micros, Some(17_000));
+        let updates = read_sampled_updates(&bytes);
+        assert_eq!(updates.len(), 2);
+        let initial = updates[0].response_stats.as_ref().expect("initial stats");
+        assert_eq!(initial.current.elapsed_micros, 5_000);
+        assert_eq!(initial.first_semantic_output_elapsed_micros, None);
+        let terminal = updates[1].response_stats.as_ref().expect("terminal stats");
+        assert_eq!(terminal.previous, initial.current);
+        assert_eq!(terminal.current.elapsed_micros, 23_000);
+        assert_eq!(terminal.first_semantic_output_elapsed_micros, Some(17_000));
     }
 }
 
@@ -2303,51 +2372,49 @@ fn profile_empty_responses_effort_override_disables_capability() {
 /// reasoning delta so the existing `show-thinking` policy controls visibility.
 #[test]
 fn plain_reasoning_progress_emits_append_only_full_thinking() {
-    let mut sampler = sampling::ResponsesResponseSampler::new();
-    sampler.latest_items = vec![tau_provider_responses::AttemptOutputItem {
-        output_index: 2,
-        display_generation: Default::default(),
-        item: tau_proto::ContextItem::ReasoningText(tau_proto::ReasoningTextItem {
-            kind: tau_proto::ReasoningTextKind::Full,
-            text: "think".to_owned(),
-        }),
-    }];
-    assert_eq!(
-        sampler.deltas(),
-        vec![tau_proto::ProviderResponseTextDelta::ReasoningText {
-            output_index: 2,
-            kind: tau_proto::ReasoningTextKind::Full,
-            text: "think".to_owned(),
-        }]
+    let prompt = crate::openai_tests::prompt();
+    let mut sampler = ResponsesResponseSampler::new();
+    let mut bytes = Vec::new();
+    let mut writer = tau_proto::PeerOutputWriter::new(&mut bytes);
+    for (received, reasoning) in [(5, "think"), (11, "think again")] {
+        sampler.emit_if_due_from(
+            &prompt.agent_prompt_id,
+            &prompt,
+            &FakeSamplingProgress {
+                bytes: received,
+                reasoning,
+                ..Default::default()
+            },
+            &mut writer,
+        );
+        sampler.last_emitted_at =
+            Some(path_std_time::Instant::now() - sampling::RESPONSE_UPDATE_INTERVAL);
+    }
+    sampler.flush_from(
+        &prompt.agent_prompt_id,
+        &prompt,
+        &FakeSamplingProgress {
+            bytes: 13,
+            reasoning: "no",
+            ..Default::default()
+        },
+        &mut writer,
     );
 
-    sampler.latest_items = vec![tau_provider_responses::AttemptOutputItem {
-        output_index: 2,
-        display_generation: Default::default(),
-        item: tau_proto::ContextItem::ReasoningText(tau_proto::ReasoningTextItem {
-            kind: tau_proto::ReasoningTextKind::Full,
-            text: "think again".to_owned(),
-        }),
-    }];
-    assert_eq!(
-        sampler.deltas(),
-        vec![tau_proto::ProviderResponseTextDelta::ReasoningText {
-            output_index: 2,
-            kind: tau_proto::ReasoningTextKind::Full,
-            text: " again".to_owned(),
-        }]
-    );
-
-    sampler.latest_items = vec![tau_provider_responses::AttemptOutputItem {
-        output_index: 2,
-        display_generation: Default::default(),
-        item: tau_proto::ContextItem::ReasoningText(tau_proto::ReasoningTextItem {
-            kind: tau_proto::ReasoningTextKind::Full,
-            text: "no".to_owned(),
-        }),
-    }];
+    let updates = read_sampled_updates(&bytes);
+    assert_eq!(updates.len(), 3);
+    for (update, text) in updates.iter().zip(["think", " again"]) {
+        assert_eq!(
+            update.deltas,
+            vec![tau_proto::ProviderResponseTextDelta::ReasoningText {
+                output_index: 1,
+                kind: tau_proto::ReasoningTextKind::Full,
+                text: text.to_owned(),
+            }]
+        );
+    }
     assert!(
-        sampler.deltas().is_empty(),
+        updates[2].deltas.is_empty(),
         "sampler must never publish a non-append replacement if an upstream parser regresses"
     );
 }

@@ -109,16 +109,10 @@ pub(super) struct ResponsesResponseSampler {
     /// Immutable elapsed duration captured at the first qualifying parser
     /// state.
     first_semantic_output_elapsed: Option<std::time::Duration>,
-    /// Stable indexed semantic items installed only for terminal fallback.
-    pub(super) latest_items: Vec<tau_provider_responses::AttemptOutputItem>,
-    /// Latest cumulative provider response bytes observed by the sampler.
-    pub(super) latest_bytes: u64,
     /// Assistant-text emission cursors keyed by stable output index.
     emitted_text: BTreeMap<usize, DisplayCursor>,
     /// Reasoning-text emission cursors keyed by stable output index.
     emitted_reasoning: BTreeMap<usize, DisplayCursor>,
-    /// Deltas derived from the current borrowed progress view.
-    pending_deltas: Vec<tau_proto::ProviderResponseTextDelta>,
 }
 
 impl ResponsesResponseSampler {
@@ -134,11 +128,8 @@ impl ResponsesResponseSampler {
             last_sample: Default::default(),
             emitted_non_empty: false,
             first_semantic_output_elapsed: None,
-            latest_items: Vec::new(),
-            latest_bytes: 0,
             emitted_text: BTreeMap::new(),
             emitted_reasoning: BTreeMap::new(),
-            pending_deltas: Vec::new(),
         }
     }
 
@@ -157,32 +148,14 @@ impl ResponsesResponseSampler {
         progress: &impl SamplingProgress,
         writer: &mut S,
     ) {
-        let now = path_std_time::Instant::now();
-        self.observe_sample(now, prompt, progress, writer);
-        let bytes = progress.response_bytes_received();
-        if !self.is_due(now, bytes, false) {
-            return;
-        }
-        self.latest_bytes = bytes;
-        if prompt.operation != tau_proto::PromptOperation::StandaloneCompaction {
-            progress.visit_display_output(&mut |output_index, kind, text, generation| {
-                let map = match kind {
-                    tau_provider_responses::DisplayOutputKind::Message => &mut self.emitted_text,
-                    tau_provider_responses::DisplayOutputKind::Reasoning => {
-                        &mut self.emitted_reasoning
-                    }
-                };
-                append_delta(
-                    &mut self.pending_deltas,
-                    map,
-                    output_index,
-                    text,
-                    generation,
-                    kind,
-                );
-            });
-        }
-        self.emit_at(apid, prompt, writer, now, false);
+        self.emit_from_at(
+            apid,
+            prompt,
+            progress,
+            writer,
+            path_std_time::Instant::now(),
+            false,
+        );
     }
 
     pub(super) fn emit_if_due<S: ProviderReportSink>(
@@ -204,34 +177,13 @@ impl ResponsesResponseSampler {
         progress: &impl SamplingProgress,
         writer: &mut impl ProviderReportSink,
     ) {
-        if self.first_semantic_output_elapsed.is_none() {
-            self.observe_progress(now, progress.has_timed_semantic_output());
-            if prompt.operation == tau_proto::PromptOperation::Inference
-                && let Some(elapsed) = self.first_semantic_output_elapsed
-            {
+        if self.first_semantic_output_elapsed.is_none() && progress.has_timed_semantic_output() {
+            let elapsed = now.saturating_duration_since(self.dispatch_origin);
+            self.first_semantic_output_elapsed = Some(elapsed);
+            if prompt.operation == tau_proto::PromptOperation::Inference {
                 writer.observe_first_semantic(elapsed);
             }
         }
-    }
-
-    /// Capture the first qualifying synchronous state observation before
-    /// publication cadence filtering.
-    fn observe_progress(&mut self, now: std::time::Instant, has_timed_semantic_output: bool) {
-        if self.first_semantic_output_elapsed.is_none() && has_timed_semantic_output {
-            self.first_semantic_output_elapsed =
-                Some(now.saturating_duration_since(self.dispatch_origin));
-        }
-    }
-
-    /// Observe semantic state at an explicit instant for deterministic timing
-    /// tests without a wall-clock sleep.
-    #[cfg(test)]
-    pub(super) fn observe_progress_at(
-        &mut self,
-        now: std::time::Instant,
-        has_timed_semantic_output: bool,
-    ) {
-        self.observe_progress(now, has_timed_semantic_output);
     }
 
     /// Borrow terminal output for the final delta before durable items move.
@@ -242,9 +194,34 @@ impl ResponsesResponseSampler {
         progress: &impl SamplingProgress,
         writer: &mut S,
     ) {
-        let now = path_std_time::Instant::now();
+        self.emit_from_at(
+            apid,
+            prompt,
+            progress,
+            writer,
+            path_std_time::Instant::now(),
+            true,
+        );
+    }
+
+    /// Observe semantic timing immediately, then materialize only due samples.
+    pub(super) fn emit_from_at<S: ProviderReportSink>(
+        &mut self,
+        apid: &tau_proto::AgentPromptId,
+        prompt: &tau_proto::AgentPromptCreated,
+        progress: &impl SamplingProgress,
+        writer: &mut S,
+        now: std::time::Instant,
+        terminal: bool,
+    ) {
         self.observe_sample(now, prompt, progress, writer);
-        self.latest_bytes = progress.response_bytes_received();
+        let bytes = progress.response_bytes_received();
+        if !self.is_due(now, bytes, terminal) {
+            return;
+        }
+
+        let mut output_cost = SamplerObservation::enabled(terminal);
+        let mut deltas = Vec::new();
         if prompt.operation != tau_proto::PromptOperation::StandaloneCompaction {
             progress.visit_display_output(&mut |output_index, kind, text, generation| {
                 let map = match kind {
@@ -253,44 +230,12 @@ impl ResponsesResponseSampler {
                         &mut self.emitted_reasoning
                     }
                 };
-                append_delta(
-                    &mut self.pending_deltas,
-                    map,
-                    output_index,
-                    text,
-                    generation,
-                    kind,
-                );
+                append_delta(&mut deltas, map, output_index, text, generation, kind);
             });
         }
-        self.emit_at(apid, prompt, writer, now, true);
-    }
-
-    pub(super) fn emit_at<S: ProviderReportSink>(
-        &mut self,
-        apid: &tau_proto::AgentPromptId,
-        prompt: &tau_proto::AgentPromptCreated,
-        writer: &mut S,
-        now: std::time::Instant,
-        terminal: bool,
-    ) {
         let current = tau_proto::ProviderResponseStatsSample {
-            response_bytes_received: self.latest_bytes,
-            elapsed_micros: now
-                .saturating_duration_since(self.dispatch_origin)
-                .as_micros()
-                .min(u128::from(u64::MAX)) as u64,
-        };
-        if !self.is_due(now, current.response_bytes_received, terminal) {
-            return;
-        }
-        let mut output_cost = SamplerObservation::enabled(terminal);
-        let deltas = if prompt.operation == tau_proto::PromptOperation::StandaloneCompaction {
-            Vec::new()
-        } else {
-            let mut deltas = std::mem::take(&mut self.pending_deltas);
-            deltas.extend(self.deltas());
-            deltas
+            response_bytes_received: bytes,
+            elapsed_micros: duration_micros(now.saturating_duration_since(self.dispatch_origin)),
         };
         if deltas.is_empty() && current == self.last_sample {
             if let Some(observation) = &mut output_cost {
@@ -341,46 +286,6 @@ impl ResponsesResponseSampler {
                 now.saturating_duration_since(self.dispatch_origin) >= RESPONSE_UPDATE_INTERVAL,
                 |last| now.saturating_duration_since(last) >= RESPONSE_UPDATE_INTERVAL,
             )
-    }
-
-    pub(super) fn deltas(&mut self) -> Vec<tau_proto::ProviderResponseTextDelta> {
-        let mut out = Vec::new();
-        for output in &self.latest_items {
-            let (map, text, kind) = match &output.item {
-                tau_proto::ContextItem::Message(message) => (
-                    &mut self.emitted_text,
-                    message
-                        .content
-                        .iter()
-                        .map(|part| match part {
-                            tau_proto::ContentPart::Text { text }
-                            | tau_proto::ContentPart::SyntheticCompactionSummary { text }
-                            | tau_proto::ContentPart::HarnessInternalText { text, .. } => {
-                                text.as_str()
-                            }
-                            tau_proto::ContentPart::UrlCitation { .. }
-                            | tau_proto::ContentPart::CitationMetadataInvalid => "",
-                        })
-                        .collect::<String>(),
-                    tau_provider_responses::DisplayOutputKind::Message,
-                ),
-                tau_proto::ContextItem::ReasoningText(reasoning) => (
-                    &mut self.emitted_reasoning,
-                    reasoning.text.clone(),
-                    tau_provider_responses::DisplayOutputKind::Reasoning,
-                ),
-                _ => continue,
-            };
-            append_delta(
-                &mut out,
-                map,
-                output.output_index,
-                &text,
-                output.display_generation,
-                kind,
-            );
-        }
-        out
     }
 }
 

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 thread_local! {
-    static DIAGNOSTIC_TRAVERSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SAMPLER_ACTIVITY: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 /// Dedicated private trace target for provider output costs.
@@ -33,13 +33,21 @@ pub(crate) struct SamplerObservation {
 impl SamplerObservation {
     /// Start only when the dedicated target is enabled.
     pub(crate) fn enabled(terminal: bool) -> Option<Self> {
-        tracing::enabled!(target: TRACE_TARGET, tracing::Level::TRACE).then(|| Self {
-            correlation: next_correlation(),
-            started: Instant::now(),
-            item_count: 0,
-            item_bytes: 0,
-            terminal,
-            materialize_elapsed: Duration::ZERO,
+        tracing::enabled!(target: TRACE_TARGET, tracing::Level::TRACE).then(|| {
+            let observation = Self {
+                correlation: next_correlation(),
+                started: Instant::now(),
+                item_count: 0,
+                item_bytes: 0,
+                terminal,
+                materialize_elapsed: Duration::ZERO,
+            };
+            #[cfg(test)]
+            {
+                let (started, counted) = SAMPLER_ACTIVITY.get();
+                SAMPLER_ACTIVITY.set((started + 1, counted));
+            }
+            observation
         })
     }
 
@@ -47,7 +55,10 @@ impl SamplerObservation {
     pub(crate) fn count_deltas(&mut self, deltas: &[tau_proto::ProviderResponseTextDelta]) {
         self.materialize_elapsed = self.started.elapsed();
         #[cfg(test)]
-        DIAGNOSTIC_TRAVERSALS.set(DIAGNOSTIC_TRAVERSALS.get().saturating_add(1));
+        {
+            let (started, counted) = SAMPLER_ACTIVITY.get();
+            SAMPLER_ACTIVITY.set((started, counted + 1));
+        }
         self.item_count = deltas.len();
         self.item_bytes = deltas
             .iter()
@@ -78,16 +89,16 @@ impl SamplerObservation {
     }
 }
 
-/// Reset the disabled-path traversal oracle for the current test thread.
+/// Reset the observation boundary counters for the current test thread.
 #[cfg(test)]
-pub(crate) fn reset_diagnostic_traversals() {
-    DIAGNOSTIC_TRAVERSALS.set(0);
+pub(crate) fn reset_sampler_activity() {
+    SAMPLER_ACTIVITY.set((0, 0));
 }
 
-/// Return enabled-only traversals on the current test thread.
+/// Return counts of started and closed materialization timers on this thread.
 #[cfg(test)]
-pub(crate) fn diagnostic_traversals() -> usize {
-    DIAGNOSTIC_TRAVERSALS.get()
+pub(crate) fn sampler_activity() -> (usize, usize) {
+    SAMPLER_ACTIVITY.get()
 }
 
 /// Enabled-only exact logical queue ownership shared by producers and receiver.
