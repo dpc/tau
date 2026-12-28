@@ -62,6 +62,78 @@ fn rejected_http_with_length(
     outcome
 }
 
+/// A complete HTTP body isn't a complete attempt without an SSE terminal.
+#[test]
+fn premature_sse_eof_retries_with_partial_output() {
+    let outcome = run_sse_events(
+        r#"{"type":"response.output_text.delta","output_index":0,"delta":"partial"}"#,
+    );
+    let AttemptOutcome::Retryable {
+        decision, progress, ..
+    } = outcome
+    else {
+        panic!("SSE EOF without a terminal event must retry");
+    };
+    assert_eq!(decision.class, RetryClass::Unknown);
+    assert!(progress.has_timed_semantic_output);
+    assert!(matches!(
+        progress.output_items.as_slice(),
+        [AttemptOutputItem {
+            item: ContextItem::Message(message),
+            ..
+        }] if message.content == vec![ContentPart::Text {
+            text: "partial".to_owned(),
+        }]
+    ));
+}
+
+/// A real completion with no output is still terminal for ordinary inference.
+#[test]
+fn completed_empty_sse_response_remains_terminal() {
+    let outcome = run_sse_events(r#"{"type":"response.completed","response":{"output":[]}}"#);
+    let AttemptOutcome::Terminal(failure) = outcome else {
+        panic!("explicit empty completion must not retry");
+    };
+    assert_eq!(failure.stop_reason, ProviderStopReason::EndTurn);
+    assert!(failure.output_items.is_empty());
+}
+
+/// Both HTTP paths reject deterministic requests without structured evidence,
+/// but keep ambiguous failures and known retry identifiers retryable.
+#[test]
+fn bare_http_rejections_keep_a_narrow_status_fallback() {
+    for transport in [Transport::Sse, Transport::Websocket] {
+        for status in [405, 410, 414, 415, 431, 451] {
+            let AttemptOutcome::Terminal(failure) =
+                rejected_http(transport, status, String::new(), "")
+            else {
+                panic!("bare HTTP {status} must terminalize");
+            };
+            assert_eq!(
+                failure.failure_kind,
+                Some(tau_proto::ProviderFailureKind::RequestRejected)
+            );
+        }
+        for status in [402, 421, 499] {
+            let AttemptOutcome::Retryable { decision, .. } =
+                rejected_http(transport, status, String::new(), "")
+            else {
+                panic!("bare HTTP {status} must remain retryable");
+            };
+            assert_eq!(decision.class, RetryClass::Unknown);
+        }
+        let AttemptOutcome::Retryable { decision, .. } = rejected_http(
+            transport,
+            415,
+            r#"{"error":{"code":"rate_limit_exceeded"}}"#.to_owned(),
+            "",
+        ) else {
+            panic!("known retry evidence must override HTTP 415");
+        };
+        assert_eq!(decision.class, RetryClass::Throttle);
+    }
+}
+
 /// A valid JSON prefix of a truncated body cannot override the HTTP rejection.
 #[test]
 fn truncated_error_body_preserves_retry_after() {
@@ -96,7 +168,7 @@ fn structured_transients_survive_deterministic_status_fallback() {
                 .to_string();
             for outcome in [
                 rejected_http(Transport::Sse, status, event.clone(), ""),
-                run_sse_terminal_event(&event),
+                run_sse_events(&event),
                 run_websocket_message(Message::Text(event.into()), &mut || false),
             ] {
                 let AttemptOutcome::Retryable {
@@ -149,7 +221,7 @@ fn explicit_and_unknown_request_rejections_remain_terminal() {
                 "Retry-After: 3600\r\n",
             ),
             rejected_http(Transport::Websocket, status, body, "Retry-After: 3600\r\n"),
-            run_sse_terminal_event(&event),
+            run_sse_events(&event),
             run_websocket_message(Message::Text(event.into()), &mut || false),
         ] {
             let AttemptOutcome::Terminal(failure) = outcome else {

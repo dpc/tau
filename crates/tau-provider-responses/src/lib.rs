@@ -560,6 +560,7 @@ impl Error {
     fn retry(&self) -> Option<RetryDecision> {
         match self {
             Self::Canceled
+            | Self::EmptyResponse
             | Self::InvalidRequest
             | Self::UnsupportedTool
             | Self::UnsupportedOutput
@@ -636,9 +637,7 @@ impl Error {
                 | tau_provider::OutboundErrorKind::Deadline
                 | tau_provider::OutboundErrorKind::Protocol => RetryClass::Transport,
             })),
-            Self::EmptyResponse | Self::Json | Self::StreamFailure => {
-                Some(RetryDecision::new(RetryClass::Unknown))
-            }
+            Self::Json | Self::StreamFailure => Some(RetryDecision::new(RetryClass::Unknown)),
         }
     }
 
@@ -776,8 +775,13 @@ fn failure_kind(status: u16, body: &str) -> Option<tau_proto::ProviderFailureKin
             return None;
         }
     }
-    matches!(status, 400 | 404 | 409 | 413 | 422)
-        .then_some(tau_proto::ProviderFailureKind::RequestRejected)
+    // Keep the bare HTTP fallback narrow: not every 4xx rejects an unchanged
+    // request (for example, 402 may recover after billing changes).
+    matches!(
+        status,
+        400 | 404 | 405 | 409 | 410 | 413..=415 | 422 | 431 | 451
+    )
+    .then_some(tau_proto::ProviderFailureKind::RequestRejected)
 }
 
 /// Preserve only the standard trusted header using the shared parsing rules.
@@ -1103,8 +1107,11 @@ fn run_attempt_with_capture_and_updates(
         &mut private_trace,
     ));
     let outcome = match result {
-        Ok(mut state) if state.terminal.is_some() => {
-            let stop_reason = match state.terminal.expect("guarded terminal state") {
+        Ok(mut state) => {
+            let stop_reason = match state
+                .terminal
+                .expect("successful stream has a terminal event")
+            {
                 TerminalKind::MaxOutputTokens => ProviderStopReason::Length,
                 TerminalKind::NonRetryableIncomplete(_) => ProviderStopReason::Error,
                 TerminalKind::Completed
@@ -1169,11 +1176,6 @@ fn run_attempt_with_capture_and_updates(
                     provider_response_id: state.response_id,
                 })
             }
-        }
-        Ok(state) => {
-            let progress = state.progress();
-            debug_capture.submit_error(prompt, config, model, &Error::EmptyResponse, &progress);
-            terminal(Error::EmptyResponse, progress)
         }
         Err((Error::Canceled, progress)) => AttemptOutcome::Canceled { progress },
         Err((error, progress)) => {
@@ -2876,7 +2878,7 @@ async fn stream_sse(
             }
         };
         let Some(chunk) = chunk else {
-            return Ok(state);
+            return Err((Error::StreamFailure, state.progress()));
         };
         if let Some(trace) = private_trace.as_mut() {
             trace.first_input(chunk.len());
@@ -3435,17 +3437,7 @@ fn lower_borrowed_item(
                 ContextRole::User | ContextRole::ToolData => "user",
                 ContextRole::Assistant => "assistant",
             };
-            let mut text = message
-                .content
-                .iter()
-                .map(|part| match part {
-                    ContentPart::Text { text }
-                    | ContentPart::SyntheticCompactionSummary { text }
-                    | ContentPart::HarnessInternalText { text, .. } => text.as_str(),
-                    ContentPart::UrlCitation { .. } | ContentPart::CitationMetadataInvalid => "",
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let mut text = joined_message_text(&message.content);
             if message.role == ContextRole::ToolData && !message.provider_content.is_empty() {
                 text.push_str("\n[image omitted: unsupported background tool image]");
             }
@@ -3577,18 +3569,21 @@ fn is_text_assistant_message(value: &Value) -> bool {
         })
 }
 
-fn rebase_assistant_message(value: &mut Value, message: &MessageItem) {
-    let text = message
-        .content
+fn joined_message_text(content: &[ContentPart]) -> String {
+    content
         .iter()
-        .map(|part| match part {
+        .filter_map(|part| match part {
             ContentPart::Text { text }
             | ContentPart::SyntheticCompactionSummary { text }
-            | ContentPart::HarnessInternalText { text, .. } => text.as_str(),
-            ContentPart::UrlCitation { .. } | ContentPart::CitationMetadataInvalid => "",
+            | ContentPart::HarnessInternalText { text, .. } => Some(text.as_str()),
+            ContentPart::UrlCitation { .. } | ContentPart::CitationMetadataInvalid => None,
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+fn rebase_assistant_message(value: &mut Value, message: &MessageItem) {
+    let text = joined_message_text(&message.content);
     let original_text = value["content"]
         .as_array()
         .into_iter()

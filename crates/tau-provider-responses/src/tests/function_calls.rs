@@ -33,7 +33,7 @@ fn completed(items: &[Value]) -> Value {
 fn stream(events: &[Value], terminal: &str) -> AttemptOutcome {
     let mut lines: Vec<_> = events.iter().map(Value::to_string).collect();
     lines.push(terminal.to_owned());
-    run_sse_terminal_event(&lines.join("\n\ndata: "))
+    run_sse_events(&lines.join("\n\ndata: "))
 }
 
 fn assert_call(items: &[ContextItem], raw: &str) {

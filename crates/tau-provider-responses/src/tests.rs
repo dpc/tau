@@ -3623,7 +3623,7 @@ fn websocket_provider_detail_precedence_reaches_retry_and_failure_outcomes() {
 /// preserve unknown retries, and never expose provider detail in diagnostics.
 #[test]
 fn sse_provider_terminals_classify_without_exposing_detail() {
-    let context = run_sse_terminal_event(
+    let context = run_sse_events(
         r#"{"type":"response.failed","message":"secret context prose","response":{"error":{"code":"context_length_exceeded"}}}"#,
     );
     let AttemptOutcome::Terminal(context) = context else {
@@ -3641,8 +3641,7 @@ fn sse_provider_terminals_classify_without_exposing_detail() {
     assert!(!context.message.contains("secret context prose"));
     assert!(!context.message.contains("context_length_exceeded"));
 
-    let rejected =
-        run_sse_terminal_event(r#"{"type":"error","error":{"type":"invalid_request_error"}}"#);
+    let rejected = run_sse_events(r#"{"type":"error","error":{"type":"invalid_request_error"}}"#);
     let AttemptOutcome::Terminal(rejected) = rejected else {
         panic!("deterministic request rejection must terminalize");
     };
@@ -3652,7 +3651,7 @@ fn sse_provider_terminals_classify_without_exposing_detail() {
     );
     assert_eq!(rejected.stop_reason, ProviderStopReason::EndTurn);
 
-    let auth = run_sse_terminal_event(r#"{"type":"error","error":{"code":"invalid_api_key"}}"#);
+    let auth = run_sse_events(r#"{"type":"error","error":{"code":"invalid_api_key"}}"#);
     let AttemptOutcome::Retryable { decision, .. } = auth else {
         panic!("known authentication failure must remain retryable");
     };
@@ -3663,7 +3662,7 @@ fn sse_provider_terminals_classify_without_exposing_detail() {
         r#"{"type":"error","status":429,"code":"opaque"}"#,
         r#"{"type":"error","status":429,"code":"rate_limit_exceeded"}"#,
     ] {
-        let AttemptOutcome::Retryable { decision, .. } = run_sse_terminal_event(event) else {
+        let AttemptOutcome::Retryable { decision, .. } = run_sse_events(event) else {
             panic!("numeric throttle status must remain retryable: {event}");
         };
         assert_eq!(decision.class, RetryClass::Throttle);
@@ -3674,7 +3673,7 @@ fn sse_provider_terminals_classify_without_exposing_detail() {
         r#"{"type":"error","message":"context_length_exceeded"}"#,
         r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}"#,
     ] {
-        let AttemptOutcome::Retryable { decision, .. } = run_sse_terminal_event(event) else {
+        let AttemptOutcome::Retryable { decision, .. } = run_sse_events(event) else {
             panic!("unknown structured failure must remain retryable: {event}");
         };
         assert_eq!(decision.class, RetryClass::Unknown);
@@ -3682,19 +3681,19 @@ fn sse_provider_terminals_classify_without_exposing_detail() {
 }
 
 /// Run one production SSE attempt containing a single provider terminal event.
-fn run_sse_terminal_event(event: &str) -> AttemptOutcome {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind SSE terminal server");
-    let address = listener.local_addr().expect("SSE terminal server address");
+fn run_sse_events(event: &str) -> AttemptOutcome {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind SSE server");
+    let address = listener.local_addr().expect("SSE server address");
     let body = format!("data: {event}\n\n");
     let server = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().expect("accept SSE terminal request");
+        let (mut socket, _) = listener.accept().expect("accept SSE request");
         let _ = read_http_request(&mut socket);
         write!(
             socket,
             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
-        .expect("write SSE terminal response");
+        .expect("write SSE response");
     });
     let outcome = run_attempt(
         &minimal_prompt(),
@@ -3713,7 +3712,7 @@ fn run_sse_terminal_event(event: &str) -> AttemptOutcome {
         &mut || false,
         &test_network(),
     );
-    server.join().expect("join SSE terminal server");
+    server.join().expect("join SSE server");
     outcome
 }
 
@@ -5381,6 +5380,71 @@ fn synthetic_compaction_summary_lowers_as_exact_user_message() {
             }],
         })
     );
+}
+
+fn cited_assistant_message() -> MessageItem {
+    MessageItem {
+        provider_content: Vec::new(),
+        role: ContextRole::Assistant,
+        content: vec![
+            ContentPart::Text {
+                text: "answer".to_owned(),
+            },
+            ContentPart::UrlCitation {
+                citation: tau_proto::UrlCitation::try_new(0, 6, "https://example.com/", "Source")
+                    .expect("valid citation"),
+            },
+            ContentPart::CitationMetadataInvalid,
+        ],
+        phase: None,
+        responses_raw_json: None,
+    }
+}
+
+/// Metadata-only parts add no separators, but real empty text parts still do.
+#[test]
+fn citation_metadata_does_not_contribute_replayed_text() {
+    let mut message = cited_assistant_message();
+    message.content.extend([
+        ContentPart::Text {
+            text: String::new(),
+        },
+        ContentPart::Text {
+            text: "more".to_owned(),
+        },
+    ]);
+    let lowered = lower_item(&ContextItem::Message(message))
+        .expect("supported message")
+        .expect("nonempty text");
+    assert_eq!(
+        serde_json::to_value(lowered).expect("wire JSON"),
+        serde_json::json!({
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "answer\n\nmore"}],
+        })
+    );
+
+    let mut message = cited_assistant_message();
+    message.content.remove(0);
+    assert!(
+        lower_item(&ContextItem::Message(message))
+            .expect("supported message")
+            .is_none(),
+        "citation metadata alone must not create an assistant message"
+    );
+}
+
+/// An admitted annotated sidecar keeps its exact bytes when the text matches.
+#[test]
+fn citation_metadata_preserves_unchanged_assistant_sidecar() {
+    let mut message = cited_assistant_message();
+    let raw = r#"{"type":"message", "role":"assistant","content":[{"type":"output_text","text":"answer","annotations":[{"type":"url_citation","start_index":0,"end_index":6,"url":"https://example.com/","title":"Source"}]}]}"#;
+    message.responses_raw_json = Some(raw.to_owned());
+    let lowered = lower_item(&ContextItem::Message(message)).expect("supported message");
+    let Some(ResponsesInputItem::Raw(item)) = lowered else {
+        panic!("unchanged text must preserve the raw sidecar");
+    };
+    assert_eq!(item.get(), raw);
 }
 
 /// Large prompt blocks must be traversed by borrow rather than cloning their
