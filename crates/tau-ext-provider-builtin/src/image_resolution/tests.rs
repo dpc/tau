@@ -557,7 +557,7 @@ fn resolver_rpc_limit_includes_canceled_allocations_and_preserves_demultiplexing
                     op: BlobOp::Open {
                         key: descriptor(&png()).key,
                     },
-                    reply,
+                    reply: Some(reply),
                     live: Arc::clone(&live),
                 },
                 handle,
@@ -572,7 +572,7 @@ fn resolver_rpc_limit_includes_canceled_allocations_and_preserves_demultiplexing
                 op: BlobOp::Open {
                     key: descriptor(&png()).key,
                 },
-                reply,
+                reply: Some(reply),
                 live: Arc::new(AtomicBool::new(true)),
             },
             handle,
@@ -618,7 +618,7 @@ fn resolver_queued_allocation_reply_closes_when_receiver_is_dropped() {
                 op: BlobOp::Open {
                     key: descriptor(&png()).key,
                 },
-                reply,
+                reply: Some(reply),
                 live: Arc::new(AtomicBool::new(true)),
             },
             handle,
@@ -839,10 +839,38 @@ fn resolver_external_busy_retries_without_losing_correlation() {
     );
 }
 
-/// Cancellation interrupts a blocked Read through its registered wake and
-/// releases the already-known transfer without waiting for another chunk.
+/// Fills the remaining RPC slots with unrelated Reads whose replies the
+/// transport has not delivered yet.
+fn hold_reads(
+    state: &mut State,
+    handle: &ClientHandle,
+    count: usize,
+) -> Vec<mpsc::Receiver<Signal>> {
+    (0..count)
+        .map(|index| {
+            let (reply, receive) = mpsc::sync_channel(1);
+            state.request(
+                Rpc {
+                    session: "other-session".parse().expect("session"),
+                    op: BlobOp::Read {
+                        read: format!("other-read-{index}").parse().expect("read"),
+                        offset: 0,
+                        length: 1,
+                    },
+                    reply: Some(reply),
+                    live: Arc::new(AtomicBool::new(true)),
+                },
+                handle,
+            );
+            receive
+        })
+        .collect()
+}
+
+/// Cancellation sends the known transfer's Close even when every Read RPC
+/// still owns its correlation slot.
 #[test]
-fn resolver_read_cancellation_wakes_and_closes_known_transfer() {
+fn resolver_read_cancellation_closes_known_transfer_at_rpc_limit() {
     let frames = with_transport(|handle, waker| {
         let mut state = State::default();
         let (tx, rx) = mpsc::channel();
@@ -869,6 +897,8 @@ fn resolver_read_cancellation_wakes_and_closes_known_transfer() {
         };
         assert!(matches!(read.op, BlobOp::Read { .. }));
         state.request(read, handle);
+        let _pending = hold_reads(&mut state, handle, MAX_TRANSFERS - 1);
+        assert_eq!(state.requests.len(), MAX_TRANSFERS);
         abort.cancel();
         assert!(worker.join().expect("worker").is_err());
         let crate::WorkerMessage::ImageResolveRpc(close) =
@@ -877,14 +907,84 @@ fn resolver_read_cancellation_wakes_and_closes_known_transfer() {
             panic!("rpc")
         };
         assert!(matches!(close.op, BlobOp::Close { .. }));
-        answer(&mut state, close, handle, &mut |op| blob_reply(op, &png()));
+        state.request(close, handle);
+        assert_eq!(state.requests.len(), MAX_TRANSFERS);
     });
     assert_eq!(
         frames
             .iter()
             .filter(|frame| matches!(frame,
-        HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Close { .. })))
+        HarnessInputMessage::BlobRequest(request) if request.expected_session_id.as_str() == "s1"
+            && matches!(&request.op, BlobOp::Close { read } if read.as_str() == "resolver-read")))
             .count(),
         1
     );
+}
+
+/// A failed download leaves the last slot available to a replacement before
+/// the harness acknowledges the detached Close.
+#[test]
+fn resolver_detached_close_leaves_last_rpc_slot_for_replacement_open() {
+    let frames = with_transport(|handle, waker| {
+        let mut state = State::default();
+        let _pending = hold_reads(&mut state, handle, MAX_TRANSFERS - 1);
+        let (tx, rx) = mpsc::channel();
+        let client = state.client(tx, waker);
+        let first = client.clone();
+        let worker = thread::spawn(move || {
+            first.resolve(
+                &mut context(),
+                &"s1".parse().expect("session"),
+                &mut Abort::default(),
+            )
+        });
+        for _ in 0..2 {
+            let crate::WorkerMessage::ImageResolveRpc(rpc) = rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("open or read")
+            else {
+                panic!("rpc")
+            };
+            answer(&mut state, rpc, handle, &mut |op| {
+                let mut corrupted = png();
+                corrupted[0] ^= 1;
+                blob_reply(op, &corrupted)
+            });
+        }
+        assert!(matches!(
+            worker.join().expect("worker"),
+            Err(BlobError::Integrity)
+        ));
+        let crate::WorkerMessage::ImageResolveRpc(close) = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("cleanup close")
+        else {
+            panic!("rpc")
+        };
+        assert!(matches!(close.op, BlobOp::Close { .. }));
+        state.request(close, handle);
+
+        let replacement = thread::spawn(move || {
+            client.resolve(
+                &mut context(),
+                &"s2".parse().expect("session"),
+                &mut Abort::default(),
+            )
+        });
+        serve(&mut state, &rx, replacement, handle, |op| {
+            blob_reply(op, &png())
+        })
+        .expect("replacement download with the cleanup response still pending");
+    });
+    let mut requests = frames.iter().filter_map(|frame| match frame {
+        HarnessInputMessage::BlobRequest(request) => Some(request),
+        _ => None,
+    });
+    let cleanup = requests
+        .find(|request| matches!(request.op, BlobOp::Close { .. }))
+        .expect("failed download sends a Close");
+    assert_eq!(cleanup.expected_session_id.as_str(), "s1");
+    let replacement = requests.next().expect("replacement Open");
+    assert_eq!(replacement.expected_session_id.as_str(), "s2");
+    assert!(matches!(replacement.op, BlobOp::Open { .. }));
 }

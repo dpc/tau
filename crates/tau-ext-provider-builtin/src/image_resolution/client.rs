@@ -244,7 +244,7 @@ impl Client {
                 crate::WorkerMessage::ImageResolveRpc(Rpc {
                     session: session.clone(),
                     op: op.clone(),
-                    reply,
+                    reply: Some(reply),
                     live,
                 }),
             )
@@ -275,14 +275,13 @@ impl Client {
     /// Cleanup is best effort and does not retain a worker waiting for its
     /// reply.
     fn close(&self, session: &SessionId, op: BlobOp) {
-        let (reply, _) = mpsc::sync_channel(1);
         let _ = crate::send_worker_message(
             &self.tx,
             &self.waker,
             crate::WorkerMessage::ImageResolveRpc(Rpc {
                 session: session.clone(),
                 op,
-                reply,
+                reply: None,
                 live: Arc::new(AtomicBool::new(true)),
             }),
         );

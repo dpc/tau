@@ -14,7 +14,7 @@ use std::sync::{Arc, mpsc};
 
 pub(crate) use client::Client;
 use tau_client::{BlobClient, ClientHandle, ManualRuntimeWaker};
-use tau_proto::{BlobError, BlobOp, BlobRequestId, BlobResult, BlobValue, SessionId};
+use tau_proto::{BlobError, BlobOp, BlobReadId, BlobRequestId, BlobResult, BlobValue, SessionId};
 
 /// Shared transfer admission bound, independent of cache residency.
 const MAX_TRANSFERS: usize = 8;
@@ -34,8 +34,8 @@ pub(crate) struct Rpc {
     session: SessionId,
     /// One Open, sequential Read, or Close operation.
     op: BlobOp,
-    /// Private response mailbox, never part of semantic publication.
-    reply: mpsc::SyncSender<Signal>,
+    /// Private response mailbox; absent only for best-effort Close.
+    reply: Option<mpsc::SyncSender<Signal>>,
     /// Sticky worker cancellation/deadline state.
     live: Arc<AtomicBool>,
 }
@@ -86,6 +86,14 @@ impl State {
 
     /// Admits one operation without blocking the input or cancellation loop.
     pub(crate) fn request(&mut self, rpc: Rpc, handle: &ClientHandle) {
+        if rpc.reply.is_none() {
+            // Cleanup has no waiter and never takes a correlation slot, even
+            // when the canceled Read still owns one.
+            if let BlobOp::Close { read } = rpc.op {
+                close_read(rpc.session, read, handle);
+            }
+            return;
+        }
         if !rpc.live.load(Ordering::Acquire)
             || (self.cache.closed.load(Ordering::Acquire)
                 && !matches!(rpc.op, BlobOp::Close { .. }))
@@ -143,18 +151,22 @@ impl State {
         }
         self.cache.notify();
         for rpc in self.requests.values() {
-            let _ = rpc.reply.try_send(Signal::Aborted);
+            if let Some(reply) = &rpc.reply {
+                let _ = reply.try_send(Signal::Aborted);
+            }
         }
     }
 }
 
 /// A failed send drops its armed reply and releases any returned allocation.
 fn send_reply(rpc: Rpc, value: Result<BlobValue, BlobError>, handle: &ClientHandle) {
-    let _ = rpc.reply.try_send(Signal::Reply(Reply {
-        value: Some(value),
-        session: rpc.session,
-        handle: handle.clone(),
-    }));
+    if let Some(reply) = rpc.reply {
+        let _ = reply.try_send(Signal::Reply(Reply {
+            value: Some(value),
+            session: rpc.session,
+            handle: handle.clone(),
+        }));
+    }
 }
 
 /// An Open can allocate after its waiter has canceled. The server's fixed read
@@ -165,7 +177,11 @@ fn close_late_allocation(
     handle: &ClientHandle,
 ) {
     if let Ok(BlobValue::Opened { read, .. }) = result {
-        let _ =
-            BlobClient::new(handle.clone()).start_request(session.clone(), BlobOp::Close { read });
+        close_read(session.clone(), read, handle);
     }
+}
+
+/// Sends a cleanup Close without tracking its response.
+fn close_read(session: SessionId, read: BlobReadId, handle: &ClientHandle) {
+    let _ = BlobClient::new(handle.clone()).start_request(session, BlobOp::Close { read });
 }
