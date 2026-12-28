@@ -1028,28 +1028,34 @@ fn render_loaded_skill(
     }
     let mut display = skill_ok_display(name);
     display.stats = text_stats_for_skill(&body);
-    Ok((
-        vec![
-            (
-                CborValue::Text("name".to_owned()),
-                CborValue::Text(name.to_owned()),
-            ),
-            (
-                CborValue::Text("description".to_owned()),
-                CborValue::Text(skill.description.clone()),
-            ),
-            (CborValue::Text("content".to_owned()), CborValue::Text(body)),
-            (
-                CborValue::Text("truncated".to_owned()),
-                CborValue::Bool(prepared.truncated),
-            ),
-            (
-                CborValue::Text("total_bytes".to_owned()),
-                CborValue::Integer(prepared.total_bytes.into()),
-            ),
-        ],
-        display,
-    ))
+    let mut fields = vec![
+        (
+            CborValue::Text("name".to_owned()),
+            CborValue::Text(name.to_owned()),
+        ),
+        (
+            CborValue::Text("description".to_owned()),
+            CborValue::Text(skill.description.clone()),
+        ),
+        (CborValue::Text("content".to_owned()), CborValue::Text(body)),
+        (
+            CborValue::Text("truncated".to_owned()),
+            CborValue::Bool(prepared.truncated),
+        ),
+        (
+            CborValue::Text("total_bytes".to_owned()),
+            CborValue::Integer(prepared.total_bytes.into()),
+        ),
+    ];
+    if let InternalSkillSource::File(path) | InternalSkillSource::Owner { path, .. } = &skill.source
+        && let Some(path) = path.to_str()
+    {
+        fields.push((
+            CborValue::Text("reference_path".to_owned()),
+            CborValue::Text(path.to_owned()),
+        ));
+    }
+    Ok((fields, display))
 }
 
 struct SkillSearchHit {
@@ -2217,6 +2223,7 @@ fn skill_tool_spec() -> ToolSpec {
         exec_signature: Some(concat!(
             "(*, query: str, search_content: bool = ...) -> dict | str; ",
             "a loaded skill has top-level {name, description, content, truncated, total_bytes}; ",
+            "if present, reference_path is the skill file; resolve relative links from its parent on the owning filesystem. ",
             "multiple matches also return {queries, search_content, matches, total_matches}, ",
             "with guidance instead of skill fields if there is no winner; ",
             "no match returns guidance text. Set search_content=True to search bodies."
@@ -2225,7 +2232,7 @@ fn skill_tool_spec() -> ToolSpec {
         provider_scope: None,
         name: ToolName::new(SKILL_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Find and load skills. An exact name or a single highest-scoring match returns its body in top-level `content` (up to 64 KiB). If several skills match, the result also lists up to 50 ranked matches. Query terms are case-insensitive and split on punctuation, preserving hyphenated names. Use `name-` or `name-*` for a name prefix.".to_owned()),
+        description: Some("Find and load skills. An exact name or a single highest-scoring match returns its body in top-level `content` (up to 64 KiB). If present, `reference_path` is the skill file; resolve relative links from its parent on the owning filesystem. If several skills match, the result also lists up to 50 ranked matches. Query terms are case-insensitive and split on punctuation, preserving hyphenated names. Use `name-` or `name-*` for a name prefix.".to_owned()),
         tool_type: ToolType::Function,
         parameters: Some(serde_json::json!({"type":"object","properties":{"query":{"type":"string","description":"An exact skill name to load, or keywords to search skill names and descriptions."},"search_content":{"type":"boolean","description":"When true, also search the first 64 KiB of the skill file (except the frontmatter) for keywords. Default false."}},"required":["query"],"additionalProperties":false})),
         format: None,

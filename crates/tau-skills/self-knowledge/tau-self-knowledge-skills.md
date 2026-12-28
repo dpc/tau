@@ -31,6 +31,11 @@ only if it matches more terms than every other hit. Read the loaded skill
 body from the top-level `content` field and check `truncated` to see whether
 Tau cut the body short.
 
+A loaded filesystem skill includes `reference_path` when its file path can
+be returned as text. Resolve relative links in `content` from that file's
+parent directory on the owning filesystem. Built-in skills and entries in
+`matches` do not include this field.
+
 If several skills match, Tau returns ranked hits in `matches` and the full
 count in `total_matches`, even when it loads a skill. If a tie prevents Tau
 from loading a skill, it includes `guidance` alongside the match fields.

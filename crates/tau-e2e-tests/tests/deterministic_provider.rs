@@ -398,11 +398,12 @@ fn owner_skill_fixture(content: bool) -> Result<DeterministicFixture, Box<dyn st
     };
     let fixture = DeterministicFixture::new("owner-skills", &scenario, FAKE_PROVIDER, None)?;
     let dir = fixture.shell_base().join(".agents/skills/project-guide");
-    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(dir.join("references/field"))?;
     std::fs::write(
         dir.join("SKILL.md"),
-        "---\ndescription: Project documentation\n---\nThe cormorant nests here.\n",
+        "---\ndescription: Project documentation\n---\nThe cormorant nests here. See [field notes](references/field/notes.md).\n",
     )?;
+    std::fs::write(dir.join("references/field/notes.md"), "Bring binoculars.\n")?;
     let alternative = fixture.shell_base().join(".agents/skills/another-guide");
     std::fs::create_dir_all(&alternative)?;
     std::fs::write(
@@ -480,6 +481,15 @@ fn model_loads_and_content_searches_owned_project_skill() -> Result<(), Box<dyn 
             panic!("missing ranked skill matches: {fields:?}")
         };
         assert_eq!(matches.len(), 2);
+        for hit in matches {
+            let CborValue::Map(hit) = hit else {
+                panic!("expected ranked skill metadata: {hit:?}");
+            };
+            assert!(
+                !hit.iter()
+                    .any(|(key, _)| key.as_text() == Some("reference_path"))
+            );
+        }
         if content {
             let names: Vec<_> = matches
                 .iter()
@@ -498,9 +508,26 @@ fn model_loads_and_content_searches_owned_project_skill() -> Result<(), Box<dyn 
         }
         assert!(find("guidance").is_none(), "{fields:?}");
         assert!(find("loaded_skill").is_none(), "{fields:?}");
+        let path = std::path::Path::new(
+            find("reference_path")
+                .and_then(CborValue::as_text)
+                .expect("selected skill path"),
+        );
         assert_eq!(
-            find("content").and_then(CborValue::as_text).map(str::trim),
-            Some("The cormorant nests here.")
+            path,
+            fixture
+                .shell_base()
+                .join(".agents/skills/project-guide/SKILL.md")
+        );
+        let body = find("content")
+            .and_then(CborValue::as_text)
+            .expect("selected skill body");
+        assert!(body.trim_start().starts_with("The cormorant nests here."));
+        let (_, target) = body.split_once("[field notes](").expect("relative link");
+        let (target, _) = target.split_once(')').expect("end of link");
+        assert_eq!(
+            std::fs::read_to_string(path.parent().expect("skill directory").join(target))?,
+            "Bring binoculars.\n",
         );
     }
     Ok(())

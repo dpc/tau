@@ -1269,23 +1269,30 @@ import asyncio
 def selected(s):
     return __EXTRACT__
 
-single, exact, search, ambiguous, missing = await asyncio.gather(
+single, exact, search, ambiguous, missing, builtin = await asyncio.gather(
     tools.skill(query='another-guide'),
     tools.skill(query='project-guide'),
     tools.skill(query='cormorant nests', search_content=True),
     tools.skill(query='guide'),
     tools.skill(query='quasarunmatched'),
+    tools.skill(query='tau-self-knowledge-skills'),
 )
 assert 'A cormorant swims here.' in single['content'], single
+assert single['reference_path'].endswith('/another-guide/SKILL.md'), single
 assert exact['total_matches'] == 2 and 'The cormorant nests here.' in exact['content'], exact
+assert exact['reference_path'].endswith('/project-guide/SKILL.md'), exact
 assert search['total_matches'] == 2, search
-for field in ['name', 'description', 'content', 'truncated', 'total_bytes']:
+for field in ['name', 'description', 'content', 'truncated', 'total_bytes', 'reference_path']:
     assert search[field] == exact[field], (field, search, exact)
 assert 'loaded_skill' not in exact and 'loaded_skill' not in search
 assert [hit['name'] for hit in search['matches']] == ['project-guide', 'another-guide']
+for hit in search['matches']:
+    assert 'reference_path' not in hit, hit
 assert 'content' not in ambiguous and 'guidance' in ambiguous, ambiguous
+assert 'reference_path' not in ambiguous, ambiguous
 assert selected(ambiguous) == ambiguous
 assert isinstance(missing, str) and selected(missing) == missing, missing
+assert 'content' in builtin and 'reference_path' not in builtin, builtin
 for name in ['quasaralpha', 'quasarbeta', 'quasargamma']:
     assert isinstance(await tools.skill(query=name), str)
 large = await tools.skill(query='vastguide')

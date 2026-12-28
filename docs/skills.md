@@ -222,7 +222,9 @@ every other hit. Alphabetical order affects the list only.
 
 When Tau loads a skill, it returns `name`, `description`, `content`,
 `truncated`, and `total_bytes` at the top level. `content` holds the skill
-body, and `truncated` indicates whether Tau cut that body short.
+body, and `truncated` indicates whether Tau cut that body short. If present,
+`reference_path` is the skill file path. Resolve relative links from its parent
+directory on the owning filesystem.
 
 If several skills match, Tau returns up to 50 ranked entries in `matches`
 and the full count in `total_matches`, whether or not it loads a skill.
