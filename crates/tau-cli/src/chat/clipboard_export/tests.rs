@@ -154,6 +154,73 @@ fn verified_download_waits_for_close_and_rejects_corrupt_originals() {
     }
 }
 
+/// Opened replies to Read or Close are invalid even if they claim an oversized
+/// original. Cleanup still closes the originally accepted read.
+#[test]
+fn download_rejects_oversized_opened_reply_to_read_or_close() {
+    for at_close in [false, true] {
+        let (rpc, mut reader) = bridge();
+        let descriptor = BlobDescriptor::from_bytes(b"x", tau_proto::BlobIdentity::LegacyPayload)
+            .expect("descriptor");
+        let oversized = BlobDescriptor::new(descriptor.key.clone(), 2).expect("descriptor");
+        let key = descriptor.key.clone();
+        let worker_rpc = rpc.clone();
+        let worker = std::thread::spawn(move || {
+            worker_rpc.download(
+                key,
+                tau_proto::BlobSize::new(1).expect("limit"),
+                Instant::now() + Duration::from_secs(3),
+                || true,
+            )
+        });
+
+        let open = request(&mut reader);
+        assert!(matches!(open.op, BlobOp::Open { .. }));
+        reply(
+            &rpc,
+            open,
+            BlobValue::Opened {
+                read: "original".parse().expect("read identifier"),
+                descriptor,
+            },
+        );
+        let read = request(&mut reader);
+        assert!(matches!(read.op, BlobOp::Read { .. }));
+        let unexpected = if at_close {
+            reply(
+                &rpc,
+                read,
+                BlobValue::Chunk {
+                    offset: 0,
+                    bytes: b"x".to_vec(),
+                    eof: true,
+                },
+            );
+            let close = request(&mut reader);
+            assert!(matches!(close.op, BlobOp::Close { .. }));
+            close
+        } else {
+            read
+        };
+        reply(
+            &rpc,
+            unexpected,
+            BlobValue::Opened {
+                read: "unexpected".parse().expect("read identifier"),
+                descriptor: oversized,
+            },
+        );
+        assert!(matches!(
+            request(&mut reader).op,
+            BlobOp::Close { read } if read.as_str() == "original"
+        ));
+        assert_eq!(
+            worker.join().expect("download worker exits"),
+            Err("Blob download returned an invalid response".to_owned())
+        );
+    }
+}
+
 /// An oversized original reports actual and allowed bytes before any Read,
 /// closes its pinned handle, and is readable unchanged under a larger budget.
 #[test]

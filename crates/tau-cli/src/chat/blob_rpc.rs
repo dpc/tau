@@ -144,12 +144,14 @@ impl Rpc {
         let mut download = tau_client::BlobDownload::with_max_bytes(key.clone(), max_bytes);
         let result = (|| {
             while let Some(op) = download.next_op() {
+                let is_open = matches!(op, BlobOp::Open { .. });
                 let value = self.request(op, deadline, &live)?;
                 // Still pass the response to the verifier so it retains Close
                 // authority even when the original exceeds this consumer's cap.
                 let exceeded = match &value {
                     BlobValue::Opened { read, descriptor }
-                        if tau_proto::blob_identifier(read)
+                        if is_open
+                            && tau_proto::blob_identifier(read)
                             && descriptor.key == key
                             && descriptor.size.get() > max_bytes.get() =>
                     {
