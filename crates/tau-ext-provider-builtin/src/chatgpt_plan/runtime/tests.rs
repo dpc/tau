@@ -127,44 +127,118 @@ impl tau_client::TauExtension for TestExtension {
     fn register(self, _: &mut tau_client::ExtensionBuilder<Self::State>) {}
 }
 
+/// Start a configured main loop with an observable Secret output stream.
+fn test_runtime(
+    output: SharedTraceWriter,
+) -> tau_client::ManualExtensionRuntime<<TestExtension as tau_client::TauExtension>::State> {
+    use tau_client::TauExtensionRunner;
+    use tau_proto::{Configure, HarnessOutputMessage, HarnessOutputWriter};
+    let mut input = Vec::new();
+    let mut writer = HarnessOutputWriter::new(&mut input);
+    writer
+        .write_message(&HarnessOutputMessage::Configure(Configure {
+            blob_limits: Default::default(),
+            purpose: Default::default(),
+            harness_protocol_version: None,
+            config: tau_proto::CborValue::Map(Vec::new()),
+            instance_name: "chatgpt-renewal-test".parse().expect("instance"),
+            tool_prefix: None,
+            state_dir: None,
+            secrets: Default::default(),
+            absent_optional_secrets: Default::default(),
+            settings_files: Default::default(),
+        }))
+        .expect("configure");
+    writer.flush().expect("flush");
+    TauExtensionRunner::new(TestExtension)
+        .start_manual_loop_with_extension_data_state(Cursor::new(input), output, |_, client| {
+            let mut state = crate::tests::observation_test_runtime();
+            state.extension_data_client = Some(client);
+            state
+        })
+        .expect("runtime")
+}
+
+/// Shutdown disconnects pending and late requests, but still flushes a
+/// replacement from an exchange that consumed the original refresh token.
+#[test]
+fn shutdown_releases_secret_waiters_and_flushes_only_publication() {
+    let output = SharedTraceWriter::default();
+    let mut runtime = test_runtime(output.clone());
+    let session = Session {
+        root: PathBuf::new(),
+        path: tau_proto::ExtensionDataPath::new("providers/fixture/chatgpt-plan.json"),
+        tx: runtime.state().worker_tx.clone(),
+        waker: runtime.waker(),
+        failed: Arc::clone(&runtime.state().credential_admission.chatgpt_plan.failed),
+    };
+    let worker = std::thread::spawn(move || {
+        assert_eq!(
+            session.read().expect_err("pending read"),
+            "credential owner unavailable"
+        );
+        assert_eq!(
+            session.read().expect_err("late read"),
+            "credential owner unavailable"
+        );
+        let next = credential("selected", "rotated", crate::now_ms() + 60_000);
+        assert_eq!(
+            session
+                .publish(b"previous", &next)
+                .expect_err("unconfirmed publication"),
+            "credential owner unavailable"
+        );
+    });
+    for index in 0..3 {
+        let crate::WorkerMessage::ChatGptPlanSecret(rpc) = runtime
+            .state()
+            .worker_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("worker request")
+        else {
+            panic!("unexpected worker message");
+        };
+        runtime.state_mut().start_chatgpt_plan_secret(rpc);
+        if index == 0 {
+            runtime.state_mut().begin_input_shutdown();
+        }
+        assert!(
+            runtime
+                .state()
+                .credential_admission
+                .chatgpt_plan
+                .replies
+                .is_empty()
+        );
+    }
+    worker.join().expect("worker");
+    runtime.finish().expect("flush");
+    let mut reader = tau_proto::HarnessInputReader::new(Cursor::new(output.bytes()));
+    let mut operations = Vec::new();
+    while let Some(message) = reader.read_message().expect("decode frame") {
+        if let tau_proto::HarnessInputMessage::ExtensionDataRequest(request) = message {
+            operations.push(request.op);
+        }
+    }
+    assert!(matches!(
+        operations.as_slice(),
+        [
+            ExtensionDataRequestOp::ReadFile { .. },
+            ExtensionDataRequestOp::CompareAndSwapFile { .. }
+        ]
+    ));
+}
+
 /// Authoritative reads reject account changes, adopt newer generations, publish
 /// rotation despite cancellation, and never resurrect a removed credential.
 #[test]
 fn renewal_uses_authoritative_storage_and_fences_races() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use tau_client::TauExtensionRunner;
-    use tau_proto::{Configure, ExtensionDataResult, HarnessOutputMessage, HarnessOutputWriter};
+    use tau_proto::ExtensionDataResult;
 
-    for scenario in 0..6 {
-        let mut input = Vec::new();
-        let mut writer = HarnessOutputWriter::new(&mut input);
-        writer
-            .write_message(&HarnessOutputMessage::Configure(Configure {
-                blob_limits: Default::default(),
-                purpose: Default::default(),
-                harness_protocol_version: None,
-                config: tau_proto::CborValue::Map(Vec::new()),
-                instance_name: "chatgpt-renewal-test".parse().expect("instance"),
-                tool_prefix: None,
-                state_dir: None,
-                secrets: Default::default(),
-                absent_optional_secrets: Default::default(),
-                settings_files: Default::default(),
-            }))
-            .expect("configure");
-        writer.flush().expect("flush");
-        let mut runtime = TauExtensionRunner::new(TestExtension)
-            .start_manual_loop_with_extension_data_state(
-                Cursor::new(input),
-                SharedTraceWriter::default(),
-                |_, client| {
-                    let mut state = crate::tests::observation_test_runtime();
-                    state.extension_data_client = Some(client);
-                    state
-                },
-            )
-            .expect("runtime");
+    for scenario in 0..7 {
+        let mut runtime = test_runtime(SharedTraceWriter::default());
         let directory = tempfile::tempdir().expect("lock root");
         let session = Session {
             root: directory.path().to_owned(),
@@ -202,7 +276,12 @@ fn renewal_uses_authoritative_storage_and_fences_races() {
                     // Publication is required after a successful rotation even
                     // if the original prompt no longer wants inference.
                     cancel.store(true, Ordering::SeqCst);
-                    Ok(credential("selected", "rotated", future))
+                    let expires = if scenario == 6 {
+                        crate::now_ms() + 10_000
+                    } else {
+                        future
+                    };
+                    Ok(credential("selected", "rotated", expires))
                 },
             );
             if scenario == 4 {
@@ -317,6 +396,24 @@ fn renewal_uses_authoritative_storage_and_fences_races() {
                         .expect("retained registration")
                         .access_token()
                         .is_err()
+                );
+            }
+            6 => {
+                assert_eq!(
+                    result.err(),
+                    Some("ChatGPT renewed access token expires too soon for inference")
+                );
+                let saved = Credential::decode(&stored).expect("published rotation");
+                assert_eq!(saved.access_token().expect("saved bearer"), "rotated");
+                assert!(
+                    !runtime
+                        .state()
+                        .credential_admission
+                        .chatgpt_plan
+                        .failed
+                        .lock()
+                        .expect("failed generations")
+                        .contains(&blake3::hash(&stored))
                 );
             }
             _ => {

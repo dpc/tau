@@ -3725,6 +3725,7 @@ where
         self.credential_admission.admissions.clear();
         self.credential_admission.oauth_refreshes.clear();
         self.credential_admission.oauth_rpcs.clear();
+        self.credential_admission.chatgpt_plan.replies.clear();
         if let Some(deadlines) = &self.credential_admission.deadlines {
             deadlines.cancel_all();
         }

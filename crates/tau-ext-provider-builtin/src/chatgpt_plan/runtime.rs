@@ -140,13 +140,15 @@ impl Session {
             .map_err(|_| "ChatGPT credential publication was not confirmed")?;
         if authoritative.client_id() != selected.client_id()
             || authoritative.subject() != selected.subject()
-            || authoritative.needs_refresh(crate::now_ms())
         {
             return Err("ChatGPT account changed during renewal; select the account explicitly");
         }
         authoritative
             .access_token()
             .map_err(|_| "ChatGPT plan permission is disabled")?;
+        if authoritative.needs_refresh(crate::now_ms()) {
+            return Err("ChatGPT renewed access token expires too soon for inference");
+        }
         Ok(authoritative)
     }
 
@@ -165,7 +167,10 @@ impl Session {
         .map_err(|_| "credential owner unavailable")?;
         receiver
             .recv_timeout(Duration::from_secs(30))
-            .map_err(|_| "credential storage response timed out")
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Disconnected => "credential owner unavailable",
+                mpsc::RecvTimeoutError::Timeout => "credential storage response timed out",
+            })
     }
 
     /// Read complete authoritative bytes, never hydrate from a stale cache.
@@ -276,10 +281,18 @@ where
     /// Main-loop-owned Secret RPC submission keeps client authority off
     /// workers.
     pub(crate) fn start_chatgpt_plan_secret(&mut self, rpc: Rpc) {
+        // EOF prevents replies, but an exchange already in flight may have
+        // consumed its refresh token. Still try to publish its replacement.
+        if self.input_closed && !matches!(rpc.op, ExtensionDataRequestOp::CompareAndSwapFile { .. })
+        {
+            return;
+        }
         let Some(client) = &self.extension_data_client else {
             return;
         };
-        if let Ok(id) = client.start_request(ExtensionDataScope::Secret, rpc.op) {
+        if let Ok(id) = client.start_request(ExtensionDataScope::Secret, rpc.op)
+            && !self.input_closed
+        {
             self.credential_admission
                 .chatgpt_plan
                 .replies
