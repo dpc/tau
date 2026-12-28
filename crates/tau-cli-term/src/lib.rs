@@ -1872,19 +1872,23 @@ fn run_external_prompt_shell_command(
 fn run_foreground_editor(
     command_builder: &mut std::process::Command,
 ) -> Result<Option<PromptShellCommandOutput>, BoundedCommandError> {
-    command_builder
-        .stdin(path_std_process::Stdio::inherit())
-        .stdout(path_std_process::Stdio::inherit())
-        .stderr(path_std_process::Stdio::inherit());
-    let status =
-        run_with_inherited_stdio(command_builder, ProcessOwnership::ForegroundProcessGroup)?.status;
-    match status.code() {
+    match run_foreground_editor_status(command_builder)?.code() {
         Some(0) => Ok(Some(PromptShellCommandOutput::Edited)),
         Some(code) => {
             Err(format!("editor command exited with status {code}; draft unchanged").into())
         }
         None => Ok(None), // The directly waited-on shell was terminated by a signal.
     }
+}
+
+fn run_foreground_editor_status(
+    command_builder: &mut std::process::Command,
+) -> Result<path_std_process::ExitStatus, BoundedCommandError> {
+    command_builder
+        .stdin(path_std_process::Stdio::inherit())
+        .stdout(path_std_process::Stdio::inherit())
+        .stderr(path_std_process::Stdio::inherit());
+    Ok(run_with_inherited_stdio(command_builder, ProcessOwnership::ForegroundProcessGroup)?.status)
 }
 
 fn run_prompt_capture_command(

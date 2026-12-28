@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use super::{ExternalProgramError, ExternalResumeGuard, HighTerm, run_foreground_editor};
+use super::{ExternalProgramError, ExternalResumeGuard, HighTerm, run_foreground_editor_status};
 
 impl HighTerm {
     /// Opens a local file with the startup-resolved editor, leaving prompt
@@ -20,18 +20,18 @@ impl HighTerm {
             .pause_for_external()
             .map_err(|error| format!("could not release terminal: {error}"))?;
         let guard = ExternalResumeGuard::new(|| self.term.resume_after_external());
-        let result = run_foreground_editor(&mut command);
+        let result = run_foreground_editor_status(&mut command).map(|status| status.success());
         if result
             .as_ref()
             .is_err_and(super::BoundedCommandError::is_foreground_ownership_unconfirmed)
         {
             guard.disarm();
-            return result.map(|output| output.is_some()).map_err(Into::into);
+            return result.map_err(Into::into);
         }
         guard
             .finish()
             .map_err(|error| format!("could not resume terminal after editor: {error}"))?;
-        result.map(|output| output.is_some()).map_err(Into::into)
+        result.map_err(Into::into)
     }
 }
 
