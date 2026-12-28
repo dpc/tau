@@ -6880,19 +6880,20 @@ impl EventRenderer {
             }
             tau_proto::PromptSubmissionSource::HarnessInternal
             | tau_proto::PromptSubmissionSource::DelegatedTask => {
+                let projection = InternalPromptProjection::SourceAware {
+                    submission_source: submission_source.clone(),
+                    text: text.to_owned(),
+                };
                 let block_id = self.resources.handle.print_output(
                     "harness-internal-prompt",
-                    self.render_source_aware_prompt_block(submission_source, text),
+                    self.render_internal_prompt_projection(&projection),
                 );
                 self.transcript
                     .history
                     .internal_prompt_history
                     .push(InternalPromptBlockEntry {
                         block_id,
-                        projection: InternalPromptProjection::SourceAware {
-                            submission_source: submission_source.clone(),
-                            text: text.to_owned(),
-                        },
+                        projection,
                     });
                 true
             }

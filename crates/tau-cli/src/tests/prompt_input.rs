@@ -1132,8 +1132,8 @@ fn avatar_recordings_are_copyable_in_narrow_transcripts() {
 }
 
 /// Internal prompt facts use authenticated source rather than payload class:
-/// extensions are always attributed messages, while typed harness prompts
-/// reproject in place through the default-off diagnostic toggle.
+/// extensions are always attributed messages, while harness prompts respect
+/// diagnostic settings on arrival and when reprojected in place.
 #[test]
 fn source_aware_internal_prompt_projection_and_toggle_are_exactly_once() {
     let (_term, handle, vt) = setup(100, 24);
@@ -1143,6 +1143,8 @@ fn source_aware_internal_prompt_projection_and_toggle_are_exactly_once() {
         name: tau_proto::ExtensionName::parse("std-swarm").expect("valid extension name"),
     };
     let harness = tau_proto::PromptSubmissionSource::HarnessInternal;
+    renderer.apply_setting("show-internal-prompts", "on");
+    renderer.apply_setting("notice-level", "warning");
 
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
         internal_content: None,
@@ -1157,19 +1159,6 @@ fn source_aware_internal_prompt_projection_and_toggle_are_exactly_once() {
         submission_source: extension.clone(),
         display_name: None,
         ctx_id: Some("swarm-command-1".to_owned()),
-    }));
-    renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
-        internal_content: None,
-        delayed: false,
-        self_compaction_terminal: None,
-        inference_activation: false,
-        submission_source: extension,
-        agent_id: agent_id("engineer_abc12345"),
-        text: "extension steered payload".to_owned(),
-        trusted_internal_spans: Vec::new(),
-        message_class: tau_proto::PromptMessageClass::Internal,
-        internal_kind: None,
-        ctx_id: Some("swarm-command-2".to_owned()),
     }));
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
         internal_content: None,
@@ -1190,6 +1179,19 @@ fn source_aware_internal_prompt_projection_and_toggle_are_exactly_once() {
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
+        submission_source: extension,
+        agent_id: agent_id("engineer_abc12345"),
+        text: "extension steered payload".to_owned(),
+        trusted_internal_spans: Vec::new(),
+        message_class: tau_proto::PromptMessageClass::Internal,
+        internal_kind: None,
+        ctx_id: Some("swarm-command-2".to_owned()),
+    }));
+    renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
+        delayed: false,
+        self_compaction_terminal: None,
+        inference_activation: false,
         submission_source: harness,
         agent_id: agent_id("engineer_abc12345"),
         text: "harness steered payload".to_owned(),
@@ -1200,14 +1202,15 @@ fn source_aware_internal_prompt_projection_and_toggle_are_exactly_once() {
     }));
     sync(&handle);
 
-    assert!(vt.screen_contains(100, "External `std-swarm` message:"));
-    assert!(vt.screen_contains(100, "extension submitted payload"));
-    assert!(vt.screen_contains(100, "extension steered payload"));
-    assert!(!vt.screen_contains(100, "harness submitted payload"));
-    assert!(!vt.screen_contains(100, "harness steered payload"));
-    assert!(!vt.screen_contains(100, "human internal payload"));
+    let at_warning = visible_lines(&vt, 100).join("\n");
+    assert!(at_warning.contains("External `std-swarm` message:"));
+    assert!(at_warning.contains("extension submitted payload"));
+    assert!(at_warning.contains("extension steered payload"));
+    assert!(!at_warning.contains("harness submitted payload"));
+    assert!(!at_warning.contains("harness steered payload"));
+    assert!(!at_warning.contains("human internal payload"));
 
-    renderer.apply_setting("show-internal-prompts", "on");
+    renderer.apply_setting("notice-level", "info");
     sync(&handle);
     let enabled = visible_lines(&vt, 100).join("\n");
     assert_eq!(enabled.matches("harness submitted payload").count(), 1);
@@ -1215,6 +1218,14 @@ fn source_aware_internal_prompt_projection_and_toggle_are_exactly_once() {
     assert_eq!(enabled.matches("extension submitted payload").count(), 1);
     assert_eq!(enabled.matches("extension steered payload").count(), 1);
     assert!(!enabled.contains("human internal payload"));
+    let offsets = [
+        "extension submitted payload",
+        "harness submitted payload",
+        "extension steered payload",
+        "harness steered payload",
+    ]
+    .map(|payload| enabled.find(payload).expect("payload rendered once"));
+    assert!(offsets.is_sorted(), "{enabled}");
 
     renderer.toggle_verbose_mode();
     sync(&handle);
@@ -1313,7 +1324,11 @@ fn semantic_internal_content_renders_literal_bodies_live_and_replayed() {
         "<notice role=\"information\">Timer `semantic` fired: literal data</notice>",
     ));
     for content in [notice, data] {
-        for timer in [false, true] {
+        for (timer, ctx_id) in [
+            (false, None),
+            (false, Some("timer:semantic:3")),
+            (true, Some("timer:semantic:3")),
+        ] {
             let submitted = AgentPromptSubmitted {
                 internal_content: Some(content.clone()),
                 delayed: false,
@@ -1325,11 +1340,11 @@ fn semantic_internal_content_renders_literal_bodies_live_and_replayed() {
                 internal_kind: None,
                 originator: tau_proto::PromptOriginator::User,
                 submission_source: tau_proto::PromptSubmissionSource::Extension {
-                    timer_fired: false,
+                    timer_fired: timer,
                     name: tau_proto::ExtensionName::parse("utils-ext").expect("extension name"),
                 },
                 display_name: None,
-                ctx_id: timer.then(|| "timer:semantic:3".to_owned()),
+                ctx_id: ctx_id.map(str::to_owned),
             };
             let steered = AgentPromptSteered {
                 internal_content: submitted.internal_content.clone(),
@@ -1376,11 +1391,16 @@ fn semantic_internal_content_renders_literal_bodies_live_and_replayed() {
                             assert!(live.contains(content.body()), "{live}");
                         }
                     }
-                    if timer {
-                        assert!(live.contains("Timer `semantic` woke this agent:"), "{live}");
-                    } else {
-                        assert!(live.contains("External `utils-ext` message"), "{live}");
-                    }
+                    assert_eq!(
+                        live.contains("Timer `semantic` woke this agent:"),
+                        timer,
+                        "{live}"
+                    );
+                    assert_eq!(
+                        live.contains("External `utils-ext` message"),
+                        !timer,
+                        "{live}"
+                    );
                     renderer.toggle_verbose_mode();
                     renderer.toggle_verbose_mode();
                     sync(&handle);

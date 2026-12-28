@@ -119,7 +119,8 @@ impl EventRenderer {
         })
     }
 
-    /// Retain a timer projection only for correlated harness/extension prompts.
+    /// Retain a timer projection for correlated harness prompts and extension
+    /// prompts with timer activation provenance.
     pub(super) fn handle_timer_wakeup_prompt(
         &mut self,
         message_class: tau_proto::PromptMessageClass,
@@ -135,7 +136,10 @@ impl EventRenderer {
             || !matches!(
                 submission_source,
                 tau_proto::PromptSubmissionSource::HarnessInternal
-                    | tau_proto::PromptSubmissionSource::Extension { .. }
+                    | tau_proto::PromptSubmissionSource::Extension {
+                        timer_fired: true,
+                        ..
+                    }
             )
         {
             return false;
