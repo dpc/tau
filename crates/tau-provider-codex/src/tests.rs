@@ -810,6 +810,7 @@ enum LoopbackResponseMode {
     CompactRepairThenSuccess,
     CompactItemThenCloseThenSuccess,
     LocalSummarySuccess,
+    LocalSummaryUnusable,
     /// Clean narrative followed by reasoning whose direct parts test evidence
     /// loss.
     LocalSummaryReasoning {
@@ -895,6 +896,7 @@ fn spawn_loopback_server(mode: LoopbackResponseMode) -> WsLoopbackServer {
                     | LoopbackResponseMode::CompactRepairThenSuccess
                     | LoopbackResponseMode::CompactItemThenCloseThenSuccess
                     | LoopbackResponseMode::LocalSummarySuccess
+                    | LoopbackResponseMode::LocalSummaryUnusable
                     | LoopbackResponseMode::LocalSummaryReasoning { .. }
                     | LoopbackResponseMode::CompactUnavailable
                     | LoopbackResponseMode::CompactItemThenUnavailable
@@ -1027,6 +1029,24 @@ fn spawn_loopback_server(mode: LoopbackResponseMode) -> WsLoopbackServer {
                         }),
                         serde_json::json!({
                             "type": "response.completed", "response": {"id": "final"}
+                        }),
+                    ] {
+                        let _ = socket.send(tungstenite::Message::Text(event.to_string().into()));
+                    }
+                    continue;
+                }
+                if matches!(mode, LoopbackResponseMode::LocalSummaryUnusable) {
+                    for event in [
+                        serde_json::json!({
+                            "type": "response.output_item.done", "output_index": 0,
+                            "item": local_summary_reasoning_item("summary", "valid", true)
+                        }),
+                        serde_json::json!({
+                            "type": "response.completed", "response": {
+                                "id": "resp_unusable_summary",
+                                "usage": {"input_tokens": 100, "output_tokens": 4,
+                                    "input_tokens_details": {"cached_tokens": 60}}
+                            }
                         }),
                     ] {
                         let _ = socket.send(tungstenite::Message::Text(event.to_string().into()));
@@ -1298,6 +1318,7 @@ fn spawn_loopback_server(mode: LoopbackResponseMode) -> WsLoopbackServer {
                 | LoopbackResponseMode::CompactRepairThenSuccess
                 | LoopbackResponseMode::CompactItemThenCloseThenSuccess
                 | LoopbackResponseMode::LocalSummarySuccess
+                | LoopbackResponseMode::LocalSummaryUnusable
                 | LoopbackResponseMode::LocalSummaryReasoning { .. }
                 | LoopbackResponseMode::CompactUnavailable
                 | LoopbackResponseMode::CompactItemThenUnavailable
@@ -1781,6 +1802,51 @@ fn codex_local_summary_preserves_ordinary_prefix_and_usage() {
             "Codex has no supported remote generation-cap field"
         );
     }
+}
+
+/// A completed reasoning-only summary retains accounting without becoming a
+/// usable replacement or changing the failure's smaller-prefix authority.
+#[test]
+fn codex_local_summary_unusable_completion_preserves_accounting() {
+    let server = spawn_loopback_server(LoopbackResponseMode::LocalSummaryUnusable);
+    let config = ResolvedConfig {
+        inner: test_config(server.base_url()),
+    };
+    let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
+    let session = tau_proto::SessionId::parse("local-unusable-session").expect("session");
+    let agent = tau_proto::AgentId::parse("local-unusable-agent").expect("agent");
+    let context = compact_trigger_context();
+    let request = test_prompt_payload(&session, &agent, &context);
+    let CompactOutcome::Terminal {
+        error,
+        backend_reached: true,
+    } = runtime.compact("local-unusable", &config, &request, &mut NeverAbort)
+    else {
+        panic!("completed reasoning-only response must be terminal");
+    };
+    assert_eq!(
+        error.failure_kind(),
+        Some(tau_proto::ProviderFailureKind::LocalSummaryUnusable)
+    );
+    assert_eq!(
+        error.error_category(),
+        tau_proto::ProviderErrorCategory::Unknown
+    );
+    assert_eq!(
+        error.to_string(),
+        "provider rejected the request (LocalSummaryUnusable)"
+    );
+    assert!(error.retry_decision().is_none());
+    let accounting = error.response_accounting().expect("completion accounting");
+    assert_eq!(
+        accounting.provider_response_id.as_deref(),
+        Some("resp_unusable_summary")
+    );
+    let usage = accounting.usage.as_ref().expect("completion usage");
+    assert_eq!(usage.prompt_sent_tokens, 100);
+    assert_eq!(usage.prompt_cached_tokens, 60);
+    assert_eq!(usage.response_received_tokens, 4);
+    assert_eq!(server.counts.requests.lock().expect("requests").len(), 1);
 }
 
 /// Compare reported measurements with independently materialized ordinary

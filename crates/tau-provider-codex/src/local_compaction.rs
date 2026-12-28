@@ -5,12 +5,13 @@ use std::sync::Arc;
 use tau_provider::cache_diagnostic::CacheDiagnostics;
 use tau_provider::{local_summary_compaction, provider_attempt_timing as attempt_timing};
 
+use crate::attempt_failure::{AttemptFailureEvidence, ProviderEvidenceMode};
 use crate::cache_diagnostic::{CacheAttempt, CompactEvidence};
 use crate::common::{LlmError, OutputItemAccumulator};
 use crate::{
     AttemptOperation, CodexError, CodexRuntime, CompactOutcome, LogicalAttempt, Prompt,
-    ProviderAttemptContext, ResolvedConfig, ResponseMode, StreamState, StreamUpdate, TurnAbort,
-    private_trace,
+    ProviderAttemptContext, ResolvedConfig, ResponseAccounting, ResponseMode, StreamState,
+    StreamUpdate, TurnAbort, private_trace,
 };
 
 impl CodexRuntime {
@@ -122,8 +123,32 @@ impl CodexRuntime {
         } else {
             match result {
                 Ok(dispatch) => {
-                    let usage = dispatch.state.usage();
-                    match validate_narrative(dispatch.state) {
+                    let mut state = dispatch.state;
+                    let usage = state.usage();
+                    let provider_response_id = state.response_id.take();
+                    let terminal_event = state.provider_terminal_event.take();
+                    let with_accounting = |error: LlmError, usage: Option<_>| {
+                        if usage.is_none() && provider_response_id.is_none() {
+                            return error;
+                        }
+                        // Never attach the private summary output or reasoning
+                        // to a local error.
+                        let event_type = terminal_event
+                            .as_ref()
+                            .and_then(|event| event["type"].as_str());
+                        let evidence = AttemptFailureEvidence::provider_with_mode(
+                            &serde_json::json!({"type": event_type}),
+                            ProviderEvidenceMode::LiveOnly,
+                        );
+                        error.observed_response(
+                            evidence,
+                            Some(ResponseAccounting {
+                                usage,
+                                provider_response_id,
+                            }),
+                        )
+                    };
+                    match validate_narrative(state) {
                         Ok(narrative) => {
                             let replacement = [narrative.replacement_item()];
                             let output_items =
@@ -140,14 +165,16 @@ impl CodexRuntime {
                                 },
                                 Err(error) => CompactOutcome::Terminal {
                                     error: CodexError::compact_terminal(
-                                        error,
+                                        with_accounting(error, usage),
                                         crate::SemanticProgress::Parsed,
                                     ),
                                     backend_reached,
                                 },
                             }
                         }
-                        Err(error) => invalid_output(error, backend_reached),
+                        Err(error) => {
+                            invalid_output(with_accounting(error, usage), backend_reached)
+                        }
                     }
                 }
                 Err(error) => match (error.retry_decision(), attempt.progress()) {
