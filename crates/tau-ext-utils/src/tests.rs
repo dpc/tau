@@ -2531,66 +2531,83 @@ fn read_image_downloads_verified_blob_and_reports_typed_image() {
         matches!(oversized_open.op, tau_proto::BlobOp::Open { .. }),
         "cleanup retirement must reclaim capacity without duplicate Close"
     );
-    let oversized_descriptor = tau_proto::BlobDescriptor::new(
-        key.clone(),
-        (crate::read_image::MAX_SOURCE_BYTES + 1) as u64,
-    )
-    .expect("oversized descriptor within Blob limit");
     writer
         .write_message(&HarnessOutputMessage::BlobResult(Box::new(
             tau_proto::BlobResult {
                 request_id: tau_proto::BlobRequestId::parse("stale-response").expect("request id"),
                 result: Ok(tau_proto::BlobValue::Opened {
                     read: tau_proto::BlobReadId::parse("stale-read").expect("read id"),
-                    descriptor: oversized_descriptor.clone(),
+                    descriptor: tau_proto::BlobDescriptor::new(
+                        key.clone(),
+                        (crate::read_image::MAX_SOURCE_BYTES + 1) as u64,
+                    )
+                    .expect("stale descriptor within Blob limit"),
                 }),
             },
         )))
         .expect("stale response");
-    writer
-        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
-            tau_proto::BlobResult {
-                request_id: oversized_open.request_id,
-                result: Ok(tau_proto::BlobValue::Opened {
-                    read: tau_proto::BlobReadId::parse("oversized-read").expect("read id"),
-                    descriptor: oversized_descriptor,
-                }),
-            },
-        )))
-        .expect("oversized response");
-    writer.flush().expect("flush oversized response");
-    let mut saw_close = false;
-    let mut saw_oversized_error = false;
-    while !saw_close || !saw_oversized_error {
-        match reader
-            .read_message()
-            .expect("oversized output")
-            .expect("frame")
-        {
-            HarnessInputMessage::BlobRequest(request) => {
-                assert!(
-                    matches!(request.op, tau_proto::BlobOp::Close { .. }),
-                    "oversized descriptor must not issue Read"
-                );
-                saw_close = true;
-            }
-            HarnessInputMessage::Emit(emit) => {
-                if let Event::ToolErrorReported(error) = *emit.event
-                    && error.call_id.as_str() == "oversized"
-                {
-                    assert_eq!(error.message, "media-source-limit-exceeded");
+    for (call_id, size, open) in [
+        (
+            "oversized",
+            (crate::read_image::MAX_SOURCE_BYTES + 1) as u64,
+            Some(oversized_open),
+        ),
+        ("protocol-max", tau_proto::BLOB_MAX_BYTES, None),
+    ] {
+        let oversized_open = open.unwrap_or_else(|| {
+            send_read_image_start(&mut writer, &key, call_id, 54);
+            writer.flush().expect("flush protocol-max start");
+            let open = next_blob_request(&mut reader);
+            assert!(matches!(open.op, tau_proto::BlobOp::Open { .. }));
+            open
+        });
+        let oversized_descriptor = tau_proto::BlobDescriptor::new(key.clone(), size)
+            .expect("oversized descriptor within Blob limit");
+        writer
+            .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+                tau_proto::BlobResult {
+                    request_id: oversized_open.request_id,
+                    result: Ok(tau_proto::BlobValue::Opened {
+                        read: tau_proto::BlobReadId::parse("oversized-read").expect("read id"),
+                        descriptor: oversized_descriptor,
+                    }),
+                },
+            )))
+            .expect("oversized response");
+        writer.flush().expect("flush oversized response");
+        let mut saw_close = false;
+        let mut saw_oversized_error = false;
+        while !saw_close || !saw_oversized_error {
+            match reader
+                .read_message()
+                .expect("oversized output")
+                .expect("frame")
+            {
+                HarnessInputMessage::BlobRequest(request) => {
                     assert!(
-                        tau_proto::cbor_text_field(
-                            error.details.as_ref().expect("diagnostic"),
-                            "body"
-                        )
-                        .expect("oversized inspection diagnostic contains body")
-                        .contains("inspection limit")
+                        matches!(request.op, tau_proto::BlobOp::Close { ref read } if read.as_str() == "oversized-read"),
+                        "oversized descriptor must not issue Read"
                     );
-                    saw_oversized_error = true;
+                    saw_close = true;
                 }
+                HarnessInputMessage::Emit(emit) => {
+                    if let Event::ToolErrorReported(error) = *emit.event
+                        && error.call_id.as_str() == call_id
+                    {
+                        assert_eq!(error.message, "media-source-limit-exceeded");
+                        assert!(
+                            tau_proto::cbor_text_field(
+                                error.details.as_ref().expect("diagnostic"),
+                                "body"
+                            )
+                            .expect("oversized inspection diagnostic contains body")
+                            .contains("inspection limit")
+                        );
+                        saw_oversized_error = true;
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 

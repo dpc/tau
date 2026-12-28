@@ -284,7 +284,10 @@ impl BlobImageManager {
             return;
         }
         let call_id = invoke.call_id.clone();
-        let download = Box::new(BlobDownload::new(request.key().clone()));
+        let download = Box::new(BlobDownload::with_max_bytes(
+            request.key().clone(),
+            tau_proto::BlobSize::new(tau_proto::BLOB_MAX_BYTES).expect("protocol max"),
+        ));
         self.calls.insert(
             call_id.clone(),
             ActiveCall::Downloading {
