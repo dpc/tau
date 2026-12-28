@@ -1196,6 +1196,7 @@ impl WaitTracker {
             }
             Some(WaitCallState::Consumed) => {
                 let source_tool_name = self.call_tool_names.get(&target).cloned();
+                self.calls.insert(target, WaitCallState::Consumed);
                 let reply = wait_source_error_reply(
                     wait.call_id.clone(),
                     wait.tool_name.clone(),
@@ -2204,14 +2205,23 @@ impl WaitTracker {
                     continue;
                 };
                 exact_all_member_cancelled.insert(member_id.clone());
+                let phase = if self.is_backgrounded(&member_id) {
+                    // The reservation snapshots the FIFO generation on
+                    // completion.
+                    if self.exact_all_reservation_for_current(&member_id).is_some() {
+                        self.retain_background_completion(
+                            &member_id,
+                            ToolCompletionOutcome::Cancelled,
+                        );
+                    }
+                    ToolSourcePhase::Background
+                } else {
+                    ToolSourcePhase::Foreground
+                };
                 if let Some(reply) = self.record_exact_all_completion(
                     &member_id,
                     ExactAllCompletion {
-                        phase: if self.is_backgrounded(&member_id) {
-                            ToolSourcePhase::Background
-                        } else {
-                            ToolSourcePhase::Foreground
-                        },
+                        phase,
                         terminal: member_terminal,
                         outcome: ToolCompletionOutcome::Cancelled,
                     },
@@ -2227,6 +2237,7 @@ impl WaitTracker {
                 self.remove_completed(call_id);
             } else if self.is_backgrounded(call_id) {
                 self.retain_background_completion(call_id, ToolCompletionOutcome::Cancelled);
+                self.note_claimed_completion(call_id);
             } else if !exact_all_member_cancelled.contains(call_id) {
                 // A cancelled foreground member stays reserved until settlement
                 // or release.

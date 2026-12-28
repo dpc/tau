@@ -314,6 +314,41 @@ fn compaction_claim_rollback_preserves_first_exact_completion_winner() {
     ));
 }
 
+/// A source cancellation during a claim wins over later input on rollback.
+#[test]
+fn compaction_claim_rollback_delivers_background_cancellation_once() {
+    for exact in [true, false] {
+        let mut tracker = WaitTracker::default();
+        let target: ToolCallId = "target".into();
+        let wait: ToolCallId = "wait".into();
+        tracker.record_tool_invoke(target.clone(), slow_tool_name());
+        tracker.record_tool_result(&background_placeholder("target"), observation());
+        let start = if exact {
+            start_wait_exact(&mut tracker, "wait", "target")
+        } else {
+            start_wait_any(&mut tracker, "wait")
+        };
+        assert!(start.reply.is_none());
+        assert!(tracker.claim_wait_for_manual_compaction(&wait));
+        let cancelled = tracker.record_tool_cancelled(&HashSet::from([target]), None);
+        assert!(cancelled.replies.is_empty());
+        assert!(
+            tracker
+                .activate_waits(tau_proto::ObservationId::random())
+                .is_empty()
+        );
+
+        let mut replies = tracker.rollback_manual_compaction_claim(&wait);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            reply_result(replies.pop().expect("rollback cancellation receipt")),
+            expected_receipt("target", "canceled")
+        );
+        let duplicate = start_reply(start_wait_exact(&mut tracker, "duplicate", "target"));
+        assert_eq!(reply_error(duplicate).0, "already-consumed");
+    }
+}
+
 /// Committing compact preemption after the exact source completes must restore
 /// that source's passive notification instead of leaving it suppressed.
 #[test]
@@ -499,7 +534,22 @@ fn terminal_wait_correlation_is_bounded() {
         tracker
             .call_tool_names
             .insert(call_id.clone(), slow_tool_name());
-        tracker.record_terminal_state(call_id, WaitCallState::NormalReturned);
+        if index == 0 {
+            tracker.record_terminal_state(call_id, WaitCallState::Consumed);
+        } else {
+            tracker.record_terminal_state(call_id, WaitCallState::NormalReturned);
+        }
+        if index + 1 == MAX_WAIT_TERMINAL_TOMBSTONES {
+            let duplicate = start_reply(start_wait_exact(&mut tracker, "duplicate", "finished-0"));
+            assert_eq!(reply_error(duplicate).0, "already-consumed");
+        } else if index == MAX_WAIT_TERMINAL_TOMBSTONES {
+            assert!(
+                !tracker
+                    .call_refs
+                    .contains_key(&ToolCallId::from("finished-0")),
+                "duplicate wait must not refresh the oldest tombstone"
+            );
+        }
     }
 
     assert_eq!(tracker.terminal_order.len(), MAX_WAIT_TERMINAL_TOMBSTONES);
@@ -2360,12 +2410,10 @@ fn exact_wait_after_no_arg_consumes_reports_already_consumed() {
     );
     let _ = start_reply(start_wait_any(&mut tracker, "wait-any"));
 
-    let (message, _) = reply_error(start_reply(start_wait_exact(
-        &mut tracker,
-        "wait-exact",
-        "bg-once",
-    )));
-    assert_eq!(message, "already-consumed");
+    for wait in ["wait-exact", "wait-again"] {
+        let duplicate = start_reply(start_wait_exact(&mut tracker, wait, "bg-once"));
+        assert_eq!(reply_error(duplicate).0, "already-consumed");
+    }
 }
 
 /// Agent teardown must retire completed background payloads instead of making
@@ -3227,6 +3275,43 @@ fn wait_all_reuse_then_interruption_preserves_old_cancellation_receipt() {
         tracker.calls.get(&ToolCallId::from("reused")),
         Some(&WaitCallState::Pending)
     );
+}
+
+/// Interrupting a reservation after ID reuse restores cancellation in FIFO
+/// order.
+#[test]
+fn wait_all_cancelled_member_keeps_fifo_position_after_reuse() {
+    let mut tracker = WaitTracker::default();
+    for (index, id) in [(1, "reused"), (2, "other"), (3, "later")] {
+        track_call(&mut tracker, id, call_ref(index, 0));
+        tracker.record_tool_result(&background_placeholder(id), observation());
+    }
+    tracker.retain_call_ref("wait-all".into(), call_ref(4, 0));
+    assert!(
+        start_wait_all(&mut tracker, "wait-all", &["reused", "other"])
+            .reply
+            .is_none()
+    );
+    let target: ToolCallId = "reused".into();
+    let cancelled = tracker.record_tool_cancelled(
+        &HashSet::from([target.clone()]),
+        Some((&target, tau_proto::ObservationId::random())),
+    );
+    assert!(cancelled.replies.is_empty());
+    tracker.record_background_result(&background_result("later", "done"), observation());
+    tracker.reset_call_ref(target.clone(), call_ref(9, 0));
+    tracker.record_tool_invoke(target, slow_tool_name());
+    assert_eq!(
+        tracker
+            .activate_waits(tau_proto::ObservationId::random())
+            .len(),
+        1
+    );
+
+    for (id, outcome) in [("reused", "canceled"), ("later", "completed")] {
+        let reply = start_reply(start_wait_any(&mut tracker, &format!("wait-{id}")));
+        assert_eq!(reply_result(reply), expected_receipt(id, outcome));
+    }
 }
 
 /// An old plural reservation never captures a reused generation's foreground
