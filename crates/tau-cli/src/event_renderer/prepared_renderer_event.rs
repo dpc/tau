@@ -102,6 +102,7 @@ impl DeferredRendererEvent {
     ) -> T {
         match self.inner {
             DeferredRendererEventKind::Ordinary { event, recorded_at } => {
+                // ast-grep-ignore: debug-assert-expression-must-not-mutate
                 debug_assert!(!matches!(event, Event::ProviderResponseFinished(_)));
                 run(
                     PreparedRendererEvent {

@@ -369,6 +369,7 @@ fn dangling_session_lock_remains_an_acquisition_error() {
 #[test]
 fn cleanup_rejects_symlinked_session_locks_and_fifos() {
     use std::os::unix::fs::symlink;
+    use std::process::Command;
 
     let temp = TempDir::new().expect("temp state");
     let sessions = temp.path().join("sessions");
@@ -382,7 +383,7 @@ fn cleanup_rejects_symlinked_session_locks_and_fifos() {
     }
     symlink(&existing_target, sessions.join("linked-existing/lock")).expect("live lock symlink");
     symlink(&absent_target, sessions.join("linked-absent/lock")).expect("creatable lock symlink");
-    let status = std::process::Command::new("mkfifo")
+    let status = Command::new("mkfifo")
         .arg(sessions.join("fifo/lock"))
         .status()
         .expect("run mkfifo");

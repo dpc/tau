@@ -18,6 +18,7 @@ use super::{
     reasoning_text_from_output_items,
 };
 use crate::chat::{DraftSlot, queue_prompt_draft_snapshot};
+use crate::renderer_handle::RendererHandle;
 use crate::tool_render::{ToolStatus, render_tool_use_state};
 use crate::ui_prompt::CreateUserAgentPromptOptions;
 
@@ -716,7 +717,7 @@ fn visible_block_count(renderer: &mut super::EventRenderer) -> usize {
 #[test]
 fn detached_snapshot_round_trip_preserves_visible_output() {
     let (_term, terminal, vt) = crate::tests::setup(100, 24);
-    let mut handle = crate::renderer_handle::RendererHandle::new(terminal.clone());
+    let mut handle = RendererHandle::new(terminal.clone());
     handle.print_output("visible", tau_cli_term::StyledBlock::new("visible row"));
     let mut detached = tau_cli_term::OutputSnapshot::default();
     detached.print_output("hidden", tau_cli_term::StyledBlock::new("hidden row"));

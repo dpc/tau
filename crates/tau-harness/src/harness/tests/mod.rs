@@ -20,6 +20,7 @@ use tau_core::{
     AgentEntry, AgentStore, AgentTree, Connection, ConnectionOrigin, ConnectionSendError,
     ConnectionSink, PendingConnectionMetadata, RoutedFrame,
 };
+use tau_proto::skill_catalog::SkillSample;
 use tau_proto::{
     AgentPromptCreated, AgentPromptId, AgentPromptQueued, AgentPromptRecalled, AgentPromptSteered,
     CborValue, ContentPart, ContextItem, ContextRole, Disconnect, Event, EventDelivery,
@@ -365,7 +366,7 @@ fn test_discovered_skill(
             owner_name: None,
             path: PathBuf::from(format!("/tmp/{description}.md")),
             address: None,
-            sample: tau_proto::skill_catalog::SkillSample::Available {
+            sample: SkillSample::Available {
                 fingerprint: [0; 32],
                 warning: None,
             },
@@ -499,7 +500,7 @@ fn skill_winner_disconnect_restores_next_best_candidate() {
     let older = test_discovered_skill("old-ext", "older", 100);
     let mut unreadable = test_discovered_skill("unreadable-ext", "unreadable", 150);
     if let DiscoveredSkillSource::Catalog { sample, .. } = &mut unreadable.source {
-        *sample = tau_proto::skill_catalog::SkillSample::Unavailable;
+        *sample = SkillSample::Unavailable;
     }
     let newer = test_discovered_skill("new-ext", "newer", 200);
 

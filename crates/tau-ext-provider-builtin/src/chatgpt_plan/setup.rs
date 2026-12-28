@@ -1,7 +1,7 @@
 //! Interactive public sign-in and protected account registration publication.
 
 use std::fs::{File, Permissions};
-use std::io::{Read as _, Write as _};
+use std::io::{Error, ErrorKind, Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -280,8 +280,8 @@ fn snapshot_for_add(
             )
         {
             let source = profile.source.label();
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
                 format!("provider '{name}' is owned by {source}; repeat with --{source}"),
             ));
         }
