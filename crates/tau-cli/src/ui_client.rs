@@ -121,9 +121,9 @@ pub(crate) fn connect_ui_client_until_with_version(
     socket.connect_timeout(&socket2::SockAddr::unix(socket_path)?, timeout)?;
     let fd: OwnedFd = socket.into();
     let stream: UnixStream = fd.into();
-    stream.set_write_timeout(Some(timeout))?;
     let read_stream = stream.try_clone()?;
-    connect_ui_streams_with_version(
+    let shutdown_stream = stream.try_clone()?;
+    connect_ui_streams_with_shutdown_and_version(
         DeadlineUnixReader {
             stream: read_stream,
             deadline,
@@ -131,6 +131,8 @@ pub(crate) fn connect_ui_client_until_with_version(
         DeadlineUnixWriter { stream, deadline },
         client_name,
         Some(expected_session_id),
+        Some(shutdown_stream),
+        deadline.saturating_duration_since(path_std_time::Instant::now()),
     )
 }
 
@@ -204,24 +206,6 @@ where
     R: Read + Send + 'static,
     W: Write + Send + 'static,
 {
-    connect_ui_streams_with_version(reader, writer, client_name, expected_session_id)
-        .map(|(reader, writer, _)| (reader, writer))
-}
-
-fn connect_ui_streams_with_version<R, W>(
-    reader: R,
-    writer: W,
-    client_name: impl AsRef<str>,
-    expected_session_id: Option<&tau_proto::SessionId>,
-) -> io::Result<(
-    UiInputReader,
-    UiOutputWriter,
-    Option<tau_proto::ProtocolVersion>,
-)>
-where
-    R: Read + Send + 'static,
-    W: Write + Send + 'static,
-{
     connect_ui_streams_with_shutdown_and_version(
         reader,
         writer,
@@ -230,6 +214,7 @@ where
         None,
         UI_SESSION_ADMISSION_TIMEOUT,
     )
+    .map(|(reader, writer, _)| (reader, writer))
 }
 
 fn connect_ui_streams_with_shutdown_and_version<R, W>(
@@ -307,26 +292,12 @@ pub(crate) fn connect_daemon_ui_client(
     client_name: impl AsRef<str>,
     expected_session_id: Option<&tau_proto::SessionId>,
 ) -> io::Result<(UiInputReader, UiOutputWriter)> {
-    connect_daemon_ui_client_with_timeout(
-        daemon,
-        client_name,
-        expected_session_id,
-        UI_SESSION_ADMISSION_TIMEOUT,
-    )
-}
-
-pub(crate) fn connect_daemon_ui_client_with_timeout(
-    daemon: &mut DaemonHandle,
-    client_name: impl AsRef<str>,
-    expected_session_id: Option<&tau_proto::SessionId>,
-    admission_timeout: Duration,
-) -> io::Result<(UiInputReader, UiOutputWriter)> {
     if let Some(initial_ui) = daemon.take_initial_ui_stdio() {
         connect_initial_ui(
             initial_ui,
             client_name,
             expected_session_id,
-            admission_timeout,
+            UI_SESSION_ADMISSION_TIMEOUT,
         )
     } else {
         connect_ui_client(&daemon.socket_path()?, client_name, expected_session_id)
@@ -541,7 +512,10 @@ pub(crate) fn verify_ui_session_admission<R: Read>(
     reader: &mut PeerInputReader<R>,
     expected_session_id: &tau_proto::SessionId,
 ) -> io::Result<Option<tau_proto::ProtocolVersion>> {
-    match reader.read_message().map_err(io::Error::other)? {
+    match reader.read_message().map_err(|error| match error {
+        tau_proto::DecodeError::Io(error) => error,
+        error => io::Error::other(error),
+    })? {
         Some(tau_proto::HarnessOutputMessage::SessionAccepted(accepted))
             if accepted.session_id == *expected_session_id =>
         {

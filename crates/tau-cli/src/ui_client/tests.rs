@@ -1,5 +1,50 @@
 use super::*;
 
+#[test]
+fn ui_session_admission_preserves_read_timeout() {
+    struct TimedOutReader;
+
+    impl Read for TimedOutReader {
+        fn read(&mut self, _buffer: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "UI request deadline elapsed",
+            ))
+        }
+    }
+
+    let mut reader = PeerInputReader::new(TimedOutReader);
+    let session_id = "session".parse().expect("session");
+    let error = verify_ui_session_admission(&mut reader, &session_id)
+        .expect_err("admission must fail without an acknowledgement");
+
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn ui_session_admission_timeout_shuts_down_silent_socket() {
+    let (client, mut peer) = UnixStream::pair().expect("socket pair");
+    peer.set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("test peer read timeout");
+    let reader = PeerInputReader::new(
+        Box::new(client.try_clone().expect("reader socket")) as Box<dyn Read + Send>
+    );
+    let result = await_ui_session_admission_with_version(
+        reader,
+        "session".parse().expect("session"),
+        Some(client.try_clone().expect("shutdown socket")),
+        Duration::from_millis(20),
+    );
+    let Err(error) = result else {
+        panic!("silent peer must not be admitted");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+
+    // Keep the client descriptor open: only shutdown can give the peer EOF.
+    assert_eq!(peer.read(&mut [0]).expect("peer must observe shutdown"), 0);
+    drop(client);
+}
+
 /// Keeps the chat subscription explicit and excludes peer draft-liveness facts,
 /// which must never become another terminal's editable prompt state.
 #[test]
