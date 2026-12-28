@@ -2253,17 +2253,17 @@
         "systems": "systems_2"
       },
       "locked": {
-        "lastModified": 1798396331,
-        "narHash": "sha256-svWx6xX3T2RJr7jaLcOylDC7bmBASQ9+ae/MyhCqVxw=",
+        "lastModified": 1798483679,
+        "narHash": "sha256-OXXHYzO3C00SRuhCVpb1GVBrVHY0mkaIVjgZMZMvHVo=",
         "owner": "rustshop",
         "repo": "flakebox",
-        "rev": "f7420329b65f04b7f7a057b5159c83671b43f6f4",
+        "rev": "53cdc1fef48c8fa0fdbe2b14355e8d39fbc3dbcd",
         "type": "github"
       },
       "original": {
         "owner": "rustshop",
         "repo": "flakebox",
-        "rev": "f7420329b65f04b7f7a057b5159c83671b43f6f4",
+        "rev": "53cdc1fef48c8fa0fdbe2b14355e8d39fbc3dbcd",
         "type": "github"
       }
     },
