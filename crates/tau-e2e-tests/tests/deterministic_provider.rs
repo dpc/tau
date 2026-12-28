@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -508,7 +508,7 @@ fn model_loads_and_content_searches_owned_project_skill() -> Result<(), Box<dyn 
         }
         assert!(find("guidance").is_none(), "{fields:?}");
         assert!(find("loaded_skill").is_none(), "{fields:?}");
-        let path = std::path::Path::new(
+        let path = Path::new(
             find("reference_path")
                 .and_then(CborValue::as_text)
                 .expect("selected skill path"),
