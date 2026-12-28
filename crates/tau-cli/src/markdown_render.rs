@@ -611,13 +611,19 @@ fn styled_block_from_runs(
     }
 
     let needs_space = progress
-        && runs.incomplete.chars().next_back().map_or_else(
-            || {
-                body_children_text_ends_non_whitespace(prefix, runs.live)
-                    || runs_end_non_whitespace(runs.stable)
-            },
-            |character| !character.is_whitespace(),
-        );
+        && runs
+            .incomplete
+            .chars()
+            .next_back()
+            .or_else(|| {
+                prefix
+                    .iter()
+                    .chain(runs.stable)
+                    .chain(runs.live)
+                    .rev()
+                    .find_map(|run| run.text.chars().next_back())
+            })
+            .is_some_and(|character| !character.is_whitespace());
 
     let mut root_children = Vec::new();
     if !body_children.is_empty() {
@@ -663,18 +669,6 @@ fn styled_block_from_runs(
         block = block.bg(convert_color(bg));
     }
     block
-}
-
-fn body_children_text_ends_non_whitespace(prefix: &[MarkdownRun], runs: &[MarkdownRun]) -> bool {
-    runs_end_non_whitespace(runs) || runs_end_non_whitespace(prefix)
-}
-
-fn runs_end_non_whitespace(runs: &[MarkdownRun]) -> bool {
-    runs.iter()
-        .rev()
-        .find(|run| !run.text.is_empty())
-        .and_then(|run| run.text.chars().next_back())
-        .is_some_and(|c| !c.is_whitespace())
 }
 
 #[derive(Clone, Copy)]
@@ -1185,20 +1179,23 @@ impl InlineWork {
     }
 }
 
-/// Suffix facts and monotonic search cursors shared by one inline parse.
+/// Suffix facts shared by one inline parse.
 ///
 /// The previous parser searched each candidate's remaining suffix
 /// independently. This scanner instead inspects each character a fixed number
 /// of times. Its fused `u32` index is valid because each parsed line is bounded
 /// by the protocol frame limit. Opaque spans use the same precedence as
-/// rendering (escape, code, link, autolink, bare URL), and delimiter cursors
+/// rendering (escape, code, link, autolink, bare URL), and delimiter searches
 /// jump over them before considering a close.
 struct InlineScanner<'text> {
     text: &'text str,
     /// At an HTTP(S) prefix, stores the raw token length before punctuation
     /// trimming and range clipping. Other entries store matched opaque spans.
     opaque_len: Vec<u32>,
-    closing_cursors: [usize; 5],
+    /// One visited bit per delimiter at each byte, allocated on first search.
+    visited: Vec<u8>,
+    /// Last trimmed URL end checked directly after each kind of opener.
+    tentative_ends: [Option<usize>; 5],
 }
 
 impl<'text> InlineScanner<'text> {
@@ -1231,17 +1228,15 @@ impl<'text> InlineScanner<'text> {
             }
             if ch == ']'
                 && text.as_bytes().get(index + 1) == Some(&b'(')
-                && let Some(close_target) = text
-                    .as_bytes()
-                    .get(index + 2)
-                    .is_some_and(|byte| *byte == b'<')
-                    .then(|| {
-                        next_greater
-                            .filter(|greater| text.as_bytes().get(greater + 1) == Some(&b')'))
-                    })
-                    .flatten()
-                    .map(|greater| greater + 1)
-                    .or(next_paren)
+                && let Some(close_target) = (if text.as_bytes().get(index + 2) == Some(&b'<') {
+                    next_greater
+                        .filter(|&greater| {
+                            index + 3 < greater && text.as_bytes().get(greater + 1) == Some(&b')')
+                        })
+                        .map(|greater| greater + 1)
+                } else {
+                    next_paren
+                })
                 && index + 2 < close_target
                 && next_whitespace.is_none_or(|found| close_target <= found)
             {
@@ -1269,7 +1264,8 @@ impl<'text> InlineScanner<'text> {
         Self {
             text,
             opaque_len,
-            closing_cursors: [0; 5],
+            visited: Vec::new(),
+            tentative_ends: [None; 5],
         }
     }
 
@@ -1346,22 +1342,43 @@ impl<'text> InlineScanner<'text> {
             "_" => 4,
             _ => return None,
         };
-        let mut candidate = self.closing_cursors[cursor].max(after_open);
+        self.visited.resize(self.text.len(), 0);
+        let bit = 1 << cursor;
+        let mut candidate = after_open;
         while candidate < self.text.len() {
             work.inspect();
+            // Only the initial position has a synthetic URL boundary and
+            // cannot close. Elsewhere an identical scan either failed or
+            // succeeded and advanced the parser beyond these positions.
+            // Cache exact positions: opaque spans can jump across a failed
+            // URL's end and reveal a different sequence of closers.
+            if candidate != after_open {
+                if self.visited[candidate] & bit != 0 {
+                    return None;
+                }
+                self.visited[candidate] |= bit;
+            }
             let rest = &self.text[candidate..];
             if rest.starts_with('h') {
+                // Openers advance monotonically, so only the last tentative
+                // URL can share its punctuation and escaped tail with us.
+                let checked = self.tentative_ends[cursor].filter(|&end| candidate < end);
+                let end = checked.unwrap_or(self.text.len());
                 if is_bare_url_start(self.text, after_open, candidate, rest)
-                    && let Some(len) = self.bare_url_len(candidate, self.text.len(), work)
+                    && let Some(len) = self.bare_url_len(candidate, end, work)
                 {
                     let url_end = candidate + len;
                     // A run of the enclosing marker at the URL's tail can close
                     // the style. Earlier markers belong to the URL destination.
                     let url = &self.text[candidate..url_end];
-                    if let Some(offset) = trailing_url_closer(url, delimiter, work) {
+                    if Some(url_end) != checked
+                        && let Some(offset) = trailing_url_closer(url, delimiter, work)
+                    {
                         let close = candidate + offset;
-                        self.closing_cursors[cursor] = close;
                         return Some(close + delimiter.len());
+                    }
+                    if candidate == after_open {
+                        self.tentative_ends[cursor] = Some(url_end);
                     }
                     candidate = url_end;
                     continue;
@@ -1378,7 +1395,6 @@ impl<'text> InlineScanner<'text> {
                 && self.text[candidate..].starts_with(delimiter)
                 && (delimiter != "_" || delimiter_allowed(self.text, candidate, '_'))
             {
-                self.closing_cursors[cursor] = candidate;
                 return Some(candidate + delimiter.len());
             }
             candidate += self.text[candidate..]
@@ -1387,7 +1403,6 @@ impl<'text> InlineScanner<'text> {
                 .expect("non-empty closing suffix")
                 .len_utf8();
         }
-        self.closing_cursors[cursor] = self.text.len();
         None
     }
 

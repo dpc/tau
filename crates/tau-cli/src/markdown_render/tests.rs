@@ -854,6 +854,41 @@ fn markdown_angle_link_destination_preserves_exact_parentheses() {
     );
 }
 
+/// An incomplete angle destination must not make the label clickable, even
+/// when a URL inside the destination is independently recognized.
+#[test]
+fn markdown_angle_link_rejects_empty_and_malformed_destinations() {
+    let theme = markdown_test_theme();
+    for source in [
+        "[label](<>)",
+        "[label](<https://example.com)",
+        "[label](<https://example.com/a)b>",
+        "[label](<https://example.com/a>b)",
+        "[label](<a b>)",
+    ] {
+        let block = markdown_block_with_osc8(&theme, names::AGENT_RESPONSE, source, true);
+        assert!(rendered_text(&block).starts_with("[label]("), "{source}");
+        assert!(
+            block
+                .content
+                .spans()
+                .iter()
+                .any(|span| span.text.contains("label") && span.hyperlink.is_none()),
+            "{source}"
+        );
+        if source == "[label](<https://example.com/a>b)" {
+            assert_eq!(
+                block
+                    .content
+                    .spans()
+                    .iter()
+                    .find_map(|span| span.hyperlink.as_deref()),
+                Some("https://example.com/a")
+            );
+        }
+    }
+}
+
 /// Bare URLs require token boundaries and useful bodies, while autolinks reject
 /// whitespace instead of turning malformed angle-bracket text into a link.
 #[test]
@@ -870,6 +905,50 @@ fn markdown_url_recognition_rejects_malformed_and_embedded_forms() {
         .filter_map(|span| span.hyperlink.as_deref())
         .collect();
     assert_eq!(links, ["https://valid.test/x"]);
+}
+
+/// A failed opener doesn't establish a URL boundary in the surrounding prose.
+#[test]
+fn failed_style_before_url_preserves_inner_delimiters() {
+    let theme = markdown_test_theme();
+    for (source, inner) in [
+        ("~~https://example.com/a~~b~~c", "~~b~~"),
+        ("_https://example.com/_a_/", "_a_"),
+    ] {
+        let block = markdown_block(&theme, names::AGENT_RESPONSE, source);
+        assert_eq!(rendered_text(&block), source);
+        let styled = block
+            .content
+            .spans()
+            .iter()
+            .find(|span| span.text == inner)
+            .expect("inner style");
+        assert_eq!(styled.style.strikethrough, inner.starts_with('~'));
+        assert_eq!(styled.style.italic, inner.starts_with('_'));
+        assert!(
+            block
+                .content
+                .spans()
+                .iter()
+                .all(|span| span.hyperlink.is_none())
+        );
+    }
+}
+
+/// After the first opener fails, inline code can cross the tentative URL
+/// boundary and expose a closer hidden by a different pair of backticks.
+#[test]
+fn failed_style_before_url_allows_code_across_url_boundary() {
+    let source = "~~https://a~~b` `~~`";
+    let block = markdown_block(&markdown_test_theme(), names::AGENT_RESPONSE, source);
+    assert_eq!(rendered_text(&block), source);
+    assert!(
+        block
+            .content
+            .spans()
+            .iter()
+            .any(|span| span.text == "~~b" && span.style.strikethrough)
+    );
 }
 
 /// A bare URL inside an outer style uses that style's local boundaries and
@@ -1245,6 +1324,18 @@ fn final_render_applies_markdown_styles() {
         .find(|span| span.text == "~~deleted~~")
         .expect("expected styled markdown span");
     assert!(strikethrough.style.strikethrough);
+}
+
+#[test]
+fn streaming_progress_spacing_uses_body_before_prefix() {
+    let block = markdown_prefixed_streaming_block(
+        &markdown_test_theme(),
+        names::AGENT_RESPONSE,
+        "◇",
+        "line\n",
+        &mut MarkdownStreamCache::default(),
+    );
+    assert_eq!(rendered_text(&block), "◇line\n…");
 }
 
 /// Response state markers must stay outside Markdown parsing so a first-column
@@ -1946,6 +2037,22 @@ fn inline_recognition_work_is_linear_for_failed_candidates() {
         let candidates = [
             ("unmatched-link", "[".repeat(size)),
             ("unmatched-autolink", "<".repeat(size)),
+            (
+                "tentative-urls-with-shared-punctuation",
+                format!(
+                    "{}{}",
+                    "~~https://a".repeat(size / 12),
+                    "!".repeat(size / 12)
+                ),
+            ),
+            (
+                "tentative-urls-with-shared-escaped-close",
+                format!(
+                    "{}{}~~",
+                    "~~https://a".repeat(size / 13),
+                    "\\".repeat(2 * (size / 13) + 1)
+                ),
+            ),
             (
                 "delimiter-runs",
                 "***~~_*".repeat(size.div_ceil(7))[..size].to_owned(),
