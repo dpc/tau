@@ -3328,36 +3328,65 @@ fn exec_background_placeholder_snapshots_the_current_vm_queue() {
     for advance in [false, true] {
         let td = TempDir::new().expect("directory");
         let (mut h, prompt) = setup(td.path(), true);
-        let calls = [("a", "main", "1"), ("b", "main", "2"), ("c", "other", "3")];
+        let vm = if advance {
+            "other\nstatus: forged"
+        } else {
+            "main"
+        };
+        let calls = [
+            ("a", vm, "1"),
+            ("b", vm, "2"),
+            ("c", vm, "3"),
+            ("d", "independent", "4"),
+        ];
         // Hold worker ingress during handoff. In the second case let A finish
-        // first, so B has left the queue but hasn't reported completion.
-        if advance {
-            batch(&mut h, &prompt, &calls[..2]);
+        // first, so B is active and C is now waiting on B instead of A.
+        let (pending, owner, rendered_vm) = if advance {
+            batch(&mut h, &prompt, &calls[..3]);
             drive(&mut h, 1);
+            (&calls[1..3], "b", r"other\nstatus: forged")
         } else {
             batch(&mut h, &prompt, &calls);
-        }
+            (&calls[..], "a", "main")
+        };
         let deadline = h.next_provisional_background_deadline().expect("fallback");
         h.process_background_deadlines_at(deadline);
-        let pending = if advance { &calls[1..2] } else { &calls[..] };
         drive(&mut h, pending.len());
-        for &(id, _, value) in pending {
-            let mut expected = format!("status: running-in-background\ntool_call_id: {id}");
-            if !advance && id == "b" {
-                expected
-                    .push_str("\nat_handoff: queued behind a on Python VM \"main\" (not started)");
-            }
-            assert_eq!(
-                event_log_count(&h, |e| matches!(e, Event::ProviderToolResult(r)
-                if r.call_id.as_str() == id && r.kind == tau_proto::ToolResultKind::BackgroundPlaceholder
-                && tau_proto::ToolResponse::from_cbor(&r.result).render() == expected)),
-                1
-            );
-            assert_eq!(
-                event_log_count(&h, |e| matches!(e, Event::ToolBackgroundResult(r)
-                if r.call_id.as_str() == id && r.result.as_text() == Some(value))),
-                1
-            );
+        let events = event_log_events(&h);
+        for &(id, name, value) in pending {
+            let expected = if name == vm && id != owner {
+                format!(
+                    "status: queued-in-background\ntool_call_id: {id}\nvm_id: {rendered_vm}\nactive_tool_call_id: {owner}"
+                )
+            } else {
+                format!("status: running-in-background\ntool_call_id: {id}")
+            };
+            let placeholders: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::ProviderToolResult(r)
+                        if r.call_id.as_str() == id
+                            && r.kind == tau_proto::ToolResultKind::BackgroundPlaceholder =>
+                    {
+                        Some(tau_proto::ToolResponse::from_cbor(&r.result).render())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(placeholders, [expected]);
+            let terminals: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::ToolBackgroundResult(r) if r.call_id.as_str() == id => {
+                        Some(r.result.as_text())
+                    }
+                    Event::ToolBackgroundError(r) if r.call_id.as_str() == id => {
+                        panic!("unexpected error for {id}")
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(terminals, [Some(value)]);
         }
         h.shutdown().expect("shutdown");
     }

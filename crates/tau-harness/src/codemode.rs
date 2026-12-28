@@ -436,11 +436,11 @@ impl Runtime {
         &self,
         cid: &AgentId,
         target: &ToolCallId,
-    ) -> Option<(&ToolCallId, Interpreter, &str)> {
-        let ((_, interpreter, name), vm) = self.vms.iter().find(|((owner, ..), vm)| {
+    ) -> Option<(&ToolCallId, &str)> {
+        let ((_, _, name), vm) = self.vms.iter().find(|((owner, ..), vm)| {
             owner == cid && vm.queue.iter().any(|job| &job.owner.call().id == target)
         })?;
-        Some((&vm.active.as_ref()?.call().id, *interpreter, name))
+        Some((&vm.active.as_ref()?.call().id, name))
     }
 
     /// Preserve unread results and active VM operations through idle

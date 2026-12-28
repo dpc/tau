@@ -117,8 +117,11 @@ Model shell output is an ordered source stream, separate from completion
 receipts. Pending output flushes after 15 seconds of inactivity or 30 seconds
 from its first pending bytes, whichever comes first; silence sends no update and size
 limits never cause an early flush. Actual completion flushes the final tail.
-Background placeholders expose `status: running-in-background` and the canonical
-`tool_call_id` so you can wait for or cancel that call before source arrives. A
+Use the background placeholder's `tool_call_id` to wait for or cancel that call
+before source arrives. Its status is `running-in-background` unless an `exec`
+snippet was still queued at handoff. Then the placeholder reports
+`status: queued-in-background`, `vm_id` and the `active_tool_call_id` of the
+snippet running on that VM at handoff. A
 successful cancellation request returns empty text; completion remains separate.
 Use `cancel` with the returned call ID and optional `timeout` seconds to set or
 replace a harness-owned cancellation delay, measured from harness acceptance.

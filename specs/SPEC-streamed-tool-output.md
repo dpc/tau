@@ -83,8 +83,15 @@ or cancellation does not make synchronization itself fail. Plural waits keep
 request order and existing atomic consumption, ownership, generation, and
 rollback rules. Invalid waits still fail normally.
 
-Background placeholders are typed tool responses with `status: running-in-background`
-and any existing delegation metadata. `cancel` returns `status: ok` only to
+Ordinary background placeholders are typed tool responses with `tool_call_id` and any
+existing delegation metadata. The status is `running-in-background` unless an
+outer `exec` is still in its VM queue when the harness reserves the placeholder.
+In that case the placeholder reports `status: queued-in-background`, `vm_id`
+and `active_tool_call_id`. The latter names the call active on that VM at
+reservation, not necessarily the previous call in queue order.
+Both statuses use the same background completion and wait rules.
+
+`cancel` returns `status: ok` only to
 acknowledge acceptance of the request, not terminal completion. Completion notices
 retain their durable scheduling role but have no model-visible projection when
 canonical terminal source already supplies completion. A legacy or recovery
