@@ -6,7 +6,6 @@ use std::path::Path;
 use std::{fmt, io};
 
 use tau_core::{AgentStoreError, RouteError, SessionStoreError, ToolRouteError};
-use tau_proto::DecodeError;
 use tau_socket::SocketTransportError;
 
 const SPAWN_DIAGNOSTIC_FIELD_CHARS: usize = 160;
@@ -87,8 +86,6 @@ pub enum HarnessError {
     /// Its source chain retains [`ExtensionSpawnError`] and the underlying
     /// operating-system [`io::Error`].
     ExtensionSpawn(ExtensionSpawnError),
-    ProtocolDecode(DecodeError),
-    ProtocolEncode(tau_proto::EncodeError),
     SessionStore(SessionStoreError),
     AgentStore(AgentStoreError),
     SocketTransport(SocketTransportError),
@@ -109,8 +106,6 @@ impl fmt::Display for HarnessError {
         match self {
             Self::Io(source) => write!(f, "I/O error: {source}"),
             Self::ExtensionSpawn(source) => source.fmt(f),
-            Self::ProtocolDecode(source) => write!(f, "protocol decode error: {source}"),
-            Self::ProtocolEncode(source) => write!(f, "protocol encode error: {source}"),
             Self::SessionStore(source) => write!(f, "session store error: {source}"),
             Self::AgentStore(source) => write!(f, "agent store error: {source}"),
             Self::SocketTransport(source) => write!(f, "socket transport error: {source}"),
@@ -133,8 +128,6 @@ impl std::error::Error for HarnessError {
         match self {
             Self::Io(source) => Some(source),
             Self::ExtensionSpawn(source) => Some(source),
-            Self::ProtocolDecode(source) => Some(source),
-            Self::ProtocolEncode(source) => Some(source),
             Self::SessionStore(source) => Some(source),
             Self::AgentStore(source) => Some(source),
             Self::SocketTransport(source) => Some(source),
@@ -149,11 +142,6 @@ impl std::error::Error for HarnessError {
 impl From<io::Error> for HarnessError {
     fn from(source: io::Error) -> Self {
         Self::Io(source)
-    }
-}
-impl From<DecodeError> for HarnessError {
-    fn from(source: DecodeError) -> Self {
-        Self::ProtocolDecode(source)
     }
 }
 impl From<SessionStoreError> for HarnessError {
