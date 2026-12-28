@@ -88,8 +88,8 @@ impl<State: 'static> ExtensionBuilder<State> {
                     }
                 }
                 if let HarnessOutputMessage::SkillRead(request) = message {
-                    let reply = owner.as_ref().map_or_else(
-                        || SkillReadReply {
+                    let reply = owner.as_ref().map_or(
+                        SkillReadReply {
                             request: *request,
                             outcome: Err(SkillReadError::UnknownCatalog),
                         },

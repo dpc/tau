@@ -749,7 +749,7 @@ fn publisher_joins_refresh_and_retires_sockets_before_account_replacement() {
             .state_mut()
             .handle_extension_data_result(held)
             .expect("refresh read");
-        let mut resolve = Box::pin(plan.route.resolve("gpt-5.6-sol"));
+        let mut resolve = std::pin::pin!(plan.route.resolve("gpt-5.6-sol"));
         assert!(resolve.as_mut().poll(&mut cx).is_pending());
         runtime
             .state_mut()
@@ -836,7 +836,7 @@ fn publisher_joins_refresh_and_retires_sockets_before_account_replacement() {
         // observes newer credentials. Neither the delayed reply nor draining
         // its admission may re-install the earlier generation.
         for (replace_account, timeout) in [(false, false), (false, true), (true, false)] {
-            let mut delayed = Box::pin(plan.route.resolve("gpt-5.6-sol"));
+            let mut delayed = std::pin::pin!(plan.route.resolve("gpt-5.6-sol"));
             assert!(delayed.as_mut().poll(&mut cx).is_pending());
             runtime
                 .state_mut()

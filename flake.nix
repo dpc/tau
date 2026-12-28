@@ -6,7 +6,7 @@
 
     flake-utils.url = "github:numtide/flake-utils";
     flakebox = {
-      url = "git+https://radicle.dpc.pw/z3fAWfQ8mDt5eVELtCN9iMFKr8cYb.git?rev=cea512f1db3531e8078cddc9e39f28253f4bbd6d";
+      url = "github:rustshop/flakebox/f7420329b65f04b7f7a057b5159c83671b43f6f4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     linked-specs-skills = {
