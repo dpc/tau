@@ -3,7 +3,7 @@ use super::*;
 /// Preserves availability and independently compact-formats self and subtree
 /// costs so an absent stats snapshot never appears as a known zero.
 #[test]
-fn compact_cost_pairs_preserve_component_availability() {
+fn compact_cost_pairs_preserve_snapshot_availability() {
     let self_cost = EstimatedApiCost::from_picodollars(3 * PICODOLLARS_PER_CENT);
     let subtree_cost = EstimatedApiCost::from_picodollars(21 * PICODOLLARS_PER_CENT);
     assert_eq!(
@@ -11,8 +11,6 @@ fn compact_cost_pairs_preserve_component_availability() {
         "$.03/$.21"
     );
     assert_eq!(format_snapshot(None), "-/-");
-    assert_eq!(format_compact_pair(Some(self_cost), None), "$.03/-");
-    assert_eq!(format_compact_pair(None, Some(subtree_cost)), "-/-");
 }
 
 fn dollars(value: u64) -> EstimatedApiCost {

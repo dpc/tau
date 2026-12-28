@@ -64,7 +64,7 @@ const PICODOLLARS_PER_MILLION_DOLLARS: u64 = 1_000_000 * PICODOLLARS_PER_DOLLAR;
 /// thousands below one hundred thousand, tenths of a million below one million,
 /// then whole millions. A rounded boundary promotes to the next representation.
 #[must_use]
-pub(crate) fn format_compact(cost: EstimatedApiCost) -> String {
+fn format_compact(cost: EstimatedApiCost) -> String {
     let picodollars = cost.as_picodollars();
     let cents = rounded_units(picodollars, PICODOLLARS_PER_CENT);
     if cents < 100 {
@@ -90,30 +90,17 @@ pub(crate) fn format_compact(cost: EstimatedApiCost) -> String {
     format!("${millions}m")
 }
 
-/// Renders independently compact-formatted self and inclusive costs.
-#[must_use]
-pub(crate) fn format_compact_pair(
-    self_cost: Option<EstimatedApiCost>,
-    creator_subtree_cost: Option<EstimatedApiCost>,
-) -> String {
-    match (self_cost, creator_subtree_cost) {
-        (Some(self_cost), Some(creator_subtree_cost)) => format!(
-            "{}/{}",
-            format_compact(self_cost),
-            format_compact(creator_subtree_cost)
-        ),
-        (Some(self_cost), None) => format!("{}/-", format_compact(self_cost)),
-        (None, _) => "-/-".to_owned(),
-    }
-}
-
 /// Renders a complete cost snapshot or the unavailable pair.
 #[must_use]
 pub(crate) fn format_snapshot(costs: Option<AgentCostSnapshot>) -> String {
-    let (self_cost, creator_subtree_cost) = costs
-        .map(|costs| (Some(costs.self_cost), Some(costs.creator_subtree_cost)))
-        .unwrap_or((None, None));
-    format_compact_pair(self_cost, creator_subtree_cost)
+    match costs {
+        Some(costs) => format!(
+            "{}/{}",
+            format_compact(costs.self_cost),
+            format_compact(costs.creator_subtree_cost)
+        ),
+        None => "-/-".to_owned(),
+    }
 }
 
 fn rounded_units(value: u64, unit: u64) -> u64 {
