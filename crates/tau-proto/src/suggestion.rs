@@ -9,11 +9,11 @@ pub const MAX_SUGGESTION_NAME_CHARS: usize = 80;
 
 /// Returns a deterministic, tie-safe nearest-name suggestion.
 ///
-/// The helper is intentionally conservative: it returns no suggestion for poor
-/// edit-distance matches, no suggestion when multiple candidates are equally
-/// close, and no suggestion when the candidate set exceeds the bounded work
-/// budget. Candidates are sorted before scoring so the outcome is independent
-/// of registry or filesystem iteration order.
+/// The helper is intentionally conservative: it returns no suggestion for exact
+/// or poor edit-distance matches, no suggestion when multiple candidates are
+/// equally close, and no suggestion when the candidate set exceeds the bounded
+/// work budget. Candidates are sorted before scoring so the outcome is
+/// independent of registry or filesystem iteration order.
 #[must_use]
 pub fn nearest_name_suggestion<'a>(
     requested: &str,
@@ -28,6 +28,9 @@ pub fn nearest_name_suggestion<'a>(
     for candidate in candidates {
         observed_candidates += 1;
         if MAX_SUGGESTION_CANDIDATES < observed_candidates {
+            return None;
+        }
+        if candidate == requested {
             return None;
         }
         if bounded_char_count(candidate, MAX_SUGGESTION_NAME_CHARS).is_some() {

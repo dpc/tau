@@ -7734,6 +7734,13 @@ fn nearest_name_suggestion_is_conservative_and_tie_safe() {
     );
 }
 
+/// An exact candidate suppresses the hint even when a close alternative exists.
+#[test]
+fn nearest_name_suggestion_suppresses_exact_matches() {
+    assert_eq!(nearest_name_suggestion("read", ["read"]), None);
+    assert_eq!(nearest_name_suggestion("read", ["reed", "read"]), None);
+}
+
 /// Ensures suggestion work is bounded by observed candidate count, not only by
 /// accepted short candidates after filtering.
 #[test]
