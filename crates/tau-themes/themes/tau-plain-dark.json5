@@ -94,7 +94,6 @@
     "completion.selected":  { bold: true, underline: true },
 
     // -- Banner --
-    "banner.accent":        { fg: "yellow" },
     "banner.name":          { bold: true },
     "banner.pun":           { fg: "yellow" },
 

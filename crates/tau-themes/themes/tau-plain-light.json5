@@ -75,7 +75,6 @@
     "model.status":         { fg: "grey" },
     "status.model":         { fg: "grey" },
     "status.role":          { fg: "dark_yellow" },
-    "status.session":       { fg: "dark_cyan" },
     "status.context":       { fg: "dark_yellow" },
     "status.cost":          { fg: "dark_yellow" },
     "status.inner_turns":   { fg: "dark_yellow" },
@@ -123,7 +122,6 @@
     "completion.selected":  { fg: "black", bg: "cyan", bold: true },
 
     // -- Banner --
-    "banner.accent":        { fg: "dark_yellow" },
     "banner.logo":          { fg: "black" },
     "banner.name":          { fg: "black", bold: true },
     "banner.version":       { fg: "grey" },

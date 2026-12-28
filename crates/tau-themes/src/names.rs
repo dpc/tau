@@ -96,7 +96,6 @@ pub const SYSTEM_STATUS: &str = "system.status";
 pub const MODEL_STATUS: &str = "model.status";
 pub const STATUS_MODEL: &str = "status.model";
 pub const STATUS_ROLE: &str = "status.role";
-pub const STATUS_SESSION: &str = "status.session";
 pub const STATUS_CONTEXT: &str = "status.context";
 pub const STATUS_COST: &str = "status.cost";
 pub const STATUS_INNER_TURNS: &str = "status.inner_turns";
@@ -148,7 +147,6 @@ pub const PROMPT_PLACEHOLDER: &str = "prompt.placeholder";
 pub const PROMPT_MARKER_SUBMITTED: &str = "prompt.marker.submitted";
 
 // -- Banner --
-pub const BANNER_ACCENT: &str = "banner.accent";
 pub const BANNER_LOGO: &str = "banner.logo";
 pub const BANNER_NAME: &str = "banner.name";
 pub const BANNER_VERSION: &str = "banner.version";
