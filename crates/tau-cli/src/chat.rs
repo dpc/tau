@@ -1649,8 +1649,6 @@ fn run_chat_session(
         LocalTerminalOutput::new(handle.clone(), theme.clone()),
         remote_disconnected.clone(),
     );
-    let discovery = shell_client.lock().expect(MUTEX_POISONED).discover();
-    send_frame(&writer, &tau_shell_interaction::request_message(&discovery))?;
     let initial_quit_disposition =
         await_initial_quit_disposition(&initial_quit_applied_rx, UI_SESSION_ADMISSION_TIMEOUT);
     if attach {
@@ -1802,6 +1800,27 @@ where
     std::thread::spawn(move || publish(lookup()))
 }
 
+/// Fold shell observations and start initial discovery after replay has been
+/// rendered, so its reply deadline does not include the history backlog.
+fn observe_shell_delivery(
+    client: &mut tau_shell_interaction::Client,
+    discovery_session: &mut Option<&SessionId>,
+    event: &Event,
+    publisher: Option<&tau_proto::EventPublisher>,
+    replay: bool,
+) -> tau_shell_interaction::ClientUpdate {
+    let mut update = client.observe_parts(event, publisher, replay);
+    if !replay
+        && let Event::SessionReplayComplete(complete) = event
+        && complete.error.is_none()
+        && *discovery_session == Some(&complete.session_id)
+    {
+        *discovery_session = None;
+        update.requests.push(client.discover());
+    }
+    update
+}
+
 /// Starts the renderer worker after command queues and shared accounting are
 /// ready.
 #[allow(clippy::too_many_arguments)]
@@ -1829,6 +1848,7 @@ fn spawn_renderer_thread(
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut renderer = renderer;
+        let mut shell_discovery_session = Some(&local_session);
         let mut ui_io_tracker = UiIoTracker::new(renderer_ui_io_meter);
         let mut scheduler = RendererCommandScheduler::new(
             remote_rx,
@@ -1874,8 +1894,13 @@ fn spawn_renderer_thread(
                             renderer.abandon_shell_starts(&abandoned_shell_starts);
                             let update = {
                                 let mut client = shell_client.lock().expect(MUTEX_POISONED);
-                                let update =
-                                    client.observe_parts(&event, publisher.as_ref(), replay);
+                                let update = observe_shell_delivery(
+                                    &mut client,
+                                    &mut shell_discovery_session,
+                                    &event,
+                                    publisher.as_ref(),
+                                    replay,
+                                );
                                 if let Some(name) = &update.changed_endpoint {
                                     shell_completion.inventory_changed(
                                         &client,

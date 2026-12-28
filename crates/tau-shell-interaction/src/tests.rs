@@ -305,16 +305,21 @@ fn passive_output_is_retained_until_real_terminal_and_always_in_history() {
                 .suppress_event
         );
         assert!(!client.observe_parts(&appended, None, false).suppress_event);
-        let result =
+        let Event::AgentPassiveContextAppended(appended) = appended else {
+            unreachable!()
+        };
+        let append_result = |append: &tau_proto::AgentPassiveContextAppended| {
             Event::ExtPassiveContextAppendResult(tau_proto::ExtPassiveContextAppendResult {
-                session_id: request.context.session_id,
-                agent_id: request.context.agent_id.expect("agent"),
-                publisher: target.instance,
-                operation_id: format!("{}:{}", target.nonce, request.context.request_id),
+                session_id: append.session_id.clone(),
+                agent_id: append.agent_id.clone(),
+                publisher: append.publisher.clone(),
+                operation_id: append.operation_id.clone(),
                 outcome: tau_proto::PassiveContextAppendOutcome::Failed {
                     reason: "storage unavailable".to_owned(),
                 },
-            });
+            })
+        };
+        let result = append_result(&appended);
         let update = client.observe_parts(&result, Some(&EventPublisher::Harness), false);
         assert_eq!(update.diagnostics.len(), 1);
         assert!(update.diagnostics[0].contains("context insertion failed"));
@@ -322,6 +327,44 @@ fn passive_output_is_retained_until_real_terminal_and_always_in_history() {
             update.requests.is_empty(),
             "append failure never retries execution"
         );
+        for mismatch in [
+            tau_proto::AgentPassiveContextAppended {
+                operation_id: request.context.request_id.clone(),
+                ..appended.clone()
+            },
+            tau_proto::AgentPassiveContextAppended {
+                operation_id: format!("{}:{}", nonce(), request.context.request_id),
+                ..appended.clone()
+            },
+            tau_proto::AgentPassiveContextAppended {
+                publisher: "other-shell".parse().expect("extension"),
+                ..appended.clone()
+            },
+            tau_proto::AgentPassiveContextAppended {
+                agent_id: "other-agent".parse().expect("agent"),
+                ..appended.clone()
+            },
+        ] {
+            assert!(
+                client
+                    .observe_parts(
+                        &append_result(&mismatch),
+                        Some(&EventPublisher::Harness),
+                        false
+                    )
+                    .diagnostics
+                    .is_empty()
+            );
+            assert!(
+                !client
+                    .observe_parts(
+                        &Event::AgentPassiveContextAppended(mismatch),
+                        Some(&EventPublisher::Harness),
+                        false,
+                    )
+                    .suppress_event
+            );
+        }
     }
 }
 

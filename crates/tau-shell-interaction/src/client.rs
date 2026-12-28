@@ -323,6 +323,21 @@ impl Client {
         )
     }
 
+    /// Correlate a passive append with the shell process and agent that own it.
+    fn passive_command(
+        &self,
+        operation_id: &str,
+        publisher: &ExtensionName,
+        agent_id: &AgentId,
+    ) -> Option<&TrackedCommand> {
+        let (nonce, command_id) = operation_id.split_once(':')?;
+        self.commands.get(command_id).filter(|command| {
+            command.endpoint.target.nonce == nonce
+                && &command.endpoint.target.instance == publisher
+                && command.command.target_agent_id.as_ref() == Some(agent_id)
+        })
+    }
+
     /// Observe a borrowed delivery without copying its potentially large
     /// payload.
     pub fn observe_parts(
@@ -338,20 +353,20 @@ impl Client {
                     && publisher == Some(&EventPublisher::Harness)
                     && appended.session_id == self.session_id =>
             {
-                update.suppress_event = self.commands.values().any(|command| {
-                    command.finished_observed
-                        && command.command.target_agent_id.as_ref() == Some(&appended.agent_id)
-                        && command.endpoint.target.instance == appended.publisher
-                        && format!(
-                            "{}:{}",
-                            command.endpoint.target.nonce, command.command.command_id
-                        ) == appended.operation_id
-                });
+                update.suppress_event = self
+                    .passive_command(
+                        &appended.operation_id,
+                        &appended.publisher,
+                        &appended.agent_id,
+                    )
+                    .is_some_and(|command| command.finished_observed);
             }
             Event::ExtensionReady(ready) => {
                 self.lifecycle
                     .insert(ready.extension_name.clone(), (ready.instance_id, true));
-                update.requests.push(self.discover());
+                if !replay {
+                    update.requests.push(self.discover());
+                }
             }
             Event::ExtensionExited(exited) => {
                 self.lifecycle
@@ -364,14 +379,9 @@ impl Client {
                     && result.session_id == self.session_id =>
             {
                 if let tau_proto::PassiveContextAppendOutcome::Failed { reason } = &result.outcome
-                    && self.commands.values().any(|command| {
-                        command.endpoint.target.instance == result.publisher
-                            && format!(
-                                "{}:{}",
-                                command.endpoint.target.nonce, command.command.command_id
-                            ) == result.operation_id
-                            && command.command.target_agent_id.as_ref() == Some(&result.agent_id)
-                    })
+                    && self
+                        .passive_command(&result.operation_id, &result.publisher, &result.agent_id)
+                        .is_some()
                 {
                     update.diagnostics.push(format!(
                         "{}: command completed; context insertion failed: {reason}",

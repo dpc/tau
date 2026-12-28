@@ -1,5 +1,132 @@
 use super::*;
 
+/// Catch-up records lifecycle generations without starting discovery. The
+/// successful boundary starts one round, and subsequent live changes refresh
+/// it.
+#[test]
+fn shell_discovery_starts_at_the_chat_replay_boundary() {
+    use tau_shell_interaction::{Client, Operation, Reply, Response, Target, reply_message};
+
+    let session_id: SessionId = "s1".parse().expect("session");
+    let mut client = Client::new(session_id.clone());
+    let mut pending = Some(&session_id);
+    let name: tau_proto::ExtensionName = "remote".parse().expect("extension");
+    let generation = tau_proto::ExtensionInstanceId::new(2);
+    let publisher = tau_proto::EventPublisher::Harness;
+    let ready = |name| {
+        Event::ExtensionReady(tau_proto::ExtensionReady {
+            extension_name: name,
+            instance_id: generation,
+            pid: None,
+        })
+    };
+    for extension in ["remote", "other"] {
+        let update = observe_shell_delivery(
+            &mut client,
+            &mut pending,
+            &ready(extension.parse().expect("extension")),
+            Some(&publisher),
+            true,
+        );
+        assert!(update.requests.is_empty());
+    }
+
+    let boundary = |session, error| {
+        Event::SessionReplayComplete(tau_proto::SessionReplayComplete {
+            session_id: session,
+            main_agent_id: None,
+            error,
+        })
+    };
+    let complete = boundary(session_id.clone(), None);
+    let wrong_session = boundary("s2".parse().expect("other session"), None);
+    let failed = boundary(session_id.clone(), Some("history failed".to_owned()));
+    for (event, replay) in [(&wrong_session, false), (&failed, false), (&complete, true)] {
+        let update = observe_shell_delivery(&mut client, &mut pending, event, None, replay);
+        assert!(update.requests.is_empty());
+    }
+    let update = observe_shell_delivery(&mut client, &mut pending, &complete, None, false);
+    let [discovery] = update.requests.as_slice() else {
+        panic!("expected exactly one initial discovery");
+    };
+    assert!(matches!(discovery.operation, Operation::Discover));
+    let duplicate = observe_shell_delivery(&mut client, &mut pending, &complete, None, false);
+    assert!(duplicate.requests.is_empty());
+
+    let HarnessInputMessage::Emit(emit) = reply_message(&Reply {
+        context: discovery.context.clone(),
+        target: Target {
+            instance: name.clone(),
+            nonce: tau_shell_interaction::nonce(),
+        },
+        response: Response::Available {
+            execute: true,
+            complete: true,
+        },
+    }) else {
+        unreachable!()
+    };
+    let mut advertisement = |instance_id| {
+        observe_shell_delivery(
+            &mut client,
+            &mut pending,
+            &emit.event,
+            Some(&tau_proto::EventPublisher::Extension {
+                name: name.clone(),
+                instance_id,
+                connection_id: "shell".parse().expect("connection"),
+            }),
+            false,
+        )
+    };
+    assert!(
+        advertisement(tau_proto::ExtensionInstanceId::new(1))
+            .changed_endpoint
+            .is_none(),
+        "catch-up must retain lifecycle generation"
+    );
+    assert_eq!(
+        advertisement(generation).changed_endpoint,
+        Some(name.clone())
+    );
+    let exited = Event::ExtensionExited(tau_proto::ExtensionExited {
+        instance_id: generation,
+        extension_name: name.clone(),
+        pid: None,
+        exit_code: Some(0),
+        signal: None,
+    });
+    observe_shell_delivery(&mut client, &mut pending, &exited, Some(&publisher), false);
+    assert_eq!(client.endpoints().count(), 0);
+    let late_publisher = tau_proto::EventPublisher::Extension {
+        name: name.clone(),
+        instance_id: generation,
+        connection_id: "shell".parse().expect("connection"),
+    };
+    observe_shell_delivery(
+        &mut client,
+        &mut pending,
+        &emit.event,
+        Some(&late_publisher),
+        false,
+    );
+    assert_eq!(
+        client.endpoints().count(),
+        0,
+        "late reply cannot restore an exited shell"
+    );
+    let update = observe_shell_delivery(
+        &mut client,
+        &mut pending,
+        &ready("new-shell".parse().expect("extension")),
+        Some(&publisher),
+        false,
+    );
+    assert!(
+        matches!(update.requests.as_slice(), [request] if matches!(request.operation, Operation::Discover))
+    );
+}
+
 /// The shared interactive-UI event wrapper keeps draft and focus observations
 /// durable-by-default on the wire despite their transient event defaults.
 #[test]
