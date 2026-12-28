@@ -47,8 +47,9 @@ impl CompactStreamShape {
         let kind = event["type"].as_str().unwrap_or("");
         if let Some(fields) = event.as_object() {
             for key in fields.keys().filter(|key| {
-                !matches!(
-                    key.as_str(),
+                let key = key.as_str();
+                !(matches!(
+                    key,
                     "type"
                         | "sequence_number"
                         | "response"
@@ -58,7 +59,19 @@ impl CompactStreamShape {
                         | "error"
                         | "code"
                         | "message"
-                )
+                ) || matches!(
+                    (kind, key),
+                    ("responsesapi.websocket_timing", "timing_metrics")
+                        | (
+                            "codex.rate_limits",
+                            "rate_limits"
+                                | "metered_limit_name"
+                                | "limit_name"
+                                | "plan_type"
+                                | "code_review_rate_limits"
+                                | "credits"
+                        )
+                ))
             }) {
                 self.unknown.observe(
                     prompt,
@@ -93,15 +106,17 @@ impl CompactStreamShape {
                 | "response.reasoning_summary_part.added"
                 | "response.reasoning_summary_part.done"
         ) {
-            if self.is_ignored_notification(event) {
-                self.unknown.observe(
-                    prompt,
-                    self.item,
-                    "content_part_type",
-                    event["part"]["type"].as_str(),
-                    "ignored_informational",
-                );
-            }
+            self.unknown.observe(
+                prompt,
+                self.item,
+                "content_part_type",
+                event["part"]["type"].as_str(),
+                if self.is_ignored_notification(event) {
+                    "ignored_informational"
+                } else {
+                    "rejected_content_part"
+                },
+            );
         } else if !matches!(
             kind,
             "response.compaction.compacting"
@@ -162,6 +177,7 @@ impl CompactStreamShape {
             | "response.incomplete"
             | "response.failed"
             | "error"
+            | "codex.rate_limits"
             | "response.output_text.delta"
             | "response.output_text.done"
             | "response.reasoning_summary_text.delta"

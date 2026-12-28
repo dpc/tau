@@ -1315,10 +1315,12 @@ pub(super) fn apply_parsed_json_event_observed(
         )),
         "response.failed" => Err(response_failed_error(event, state.provider_evidence_mode)),
         "error" => Err(stream_error_event(event, state.provider_evidence_mode)),
-        "response.created" | "response.in_progress" => Ok(ParsedEventApplication {
-            terminal: false,
-            disposition: ParsedEventDisposition::Recognized,
-        }),
+        "response.created" | "response.in_progress" | "response.compaction.compacting" => {
+            Ok(ParsedEventApplication {
+                terminal: false,
+                disposition: ParsedEventDisposition::Recognized,
+            })
+        }
         _ => {
             state.unknown.observe("codex.event_type", Some(event_type));
             Ok(ParsedEventApplication {

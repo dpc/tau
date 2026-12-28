@@ -214,6 +214,8 @@ fn local_summary_unknown_parts_do_not_mask_invalid_events() {
     }
 }
 
+const COMPACT_QUOTA_FRAME: &str = r#"{"type":"codex.rate_limits","plan_type":"plus","rate_limits":{"secondary":{"used_percent":45,"window_minutes":10080,"reset_at":1700600000}}}"#;
+
 /// The replay parser must skip unknown events/items exactly like live native
 /// compaction, including when the recognized compact item is not slot zero.
 #[test]
@@ -223,6 +225,8 @@ fn native_compaction_replay_ignores_additive_items_and_metadata() {
         r#"{"type":"future.telemetry","response":"private metadata"}"#,
         r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"future_item"}}"#,
         r#"{"type":"response.output_item.added","output_index":1,"item":{"type":"compaction","id":"cmp_1"}}"#,
+        r#"{"type":"response.compaction.compacting","output_index":1,"item_id":"cmp_1"}"#,
+        COMPACT_QUOTA_FRAME,
         r#"{"type":"response.content_part.added","output_index":1,"part":{"type":"future_part","payload":"ignored"}}"#,
         r#"{"type":"response.content_part.done","output_index":1,"part":{"type":"future_part","payload":"ignored"}}"#,
         r#"{"type":"response.reasoning_summary_part.added","output_index":1,"part":{"type":"future_reasoning_part"}}"#,
@@ -237,7 +241,8 @@ fn native_compaction_replay_ignores_additive_items_and_metadata() {
     }
     let state = super::run_replay(&stream, crate::ResponseMode::Compact, &mut |_| {})
         .expect("native replay");
-    assert_eq!(state.compact_progress_updates, 0);
+    assert!(state.quota_observation.is_some());
+    assert_eq!(state.compact_progress_updates, 1);
     assert!(state.single_compaction_item().is_some());
     assert_eq!(state.into_output_items().len(), 1);
 }
@@ -472,6 +477,12 @@ fn compact_turn_validates_shape_while_reporting_private_progress() {
     inbound_tx
         .send_blocking(InboundEvent::Event {
             read: None,
+            text: COMPACT_QUOTA_FRAME.into(),
+        })
+        .expect("queue compact quota");
+    inbound_tx
+        .send_blocking(InboundEvent::Event {
+            read: None,
             text: r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"compaction","encrypted_content":"opaque"}}"#.into(),
         })
         .expect("queue compact item");
@@ -502,6 +513,8 @@ fn compact_turn_validates_shape_while_reporting_private_progress() {
         )
         .expect("valid compact response");
     assert!(conn.cached_response_anchor.is_none());
+    assert!(result.state.quota_observation.is_some());
+    assert_eq!(result.state.compact_progress_updates, 0);
 
     assert!(
         observed_semantic_output,
@@ -2761,6 +2774,10 @@ fn websocket_event_diagnostics_use_parser_owned_dispositions() {
             ParsedEventDisposition::Recognized,
         ),
         (
+            serde_json::json!({"type":"response.compaction.compacting","output_index":0,"item_id":"cmp_1"}),
+            ParsedEventDisposition::Recognized,
+        ),
+        (
             serde_json::json!({
                 "type":"response.output_text.delta",
                 "output_index":0,
@@ -2783,6 +2800,7 @@ fn websocket_event_diagnostics_use_parser_owned_dispositions() {
         )
         .expect("synthetic event accepted");
         assert_eq!(application.disposition, expected);
+        assert!(!application.terminal);
     }
 }
 
