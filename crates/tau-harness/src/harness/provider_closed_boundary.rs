@@ -124,8 +124,12 @@ impl Harness {
 
     /// Has a previous decision taken custody of this request through
     /// publication?
-    fn manual_fact_in_flight(&self, request_key: &ManualCompactionRequestKey) -> bool {
-        // A recheck may arrive while the previously chosen fact is intercepted.
+    fn manual_fact_in_flight(
+        &self,
+        target_cid: &AgentId,
+        request_key: &ManualCompactionRequestKey,
+    ) -> bool {
+        // Rechecks can race interception or a retained append retry.
         // The existing publication owner, not another plan, must settle it.
         let owns_request = |event: &Event| match event {
             Event::AgentManualCompactionRequestFailed(failed) => {
@@ -134,7 +138,10 @@ impl Harness {
             }
             Event::AgentStandaloneCompactionStarted(started) => {
                 request_key.belongs_to(&started.agent_id)
-                    && matches!(&started.trigger, tau_proto::StandaloneCompactionTrigger::ManualUi {request_id: key} if key == request_key.request_id())
+                    && matches!(&started.trigger,
+                        tau_proto::StandaloneCompactionTrigger::ManualUi { request_id }
+                        | tau_proto::StandaloneCompactionTrigger::ManualAgentTool { request_id, .. }
+                        if request_id == request_key.request_id())
             }
             _ => false,
         };
@@ -149,6 +156,13 @@ impl Harness {
                 .deferred
                 .iter()
                 .any(|pending| owns_request(pending.event()))
+            || matches!(
+                self.prompt_coordination.prompt_runtime.pending_publish_completions.get(target_cid),
+                Some(RetainedAgentPublish {
+                    completion: AgentPublishCompletion::OwedCompactionFact { .. },
+                    publication: Some(publication),
+                }) if owns_request(&publication.approved_event)
+            )
     }
 
     /// Do not fold new input into a capacity retry while an exact manual
@@ -160,7 +174,7 @@ impl Harness {
             .contains_key(cid)
             || self
                 .queued_ui_request(cid)
-                .is_some_and(|key| self.manual_fact_in_flight(&key))
+                .is_some_and(|key| self.manual_fact_in_flight(cid, &key))
     }
 
     /// Resolve blockers, model validity and branch eligibility without side
@@ -177,7 +191,7 @@ impl Harness {
             .compaction_runtime
             .rejected_ui_boundary_facts
             .contains_key(target_cid)
-            || self.manual_fact_in_flight(request_key)
+            || self.manual_fact_in_flight(target_cid, request_key)
         {
             return ManualBoundaryPlan::Blocked(BoundaryBlocker::RetainedPublication);
         }
@@ -312,23 +326,17 @@ impl Harness {
             accepted.request.target_agent_id.as_str(),
             current_head,
         );
+        let wants_resume = ui_resume_inference
+            || accepted
+                .request
+                .tool_source()
+                .is_some_and(|source| source.resume_inference);
         let (cut, resume_through, supersedes) = blocked_recovery.map_or_else(
-            || {
-                (
-                    initial_cut,
-                    (accepted
-                        .request
-                        .tool_source()
-                        .is_some_and(|source| source.resume_inference)
-                        || ui_resume_inference)
-                        .then_some(current_head),
-                    None,
-                )
-            },
+            || (initial_cut, wants_resume.then_some(current_head), None),
             |(failed_id, _, resume)| {
                 (
                     normalized_blocked_cut.expect("safe blocked recovery has a normalized cut"),
-                    resume.map(|_| current_head),
+                    (resume.is_some() || wants_resume).then_some(current_head),
                     Some(failed_id),
                 )
             },

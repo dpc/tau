@@ -10,6 +10,7 @@ mod growth_policy;
 mod inline_trigger;
 mod inline_wait;
 mod local_effectiveness;
+mod manual_boundary;
 mod native_publication;
 mod reactive_recovery;
 mod restore_collision;
@@ -2721,6 +2722,11 @@ fn start_seeded_self_compaction(
     cid: &AgentId,
     call_id: ToolCallId,
 ) -> tau_proto::AgentPromptCreated {
+    request_seeded_self_compaction(h, cid, call_id);
+    read_nth_prompt_created(h, 0)
+}
+
+fn request_seeded_self_compaction(h: &mut Harness, cid: &AgentId, call_id: ToolCallId) {
     seed_assistant_tool_round(h, cid, &[(call_id.as_str(), "compact")]);
     h.tool_routing
         .tool_runtime
@@ -2756,7 +2762,6 @@ fn start_seeded_self_compaction(
         ToolName::new("compact"),
         None,
     );
-    read_nth_prompt_created(h, 0)
 }
 
 /// UI, self, and cross requests keep their one delivery owner through a
