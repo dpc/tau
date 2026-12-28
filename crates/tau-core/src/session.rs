@@ -4711,7 +4711,6 @@ impl AgentTree {
                         session_id: started.session_id.clone(),
                         finished: false,
                         runtime_id: started.runtime_id.clone(),
-                        agent_prompt_id: started.agent_prompt_id.clone(),
                     },
                 );
                 self.outer_turns.active = Some(started.outer_turn_id.clone());

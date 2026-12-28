@@ -28,6 +28,4 @@ pub(super) struct OuterTurnFold {
     pub(super) finished: bool,
     /// Harness runtime that authored the start.
     pub(super) runtime_id: tau_proto::AccountingRuntimeId,
-    /// Initial inference prompt that opened the turn.
-    pub(super) agent_prompt_id: tau_proto::AgentPromptId,
 }
