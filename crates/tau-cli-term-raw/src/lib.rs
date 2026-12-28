@@ -1949,7 +1949,7 @@ impl TermHandle {
             .fetch_add(1, path_std_sync_atomic::Ordering::Relaxed);
         let _transaction = self.output_transaction_barrier();
         let mut st = self.lock();
-        OutputSnapshot {
+        let snapshot = OutputSnapshot {
             blocks: std::mem::take(&mut st.layout.blocks),
             block_debug_ids: std::mem::take(&mut st.layout.block_debug_ids),
             next_id: st.layout.next_id,
@@ -1958,7 +1958,9 @@ impl TermHandle {
             above_sticky: std::mem::take(&mut st.layout.above_sticky),
             suggestions: std::mem::take(&mut st.layout.suggestions),
             below: std::mem::take(&mut st.layout.below),
-        }
+        };
+        st.rebuild_history_refs();
+        snapshot
     }
 
     /// Returns how many output snapshots this handle has transferred by

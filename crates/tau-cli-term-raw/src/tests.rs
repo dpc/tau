@@ -1852,7 +1852,7 @@ fn take_output_snapshot_transfers_visible_allocations_without_cloning() {
         Term::new_virtual(80, 24, "> ", Box::new(std::io::sink()), CursorShape::Bar);
     let block_id = handle.new_block("visible", plain_block("visible transcript"));
     handle.push_history(block_id);
-    let (block_pointer, history_pointer) = {
+    let (block_pointer, history_pointer, history_generation) = {
         let state = handle.lock();
         (
             std::ptr::from_ref(
@@ -1863,11 +1863,14 @@ fn take_output_snapshot_transfers_visible_allocations_without_cloning() {
                     .expect("visible block must be installed"),
             ),
             state.layout.history.as_ptr(),
+            state.layout.history_generation,
         )
     };
     let cloned_before = handle.output_snapshot_count();
     let taken_before = handle.output_snapshot_take_count();
 
+    // Prevent the redraw thread from consuming the dirty marker.
+    let _redraw_suppression = handle.suppress_redraws();
     let snapshot = handle.take_output_snapshot();
 
     assert_eq!(handle.output_snapshot_count(), cloned_before);
@@ -1882,7 +1885,14 @@ fn take_output_snapshot_transfers_visible_allocations_without_cloning() {
         block_pointer
     );
     assert_eq!(snapshot.history.as_ptr(), history_pointer);
-    assert!(handle.lock().layout.blocks.is_empty());
+    {
+        let state = handle.lock();
+        assert!(state.layout.blocks.is_empty());
+        assert!(state.layout.history.is_empty());
+        assert!(state.layout.history_refs.is_empty());
+        assert_ne!(state.layout.history_generation, history_generation);
+        assert_eq!(state.layout.history_dirty_from, Some(0));
+    }
 
     handle.replace_output_snapshot(snapshot);
     let state = handle.lock();
@@ -1897,6 +1907,7 @@ fn take_output_snapshot_transfers_visible_allocations_without_cloning() {
         block_pointer
     );
     assert_eq!(state.layout.history.as_ptr(), history_pointer);
+    assert_eq!(state.layout.history_refs.get(&block_id), Some(&1));
 }
 
 /// Replacing one stored block must finish the map mutation before the old
