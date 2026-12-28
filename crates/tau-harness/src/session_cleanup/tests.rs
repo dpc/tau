@@ -305,6 +305,42 @@ fn cleanup_revalidates_session_directory_identity_after_entry_swap() {
     assert!(displaced.join("meta.json").exists());
 }
 
+/// Losing a candidate is benign, but losing only its lock is not.
+#[test]
+fn cleanup_skips_vanished_session_but_reports_missing_lock_in_surviving_session() {
+    let temp = TempDir::new().expect("temp sessions");
+    let sessions_dir = sessions_dir(&temp);
+    for name in ["vanished", "missing-lock", "removable"] {
+        write_session_meta(&sessions_dir, name, 0);
+    }
+    let vanished = sessions_dir.join("vanished");
+    let missing_lock = sessions_dir.join("missing-lock");
+
+    let summary = super::cleanup_old_sessions_with_hooks(
+        sessions_dir.clone(),
+        Duration::from_secs(1),
+        Vec::new(),
+        100,
+        |path| std::fs::remove_dir_all(path),
+        |path| {
+            if path == vanished {
+                std::fs::remove_dir_all(path).expect("concurrently remove session");
+            } else if path == missing_lock {
+                std::fs::remove_file(path.join("lock")).expect("remove only lock");
+            }
+        },
+        crate::retention_fs::sync_directory,
+    );
+
+    assert_eq!(summary.scanned, 3);
+    assert_eq!(summary.failures, 1);
+    assert_eq!(summary.removed, 1);
+    assert!(!vanished.exists());
+    assert!(!sessions_dir.join("removable").exists());
+    assert!(missing_lock.join("meta.json").exists());
+    assert!(!missing_lock.join("lock").exists());
+}
+
 /// A non-regular lock object cannot authorize session deletion.
 #[test]
 fn cleanup_preserves_session_with_nonregular_lock() {
@@ -397,4 +433,36 @@ fn session_finalizer_boundary_sync_failure_preserves_staging() {
     assert!(staging.exists());
     super::finalize_detached_sessions(&sessions_dir).expect("retry finalization");
     assert!(!staging.exists());
+}
+
+#[test]
+fn session_finalizer_removes_other_trees_after_a_removal_error() {
+    let temp = TempDir::new().expect("temp sessions");
+    let sessions_dir = sessions_dir(&temp);
+    std::fs::create_dir_all(&sessions_dir).expect("sessions root");
+    let staging = detached_sessions_dir(&sessions_dir);
+    for name in ["old-a", "old-b", "old-c"] {
+        std::fs::create_dir_all(staging.join(name)).expect("staged tree");
+    }
+    let mut attempted = Vec::new();
+
+    let error = super::remove_stale_detached_sessions_with(
+        &sessions_dir,
+        |path| {
+            attempted.push(path.to_owned());
+            match attempted.len() {
+                1 => Err(path_std_io::Error::other("first removal failed")),
+                2 => Err(path_std_io::Error::other("second removal failed")),
+                _ => std::fs::remove_dir_all(path),
+            }
+        },
+        crate::retention_fs::sync_directory,
+    )
+    .expect_err("a removal failure still fails finalization");
+
+    assert_eq!(error.to_string(), "first removal failed");
+    assert_eq!(attempted.len(), 3);
+    assert!(attempted[0].is_dir());
+    assert!(attempted[1].is_dir());
+    assert!(!attempted[2].exists());
 }

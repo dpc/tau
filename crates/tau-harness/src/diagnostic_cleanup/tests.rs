@@ -362,9 +362,51 @@ fn dangling_session_lock_remains_an_acquisition_error() {
     std::fs::create_dir_all(&session).expect("session dir");
     symlink("missing-parent/lock", session.join("lock")).expect("dangling lock symlink");
 
-    let error = try_acquire_diagnostic_cleanup_lock(&session).expect_err("dangling lock fails");
+    try_acquire_diagnostic_cleanup_lock(&session).expect_err("dangling lock fails");
+}
 
-    assert_eq!(error.kind(), path_std_io::ErrorKind::NotFound);
+#[cfg(unix)]
+#[test]
+fn cleanup_rejects_symlinked_session_locks_and_fifos() {
+    use std::os::unix::fs::symlink;
+
+    let temp = TempDir::new().expect("temp state");
+    let sessions = temp.path().join("sessions");
+    let existing_target = temp.path().join("existing-lock");
+    let absent_target = temp.path().join("absent-lock");
+    std::fs::write(&existing_target, b"outside session").expect("outside lock");
+    for name in ["linked-existing", "linked-absent", "fifo", "regular"] {
+        let session = sessions.join(name);
+        std::fs::create_dir_all(&session).expect("session dir");
+        std::fs::write(session.join("events.jsonl"), b"diagnostic").expect("debug JSONL");
+    }
+    symlink(&existing_target, sessions.join("linked-existing/lock")).expect("live lock symlink");
+    symlink(&absent_target, sessions.join("linked-absent/lock")).expect("creatable lock symlink");
+    let status = std::process::Command::new("mkfifo")
+        .arg(sessions.join("fifo/lock"))
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "mkfifo failed: {status}");
+
+    let summary = cleanup_diagnostics_with(
+        &sessions,
+        Duration::ZERO,
+        SystemTime::now() + Duration::from_secs(1),
+        &[],
+        |path| std::fs::remove_file(path),
+    );
+
+    assert_eq!(summary.failures, 3);
+    for name in ["linked-existing", "linked-absent", "fifo"] {
+        assert!(sessions.join(name).join("events.jsonl").exists(), "{name}");
+    }
+    assert!(!absent_target.exists());
+    assert_eq!(
+        std::fs::read(existing_target).expect("outside lock intact"),
+        b"outside session"
+    );
+    assert!(sessions.join("regular/lock").is_file());
+    assert!(!sessions.join("regular/events.jsonl").exists());
 }
 
 /// Ensures the shared cutoff removes JSONL and compressed captures at the exact

@@ -141,9 +141,18 @@ pub(crate) fn cleanup_old_sessions_with_hooks(
             continue;
         }
         before_lock(&path);
-        let cleanup_lock = match try_acquire_existing_cleanup_lock(&path.join("lock")) {
+        let cleanup_lock = match open_cleanup_lock(&path.join("lock"), false) {
             Ok(Some(lock)) => lock,
             Ok(None) => continue,
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && matches!(
+                        fs::symlink_metadata(&path),
+                        Err(recheck_error) if recheck_error.kind() == io::ErrorKind::NotFound
+                    ) =>
+            {
+                continue;
+            }
             Err(error) => {
                 summary.failures += 1;
                 tracing::warn!(
@@ -252,14 +261,17 @@ fn list_session_candidates(sessions_dir: &Path) -> io::Result<Vec<SessionCandida
     };
     for entry in entries {
         let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
         let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
             continue;
         };
         let Ok(session_id) = SessionId::parse(name) else {
             continue;
+        };
+        let directory_metadata = match entry.metadata() {
+            Ok(metadata) if metadata.is_dir() => metadata,
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
         };
         let path = entry.path();
         let Ok((meta, _)) = read_session_meta_nofollow(&path.join("meta.json")) else {
@@ -268,7 +280,7 @@ fn list_session_candidates(sessions_dir: &Path) -> io::Result<Vec<SessionCandida
         candidates.push(SessionCandidate {
             session_id,
             meta,
-            directory_metadata: entry.metadata()?,
+            directory_metadata,
         });
     }
     Ok(candidates)
@@ -326,9 +338,13 @@ fn path_still_names(path: &Path, expected: &fs::Metadata, directory: bool) -> bo
     }
 }
 
-fn try_acquire_existing_cleanup_lock(path: &Path) -> io::Result<Option<File>> {
+fn open_cleanup_lock(path: &Path, create: bool) -> io::Result<Option<File>> {
     let mut options = OpenOptions::new();
-    options.read(true).write(true);
+    options
+        .read(true)
+        .write(true)
+        .create(create)
+        .truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -372,8 +388,10 @@ fn remove_stale_detached_sessions_with(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
+    let mut first_removal_error = None;
     for entry in entries {
         let path = entry?.path();
+        // A live iterator can see a detach that happened after the last sync.
         crate::retention_fs::sync_detach_boundary(sessions_dir, &cleanup_dir, &mut sync_directory)?;
         match crate::retention_fs::remove_staged_tree(
             &path,
@@ -383,27 +401,20 @@ fn remove_stale_detached_sessions_with(
         ) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => {
+                first_removal_error.get_or_insert(error);
+            }
         }
     }
-    Ok(())
+    first_removal_error.map_or(Ok(()), Err)
 }
 
-/// Acquire one session's cleanup lock without waiting.
+/// Acquire one session's regular cleanup lock without waiting, creating it if
+/// absent.
 ///
 /// `None` means another process currently holds the lock.
-pub(crate) fn try_acquire_cleanup_lock(path: &std::path::Path) -> io::Result<Option<File>> {
-    let file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(path)?;
-    match file.try_lock_exclusive() {
-        Ok(()) => Ok(Some(file)),
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
-        Err(error) => Err(error),
-    }
+pub(crate) fn try_acquire_cleanup_lock(path: &Path) -> io::Result<Option<File>> {
+    open_cleanup_lock(path, true)
 }
 
 #[cfg(test)]
