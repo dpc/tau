@@ -1075,11 +1075,22 @@ impl SetupStore {
         &self,
         extension_instance: &tau_proto::ExtensionName,
     ) -> path_std_io::Result<SetupSnapshot> {
+        self.snapshot_with_profile_check(extension_instance, |_| Ok(()))
+    }
+
+    /// Check the credential-free profiles under the instance lock before
+    /// reading any matching Secrets into the same snapshot.
+    pub(crate) fn snapshot_with_profile_check(
+        &self,
+        extension_instance: &tau_proto::ExtensionName,
+        check_profiles: impl FnOnce(&[SetupProfile]) -> path_std_io::Result<()>,
+    ) -> path_std_io::Result<SetupSnapshot> {
         use fs2::FileExt as _;
 
         let settings_lock = self.acquire_instance_lock(extension_instance)?;
         let _settings_lock = settings_lock;
         let settings = self.settings_files_unlocked(extension_instance)?;
+        check_profiles(&settings)?;
         let secret_root = tau_config::settings::extension_secret_dir_of(
             &self.state_dir,
             extension_instance.as_str(),

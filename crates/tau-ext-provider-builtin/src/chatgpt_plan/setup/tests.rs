@@ -1,7 +1,5 @@
 //! Offline registration-retention and real loopback callback coverage.
 
-use tokio::net::{TcpListener as AsyncListener, TcpStream};
-
 use super::*;
 use crate::chatgpt_plan::ChatGptPlanProfile;
 use crate::chatgpt_plan::runtime::lock;
@@ -18,6 +16,78 @@ fn credential(token: &str) -> Credential {
         .expect("fixture CBOR"),
     )
     .expect("fixture credential")
+}
+
+/// Reject the wrong source before consulting Secrets, and reject ambiguous
+/// ownership before considering which source was requested.
+#[test]
+fn add_requires_unique_profile_in_requested_source() {
+    for (owner, other, flag, shadow) in [
+        (
+            ProfileTarget::Config,
+            ProfileTarget::State,
+            "--config",
+            "providers/fixture/plan.json",
+        ),
+        (
+            ProfileTarget::State,
+            ProfileTarget::Config,
+            "--state",
+            "config/providers/fixture/plan.json",
+        ),
+    ] {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let store = SetupStore::open_in(directory.path());
+        let instance = "fixture".parse().expect("instance");
+        let name = ProviderName::new("plan");
+        let root = runtime_root(&store, &instance).expect("runtime root");
+        let initial = store.snapshot(&instance).expect("initial");
+        retain_registration(
+            &store,
+            &instance,
+            &name,
+            &credential("first"),
+            owner,
+            &initial,
+            &root,
+        )
+        .expect("save registration");
+        let snapshot = snapshot_for_add(&store, &instance, &name, owner).expect("correct source");
+        let [profile] = snapshot.profiles.as_slice() else {
+            panic!("expected one profile");
+        };
+        let (_, crate::ProviderCredential::Stored(reference)) =
+            crate::parse_settings_profile(profile.settings().expect("settings")).expect("profile")
+        else {
+            panic!("stored registration");
+        };
+        let secret = directory
+            .path()
+            .join("secrets/ext/fixture")
+            .join(reference.path().as_str());
+        std::fs::remove_file(&secret).expect("remove the usable Secret");
+        std::fs::create_dir(&secret).expect("put a nonregular file at the Secret path");
+        assert!(store.snapshot(&instance).is_err());
+
+        assert!(
+            snapshot_for_add(&store, &instance, &name, other)
+                .err()
+                .expect("wrong source")
+                .to_string()
+                .contains(flag)
+        );
+
+        let shadow = directory.path().join(shadow);
+        std::fs::create_dir_all(shadow.parent().expect("profile directory")).expect("create");
+        std::fs::write(shadow, &profile.contents).expect("duplicate profile");
+        assert_eq!(
+            snapshot_for_add(&store, &instance, &name, owner)
+                .err()
+                .expect("snapshot rejected duplicate before preflight")
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+    }
 }
 
 /// A failed or canceled catalog/picker after successful authentication cannot
@@ -213,33 +283,94 @@ fn inspection_preserves_unhydrated_models_without_publishing_them_live() {
     assert!(crate::models_for_profiles(&profiles).is_empty());
 }
 
-/// The callback uses socket readiness and validates a complete real HTTP
-/// request without involving a browser or an OAuth endpoint.
+/// A browser's unrelated request must not consume the callback transaction.
 #[test]
-fn callback_accepts_real_loopback_and_rejects_truncated_headers() {
+fn callback_accepts_real_loopback_after_favicon() {
     let executor = Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime");
     executor.block_on(async {
-        for truncated in [false, true] {
-            let listener = AsyncListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (listener, authorization, url) = loopback().await;
+            let state = url.query_pairs().find(|(key, _)| key == "state").expect("state").1;
             let addr = listener.local_addr().expect("address");
-            let (authorization, url) = Authorization::new(addr.port(), "host", None, false, crate::now_ms()).expect("authorization");
-            let state = url.query_pairs().find(|(key, _)| key == "state").expect("state").1.into_owned();
-            let client = tokio::spawn(async move {
-                let mut stream = TcpStream::connect(addr).await.expect("connect");
+            let browser = async {
+                let reply = loopback_request(
+                    addr,
+                    b"GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                    false,
+                ).await;
+                assert!(reply.starts_with(b"HTTP/1.1 404 Not Found\r\n"));
                 let request = format!(
-                    "GET /auth/callback?state={state}&code=fixture&client_id=oaiapp_fixture HTTP/1.1\r\nHost: 127.0.0.1\r\n{}",
-                    if truncated { "" } else { "\r\n" }
+                    "GET /auth/callback?state={state}&code=fixture&client_id=oaiapp_fixture HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
                 );
-                stream.write_all(request.as_bytes()).await.expect("send");
-                stream.shutdown().await.expect("half close");
-                let mut reply = Vec::new();
-                stream.read_to_end(&mut reply).await.expect("reply");
-            });
-            assert_eq!(receive_callback(&listener, authorization).await.is_ok(), !truncated);
-            client.await.expect("client");
+                let reply = loopback_request(addr, request.as_bytes(), false).await;
+                assert!(reply.starts_with(b"HTTP/1.1 200 OK\r\n"));
+            };
+            let (callback, ()) = tokio::join!(receive_callback(&listener, authorization), browser);
+            assert!(callback.is_ok());
+        }).await.expect("favicon and callback should complete promptly");
+    });
+}
+
+/// Unlike an unrelated complete GET, a malformed request or failed callback
+/// must end the receive attempt immediately.
+#[test]
+fn callback_rejects_incomplete_malformed_or_invalid_requests() {
+    let executor = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    executor.block_on(async {
+        for (request, expected_reply) in [
+            ("GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n", ""),
+            ("GET /favicon.ico HTTP/1.1\r\nBroken header\r\n\r\n", ""),
+            ("GET \r\n\r\n", ""),
+            ("POST /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", ""),
+            ("GET /auth/callback HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", ""),
+            (
+                "GET /auth/callback?state=wrong&code=fixture HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                "HTTP/1.1 200 OK\r\n",
+            ),
+        ] {
+            let (listener, authorization, _) = loopback().await;
+            let browser = loopback_request(
+                listener.local_addr().expect("address"),
+                request.as_bytes(),
+                true,
+            );
+            let (callback, reply) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(receive_callback(&listener, authorization), browser)
+            })
+            .await
+            .expect("invalid request should not be skipped");
+            assert!(callback.is_err());
+            if expected_reply.is_empty() {
+                assert!(reply.is_empty());
+            } else {
+                assert!(reply.starts_with(expected_reply.as_bytes()));
+            }
         }
     });
+}
+
+async fn loopback() -> (AsyncListener, Authorization, url::Url) {
+    let listener = AsyncListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let addr = listener.local_addr().expect("address");
+    let (authorization, url) =
+        Authorization::new(addr.port(), "host", None, false, crate::now_ms())
+            .expect("authorization");
+    (listener, authorization, url)
+}
+
+async fn loopback_request(addr: std::net::SocketAddr, request: &[u8], half_close: bool) -> Vec<u8> {
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    stream.write_all(request).await.expect("send");
+    if half_close {
+        stream.shutdown().await.expect("half close");
+    }
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).await.expect("reply");
+    reply
 }

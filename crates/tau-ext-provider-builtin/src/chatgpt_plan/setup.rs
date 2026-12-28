@@ -11,12 +11,13 @@ use tau_provider_chatgpt::authorization::{Authorization, Callback};
 use tau_provider_chatgpt::credential::Credential;
 use tau_provider_chatgpt::oauth::Client;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener as AsyncListener;
+use tokio::net::{TcpListener as AsyncListener, TcpStream};
 use tokio::runtime::Builder;
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::time::{Instant, timeout_at};
 
 use crate::setup_store::{
-    CredentialSetup, ProfileTarget, SecretBytes, SecretWrite, SetupProfile, SetupStore,
+    CredentialSetup, ProfileSource, ProfileTarget, SecretBytes, SecretWrite, SetupProfile,
+    SetupSnapshot, SetupStore,
 };
 use crate::{BuiltinProviderProfile, ProviderName, ProviderSetupInput};
 #[cfg(test)]
@@ -33,18 +34,24 @@ pub(crate) fn add(
     }
     let name = crate::prompt_provider_name("chatgpt-plan")?;
     let store = SetupStore::open_default()?;
+    let snapshot = snapshot_for_add(&store, instance, &name, target)?;
+    let existing = if let Some(profile) = snapshot.profiles.iter().find(|p| p.provider == name) {
+        let (parsed, reference) = crate::parse_settings_profile(profile.settings()?)
+            .map_err(|_| "invalid existing provider profile")?;
+        if !matches!(parsed, BuiltinProviderProfile::ChatgptPlan(_)) {
+            return Err(
+                "Use a separate provider name; existing non-plan credentials are not imported"
+                    .into(),
+            );
+        }
+        let crate::ProviderCredential::Stored(reference) = reference else {
+            return Err("missing registration".into());
+        };
+        Some(saved(&store, instance, &reference)?)
+    } else {
+        None
+    };
     let root = runtime_root(&store, instance)?;
-    let snapshot = store.snapshot(instance)?;
-    let existing = snapshot.profiles.iter().find(|profile| profile.provider == name)
-        .map(|profile| -> Result<Credential, Box<dyn std::error::Error>> {
-            let (parsed, reference) = crate::parse_settings_profile(profile.settings()?)
-                .map_err(|_| "invalid existing provider profile")?;
-            if !matches!(parsed, BuiltinProviderProfile::ChatgptPlan(_)) {
-                return Err("Use a separate provider name; existing non-plan credentials are not imported".into());
-            }
-            let crate::ProviderCredential::Stored(reference) = reference else { return Err("missing registration".into()); };
-            saved(&store, instance, &reference)
-        }).transpose()?;
     let credential = authenticate(network, &root, existing.as_ref())?;
     retain_registration(
         &store,
@@ -59,8 +66,13 @@ pub(crate) fn add(
     // registration recoverable under the same issued client and Secret path.
     let snapshot = store.snapshot(instance)?;
     if credential.access_token().is_err() {
+        let flag = if target == ProfileTarget::Config {
+            " --config"
+        } else {
+            ""
+        };
         eprintln!(
-            "Sign-in retained with ChatGPT plan usage disabled. No inference is available. Repeat `tau provider add chatgpt-plan` with this same provider name to grant permission and choose models."
+            "Sign-in retained with ChatGPT plan usage disabled. No inference is available. Repeat `tau provider add chatgpt-plan{flag}` with this same provider name to grant permission and choose models."
         );
         return Ok(());
     }
@@ -251,6 +263,32 @@ fn publish_registration(
     Ok(())
 }
 
+/// Reject the wrong source before reading any registration credentials.
+fn snapshot_for_add(
+    store: &SetupStore,
+    instance: &tau_proto::ExtensionName,
+    name: &ProviderName,
+    target: ProfileTarget,
+) -> std::io::Result<SetupSnapshot> {
+    store.snapshot_with_profile_check(instance, |profiles| {
+        // Settings discovery has already rejected any cross-source duplicate.
+        if let Some(profile) = profiles.iter().find(|profile| profile.provider == *name)
+            && !matches!(
+                (profile.source, target),
+                (ProfileSource::Config, ProfileTarget::Config)
+                    | (ProfileSource::State, ProfileTarget::State)
+            )
+        {
+            let source = profile.source.label();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("provider '{name}' is owned by {source}; repeat with --{source}"),
+            ));
+        }
+        Ok(())
+    })
+}
+
 /// Reauthorize the existing issued registration; publication is coordinated but
 /// the interactive browser wait never holds a credential lock.
 pub(crate) fn login(
@@ -280,7 +318,13 @@ pub(crate) fn login(
         },
         None,
     )?;
-    eprintln!("ChatGPT registration signed in. Plan permission must be granted before inference.");
+    if next.access_token().is_ok() {
+        eprintln!("ChatGPT registration signed in. Plan permission granted.");
+    } else {
+        eprintln!(
+            "ChatGPT registration signed in. Plan permission must be granted before inference."
+        );
+    }
     Ok(())
 }
 
@@ -447,17 +491,57 @@ fn authenticate(
     Ok(credential)
 }
 
-/// Read bounded loopback HTTP headers; never echo callback queries or tokens.
+/// Wait for the callback, allowing a few unrelated browser requests on the same
+/// listener.
 async fn receive_callback(
     listener: &AsyncListener,
     authorization: Authorization,
 ) -> Result<Callback, Box<dyn std::error::Error>> {
-    let (mut stream, _) = timeout(Duration::from_secs(600), listener.accept()).await??;
-    let header_deadline = Instant::now() + Duration::from_secs(2);
+    const MAX_UNRELATED_REQUESTS: usize = 8;
+    const CALLBACK_PATH: &str = "/auth/callback";
+    const CALLBACK_QUERY_PREFIX: &str = "/auth/callback?";
+
+    let deadline = Instant::now() + Duration::from_secs(600);
+    for _ in 0..MAX_UNRELATED_REQUESTS {
+        let (mut stream, _) = timeout_at(deadline, listener.accept()).await??;
+        let header_deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+        let bytes = read_callback_headers(&mut stream, header_deadline).await?;
+        let target = callback_request_target(&bytes)?;
+        let reply_deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+        if target.starts_with(CALLBACK_QUERY_PREFIX) {
+            let url = url::Url::parse(&format!(
+                "http://127.0.0.1:{}{target}",
+                listener.local_addr()?.port()
+            ))?;
+            let result = authorization.callback(&url, crate::now_ms());
+            let _ = timeout_at(reply_deadline, stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nCallback received. Return to Tau to check sign-in."
+            )).await;
+            return result.map_err(Into::into);
+        }
+        if target == CALLBACK_PATH {
+            return Err("invalid callback path".into());
+        }
+        let _ = timeout_at(
+            reply_deadline,
+            stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ),
+        )
+        .await;
+    }
+    Err("too many unrelated requests while waiting for the ChatGPT callback".into())
+}
+
+/// Read bounded loopback HTTP headers; never echo callback queries or tokens.
+async fn read_callback_headers(
+    stream: &mut TcpStream,
+    deadline: Instant,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut bytes = Vec::new();
     let mut byte = [0; 1];
     while bytes.len() < 16 * 1024 && !bytes.ends_with(b"\r\n\r\n") {
-        if timeout_at(header_deadline, stream.read(&mut byte)).await?? == 0 {
+        if timeout_at(deadline, stream.read(&mut byte)).await?? == 0 {
             break;
         }
         bytes.push(byte[0]);
@@ -465,25 +549,24 @@ async fn receive_callback(
     if !bytes.ends_with(b"\r\n\r\n") {
         return Err("incomplete callback headers".into());
     }
-    let line = std::str::from_utf8(&bytes)?
-        .lines()
-        .next()
-        .ok_or("empty callback")?;
-    let mut fields = line.split_whitespace();
-    if fields.next() != Some("GET") {
+    Ok(bytes)
+}
+
+/// Only complete, well-formed origin-form GETs can be callbacks or skipped.
+fn callback_request_target(bytes: &[u8]) -> Result<&str, Box<dyn std::error::Error>> {
+    // Every header takes a line. Size the slots from the already bounded input
+    // rather than imposing a second limit on the number of browser headers.
+    let lines = bytes.iter().filter(|&&byte| byte == b'\n').count();
+    let mut headers = vec![httparse::EMPTY_HEADER; lines.saturating_sub(2)];
+    let mut request = httparse::Request::new(&mut headers);
+    if !request.parse(bytes)?.is_complete() {
+        return Err("incomplete callback headers".into());
+    }
+    if request.method != Some("GET") {
         return Err("invalid callback method".into());
     }
-    let target = fields
-        .next()
-        .filter(|target| target.starts_with("/auth/callback?"))
-        .ok_or("invalid callback path")?;
-    let url = url::Url::parse(&format!(
-        "http://127.0.0.1:{}{target}",
-        listener.local_addr()?.port()
-    ))?;
-    let result = authorization.callback(&url, crate::now_ms());
-    let _ = timeout(Duration::from_secs(2), stream.write_all(
-        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nCallback received. Return to Tau to check sign-in."
-    )).await;
-    result.map_err(Into::into)
+    Ok(request
+        .path
+        .filter(|target| target.starts_with('/') && !target.starts_with("//"))
+        .ok_or("invalid callback path")?)
 }
