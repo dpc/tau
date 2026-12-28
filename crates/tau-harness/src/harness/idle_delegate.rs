@@ -373,8 +373,7 @@ impl Harness {
             other != cid
                 && registry
                     .creator_topology
-                    .inclusive_creator_chain(child_id)
-                    .contains(id)
+                    .creator_chain_includes(child_id, id)
                 && self.agent_has_accepted_work(other, child_id)
         })
     }

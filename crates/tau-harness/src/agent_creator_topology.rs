@@ -78,37 +78,37 @@ impl AgentCreatorTopology {
         if self.creator_chain_includes(creator, &child) {
             return RecordCreatorOutcome::RejectedCycle;
         }
-        self.creator_by_agent.insert(child.clone(), creator.clone());
+        self.creator_by_agent.insert(child, creator.clone());
         RecordCreatorOutcome::Recorded
     }
 
     /// Returns `agent` followed by every creator ancestor, nearest first.
     pub(crate) fn inclusive_creator_chain(&self, agent: &AgentId) -> Vec<AgentId> {
         let mut chain = Vec::new();
-        let mut current = agent.clone();
+        let mut current = agent;
         let mut visited = HashSet::new();
-        while visited.insert(current.clone()) {
+        while visited.insert(current) {
             chain.push(current.clone());
-            let Some(creator) = self.creator_by_agent.get(&current) else {
+            let Some(creator) = self.creator_by_agent.get(current) else {
                 break;
             };
-            current = creator.clone();
+            current = creator;
         }
         chain
     }
 
-    /// Returns whether `start` reaches `needle` by following creator edges.
-    fn creator_chain_includes(&self, start: &AgentId, needle: &AgentId) -> bool {
-        let mut current = start.clone();
+    /// Returns whether `needle` is `start` or one of its creator ancestors.
+    pub(crate) fn creator_chain_includes(&self, start: &AgentId, needle: &AgentId) -> bool {
+        let mut current = start;
         let mut visited = HashSet::new();
-        while visited.insert(current.clone()) {
-            if &current == needle {
+        while visited.insert(current) {
+            if current == needle {
                 return true;
             }
-            let Some(creator) = self.creator_by_agent.get(&current) else {
+            let Some(creator) = self.creator_by_agent.get(current) else {
                 return false;
             };
-            current = creator.clone();
+            current = creator;
         }
         false
     }

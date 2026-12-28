@@ -108,3 +108,26 @@ fn creator_edges_are_immutable_and_acyclic() {
         vec![agent_id("child"), agent_id("parent")]
     );
 }
+
+#[test]
+fn creator_chain_membership_is_inclusive_and_transitive() {
+    let session = session_id("session");
+    let child = agent_id("child");
+    let mut topology = AgentCreatorTopology::default();
+    assert_eq!(
+        topology.record(child.clone(), Some(&creator(&session, "parent")), &session),
+        RecordCreatorOutcome::Recorded
+    );
+    assert_eq!(
+        topology.record(
+            agent_id("parent"),
+            Some(&creator(&session, "grandparent")),
+            &session
+        ),
+        RecordCreatorOutcome::Recorded
+    );
+
+    assert!(topology.creator_chain_includes(&child, &agent_id("child")));
+    assert!(topology.creator_chain_includes(&child, &agent_id("grandparent")));
+    assert!(!topology.creator_chain_includes(&child, &agent_id("unrelated")));
+}
