@@ -621,10 +621,14 @@ fn manual_compaction_result(
 pub(crate) fn self_compaction_terminal_prompt(
     terminal: &tau_proto::SelfCompactionTerminal,
 ) -> String {
-    let transaction_id = terminal
-        .transaction_id
-        .as_ref()
-        .map_or("null".to_owned(), |id| format!("\"{id}\""));
+    #[derive(serde::Serialize)]
+    struct TerminalPayload<'a> {
+        status: &'a str,
+        request_id: &'a tau_proto::CompactionRequestId,
+        tool_call_id: &'a str,
+        transaction_id: Option<&'a tau_proto::CompactionTransactionId>,
+    }
+
     let status = match terminal.outcome {
         tau_proto::SelfCompactionTerminalOutcome::Compacted => "compacted",
         tau_proto::SelfCompactionTerminalOutcome::Failed { reason } => {
@@ -634,11 +638,14 @@ pub(crate) fn self_compaction_terminal_prompt(
             manual_request_failure_message(reason)
         }
     };
-    format!(
-        "Self compact terminal: {{\"status\":\"{status}\",\"request_id\":\"{}\",\"tool_call_id\":\"{}\",\"transaction_id\":{transaction_id}}}",
-        terminal.request_id,
-        terminal.tool_call_id.as_str(),
-    )
+    let payload = serde_json::to_string(&TerminalPayload {
+        status,
+        request_id: &terminal.request_id,
+        tool_call_id: terminal.tool_call_id.as_str(),
+        transaction_id: terminal.transaction_id.as_ref(),
+    })
+    .expect("self-compaction terminal fields serialize to JSON");
+    format!("Self compact terminal: {payload}")
 }
 
 /// Build one typed activating prompt from its closed terminal correlation.
@@ -1394,34 +1401,8 @@ fn replace_discovery_source(
     });
     winners.clear();
     for (name, slots) in candidates.iter() {
-        if let Some(winner) = slots
-            .iter()
-            .filter(|skill| {
-                !matches!(
-                    skill.source,
-                    DiscoveredSkillSource::Catalog {
-                        sample: tau_proto::skill_catalog::SkillSample::Unavailable,
-                        ..
-                    }
-                )
-            })
-            .reduce(|selected, candidate| {
-                if tau_skills::compare_skill_candidate(
-                    candidate.source.precedence(),
-                    candidate.modified,
-                    selected.source.precedence(),
-                    selected.modified,
-                )
-                .is_gt()
-                {
-                    candidate
-                } else {
-                    selected
-                }
-            })
-            .cloned()
-        {
-            winners.insert(name.clone(), winner);
+        if let Some(winner) = selected_available_skill_candidate(slots) {
+            winners.insert(name.clone(), winner.clone());
         }
     }
 
@@ -1517,8 +1498,25 @@ fn skill_file_modified_time(path: &Path) -> Option<SystemTime> {
 }
 
 fn selected_skill_candidate(candidates: &[DiscoveredSkill]) -> Option<&DiscoveredSkill> {
-    let mut selected = candidates.first()?;
-    for candidate in &candidates[1..] {
+    best_skill_candidate(candidates.iter())
+}
+
+fn selected_available_skill_candidate(candidates: &[DiscoveredSkill]) -> Option<&DiscoveredSkill> {
+    best_skill_candidate(candidates.iter().filter(|skill| {
+        !matches!(
+            skill.source,
+            DiscoveredSkillSource::Catalog {
+                sample: tau_proto::skill_catalog::SkillSample::Unavailable,
+                ..
+            }
+        )
+    }))
+}
+
+fn best_skill_candidate<'a>(
+    candidates: impl Iterator<Item = &'a DiscoveredSkill>,
+) -> Option<&'a DiscoveredSkill> {
+    candidates.reduce(|selected, candidate| {
         if tau_skills::compare_skill_candidate(
             candidate.source.precedence(),
             candidate.modified,
@@ -1527,10 +1525,11 @@ fn selected_skill_candidate(candidates: &[DiscoveredSkill]) -> Option<&Discovere
         )
         .is_gt()
         {
-            selected = candidate;
+            candidate
+        } else {
+            selected
         }
-    }
-    Some(selected)
+    })
 }
 
 fn render_built_in_self_knowledge_content(

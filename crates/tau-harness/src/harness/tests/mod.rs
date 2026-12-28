@@ -361,9 +361,16 @@ fn test_discovered_skill(
         visibility: Default::default(),
         source_id: crate::test_connection_id(source_id),
         description: description.to_owned(),
-        source: DiscoveredSkillSource::local_fixture(PathBuf::from(format!(
-            "/tmp/{description}.md"
-        ))),
+        source: DiscoveredSkillSource::Catalog {
+            owner_name: None,
+            path: PathBuf::from(format!("/tmp/{description}.md")),
+            address: None,
+            sample: tau_proto::skill_catalog::SkillSample::Available {
+                fingerprint: [0; 32],
+                warning: None,
+            },
+            precedence: None,
+        },
         add_to_prompt: false,
         user_invocable: true,
         disable_model_invocation: false,
@@ -482,20 +489,24 @@ fn selected_skill_candidate_prefers_newest_with_stable_tie_break() {
     assert_eq!(selected.description, "first");
 }
 
-/// Ensures the harness keeps fallback candidates so disconnecting the newest
-/// skill provider restores the next-best skill instead of losing the name.
+/// Disconnecting a skill provider falls back to the next readable candidate
+/// and drops the skill from the inventory when none remain.
 #[test]
 fn skill_winner_disconnect_restores_next_best_candidate() {
     let tmp = TempDir::new().expect("tempdir");
     let mut h = echo_harness(tmp.path()).expect("harness");
     let name = tau_proto::SkillName::new("same-skill");
     let older = test_discovered_skill("old-ext", "older", 100);
+    let mut unreadable = test_discovered_skill("unreadable-ext", "unreadable", 150);
+    if let DiscoveredSkillSource::Catalog { sample, .. } = &mut unreadable.source {
+        *sample = tau_proto::skill_catalog::SkillSample::Unavailable;
+    }
     let newer = test_discovered_skill("new-ext", "newer", 200);
 
     h.prompt_coordination
         .context_discovery
         .skill_candidates
-        .insert(name.clone(), vec![older, newer]);
+        .insert(name.clone(), vec![older, unreadable, newer]);
     h.recompute_discovered_skill_winner(&name);
     assert_eq!(
         h.prompt_coordination.context_discovery.skills[&name].description,
@@ -506,6 +517,14 @@ fn skill_winner_disconnect_restores_next_best_candidate() {
     assert_eq!(
         h.prompt_coordination.context_discovery.skills[&name].description,
         "older"
+    );
+
+    h.remove_discovered_context(&crate::test_connection_id("old-ext"));
+    assert!(
+        !h.prompt_coordination
+            .context_discovery
+            .skills
+            .contains_key(&name)
     );
 
     h.shutdown().expect("shutdown");

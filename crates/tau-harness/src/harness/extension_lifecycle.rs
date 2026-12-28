@@ -2102,7 +2102,7 @@ impl Harness {
             .context_discovery
             .skill_candidates
             .get(name)
-            .and_then(|candidates| selected_skill_candidate(candidates).cloned());
+            .and_then(|candidates| selected_available_skill_candidate(candidates).cloned());
         if let Some(winner) = winner {
             self.prompt_coordination
                 .context_discovery

@@ -7757,6 +7757,26 @@ fn self_compaction_terminal_envelopes_are_literal_and_bounded() {
     }
 }
 
+/// Provider call IDs retain their exact value in the terminal JSON.
+#[test]
+fn self_compaction_terminal_envelope_round_trips_provider_call_id() {
+    let call_id = "call\"with\\a\nnewline";
+    let terminal = tau_proto::SelfCompactionTerminal {
+        request_id: tau_proto::CompactionRequestId::parse("cr-envelope").expect("request"),
+        tool_call_id: ToolCallId::from(call_id),
+        transaction_id: None,
+        outcome: tau_proto::SelfCompactionTerminalOutcome::RequestFailed {
+            reason: tau_proto::ManualCompactionRequestFailureReason::Cancelled,
+        },
+    };
+    let prompt = self_compaction_terminal_prompt(&terminal);
+    let json = prompt
+        .strip_prefix("Self compact terminal: ")
+        .expect("terminal prefix");
+    let payload: serde_json::Value = serde_json::from_str(json).expect("valid terminal JSON");
+    assert_eq!(payload["tool_call_id"].as_str(), Some(call_id));
+}
+
 /// A restored standalone continuation rejects off-branch reconciliation
 /// without an attempt marker, then retries after a journal append failure
 /// without retrying on owning-branch reselection.
