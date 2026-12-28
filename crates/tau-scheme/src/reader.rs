@@ -81,6 +81,10 @@ fn atom(s: &str) -> Eval<Value> {
             .starts_with(|c: char| c.is_ascii_digit()) =>
         {
             if s.contains(['.', 'e', 'E']) {
+                let s = s
+                    .strip_prefix('+')
+                    .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+                    .unwrap_or(s);
                 Node::Number(s.parse().map_err(|_| "invalid finite JSON number")?)
             } else {
                 let n = s.parse::<i128>().map_err(|_| "invalid integer")?;
