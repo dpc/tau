@@ -81,14 +81,35 @@ function job_cargo() {
     selfci step fail
   fi
 
-  # Submit the independent workspace gates together.
-  selfci step start "Nix cargo checks" --deadline-warn 2m --deadline-fail 5m
+  # Keep the existing combined warning and failure budgets across both steps.
+  local warn_after=120 fail_after=300 started=${BASH_MONOSECONDS:-$SECONDS}
+  selfci step start "Nix cargo pre-build" --deadline-warn "${warn_after}s" --deadline-fail "${fail_after}s"
   if ! nix build -L --no-link \
     .#ci.workspace \
     .#ci.workspaceDocs \
-    .#ci.clippy \
-    .#ci.tests
+    .#ci.clippy
   then
+    selfci step fail
+    return
+  fi
+
+  # ci.tests consumes the workspace artifact, but Nix and Nextest still do
+  # their own setup. Do not call this step if the pre-build failed.
+  # Charge a full second for the clock's whole-second resolution.
+  local elapsed=$((${BASH_MONOSECONDS:-$SECONDS} - started + 1))
+  if (( elapsed >= fail_after )); then
+    echo "Nix cargo checks exhausted the shared 5m budget before tests" >&2
+    selfci step fail
+    return
+  fi
+  # The step transition can race the old warning near its deadline.
+  local warn_remaining=$((warn_after - elapsed))
+  if (( warn_remaining < 1 )); then
+    warn_remaining=1
+  fi
+  selfci step start "Nix cargo tests" \
+    --deadline-warn "${warn_remaining}s" --deadline-fail "$((fail_after - elapsed))s"
+  if ! nix build -L --no-link .#ci.tests; then
     selfci step fail
   fi
 

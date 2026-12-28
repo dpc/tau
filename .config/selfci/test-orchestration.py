@@ -30,6 +30,7 @@ INFRA_CHECKS = (
     ("test-path-filters.sh",),
     ("python3", ".config/selfci/test-orchestration.py"),
 )
+PRE_BUILD_TARGETS = (".#ci.workspace", ".#ci.workspaceDocs", ".#ci.clippy")
 NIX_TARGETS = {
     "main": (),
     "lint": (
@@ -38,14 +39,14 @@ NIX_TARGETS = {
         ".#agent-performance-fixtures",
         ".#context-distribution-fixtures",
     ),
-    "cargo": (".#ci.workspace", ".#ci.workspaceDocs", ".#ci.clippy", ".#ci.tests"),
+    "cargo": (*PRE_BUILD_TARGETS, ".#ci.tests"),
     "site": (".#site",),
 }
 FULL_CARGO_TARGETS = (".#ci.crapDuplicates", ".#ci.crapReport", ".#ci.crap")
 CARGO_CHECKS = (("cargo", "update", "--workspace", "--locked", "-q"),)
 
 STUB = r"""
-import json, os, pathlib, subprocess, sys
+import json, os, pathlib, subprocess, sys, time
 name = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
 with open(os.environ["TRACE"], "a") as trace:
@@ -55,12 +56,16 @@ if name == "selfci" and args == ["step", "fail"]:
 if os.environ.get("FAIL_COMMAND") in (
     "metadata" if args == [".config/selfci/check-build-metadata.py"] else "",
     "packages" if args == [".config/selfci/check-crates-io-packages.py"] else "",
+    "pre-build" if ".#ci.workspace" in args else "",
+    "tests" if ".#ci.tests" in args else "",
     "duplicates" if ".#ci.crapDuplicates" in args else "",
     "diagnostics" if ".#quota-extractor-fixtures" in args else "",
     "infra" if args[:1] == ["test"] and name == "ast-grep" else "",
     name if name.startswith("flakebox-enforce-") else "",
 ) and os.environ.get("FAIL_COMMAND"):
     sys.exit(1)
+if name == "nix" and ".#ci.workspace" in args:
+    time.sleep(float(os.environ.get("PRE_BUILD_DELAY", "0")))
 if name == "nix" and args[:1] == ["develop"]:
     sys.exit(subprocess.call(args[2:]))
 if sdk_metadata := os.environ.get("SDK_METADATA"):
@@ -86,7 +91,7 @@ elif name == "cargo" and args[:1] == ["metadata"] and os.environ.get("STOP_METAD
 """
 
 
-def run_job(job, full=False, failure="", infra=False):
+def run_job(job, full=False, failure="", infra=False, pre_build_delay=0):
     with tempfile.TemporaryDirectory(prefix="tau-ci-routing-") as temporary:
         directory = pathlib.Path(temporary)
         script = (ROOT / "ci.sh").read_text()
@@ -114,6 +119,7 @@ def run_job(job, full=False, failure="", infra=False):
                 "TAU_CI_TEST_INFRA": str(int(infra)),
                 "TRACE": str(trace),
                 "FAIL_COMMAND": failure,
+                "PRE_BUILD_DELAY": str(pre_build_delay),
             },
             capture_output=True,
             text=True,
@@ -137,8 +143,8 @@ class Orchestration(unittest.TestCase):
                     self.assertCountEqual(children, expected_children)
                     self.check_timing_warnings(trace, job, full)
 
-                    # Nix builds may be regrouped or reordered, but must name
-                    # only the development targets (no default or release build).
+                    # Nix builds must name only the development targets
+                    # (no default or release build).
                     built = []
                     checks = []
                     for cmd in trace:
@@ -172,12 +178,61 @@ class Orchestration(unittest.TestCase):
         for cmd in trace:
             if cmd[0] != "selfci" or cmd[1:3] not in (["job", "start"], ["step", "start"]):
                 continue
-            self.assertIn("--deadline-warn", cmd[4:], cmd)
-            warning = cmd.index("--deadline-warn", 4)
-            warnings[cmd[1], cmd[3]] = cmd[warning + 1]
+            if "--deadline-warn" in cmd[4:]:
+                warning = cmd.index("--deadline-warn", 4)
+                warnings[cmd[1], cmd[3]] = cmd[warning + 1]
         if expected is not None:
             scope, name, warning = expected
             self.assertEqual(warnings.get((scope, name)), warning, (scope, name))
+
+    def test_cargo_pre_build_and_tests_share_a_budget(self):
+        result, trace = run_job("cargo", pre_build_delay=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pre_build, tests = [
+            index for index, cmd in enumerate(trace)
+            if cmd[:4] in (
+                ["selfci", "step", "start", "Nix cargo pre-build"],
+                ["selfci", "step", "start", "Nix cargo tests"],
+            )
+        ]
+        self.assertEqual(trace[pre_build][3], "Nix cargo pre-build")
+        self.assertEqual(trace[tests][3], "Nix cargo tests")
+        self.assertEqual(trace[pre_build + 1:tests], [
+            ["nix", "build", "-L", "--no-link", *PRE_BUILD_TARGETS],
+        ])
+        self.assertEqual(trace[tests + 1:], [
+            ["nix", "build", "-L", "--no-link", ".#ci.tests"],
+        ])
+        build_args = trace[pre_build]
+        test_args = trace[tests]
+        self.assertEqual(build_args[build_args.index("--deadline-warn") + 1], "120s")
+        self.assertEqual(build_args[build_args.index("--deadline-fail") + 1], "300s")
+        remaining_warn = int(test_args[test_args.index("--deadline-warn") + 1].removesuffix("s"))
+        remaining_fail = int(test_args[test_args.index("--deadline-fail") + 1].removesuffix("s"))
+        self.assertLessEqual(remaining_fail, 298)
+        self.assertEqual(remaining_fail - remaining_warn, 180)
+
+    def test_nix_cargo_failure_is_attributed_to_the_failing_step(self):
+        for failure, step in (
+            ("pre-build", "Nix cargo pre-build"),
+            ("tests", "Nix cargo tests"),
+        ):
+            with self.subTest(failure=failure):
+                _, trace = run_job("cargo", full=True, failure=failure)
+                failed = trace.index(["selfci", "step", "fail"])
+                active = [
+                    cmd[3] for cmd in trace[:failed]
+                    if cmd[:3] == ["selfci", "step", "start"]
+                ][-1]
+                self.assertEqual(active, step)
+                if failure == "pre-build":
+                    self.assertFalse(any(".#ci.tests" in cmd for cmd in trace))
+                    self.assertFalse(any(
+                        cmd[:4] == ["selfci", "step", "start", "Nix cargo tests"]
+                        for cmd in trace
+                    ))
+                else:
+                    self.assertTrue(any(".#ci.crapDuplicates" in cmd for cmd in trace[failed:]))
 
     def test_duplicate_inventory_failure(self):
         result, trace = run_job("cargo", True, "duplicates")

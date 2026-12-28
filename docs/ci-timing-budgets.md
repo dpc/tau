@@ -44,7 +44,7 @@ in `.config/selfci/ci.sh` tighten those defaults:
 | lint job | 3m | 142.534s in a slower successful run; about 26% headroom |
 | cargo job | 5m30s default | 240.274s with rebuilding; about 37% headroom |
 | site job / step | 2m30s / 2m | 0.483–0.595s cached; retain the existing 2m job warning and allow rebuild headroom |
-| Nix cargo checks step | 5m | 233.952s; about 28% headroom |
+| Nix cargo pre-build + Nix cargo tests | 5m combined | 233.952s before the split; about 28% headroom at the time |
 | treefmt step | 1m | 10.733–14.703s; preserve the 30s warning |
 | other explicitly capped steps | 90s | Largest observed: metadata 40.058s, duplicate inventory 36.780s; preserve all existing warnings |
 
@@ -52,6 +52,31 @@ These conservative safety limits are not homogeneous benchmark percentiles.
 The main dispatcher completed in 0.010–0.012s, but uses the shared job default
 rather than a brittle millisecond-scale limit. Its job finishes after submission;
 it does not wait for child jobs. Queue residence does not consume a job's clock.
+
+### Reading cargo timings
+
+- **Nix cargo pre-build** builds the workspace artifact and runs the docs and
+  Clippy checks.
+- **Nix cargo tests** runs the existing Nextest suites using that artifact.
+  It starts only if **Nix cargo pre-build** succeeds.
+
+The steps share the original 2m warning threshold and 5m hard limit. The
+test step gets an estimate of the time left after pre-build, rounded down to
+whole seconds. Its warning threshold is at least 1s, so it can warn even if
+pre-build has warned. The cargo job and run limits are unchanged.
+
+Both timings include the effects of Nix evaluation, substitution, and cache
+hits. The test step can also unpack workspace artifacts, compile or link test
+binaries, and set up the suites. When the test derivation runs, use the
+Nextest summaries in the Nix logs to see how long the tests took. A cached
+test result means no tests ran in that step. Compare step durations from runs
+with comparable cache states.
+
+SelfCI tracks each new step in a separate timing history, without carrying
+over the **Nix cargo checks** baseline. The cargo job and run keep their
+existing histories.
+
+### Optional coverage
 
 The optional `TAU_CI_FULL=true` cargo-crap step retains its 1m warning and uses
 the shared 5m30s hard limit, inside the cargo and whole-run limits. There is no
