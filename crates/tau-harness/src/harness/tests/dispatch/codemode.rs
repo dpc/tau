@@ -3324,6 +3324,46 @@ fn exec_quiet_wait_applies_before_intercepted_start_commits() {
 }
 
 #[test]
+fn exec_background_placeholder_snapshots_the_current_vm_queue() {
+    for advance in [false, true] {
+        let td = TempDir::new().expect("directory");
+        let (mut h, prompt) = setup(td.path(), true);
+        let calls = [("a", "main", "1"), ("b", "main", "2"), ("c", "other", "3")];
+        // Hold worker ingress during handoff. In the second case let A finish
+        // first, so B has left the queue but hasn't reported completion.
+        if advance {
+            batch(&mut h, &prompt, &calls[..2]);
+            drive(&mut h, 1);
+        } else {
+            batch(&mut h, &prompt, &calls);
+        }
+        let deadline = h.next_provisional_background_deadline().expect("fallback");
+        h.process_background_deadlines_at(deadline);
+        let pending = if advance { &calls[1..2] } else { &calls[..] };
+        drive(&mut h, pending.len());
+        for &(id, _, value) in pending {
+            let mut expected = format!("status: running-in-background\ntool_call_id: {id}");
+            if !advance && id == "b" {
+                expected
+                    .push_str("\nat_handoff: queued behind a on Python VM \"main\" (not started)");
+            }
+            assert_eq!(
+                event_log_count(&h, |e| matches!(e, Event::ProviderToolResult(r)
+                if r.call_id.as_str() == id && r.kind == tau_proto::ToolResultKind::BackgroundPlaceholder
+                && tau_proto::ToolResponse::from_cbor(&r.result).render() == expected)),
+                1
+            );
+            assert_eq!(
+                event_log_count(&h, |e| matches!(e, Event::ToolBackgroundResult(r)
+                if r.call_id.as_str() == id && r.result.as_text() == Some(value))),
+                1
+            );
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
 fn default_sibling_can_background_an_extended_exec_wait() {
     let td = TempDir::new().expect("directory");
     let (mut h, prompt) = setup(td.path(), true);

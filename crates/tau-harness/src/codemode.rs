@@ -431,6 +431,18 @@ impl Runtime {
         }
     }
 
+    /// Snapshot the active owner only while the target still awaits VM handoff.
+    pub(crate) fn queued_behind(
+        &self,
+        cid: &AgentId,
+        target: &ToolCallId,
+    ) -> Option<(&ToolCallId, Interpreter, &str)> {
+        let ((_, interpreter, name), vm) = self.vms.iter().find(|((owner, ..), vm)| {
+            owner == cid && vm.queue.iter().any(|job| &job.owner.call().id == target)
+        })?;
+        Some((&vm.active.as_ref()?.call().id, *interpreter, name))
+    }
+
     /// Preserve unread results and active VM operations through idle
     /// retirement.
     pub(crate) fn has_vm_work(&self, cid: &AgentId) -> bool {

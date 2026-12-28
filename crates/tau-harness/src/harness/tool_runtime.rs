@@ -524,6 +524,15 @@ impl Harness {
         if let Some((_self_agent_id, sub_agent_id)) = agent_ids {
             output = output.custom_header("sub_agent_id", sub_agent_id);
         }
+        if tool.name.as_str() == "exec"
+            && let Some((active, interpreter, vm)) =
+                self.runtime_io.codemode.queued_behind(&cid, call_id)
+        {
+            output = output.custom_header(
+                "at_handoff",
+                format!("queued behind {active} on {interpreter:?} VM {vm:?} (not started)"),
+            );
+        }
         let result = ToolResult {
             captured_output: None,
             presentation: Default::default(),
