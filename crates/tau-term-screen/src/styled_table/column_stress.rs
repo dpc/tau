@@ -106,6 +106,17 @@ pub(super) fn allocate(
         return Some(widths);
     }
 
+    // A sole contender gets all the space it can use without a stress score.
+    let mut growable = widths
+        .iter()
+        .zip(intrinsic)
+        .enumerate()
+        .filter(|&(_, (width, maximum))| width < maximum);
+    if let (Some((index, (&width, &maximum))), None) = (growable.next(), growable.next()) {
+        widths[index] += spare.min(maximum - width);
+        return Some(widths);
+    }
+
     // On unusually expensive grids, fall back to the common cap rather than
     // rewrapping a large source once per available terminal column. Charge
     // each cell visit plus the size of any text that needs rewrapping.

@@ -139,6 +139,28 @@ fn grid_retries_common_cap_when_compact_layout_exceeds_byte_limit() {
     assert!(!baseline.contains('\u{2003}'));
 }
 
+/// A lone growable column needs no scoring, even if its whitespace would
+/// exhaust the work allowance and force a return to delimiter padding.
+#[test]
+fn grid_compacts_delimiter_padding_with_one_growable_column() {
+    let mut table = table();
+    table.alignments = vec![TableColumnAlignment::Left; 2];
+    table.delimiter_widths = vec![5, 3];
+    table.rows = vec![vec!["k".into(), format!("a{}b", " ".repeat(1100)).into()]];
+    table.indents.truncate(2);
+    table.max_output_bytes = 64;
+
+    let projected = text(&table.project(17, 0).expect("compact grid fits"));
+    assert_eq!(
+        projected,
+        concat!(
+            "| k   | a       |\n",
+            "|     | b       |\n",
+            "| --- | ------- |\n"
+        )
+    );
+}
+
 /// Very long tokens in a wide grid can exhaust the scoring allowance before all
 /// columns are allocated. The common cap still renders the entire table.
 #[test]
