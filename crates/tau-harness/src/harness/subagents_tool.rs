@@ -1342,6 +1342,12 @@ impl Harness {
                 batch.current_threshold = None;
             }
             let batch_complete = batch.current_threshold.is_none() && batch.thresholds.is_empty();
+            if batch_complete {
+                self.agent_runtime
+                    .agent_watch
+                    .pending_long_wait_notifications
+                    .pop_front();
+            }
             self.notify_agent_watcher_about_long_wait(
                 &sender_id,
                 &watcher_id,
@@ -1350,12 +1356,6 @@ impl Harness {
                 threshold_minutes,
             );
             processed += 1;
-            if batch_complete {
-                self.agent_runtime
-                    .agent_watch
-                    .pending_long_wait_notifications
-                    .pop_front();
-            }
         }
         processed
     }
@@ -3791,10 +3791,9 @@ impl Harness {
                 now,
             )
         {
-            let settlement_outcome = activation.map(|activation| match &parsed {
-                Ok(WaitTarget::AnyInput(_)) => {
-                    tau_proto::ToolWaitOutcome::InputAvailable { activation }
-                }
+            let settlement_outcome = match &parsed {
+                Ok(WaitTarget::AnyInput(_)) => activation
+                    .map(|activation| tau_proto::ToolWaitOutcome::InputAvailable { activation }),
                 Ok(WaitTarget::Exact(target))
                     if !self
                         .agent_runtime
@@ -3802,20 +3801,19 @@ impl Harness {
                         .tracker(agent_id)
                         .owns_call(target) =>
                 {
-                    tau_proto::ToolWaitOutcome::Rejected {
+                    Some(tau_proto::ToolWaitOutcome::Rejected {
                         reason: tau_proto::WaitRejectionReason::UnknownTarget,
-                    }
+                    })
                 }
-                Ok(WaitTarget::Exact(_)) | Ok(WaitTarget::AnyBackground) => {
-                    tau_proto::ToolWaitOutcome::InterruptedByActivation { activation }
+                Ok(WaitTarget::Exact(_) | WaitTarget::ExactAll(_) | WaitTarget::AnyBackground) => {
+                    activation.map(|activation| {
+                        tau_proto::ToolWaitOutcome::InterruptedByActivation { activation }
+                    })
                 }
-                Ok(WaitTarget::ExactAll(_)) => {
-                    tau_proto::ToolWaitOutcome::InterruptedByActivation { activation }
-                }
-                Err(_) => tau_proto::ToolWaitOutcome::Rejected {
+                Err(_) => Some(tau_proto::ToolWaitOutcome::Rejected {
                     reason: tau_proto::WaitRejectionReason::InvalidArguments,
-                },
-            });
+                }),
+            };
             let mut reply = match parsed {
                 Ok(WaitTarget::Exact(target)) => {
                     if !self

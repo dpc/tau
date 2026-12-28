@@ -4385,6 +4385,110 @@ fn wait_observation_classifies_invalid_and_unresolved_exact_arguments() {
         );
     }
 }
+/// Ready input without an observation must not hide either wait rejection.
+#[test]
+fn preempted_wait_rejections_settle_without_activation_observation() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    seed_assistant_tool_round(
+        &mut h,
+        &cid,
+        &[("invalid-wait", "wait"), ("unknown-wait", "wait")],
+    );
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+
+    for (id, arguments, reason, diagnostic) in [
+        (
+            "invalid-wait",
+            CborValue::Text("not a map".into()),
+            tau_proto::WaitRejectionReason::InvalidArguments,
+            "arguments must be an object",
+        ),
+        (
+            "unknown-wait",
+            CborValue::Map(vec![(
+                CborValue::Text("tool_call_id".into()),
+                CborValue::Text("missing-target".into()),
+            )]),
+            tau_proto::WaitRejectionReason::UnknownTarget,
+            "unknown tool call: `missing-target`",
+        ),
+    ] {
+        let call = AgentToolCall {
+            arguments,
+            call_ref: h.persisted_tool_call_ref(&cid, &id.into()),
+            ..wait_no_args_call(id)
+        };
+        let wait_call = call.call_ref.expect("durable wait declaration");
+        h.agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(&cid)
+            .expect("agent")
+            .dispatch
+            .pending_prompts
+            .push_back(PendingPrompt::user("ready but unobserved".into()));
+        h.handle_wait_tool_call(&cid, &call, ToolName::new("wait"))
+            .expect("reject wait");
+
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(&agent_id)
+            .expect("agent records");
+        let wait_observation = records
+            .iter()
+            .find_map(|record| match &record.event {
+                Event::AgentToolWaitObserved(observed) if observed.wait_call == wait_call => {
+                    Some(record.observation_id)
+                }
+                _ => None,
+            })
+            .expect("wait observation");
+        let wait_terminal = records
+            .iter()
+            .find_map(|record| match &record.event {
+                Event::ProviderToolError(error) if error.call_id == call.id => {
+                    assert_eq!(error.message, "wait-failed");
+                    assert_eq!(
+                        tau_proto::ToolResponse::from_cbor(
+                            error.details.as_ref().expect("diagnostic"),
+                        )
+                        .body,
+                        diagnostic
+                    );
+                    Some(record.observation_id)
+                }
+                _ => None,
+            })
+            .expect("durable wait error");
+        let settlements = records
+            .iter()
+            .filter_map(|record| match &record.event {
+                Event::AgentToolWaitSettled(settled) if settled.wait_call == wait_call => {
+                    Some(settled)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            settlements,
+            vec![&tau_proto::AgentToolWaitSettled {
+                wait_observation,
+                wait_call,
+                registration: None,
+                wait_terminal,
+                outcome: tau_proto::ToolWaitOutcome::Rejected { reason },
+            }]
+        );
+        assert!(!records.iter().any(|record| matches!(
+            &record.event,
+            Event::AgentToolWaitRegistered(registered) if registered.wait_call == wait_call
+        )));
+    }
+    h.shutdown().expect("shutdown");
+}
 
 #[test]
 fn exact_wait_preemption_distinguishes_cancelled_wait_from_consumed_source() {
