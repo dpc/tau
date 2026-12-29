@@ -34,3 +34,4 @@ chromium --headless \
 - The `--window-size=1280,4000` height should be tall enough to capture the full page without scrolling. Increase if the page grows.
 - Chromium will emit dbus/vaapi warnings on headless servers -- these are harmless and can be ignored.
 - For mobile layout testing, use `--window-size=375,2000`.
+- If the terminal itself changed, follow the [tau-dpc capture recipe](../../../site/README.md#refresh-the-terminal-preview) first and verify that both previews include the entire terminal.

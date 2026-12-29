@@ -425,6 +425,14 @@
       grid-template-columns: 2.35ch minmax(0, 1fr);
     }
 
+    .terminal-banner {
+      grid-template-columns: 5ch minmax(0, 1fr);
+    }
+
+    .terminal-banner > :first-child {
+      white-space: pre;
+    }
+
     .terminal-row-spaced {
       margin-top: 0.75rem;
     }
@@ -1586,16 +1594,23 @@
         <span class="terminal-title"><img class="terminal-title-logo" src="logo-transparent.svg" alt="">Tau Coding Agent</span>
       </div>
       <div class="terminal-body">
-        <div class="terminal-row"><span class="term-dim" aria-hidden="true">▤</span><span class="term-dim">initialized <span class="term-magenta">engineer</span></span></div>
+        <div class="terminal-row terminal-banner">
+          <span class="term-white" aria-hidden="true">▝▜▛▀</span><span><strong class="term-white">tau</strong> <span class="term-dim">0.4.1</span></span>
+        </div>
+        <div class="terminal-row terminal-banner">
+          <span class="term-white" aria-hidden="true"> ▐▙▖</span><span class="term-yellow">One shell to Tau them all.</span>
+        </div>
+        <div class="terminal-row"><span class="term-dim" aria-hidden="true">▤</span><span><span class="term-dim">started session:</span> parser-k48q2m</span></div>
+        <div class="terminal-row"><span class="term-dim" aria-hidden="true">▤</span><span class="term-dim">initialized <span class="term-magenta">main</span></span></div>
         <div class="terminal-row terminal-row-spaced term-white"><span class="term-bold" aria-hidden="true">⬤</span><span>Fix empty input in the parser and get an independent review.</span></div>
         <div class="terminal-row term-cyan"><span aria-hidden="true">◆</span><span>I added a regression test and fixed the empty-input path.<br>All 24 parser tests pass. The reviewer found no issues.</span></div>
         <div class="terminal-prompt terminal-split">
-          <div class="terminal-row"><span class="term-bold term-cyan" aria-hidden="true">◯</span><span class="term-placeholder">Write a message to <span class="term-magenta">@engineer</span>…</span></div>
+          <div class="terminal-row"><span class="term-bold term-white" aria-hidden="true">◯</span><span class="term-placeholder">Write a message to <span class="term-magenta">@main</span>…</span></div>
           <span>~/work/parser &amp;parser-k48q2m</span>
         </div>
         <div class="terminal-split">
-          <span><span role="img" aria-label="Task done, agent idle">✅💤</span> <span class="term-magenta">@engineer</span> <span class="term-blue">Fix parser empty input</span></span>
-          <span class="term-yellow">#14k/128k *4 $.06/$.08</span>
+          <span><span role="img" aria-label="Task done, agent idle">✅💤</span> <span class="term-magenta">@main</span> <span class="term-blue">Fix parser empty input</span></span>
+          <span class="term-yellow">#2.0k/16k *1 $.00/$.00</span>
         </div>
       </div>
     </div>

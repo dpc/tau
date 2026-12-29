@@ -24,3 +24,5 @@ possible and why they might want to try it.
   promotion from any actual reference documentation before editing.
 
 Use `preview-site` to check desktop and mobile rendering after copy changes.
+
+For terminal changes, use the [tau-dpc capture recipe](../../../site/README.md#refresh-the-terminal-preview).
