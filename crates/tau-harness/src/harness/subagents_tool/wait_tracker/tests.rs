@@ -1,3 +1,5 @@
+mod bounded;
+
 use std::path::Path;
 
 use tau_config::settings::WaitTimeoutMinutes;
