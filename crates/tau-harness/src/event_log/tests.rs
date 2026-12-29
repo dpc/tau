@@ -1,3 +1,5 @@
+mod split_ack;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 use std::sync::mpsc::sync_channel;
@@ -7,6 +9,23 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::event_log as path_crate_event_log;
+
+impl EventLog {
+    /// Observe pause and delivery debt without advancing a live follower.
+    pub(crate) fn follower_for_test(
+        &self,
+        id: tau_core::SharedConsumerId,
+    ) -> Option<(bool, usize)> {
+        let inner = self.inner.lock().expect("log");
+        let state = inner.consumers.get(&id)?;
+        let owed = inner
+            .retained
+            .iter()
+            .filter(|entry| entry.pending_targets.contains(&id))
+            .count();
+        Some((state.catch_up_paused, owed))
+    }
+}
 
 /// Shared byte sink for inspecting actual formatted trace events.
 struct TraceWriter {

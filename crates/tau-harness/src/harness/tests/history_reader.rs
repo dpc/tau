@@ -1,5 +1,6 @@
 //! Cold-cache handoff and pin-aware lifecycle eviction cuts.
 
+mod handoff;
 mod protection;
 
 use std::collections::{HashMap, HashSet};
