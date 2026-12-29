@@ -2254,7 +2254,7 @@ fn provider_usage_shows_admitted_windows_across_profiles() {
     let weekly = &mut first.windows[0];
     weekly.used_basis_points = 3_225;
     weekly.usage_observed_at_unix_ms = now;
-    weekly.reset_at_unix_seconds = Some(UnixSeconds::new(1_700_086_400));
+    weekly.reset_at_unix_seconds = Some(UnixSeconds::new(1_700_529_999));
     weekly.remaining_seconds_at_timing_anchor = None;
     weekly.timing_anchor_observed_at_unix_ms = None;
     weekly.server_offset_ms = Some(ServerOffsetMillis::new(0));
@@ -2264,7 +2264,7 @@ fn provider_usage_shows_admitted_windows_across_profiles() {
     short.used_basis_points = 0;
     short.window_seconds = QuotaWindowSeconds::new(18_000);
     short.reset_at_unix_seconds = None;
-    short.remaining_seconds_at_timing_anchor = Some(SignedSeconds::new(3_600));
+    short.remaining_seconds_at_timing_anchor = Some(SignedSeconds::new(3_840));
     short.timing_anchor_observed_at_unix_ms = Some(now);
     short.server_offset_ms = None;
     short.server_offset_observed_at_unix_ms = None;
@@ -2310,8 +2310,8 @@ fn provider_usage_shows_admitted_windows_across_profiles() {
     let screen = vt.screen_text(110).join("\n");
     let expected = [
         "alpha:",
-        "  weekly: 67.75% left  resets 2023-11-15T22:13Z (1d)",
-        "  5h: 100% left  resets 2023-11-14T23:13Z (1h)",
+        "  weekly: 67.75% left  resets 2023-11-21T01:26Z (6d 3h 13m)",
+        "  5h: 100% left  resets 2023-11-14T23:17Z (1h 4m)",
         "omega:",
         "  daily: 0% left  reset passed 2023-11-14T22:12Z  last known",
         "  5h: 75% left  resets 2023-11-14T22:14Z (<1m)",

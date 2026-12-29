@@ -83,15 +83,28 @@ fn trusted_reset(window: &ProviderQuotaWindow, now: UnixMillis) -> Option<(Times
     Some((Timestamp::from_millisecond(millis).ok()?, remaining))
 }
 
-/// Shows the largest whole unit without rounding the countdown upward.
+/// Shows nonzero days, hours, and minutes without rounding upward.
 fn remaining_label(milliseconds: i128) -> String {
     let minutes = milliseconds / 60_000;
-    match minutes {
-        1_440.. => format!("{}d", minutes / 1_440),
-        60.. => format!("{}h", minutes / 60),
-        1.. => format!("{minutes}m"),
-        _ => "<1m".into(),
+    if minutes == 0 {
+        return "<1m".into();
     }
+
+    let mut label = String::new();
+    for (count, unit) in [
+        (minutes / 1_440, 'd'),
+        (minutes / 60 % 24, 'h'),
+        (minutes % 60, 'm'),
+    ] {
+        if count == 0 {
+            continue;
+        }
+        if !label.is_empty() {
+            label.push(' ');
+        }
+        let _ = write!(label, "{count}{unit}");
+    }
+    label
 }
 
 /// Uses a provider-reported calendar time, or derives one from a relative
