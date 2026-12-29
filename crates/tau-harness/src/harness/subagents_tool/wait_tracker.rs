@@ -584,6 +584,14 @@ impl WaitTracker {
         &mut self,
         call_id: &ToolCallId,
     ) -> Vec<WaitReply> {
+        self.rollback_manual_compaction_claim_with_clock(call_id, Instant::now)
+    }
+
+    fn rollback_manual_compaction_claim_with_clock(
+        &mut self,
+        call_id: &ToolCallId,
+        now: impl FnOnce() -> Instant,
+    ) -> Vec<WaitReply> {
         let Some(claimed) = self.claimed_wait.take() else {
             return Vec::new();
         };
@@ -622,7 +630,7 @@ impl WaitTracker {
             }
             Some(ClaimedWaitWake::Timeout) => self.settle_input_timeout(),
             None if exact_all => self.try_settle_exact_all(call_id).into_iter().collect(),
-            None => self.expire_input_waits(Instant::now()),
+            None => self.expire_input_waits(now()),
         }
     }
 

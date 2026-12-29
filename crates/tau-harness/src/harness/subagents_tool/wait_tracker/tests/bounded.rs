@@ -6,6 +6,11 @@
 //! whenever eligible.
 //! No journal, notices, claims, cancellation, time, or provider joins here.
 
+mod claims;
+mod notices;
+mod phases;
+mod time;
+
 use tau_proto::{ObservationId, ToolWaitOutcome};
 
 use super::*;
@@ -359,4 +364,54 @@ fn bounded_plural_traces() {
         }
     }
     assert_eq!((prefixes, leaves), (969, 316));
+}
+
+/// Replay every prefix of every permutation, shortest first. Each distinct
+/// event occurs once. Counts pin both the alphabet and the traversal.
+fn permutations<E: Copy + Eq + std::fmt::Debug>(
+    scenario: impl std::fmt::Debug,
+    events: &[E],
+    expected: (usize, usize),
+    replay: impl Fn(&[E]),
+) {
+    let mut queue = VecDeque::from([Vec::new()]);
+    let mut counts = (0, 0);
+    while let Some(trace) = queue.pop_front() {
+        counts.0 += 1;
+        counts.1 += usize::from(trace.len() == events.len());
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(&trace))).unwrap_or_else(
+            |panic| {
+                eprintln!("shortest failing trace for {scenario:?} in {events:?}: {trace:?}");
+                std::panic::resume_unwind(panic)
+            },
+        );
+        for &event in events {
+            if !trace.contains(&event) {
+                let mut next = trace.clone();
+                next.push(event);
+                queue.push_back(next);
+            }
+        }
+    }
+    assert_eq!(counts, expected);
+}
+
+fn cancel(t: &mut WaitTracker, registration: ObservationId) -> WaitCancel {
+    let result = t.record_tool_cancelled(&HashSet::from(["w".into()]), None);
+    assert!(result.replies.is_empty());
+    assert_eq!(result.cancelled_waits.len(), 1);
+    assert_eq!(result.cancelled_waits[0].registration, Some(registration));
+    assert_eq!(result.cancelled_waits[0].call_id.as_str(), "w");
+    result
+}
+
+fn activate() -> ObservationId {
+    ObservationId::from_bytes([91; 16])
+}
+
+fn outcome(reply: &WaitReply) -> &ToolWaitOutcome {
+    assert_eq!(reply.wait_call_id.as_str(), "w");
+    let settlement = reply.settlement.as_ref().expect("settlement");
+    assert!(settlement.registration.is_some());
+    &settlement.outcome
 }
