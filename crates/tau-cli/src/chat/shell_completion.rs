@@ -268,6 +268,7 @@ impl ShellCompletion {
                             description: "Execute in this extension instance".to_owned(),
                             cursor: value.len(),
                             replacement: format!("{value}{}", buffer[selector_end..].trim_start()),
+                            middle_fit_label: false,
                             acceptance: None,
                         }
                     })
@@ -352,6 +353,7 @@ impl ShellCompletion {
                     ),
                     replacement: format!("{}{insertion}{}", token.before, token.after),
                     cursor: token.before.len() + insertion.len(),
+                    middle_fit_label: false,
                     acceptance: None,
                 }
             })

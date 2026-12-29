@@ -319,7 +319,6 @@ fn valid_page(prefix: &str, entries: &[BlobListEntry]) -> bool {
 
 fn row(entry: BlobListEntry) -> CompletionItem {
     let key = entry.descriptor.key.as_str();
-    let label = format!("{}…{}", &key[..15], &key[key.len() - 6..]);
     let description = entry
         .descriptor
         .identity
@@ -327,5 +326,5 @@ fn row(entry: BlobListEntry) -> CompletionItem {
         .filter(|mime| !mime.trim().is_empty())
         .map(|mime| format!("{mime} {} bytes", entry.descriptor.size.get()))
         .unwrap_or_else(|| format!("{} bytes", entry.descriptor.size.get()));
-    CompletionItem::new(key, description).with_label(label)
+    CompletionItem::new(key, description).with_middle_fit_label()
 }

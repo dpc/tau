@@ -6968,7 +6968,7 @@ impl EventRenderer {
                         avatar_utterance::extension_message(name, message, text);
                     self.print_external_message(
                         "extension-prompt",
-                        compact,
+                        queued_context::ExternalMessageHeading::Text(compact),
                         verbose,
                         compact_detail,
                         None,

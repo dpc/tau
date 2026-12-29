@@ -49,6 +49,7 @@ pub(super) fn candidates(buffer: &str, cursor: usize) -> Vec<Candidate> {
                     description: emoji.name().to_owned(),
                     replacement: String::new(),
                     cursor: 0,
+                    middle_fit_label: false,
                     acceptance: None,
                 },
                 before,

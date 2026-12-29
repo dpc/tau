@@ -11,6 +11,9 @@ use tau_proto::{
     MessagePublisherId, project_message_fact, visible_escape_metadata,
 };
 
+mod heading;
+pub(super) use heading::MessageFactHeading;
+
 use crate::terminal_text::sanitize_terminal_body;
 
 /// Exhaustive borrowed UI view of one concrete message fact.
@@ -194,75 +197,74 @@ pub(super) fn target_agent_id(event: &Event) -> Option<MessageFactTarget> {
     )
 }
 
-/// Render one valid or deterministically unprojectable message fact.
-///
-/// `target_context` identifies whether the containing transcript already names
-/// the claimed Tau target. Opaque extension data is intentionally never read.
+/// Produce the adaptive heading and the original full-text projection.
 pub(super) fn render(
     event: &Event,
     target_context: MessageFactTargetContext,
-    verbose: bool,
-) -> Option<String> {
+) -> Option<(MessageFactHeading, String)> {
     let view = UiMessageFact::from_event(event)?;
     let classification = project_message_fact(event)
         .expect("the shared classifier recognizes every UI message fact variant");
+    let mut heading = MessageFactHeading::default();
+    let mut fallback = MessageFactHeading::default();
     if let Err(reason) = classification {
-        if !verbose {
-            return Some(format!(
-                "Unprojectable {} from `{}`: {}",
-                view.event_name(),
-                compact_metadata(view.publisher().as_str()),
-                reason.as_str()
-            ));
-        }
-        return Some(format!(
+        heading.literal("Unprojectable ");
+        heading.literal(view.event_name());
+        heading.field(" from `", escape(view.publisher().as_str()), "`", true, 1);
+        fallback.field("`", escape(view.publisher().as_str()), "`", true, 1);
+        fallback.literal(" ");
+        fallback.literal(view.event_name().trim_start_matches("message."));
+        fallback.literal(": ");
+        fallback.literal(reason.as_str());
+        heading.set_fallback(fallback);
+        heading.literal(": ");
+        heading.literal(reason.as_str());
+        let verbose = format!(
             "Unprojectable message fact\nEvent: {}\nPublisher: {}\nReason: {}",
             view.event_name(),
             escape(view.publisher().as_str()),
             reason.as_str()
-        ));
+        );
+        return Some((heading, verbose));
     }
 
     let route = preferred_incoming_route(&view);
-    let mut output = if let Some(route) = route {
-        // Validation requires the route's instance to match the publisher.
-        // Keep the full address so the transcript can fit it to the row width.
-        format!(
-            "External message received via \"{}\"",
-            escape_quoted(&route.message_address())
-        )
+    if let Some(route) = route {
+        let address = escape_quoted(&route.message_address());
+        heading.field(
+            "External message received via \"",
+            address.clone(),
+            "\"",
+            false,
+            1,
+        );
+        fallback.field("Message via \"", address, "\"", false, 1);
     } else {
-        format!(
-            "External `{}` {}",
-            escape(view.publisher().as_str()),
-            view.description()
-        )
-    };
-    let party_heading = route
+        let publisher = escape(view.publisher().as_str());
+        heading.literal("External ");
+        heading.field("`", publisher.clone(), "`", true, 1);
+        heading.literal(" ");
+        heading.literal(view.description());
+        fallback.field("`", publisher, "`", true, 1);
+        fallback.literal(" ");
+        fallback.literal(view.description());
+    }
+    let party = route
         .is_none()
         .then(|| preferred_party_heading(&view))
         .flatten();
-    let has_party = party_heading.is_some();
-    let has_conversation = view.conversation().is_some();
-    if let Some((preposition, name)) = party_heading {
-        output.push(' ');
-        output.push_str(preposition);
-        output.push_str(" \"");
-        output.push_str(&if verbose {
-            escape_quoted(&name)
-        } else {
-            compact_metadata(&name).replace('"', r#"\""#)
-        });
-        output.push('"');
+    if let Some((preposition, name)) = &party {
+        heading.field(
+            format!(" {preposition} \""),
+            escape_quoted(name),
+            "\"",
+            false,
+            2,
+        );
     }
-    if let Some(conversation) = view.conversation() {
-        output.push_str(" in ");
-        let name = preferred_conversation_name(conversation);
-        if verbose {
-            push_context_value(&mut output, name);
-        } else {
-            push_compact_context_value(&mut output, name);
-        }
+    let conversation = view.conversation();
+    if let Some(conversation) = conversation {
+        heading.context(" in ", preferred_conversation_name(conversation), 3);
     }
     if let UiMessageFact::Moved(fact) = &view {
         for (prefix, label) in [
@@ -270,62 +272,35 @@ pub(super) fn render(
             (" to ", fact.destination.as_deref()),
         ] {
             if let Some(label) = label {
-                output.push_str(prefix);
-                if verbose {
-                    push_context_value(&mut output, label);
-                } else {
-                    push_compact_context_value(&mut output, label);
-                }
+                heading.context(prefix, label, 2);
             }
         }
     }
-    if !has_party
-        && !has_conversation
+    if party.is_none()
+        && conversation.is_none()
         && let Some(reference) = view.reference()
     {
-        output.push_str(" for message `");
-        output.push_str(&escape(reference.publisher_extension_id.as_str()));
-        output.push_str("`/");
-        if verbose {
-            push_context_value(&mut output, reference.message_id.as_str());
-        } else {
-            push_compact_context_value(&mut output, reference.message_id.as_str());
-        }
+        heading.reference(
+            reference.publisher_extension_id.as_str(),
+            reference.message_id.as_str(),
+        );
     }
     if matches!(target_context, MessageFactTargetContext::Explicit) {
-        output.push_str(" for Tau target ");
-        push_context_value(&mut output, view.agent_id().as_str());
+        heading.context(" for Tau target ", view.agent_id().as_str(), 0);
+        fallback.context(" → ", view.agent_id().as_str(), 0);
     }
-    if !verbose {
-        return Some(output);
-    }
-    output.push(':');
+    heading.set_fallback(fallback);
+
+    let mut verbose = heading.text();
+    verbose.push(':');
     if let Some(text) = view.text() {
-        output.push('\n');
-        output.push_str(&sanitize_terminal_body(text));
+        verbose.push('\n');
+        verbose.push_str(&sanitize_terminal_body(text));
     } else if let Some(reaction) = view.reaction() {
-        output.push('\n');
-        output.push_str(&escape(reaction));
+        verbose.push('\n');
+        verbose.push_str(&escape(reaction));
     }
-    Some(output)
-}
-
-/// Bound presentation labels, not routing identities, to leave room for the
-/// other endpoint and channel on a compact terminal row.
-fn compact_metadata(value: &str) -> String {
-    tau_term_screen::truncate_to_width(&escape(value), 24)
-}
-
-/// Preserve visible metadata boundaries even when labels are abbreviated.
-fn push_compact_context_value(output: &mut String, value: &str) {
-    let compact = compact_metadata(value);
-    if !value.is_empty() && value.chars().all(context_character_is_unambiguous) {
-        output.push_str(&compact);
-    } else {
-        output.push('"');
-        output.push_str(&compact.replace('"', r#"\""#));
-        output.push('"');
-    }
+    Some((heading, verbose))
 }
 
 /// Show a hierarchical route instead of an opaque sender or connection handle.
@@ -388,18 +363,6 @@ fn preferred_conversation_name(conversation: &MessageConversation) -> &str {
 /// Return whether optional presentation metadata communicates a visible label.
 fn useful_display(display: &str) -> bool {
     display.chars().any(|character| !character.is_whitespace())
-}
-
-/// Append context unquoted when unambiguous, otherwise as an escaped quoted
-/// value.
-fn push_context_value(output: &mut String, value: &str) {
-    if value.chars().all(context_character_is_unambiguous) {
-        output.push_str(&escape(value));
-    } else {
-        output.push('"');
-        output.push_str(&escape_quoted(value));
-        output.push('"');
-    }
 }
 
 /// Return whether a character cannot imitate surrounding heading prose.

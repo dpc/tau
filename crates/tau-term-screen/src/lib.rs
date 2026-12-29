@@ -6,6 +6,7 @@
 
 /// Immutable physical terminal row storage.
 mod cell_row;
+mod middle_fit;
 /// Priority-based single-line layout.
 mod priority_line;
 /// Screen state tracker and terminal renderer.
@@ -18,8 +19,10 @@ mod styled_table;
 mod two_line_elision;
 
 pub use cell_row::{CellRow, CellRowMetrics};
+pub use middle_fit::truncate_middle_to_width;
 pub use priority_line::{
-    PriorityLine, PriorityLineAlignment, PriorityLinePriority, PriorityLineTruncation,
+    PriorityLine, PriorityLineAlignment, PriorityLineField, PriorityLinePriority,
+    PriorityLineTruncation,
 };
 pub use screen::{Screen, emit_styled_cells, layout_block, layout_lines, write_osc8_hyperlink};
 pub use style::{

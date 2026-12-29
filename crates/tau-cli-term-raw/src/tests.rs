@@ -3968,6 +3968,7 @@ fn prompt_input_completion_menu_keeps_priority_over_local_scroll() {
                 description: "candidate".to_owned(),
                 replacement: "replacement".to_owned(),
                 cursor: "replacement".len(),
+                middle_fit_label: false,
                 acceptance: None,
             }],
             selected: None,
@@ -7385,6 +7386,7 @@ fn completion_keys_take_precedence_over_bindings() {
                     description: "switch model".to_owned(),
                     replacement: ":model".to_owned(),
                     cursor: ":model".len(),
+                    middle_fit_label: false,
                     acceptance: None,
                 },
                 Candidate {
@@ -7392,6 +7394,7 @@ fn completion_keys_take_precedence_over_bindings() {
                     description: "exit".to_owned(),
                     replacement: ":quit".to_owned(),
                     cursor: ":quit".len(),
+                    middle_fit_label: false,
                     acceptance: None,
                 },
             ]
@@ -7466,6 +7469,7 @@ fn completion_refresh_requeries_an_open_menu_on_the_input_owner() {
             description,
             replacement: ":quit".to_owned(),
             cursor: ":quit".len(),
+            middle_fit_label: false,
             acceptance: None,
         }]
     })));
@@ -7507,6 +7511,7 @@ fn guarded_completion_refresh_opens_cold_menu_for_current_generation() {
                 description: "/work/one".to_owned(),
                 replacement: "&session-one".to_owned(),
                 cursor: "&session-one".len(),
+                middle_fit_label: false,
                 acceptance: None,
             })
             .into_iter()
@@ -7545,6 +7550,7 @@ fn guarded_completion_refresh_skips_stale_and_previewed_interactions() {
                 description: "/work/one".to_owned(),
                 replacement: "&session-one".to_owned(),
                 cursor: "&session-one".len(),
+                middle_fit_label: false,
                 acceptance: None,
             })
             .into_iter()
@@ -8021,6 +8027,7 @@ fn completion_accept_preserves_suffix_and_explicit_cursor() {
                 description: "candidate".to_owned(),
                 replacement: "日本 tail".to_owned(),
                 cursor: "日本".len(),
+                middle_fit_label: false,
                 acceptance: None,
             }],
             selected: None,
@@ -8072,6 +8079,7 @@ fn completion_accept_replaces_preview_only_after_explicit_acceptance() {
                 description: "file".to_owned(),
                 replacement: "open ~/alpha suffix".to_owned(),
                 cursor: "open ~/alpha".len(),
+                middle_fit_label: false,
                 acceptance: Some(CompletionAcceptance {
                     replacement: "open /home/test/alpha suffix".to_owned(),
                     cursor: "open /home/test/alpha".len(),
@@ -8120,6 +8128,7 @@ fn completion_rejects_invalid_cursor_metadata() {
             description: "candidate".to_owned(),
             replacement: "e\u{301}".to_owned(),
             cursor: 1,
+            middle_fit_label: false,
             acceptance: None,
         },
         Candidate {
@@ -8127,6 +8136,7 @@ fn completion_rejects_invalid_cursor_metadata() {
             description: "candidate".to_owned(),
             replacement: "é".to_owned(),
             cursor: 99,
+            middle_fit_label: false,
             acceptance: None,
         },
         Candidate {
@@ -8134,6 +8144,7 @@ fn completion_rejects_invalid_cursor_metadata() {
             description: "candidate".to_owned(),
             replacement: "valid".to_owned(),
             cursor: "valid".len(),
+            middle_fit_label: false,
             acceptance: Some(CompletionAcceptance {
                 replacement: "é".to_owned(),
                 cursor: 1,
@@ -8189,6 +8200,7 @@ fn accepting_completion_refreshes_next_candidates_immediately() {
                 description: "directory".to_owned(),
                 replacement: "./crates/".to_owned(),
                 cursor: "./crates/".len(),
+                middle_fit_label: false,
                 acceptance: None,
             }],
             "./crates/" => vec![Candidate {
@@ -8196,6 +8208,7 @@ fn accepting_completion_refreshes_next_candidates_immediately() {
                 description: "directory".to_owned(),
                 replacement: "./crates/tau-cli-term-raw/".to_owned(),
                 cursor: "./crates/tau-cli-term-raw/".len(),
+                middle_fit_label: false,
                 acceptance: None,
             }],
             _ => Vec::new(),
@@ -8825,6 +8838,7 @@ fn completion_motion_rechecks_token_and_restores_preview_text() {
             replacement: replacement.into(),
             cursor,
             description: String::new(),
+            middle_fit_label: false,
             acceptance: None,
         }]
     })));
@@ -8904,6 +8918,7 @@ fn completion_retirement_fences_inflight_refresh_over_older_menu() {
             description: String::new(),
             replacement: "!shell ".into(),
             cursor: 7,
+            middle_fit_label: false,
             acceptance: None,
         }]
     })));
@@ -8938,6 +8953,7 @@ fn completion_retirement_handles_bound_queue_and_newline() {
                 description: String::new(),
                 replacement: "./path".into(),
                 cursor: 6,
+                middle_fit_label: false,
                 acceptance: None,
             }]
         })));
@@ -9032,6 +9048,7 @@ fn queued_recall_keeps_unaccepted_preview_out_of_retained_history() {
             description: String::new(),
             replacement: "./preview".into(),
             cursor: 9,
+            middle_fit_label: false,
             acceptance: None,
         }]
     })));

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::{collections as path_std_collections, fmt};
 
 use tau_cli_term_raw::{Candidate, CompletionView, Span, StyledBlock, StyledText};
-use tau_term_screen::{display_width, truncate_to_width};
+use tau_term_screen::{display_width, truncate_middle_to_width, truncate_to_width};
 use tau_themes::Theme;
 
 use crate::completion_token::{CompletionToken as PathToken, completion_token as word_token};
@@ -117,6 +117,8 @@ pub fn strip_command_path<'a>(text: &'a str, path: &str) -> Option<&'a str> {
 pub struct CompletionItem {
     /// Optional display-only abbreviation; insertion always uses `value`.
     pub label: Option<String>,
+    /// Preserve both ends of the display label in narrow menus.
+    middle_fit_label: bool,
     /// Text inserted into the prompt when this completion is accepted.
     pub value: String,
     /// Human-readable description shown beside the value in the menu.
@@ -128,6 +130,7 @@ impl CompletionItem {
     pub fn new(value: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
             label: None,
+            middle_fit_label: false,
             value: value.into(),
             description: description.into(),
         }
@@ -137,15 +140,34 @@ impl CompletionItem {
     pub fn plain(value: impl Into<String>) -> Self {
         Self {
             label: None,
+            middle_fit_label: false,
             value: value.into(),
             description: String::new(),
         }
+    }
+
+    /// Fits the label from both ends without changing the insertion value.
+    pub fn with_middle_fit_label(mut self) -> Self {
+        self.middle_fit_label = true;
+        self
     }
 
     /// Sets a display label without changing the exact inserted value.
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
+    }
+
+    /// Transfers presentation fields before buffer-local replacement is set.
+    fn into_candidate(self) -> Candidate {
+        Candidate {
+            label: self.label.unwrap_or(self.value),
+            description: self.description,
+            replacement: String::new(),
+            cursor: 0,
+            middle_fit_label: self.middle_fit_label,
+            acceptance: None,
+        }
     }
 }
 
@@ -804,6 +826,7 @@ fn command_candidate(command: &CommandCompletion, description: Option<&String>) 
         description: description.unwrap_or(&command.description).clone(),
         replacement: command.name.to_string(),
         cursor: command.name.as_str().len(),
+        middle_fit_label: false,
         acceptance: None,
     }
 }
@@ -877,18 +900,7 @@ fn build_session_candidates(
         .into_iter()
         .map(|item| {
             let accepted = format!("{trigger_prefix}{}", item.value);
-            replace_candidate(
-                Candidate {
-                    label: item.label.unwrap_or(item.value),
-                    description: item.description,
-                    replacement: String::new(),
-                    cursor: 0,
-                    acceptance: None,
-                },
-                token.before,
-                &accepted,
-                token.after,
-            )
+            replace_candidate(item.into_candidate(), token.before, &accepted, token.after)
         })
         .collect()
 }
@@ -908,18 +920,7 @@ fn build_agent_mention_candidates(
         .into_iter()
         .map(|item| {
             let accepted = format!("{trigger_prefix}{}", item.value);
-            replace_candidate(
-                Candidate {
-                    label: item.label.unwrap_or(item.value),
-                    description: item.description,
-                    replacement: String::new(),
-                    cursor: 0,
-                    acceptance: None,
-                },
-                token.before,
-                &accepted,
-                token.after,
-            )
+            replace_candidate(item.into_candidate(), token.before, &accepted, token.after)
         })
         .collect()
 }
@@ -973,13 +974,7 @@ fn build_arg_candidates(
         .map(|item| {
             let accepted = item.value.clone();
             replace_candidate(
-                Candidate {
-                    label: item.label.unwrap_or(item.value),
-                    description: item.description,
-                    replacement: String::new(),
-                    cursor: 0,
-                    acceptance: None,
-                },
+                item.into_candidate(),
                 &replacement_prefix,
                 &accepted,
                 replacement_suffix,
@@ -1029,25 +1024,32 @@ struct MenuLineParts {
     description: String,
 }
 
+/// Content width after the menu's symmetric two-column margins.
+fn menu_inner_width(terminal_width: usize) -> usize {
+    if terminal_width < 4 {
+        terminal_width
+    } else {
+        terminal_width - 4
+    }
+}
+
 fn menu_line_parts(
     candidate: &Candidate,
-    max_label_width: usize,
-    terminal_width: usize,
+    label_budget: usize,
+    inner_width: usize,
 ) -> MenuLineParts {
-    let inner_width = if terminal_width < 4 {
-        terminal_width.max(1)
+    let label = if candidate.middle_fit_label {
+        truncate_middle_to_width(&candidate.label, label_budget)
     } else {
-        terminal_width.max(1).saturating_sub(4)
+        truncate_to_width(&candidate.label, label_budget)
     };
-    let label_budget = max_label_width.min(inner_width);
-    let label = truncate_to_width(&candidate.label, label_budget);
     let label_width = display_width(label.as_str());
     let remaining = inner_width.saturating_sub(label_width);
 
     let mut padding = 0;
     let mut description = String::new();
     if !candidate.description.is_empty() && 0 < remaining {
-        padding = (max_label_width.saturating_sub(label_width) + 2).min(remaining);
+        padding = (label_budget.saturating_sub(label_width) + 2).min(remaining);
         let desc_budget = remaining.saturating_sub(padding);
         if 0 < desc_budget {
             description = truncate_to_width(&candidate.description, desc_budget);
@@ -1061,6 +1063,28 @@ fn menu_line_parts(
     }
 }
 
+/// Preserve a shared description column for identity labels, even when a
+/// long identity could otherwise occupy the whole row.
+fn menu_label_budget(candidates: &[Candidate], inner_width: usize) -> usize {
+    let max_label = candidates
+        .iter()
+        .map(|candidate| display_width(&candidate.label))
+        .max()
+        .unwrap_or(0);
+    let max_preview = candidates
+        .iter()
+        .filter(|candidate| candidate.middle_fit_label)
+        .map(|candidate| display_width(&candidate.description))
+        .max()
+        .unwrap_or(0);
+    // Leave room for a prefix, an omission marker and a useful suffix before
+    // reserving up to one third of the row for a preview.
+    let available_preview = inner_width.saturating_sub(8 + 2);
+    let preview = max_preview.min(inner_width / 3).min(available_preview);
+    let description_space = if preview == 0 { 0 } else { preview + 2 };
+    max_label.min(inner_width - description_space)
+}
+
 fn render_menu_block_with_max_rows(
     view: &CompletionView,
     theme: &Theme,
@@ -1072,11 +1096,9 @@ fn render_menu_block_with_max_rows(
     let desc_style = resolve::resolve(theme, tau_themes::names::COMPLETION_DESC);
 
     let visible = visible_candidate_range(view, max_rows);
-    let max_label_width = view.candidates[visible.clone()]
-        .iter()
-        .map(|c| display_width(c.label.as_str()))
-        .max()
-        .unwrap_or(0);
+    let candidates = &view.candidates[visible.clone()];
+    let inner_width = menu_inner_width(terminal_width);
+    let label_budget = menu_label_budget(candidates, inner_width);
 
     let mut spans: Vec<Span> = Vec::new();
     for (row, i) in visible.enumerate() {
@@ -1086,10 +1108,10 @@ fn render_menu_block_with_max_rows(
         }
 
         let is_selected = view.selected == Some(i);
-        let parts = menu_line_parts(candidate, max_label_width, terminal_width);
+        let parts = menu_line_parts(candidate, label_budget, inner_width);
 
         let line_text = if terminal_width < 4 {
-            truncate_to_width(&parts.label, terminal_width)
+            parts.label.clone()
         } else if parts.description.is_empty() {
             format!("  {}  ", parts.label)
         } else {

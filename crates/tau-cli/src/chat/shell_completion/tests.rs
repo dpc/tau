@@ -52,6 +52,7 @@ fn chat_buffer_changes_preserve_completion_preview_and_dismissal() {
                 description: "ordinary command".to_owned(),
                 replacement: value.to_owned(),
                 cursor: value.len(),
+                middle_fit_label: false,
                 acceptance: None,
             })
             .collect()
@@ -568,6 +569,7 @@ fn completion_context_retires_only_owned_menu_before_queued_keys() {
                     description: String::new(),
                     replacement: "open ./at-default tail".into(),
                     cursor: 17,
+                    middle_fit_label: false,
                     acceptance: None,
                 });
                 target

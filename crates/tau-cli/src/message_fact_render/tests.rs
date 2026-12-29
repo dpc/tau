@@ -9,6 +9,11 @@ use tau_proto::{
 
 use super::*;
 
+fn render(event: &Event, target: MessageFactTargetContext, verbose: bool) -> Option<String> {
+    let (heading, full) = super::render(event, target)?;
+    Some(if verbose { full } else { heading.text() })
+}
+
 /// Model suppression does not classify an equal-text raw fact as invalid or
 /// hide it from the canonical UI/subscriber stream.
 #[test]
@@ -72,11 +77,7 @@ fn delivered_connection_heading_precedence_preserves_canonical_fact() {
             let heading = render(&event, MessageFactTargetContext::Implied, verbose)
                 .expect("delivered heading");
             let is_route = preposition == "received via";
-            let expected = if verbose || is_route {
-                escape_quoted(expected)
-            } else {
-                compact_metadata(expected)
-            };
+            let expected = escape_quoted(expected);
             let publisher = if is_route { "" } else { "`gccp` " };
             assert!(
                 heading.starts_with(&format!(
@@ -205,31 +206,6 @@ fn compact_facts_are_metadata_only() {
         }
         assert_eq!(event, original);
     }
-}
-
-/// Missing readable labels must not expand long opaque identifiers into the
-/// compact row; verbose rendering must still retain the original identity.
-#[test]
-fn compact_fallback_ids_are_visibly_abbreviated() {
-    let mut event = representative_facts()
-        .into_iter()
-        .next()
-        .expect("delivered fact");
-    let Event::MessageDelivered(fact) = &mut event else {
-        unreachable!()
-    };
-    let sender = format!("slack-sender:{}", "5d0d47cd".repeat(8));
-    fact.sender.stable_id = sender.clone();
-    fact.sender.display_name = None;
-    let compact =
-        render(&event, MessageFactTargetContext::Implied, false).expect("compact message fact");
-    assert!(compact.contains("slack-sender:5d0d47cd5d…"), "{compact}");
-    assert!(!compact.contains(&sender));
-    assert!(
-        render(&event, MessageFactTargetContext::Implied, true)
-            .expect("verbose message fact")
-            .contains(&sender)
-    );
 }
 
 /// All six events use compact directional headings and immediate readable

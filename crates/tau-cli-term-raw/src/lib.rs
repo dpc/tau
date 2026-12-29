@@ -225,8 +225,10 @@ impl Default for TerminalOptions {
 /// A single completion candidate surfaced by a [`CompletionSource`].
 #[derive(Clone, Debug)]
 pub struct Candidate {
-    /// Short text shown in the menu's left column.
+    /// Text shown in the menu's left column.
     pub label: String,
+    /// Keep both ends of the label visible when fitting the menu.
+    pub middle_fit_label: bool,
     /// Description shown to the right of the label.
     pub description: String,
     /// Buffer contents to install when this candidate is selected for preview.

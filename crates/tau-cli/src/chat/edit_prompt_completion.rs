@@ -9,7 +9,6 @@ use std::time::Duration;
 use tau_cli_term::{ArgCompleter, CompletionItem, TermHandle};
 use tau_proto::AgentId;
 use tau_session_inspect::AgentResponses;
-use tau_term_screen::truncate_to_width;
 
 use super::InputRoutingState;
 
@@ -17,7 +16,6 @@ use super::InputRoutingState;
 const CHECKPOINT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 // The renderer trims these descriptions further to the actual terminal width.
 const MAX_PREVIEW_BYTES: usize = 4096;
-const MAX_AGENT_LABEL_WIDTH: usize = 12;
 
 /// The existing newest-relative index, or the exact journal occurrence inserted
 /// by completion.
@@ -238,7 +236,6 @@ fn load_previews(
 
 /// Builds one inline preview per response without changing the editor's text.
 fn completion_items(replies: &AgentResponses) -> Vec<CompletionItem> {
-    let agent_label = truncate_to_width(replies.agent_id.as_str(), MAX_AGENT_LABEL_WIDTH);
     replies
         .newest_first()
         .map(|(seq, response)| {
@@ -252,7 +249,7 @@ fn completion_items(replies: &AgentResponses) -> Vec<CompletionItem> {
                 preview.push('…');
             }
             CompletionItem::new(format!("{}/{seq}", replies.agent_id), preview)
-                .with_label(format!("{agent_label}/{seq}"))
+                .with_middle_fit_label()
         })
         .collect()
 }

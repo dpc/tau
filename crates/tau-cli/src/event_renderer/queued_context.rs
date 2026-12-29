@@ -6,6 +6,15 @@ mod tests;
 
 use super::EventRenderer;
 use super::renderer_state::TranscriptState;
+use crate::message_fact_render::MessageFactHeading;
+
+/// Width-independent content retained for a compact external notification.
+pub(super) enum ExternalMessageHeading {
+    /// Ordinary extension-origin or delegated prompt projection.
+    Text(String),
+    /// Canonical message metadata with independently fitting fields.
+    Fact(MessageFactHeading),
+}
 
 /// An external message's two display projections retained for mode changes.
 pub(super) struct ExternalMessageBlockEntry {
@@ -14,7 +23,7 @@ pub(super) struct ExternalMessageBlockEntry {
     /// Position-stable block in its owning transcript.
     pub(super) block_id: tau_cli_term::BlockId,
     /// Escaped heading with optional copyable metadata, never message payload.
-    pub(super) compact: String,
+    pub(super) compact: ExternalMessageHeading,
     /// Original verbose projection, including the body.
     pub(super) verbose: String,
     /// Lower-priority metadata that yields to the compact heading.
@@ -36,18 +45,22 @@ impl EventRenderer {
         } else {
             MessageFactTargetContext::Explicit
         };
-        let Some(verbose) = render(event, target_context, true) else {
+        let Some((compact, verbose)) = render(event, target_context) else {
             return false;
         };
-        let compact = render(event, target_context, false)
-            .expect("both projections recognize the same message facts");
         let queue_owner = target_agent_id(event).and_then(|target| match target {
             MessageFactTarget::Valid(agent) => {
                 tau_proto::QueuedContextItem::from_event(event).map(|item| (agent, item))
             }
             MessageFactTarget::Invalid => None,
         });
-        self.print_external_message("message-fact", compact, verbose, None, queue_owner);
+        self.print_external_message(
+            "message-fact",
+            ExternalMessageHeading::Fact(compact),
+            verbose,
+            None,
+            queue_owner,
+        );
         true
     }
 
@@ -55,7 +68,7 @@ impl EventRenderer {
     pub(super) fn print_external_message(
         &mut self,
         label: &str,
-        compact: String,
+        compact: ExternalMessageHeading,
         verbose: String,
         compact_detail: Option<String>,
         queue_owner: Option<(tau_proto::AgentId, tau_proto::QueuedContextItem)>,
@@ -89,43 +102,70 @@ impl EventRenderer {
         verbose: &str,
         queue_owner: Option<&(tau_proto::AgentId, tau_proto::QueuedContextItem)>,
     ) -> tau_cli_term::StyledBlock {
-        self.external_message_block_with_detail(compact, verbose, None, queue_owner)
+        self.external_message_block_with_detail(
+            &ExternalMessageHeading::Text(compact.to_owned()),
+            verbose,
+            None,
+            queue_owner,
+        )
     }
 
     /// Lays out inline detail with lower priority and copyable metadata below
     /// the adaptive compact heading.
     pub(super) fn external_message_block_with_detail(
         &self,
-        compact: &str,
+        compact: &ExternalMessageHeading,
         verbose: &str,
         compact_detail: Option<&str>,
         queue_owner: Option<&(tau_proto::AgentId, tau_proto::QueuedContextItem)>,
     ) -> tau_cli_term::StyledBlock {
-        use tau_cli_term::resolve::themed_block;
+        use tau_cli_term::resolve::{resolve, themed_block};
         use tau_cli_term::{
             PriorityLine, PriorityLineAlignment, PriorityLinePriority, PriorityLineTruncation,
         };
 
         use super::prompt_projection::{append_queued_marker, queued_marker};
 
-        let queued =
-            queue_owner.is_some_and(|(agent, item)| self.context_item_is_queued(agent, item));
-        let (compact_heading, compact_body) = compact.split_once('\n').unwrap_or((compact, ""));
-        let mut block = self.submitted_message_fact_block(
-            if self.presentation.verbose_mode {
-                verbose
-            } else {
-                compact_heading
-            }
-            .to_owned(),
-        );
+        let queued_marker = queue_owner
+            .filter(|(agent, item)| self.context_item_is_queued(agent, item))
+            .map(|_| queued_marker(&self.resources.theme, self.presentation.osc8_links));
+        let (compact_heading, compact_body) = match compact {
+            ExternalMessageHeading::Text(text) => text.split_once('\n').unwrap_or((text, "")),
+            ExternalMessageHeading::Fact(_) => ("", ""),
+        };
+        let mut block = self.submitted_message_fact_block(if self.presentation.verbose_mode {
+            verbose.to_owned()
+        } else if let ExternalMessageHeading::Fact(heading) = compact {
+            heading.text()
+        } else {
+            compact_heading.to_owned()
+        });
         let mut line = PriorityLine::new();
-        line.push_truncated(
-            PriorityLinePriority::new(1),
-            PriorityLineAlignment::Left,
-            block.content.clone(),
-            PriorityLineTruncation::new(1, usize::MAX),
-        );
+        if !self.presentation.verbose_mode {
+            match compact {
+                ExternalMessageHeading::Text(_) => line.push_truncated(
+                    PriorityLinePriority::new(1),
+                    PriorityLineAlignment::Left,
+                    block.content.clone(),
+                    PriorityLineTruncation::new(1, usize::MAX),
+                ),
+                ExternalMessageHeading::Fact(heading) => {
+                    let theme = &self.resources.theme;
+                    let body = resolve(theme, tau_themes::names::SYSTEM_INFO);
+                    let inherited =
+                        |name| crate::tool_render::overlay_style(body, resolve(theme, name));
+                    line = heading.layout_line(
+                        tau_cli_term::Span::new(
+                            self.resources.markers.message.as_str(),
+                            inherited(tau_themes::names::PROMPT_MARKER_SUBMITTED),
+                        ),
+                        body,
+                        inherited(tau_themes::names::MARKDOWN_CODE),
+                        queued_marker.as_ref(),
+                    );
+                }
+            }
+        }
         if let Some(detail) = compact_detail {
             let detail = themed_block(
                 &self.resources.theme,
@@ -139,14 +179,15 @@ impl EventRenderer {
                 PriorityLineTruncation::new(1, usize::MAX),
             );
         }
-        if queued {
-            let marker = queued_marker(&self.resources.theme, self.presentation.osc8_links);
+        if let Some(marker) = queued_marker {
             append_queued_marker(&mut block.content, marker.clone());
-            line.push_attached(
-                PriorityLinePriority::new(0),
-                PriorityLineAlignment::Left,
-                marker,
-            );
+            if matches!(compact, ExternalMessageHeading::Text(_)) {
+                line.push_attached(
+                    PriorityLinePriority::new(0),
+                    PriorityLineAlignment::Left,
+                    marker,
+                );
+            }
         }
         if self.presentation.verbose_mode {
             block

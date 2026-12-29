@@ -3437,7 +3437,7 @@ fn compact_external_messages_reproject_without_payloads() {
             if width == 120 {
                 assert!(
                     compact.iter().any(|line| line.trim_end()
-                        == "■ External `std-rostra` message from \"Rostra following timeli…\" in \"Rostra following\""),
+                        == "■ External `std-rostra` message from \"Rostra following timeline\" in \"Rostra following\""),
                     "{compact:?}"
                 );
             }

@@ -8,6 +8,7 @@ fn view(count: usize, selected: Option<usize>) -> CompletionView {
                 description: "description".to_owned(),
                 replacement: format!("item-{i}"),
                 cursor: format!("item-{i}").len(),
+                middle_fit_label: false,
                 acceptance: None,
             })
             .collect(),
@@ -53,6 +54,7 @@ fn long_candidates_are_truncated_to_one_terminal_row() {
             description: "directory".to_owned(),
             replacement: String::new(),
             cursor: 0,
+            middle_fit_label: false,
             acceptance: None,
         }],
         selected: None,
@@ -73,6 +75,7 @@ fn emoji_candidates_are_truncated_by_grapheme_width() {
             description: "👩‍💻x".to_owned(),
             replacement: String::new(),
             cursor: 0,
+            middle_fit_label: false,
             acceptance: None,
         }],
         selected: None,
@@ -93,6 +96,7 @@ fn very_narrow_completion_menu_does_not_wrap() {
             description: "description".to_owned(),
             replacement: String::new(),
             cursor: 0,
+            middle_fit_label: false,
             acceptance: None,
         }],
         selected: None,
@@ -102,4 +106,67 @@ fn very_narrow_completion_menu_does_not_wrap() {
 
     assert_eq!(text.lines().count(), 1);
     assert!(display_width(text.as_str()) <= 3, "{text:?}");
+}
+
+/// The menu owns width-dependent abbreviation, not the command or insertion
+/// path. Narrow rows distinguish common prefixes while keeping previews
+/// aligned.
+#[test]
+fn identity_completions_fit_both_ends_without_changing_replacements() {
+    for (command, first, second) in [
+        (
+            ":prompt respond",
+            "very-long-agent-name-for-completion/172",
+            "very-long-agent-name-for-completion/173",
+        ),
+        (
+            ":blob export clipboard",
+            "aabbccddeeff0011223344fe",
+            "aabbccddeeff0011223344ff",
+        ),
+    ] {
+        let data = CompletionData::new();
+        data.set_arg_completions(
+            CommandName::new(command),
+            vec![
+                CompletionItem::new(first, "first preview with a larger payload")
+                    .with_middle_fit_label(),
+                CompletionItem::new(second, "next preview").with_middle_fit_label(),
+            ],
+        );
+        let buffer = format!("{command} ");
+        let view = CompletionView {
+            candidates: build_candidates(&[], &data, &buffer, buffer.len()),
+            selected: Some(0),
+        };
+        let wide = block_text(&render_menu_block(&view, &Theme::new(), 100, 24));
+        let narrow = block_text(&render_menu_block(&view, &Theme::new(), 33, 24));
+        for (i, (value, description)) in
+            [(first, "first"), (second, "next")].into_iter().enumerate()
+        {
+            let suffix = &value[value.len() - 4..];
+            assert!(wide.contains(&format!("{value} ")), "{wide}");
+            let row = narrow.lines().nth(i).expect("visible candidate");
+            assert!(row.contains(&format!("{suffix}  {description}")), "{row}");
+            assert!(row.contains('…') && display_width(row) <= 33, "{row}");
+            assert_eq!(view.candidates[i].replacement, format!("{buffer}{value}"));
+            assert_eq!(view.candidates[i].cursor, buffer.len() + value.len());
+        }
+        assert_eq!(
+            narrow
+                .lines()
+                .next()
+                .expect("first candidate")
+                .find("first"),
+            narrow
+                .lines()
+                .nth(1)
+                .expect("second candidate")
+                .find("next")
+        );
+        assert_eq!(
+            block_text(&render_menu_block(&view, &Theme::new(), 100, 24)),
+            wide
+        );
+    }
 }

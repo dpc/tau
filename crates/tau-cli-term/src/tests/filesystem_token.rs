@@ -140,6 +140,7 @@ fn leading_absolute_path_completes_from_remote_cache() {
             description: "remote · file".to_owned(),
             replacement: "/elsewhere/alpha.txt".to_owned(),
             cursor: "/elsewhere/alpha.txt".len(),
+            middle_fit_label: false,
             acceptance: None,
         }]
     }));

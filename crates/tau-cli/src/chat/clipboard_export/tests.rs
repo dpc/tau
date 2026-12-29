@@ -340,13 +340,7 @@ fn completion_rejects_old_prefix_and_keeps_full_keys() {
         std::thread::yield_now();
     };
     assert_eq!(rows[0].value, key.as_str());
-    assert!(
-        rows[0]
-            .label
-            .as_ref()
-            .expect("abbreviated label")
-            .contains('…')
-    );
+    assert!(rows[0].label.is_none());
     assert_eq!(rows[0].description, "14 bytes");
     for input in ["tau-blob:a", "<tau-blob:a"] {
         let rows = complete(&[input]);

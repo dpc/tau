@@ -1,5 +1,8 @@
 //! Priority-based single-line layout.
 
+use std::ops::Range;
+
+use crate::middle_fit::retained_ends;
 use crate::style::{is_line_break_grapheme, push_grapheme_cells, visit_styled_graphemes};
 use crate::{Cell, Style, StyledText};
 
@@ -80,11 +83,25 @@ pub enum PriorityLineAlignment {
     Right,
 }
 
+/// A middle-truncatable value whose surrounding syntax must survive intact.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PriorityLineField {
+    /// Fixed text before the value, including any leading separator.
+    pub prefix: StyledText,
+    /// Text that may be shortened independently of the surrounding syntax.
+    pub value: StyledText,
+    /// Fixed text after the value.
+    pub suffix: StyledText,
+    /// Sorted, nonoverlapping byte ranges in the concatenated value that must
+    /// not be cut, such as visible escape sequences.
+    pub unbreakable: Vec<Range<usize>>,
+}
+
 /// One independently hideable item in a [`PriorityLine`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PriorityLineItem {
     /// Styled content retained or hidden as one unit.
-    content: StyledText,
+    field: PriorityLineField,
     /// Importance where smaller values are retained before larger values.
     priority: PriorityLinePriority,
     /// Edge group that determines the item's visual placement.
@@ -93,14 +110,20 @@ struct PriorityLineItem {
     truncation: Option<PriorityLineTruncation>,
     /// Whether a retained predecessor in the same group receives a separator.
     separated: bool,
+    /// Other fields with the same group index must survive or drop together.
+    group: Option<usize>,
 }
 
-/// Sanitized cells plus exact source grapheme boundaries for one item.
+/// Sanitized cells and truncation units for one item.
 struct PriorityLineItemCells {
     /// Sanitized styled character cells.
     cells: Vec<Cell>,
-    /// Cell ranges for complete non-line-break grapheme clusters.
-    graphemes: Vec<std::ops::Range<usize>>,
+    /// Cell ranges for complete graphemes or explicit unbreakable units.
+    units: Vec<Range<usize>>,
+    /// Fixed content before the truncatable cells.
+    prefix: Vec<Cell>,
+    /// Fixed content after the truncatable cells.
+    suffix: Vec<Cell>,
 }
 
 /// One internal layout pass and its essential-band outcome.
@@ -147,6 +170,8 @@ pub struct PriorityLine {
     required_through: Option<PriorityLinePriority>,
     /// Style used for one-column separators within edge groups.
     separator_style: Style,
+    /// More concise layout if the essential band cannot fit.
+    fallback: Option<Box<Self>>,
 }
 
 impl PriorityLine {
@@ -170,6 +195,11 @@ impl PriorityLine {
     /// their normal independent truncation and hiding behavior.
     pub fn require_through(&mut self, priority: PriorityLinePriority) {
         self.required_through = Some(priority);
+    }
+
+    /// Uses a more concise line if the required band cannot fit.
+    pub fn set_fallback(&mut self, fallback: Self) {
+        self.fallback = Some(Box::new(fallback));
     }
 
     /// Sets the style for one-column separators between ordinary items.
@@ -230,6 +260,47 @@ impl PriorityLine {
         self.push_item(priority, alignment, content.into(), Some(truncation), false);
     }
 
+    /// Appends a field without a separator, shortening only its value.
+    ///
+    /// Bounds apply to the value only. The prefix and suffix survive together
+    /// with the value, or the entire field disappears by priority.
+    pub fn push_truncated_field(
+        &mut self,
+        priority: PriorityLinePriority,
+        alignment: PriorityLineAlignment,
+        field: PriorityLineField,
+        truncation: PriorityLineTruncation,
+    ) {
+        self.push_truncated_field_group(priority, alignment, [field], truncation);
+    }
+
+    /// Appends attached fields that fit independently but drop together.
+    ///
+    /// Every field uses the supplied value width bounds. The entire group
+    /// disappears if its retained minimum does not fit.
+    pub fn push_truncated_field_group(
+        &mut self,
+        priority: PriorityLinePriority,
+        alignment: PriorityLineAlignment,
+        fields: impl IntoIterator<Item = PriorityLineField>,
+        truncation: PriorityLineTruncation,
+    ) {
+        let group = Some(self.items.len());
+        for field in fields {
+            if field.prefix.is_empty() && field.value.is_empty() && field.suffix.is_empty() {
+                continue;
+            }
+            self.items.push(PriorityLineItem {
+                field,
+                priority,
+                alignment,
+                truncation: Some(truncation),
+                separated: false,
+                group,
+            });
+        }
+    }
+
     /// Stores one nonempty item with its optional truncation policy.
     fn push_item(
         &mut self,
@@ -243,11 +314,15 @@ impl PriorityLine {
             return;
         }
         self.items.push(PriorityLineItem {
-            content,
+            field: PriorityLineField {
+                value: content,
+                ..PriorityLineField::default()
+            },
             priority,
             alignment,
             truncation,
             separated,
+            group: None,
         });
     }
 
@@ -263,7 +338,7 @@ impl PriorityLine {
         let cells: Vec<PriorityLineItemCells> = self
             .items
             .iter()
-            .map(|item| item_cells(&item.content))
+            .map(|item| item_cells(&item.field))
             .collect();
         let mut allocations: Vec<usize> = self
             .items
@@ -273,9 +348,12 @@ impl PriorityLine {
             .collect();
         let retained = minimum_retention(&self.items, &allocations, width);
         if !required_items_retained(&self.items, &retained, self.required_through) {
-            return PriorityLineLayout {
-                row: std::iter::repeat_n(fill, width).collect(),
-                required_items_fit: false,
+            return match &self.fallback {
+                Some(fallback) => fallback.layout_with_fill(width, fill),
+                None => PriorityLineLayout {
+                    row: std::iter::repeat_n(fill, width).collect(),
+                    required_items_fit: false,
+                },
             };
         }
 
@@ -350,7 +428,15 @@ fn minimum_retention(items: &[PriorityLineItem], allocations: &[usize], width: u
         else {
             break;
         };
-        retained[index] = false;
+        if let Some(group) = items[index].group {
+            for (item, retained) in items.iter().zip(&mut retained) {
+                if item.group == Some(group) {
+                    *retained = false;
+                }
+            }
+        } else {
+            retained[index] = false;
+        }
     }
     retained
 }
@@ -373,17 +459,19 @@ fn required_items_retained(
 }
 
 fn minimum_item_width(item: &PriorityLineItem, cells: &PriorityLineItemCells) -> usize {
-    item.truncation.map_or_else(
-        || cells_width(&cells.cells),
-        |truncation| truncation.min_width().min(cells_width(&cells.cells)),
-    )
+    cells.affix_width()
+        + item.truncation.map_or_else(
+            || cells_width(&cells.cells),
+            |truncation| truncation.min_width().min(cells_width(&cells.cells)),
+        )
 }
 
 fn maximum_item_width(item: &PriorityLineItem, cells: &PriorityLineItemCells) -> usize {
-    item.truncation.map_or_else(
-        || cells_width(&cells.cells),
-        |truncation| truncation.max_width().min(cells_width(&cells.cells)),
-    )
+    cells.affix_width()
+        + item.truncation.map_or_else(
+            || cells_width(&cells.cells),
+            |truncation| truncation.max_width().min(cells_width(&cells.cells)),
+        )
 }
 
 fn allocated_width(
@@ -439,21 +527,22 @@ fn group_cells(
         if needs_separator && item.separated {
             cells.push(Cell::new(' ', separator_style));
         }
-        cells.extend(middle_truncated_cells(
-            &item_cells[index],
-            allocations[index],
-        ));
+        let item_cells = &item_cells[index];
+        cells.extend_from_slice(&item_cells.prefix);
+        cells.extend(middle_truncated_cells(item_cells, allocations[index]));
+        cells.extend_from_slice(&item_cells.suffix);
         needs_separator = true;
     }
     cells
 }
 
 fn rendered_item_width(cells: &PriorityLineItemCells, width: usize) -> usize {
-    cells_width(&middle_truncated_cells(cells, width))
+    cells.affix_width() + cells_width(&middle_truncated_cells(cells, width))
 }
 
 fn middle_truncated_cells(item: &PriorityLineItemCells, width: usize) -> Vec<Cell> {
     let cells = &item.cells;
+    let width = width.saturating_sub(item.affix_width());
     if cells_width(cells) <= width {
         return cells.clone();
     }
@@ -461,59 +550,17 @@ fn middle_truncated_cells(item: &PriorityLineItemCells, width: usize) -> Vec<Cel
         return Vec::new();
     }
 
-    let graphemes = &item.graphemes;
-    let content_budget = width - 1;
-    let prefix_budget = content_budget.div_ceil(2);
-    let suffix_budget = content_budget / 2;
-    let mut prefix_end = 0;
-    let mut prefix_width = 0;
-    while prefix_end < graphemes.len() {
-        let range = &graphemes[prefix_end];
-        let grapheme_width = cells_width(&cells[range.clone()]);
-        if prefix_budget < prefix_width + grapheme_width {
-            break;
-        }
-        prefix_width += grapheme_width;
-        prefix_end += 1;
-    }
-
-    let mut suffix_start = graphemes.len();
-    let mut suffix_width = 0;
-    while prefix_end < suffix_start {
-        let range = &graphemes[suffix_start - 1];
-        let grapheme_width = cells_width(&cells[range.clone()]);
-        if suffix_budget < suffix_width + grapheme_width {
-            break;
-        }
-        suffix_width += grapheme_width;
-        suffix_start -= 1;
-    }
-
-    let mut spare = content_budget.saturating_sub(prefix_width + suffix_width);
-    while prefix_end < suffix_start {
-        let prefix_range = &graphemes[prefix_end];
-        let next_prefix_width = cells_width(&cells[prefix_range.clone()]);
-        if next_prefix_width <= spare {
-            spare -= next_prefix_width;
-            prefix_end += 1;
-            continue;
-        }
-        let suffix_range = &graphemes[suffix_start - 1];
-        let next_suffix_width = cells_width(&cells[suffix_range.clone()]);
-        if next_suffix_width <= spare {
-            spare -= next_suffix_width;
-            suffix_start -= 1;
-            continue;
-        }
-        break;
-    }
-
-    let prefix_cell_end = graphemes
-        .get(prefix_end)
-        .map_or(cells.len(), |range| range.start);
-    let suffix_cell_start = graphemes
-        .get(suffix_start)
-        .map_or(cells.len(), |range| range.start);
+    let units = &item.units;
+    let (prefix_end, suffix_start) = retained_ends(units.len(), width - 1, |index| {
+        cells_width(&cells[units[index].clone()])
+    });
+    let offset = |index| {
+        units
+            .get(index)
+            .map_or(cells.len(), |range: &Range<usize>| range.start)
+    };
+    let prefix_cell_end = offset(prefix_end);
+    let suffix_cell_start = offset(suffix_start);
     let marker_style = cells
         .get(prefix_cell_end)
         .or_else(|| cells.get(suffix_cell_start))
@@ -526,18 +573,44 @@ fn middle_truncated_cells(item: &PriorityLineItemCells, width: usize) -> Vec<Cel
     out
 }
 
-fn item_cells(content: &StyledText) -> PriorityLineItemCells {
+impl PriorityLineItemCells {
+    fn affix_width(&self) -> usize {
+        cells_width(&self.prefix) + cells_width(&self.suffix)
+    }
+}
+
+fn item_cells(field: &PriorityLineField) -> PriorityLineItemCells {
     let mut cells = Vec::new();
-    let mut graphemes = Vec::new();
-    visit_styled_graphemes(content.spans(), |grapheme, style, hyperlink| {
+    let mut units: Vec<Range<usize>> = Vec::new();
+    let mut ranges = field.unbreakable.iter().peekable();
+    let mut source_end = 0;
+    visit_styled_graphemes(field.value.spans(), |grapheme, style, hyperlink| {
+        let source_start = source_end;
+        source_end += grapheme.len();
         if is_line_break_grapheme(grapheme) {
             return;
         }
+        while ranges.peek().is_some_and(|range| range.end <= source_start) {
+            ranges.next();
+        }
         let start = cells.len();
         push_grapheme_cells(&mut cells, grapheme, style, hyperlink);
-        graphemes.push(start..cells.len());
+        if let Some(last) = units.last_mut()
+            && ranges
+                .peek()
+                .is_some_and(|range| range.start < source_start)
+        {
+            last.end = cells.len();
+        } else {
+            units.push(start..cells.len());
+        }
     });
-    PriorityLineItemCells { cells, graphemes }
+    PriorityLineItemCells {
+        cells,
+        units,
+        prefix: field.prefix.to_cells(),
+        suffix: field.suffix.to_cells(),
+    }
 }
 
 fn cells_width(cells: &[Cell]) -> usize {
