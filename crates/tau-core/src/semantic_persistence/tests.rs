@@ -1278,10 +1278,34 @@ fn agent_history_prefix_excludes_unwritten_and_rolled_back_suffixes() {
             .expect("unchanged readable prefix"),
         first_records,
     );
+    // Even an unpinned sweep after rollback must keep the failed head.
+    let accepted = store.agent_events(agent_id.as_str()).expect("accepted");
+    store
+        .evict_agent_history(&agent_id, None)
+        .expect("sweep after rollback");
+    assert_eq!(
+        store
+            .agent_history_pin_usage(&agent_id, 1)
+            .expect("suffix")
+            .1,
+        1
+    );
+    assert!(!owner.drain_operational_status().agent_history_readable);
     backend.fail_writes.store(false, Ordering::SeqCst);
     assert_eq!(
         owner.wait_for_latest_durability_for_test(Duration::from_secs(2)),
         DurabilityBarrierOutcome::Durable,
+    );
+    assert!(owner.drain_operational_status().agent_history_readable);
+    store
+        .evict_agent_history(&agent_id, Some(1))
+        .expect("pinned sweep");
+    store
+        .install_agent_history_prefix(original.prefetch().expect("read original"))
+        .expect("merge retried head");
+    assert_eq!(
+        store.agent_events(agent_id.as_str()).expect("installed"),
+        accepted
     );
     assert_eq!(
         original.read().expect("old prefix remains finite"),

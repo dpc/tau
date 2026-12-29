@@ -1,5 +1,7 @@
 //! Cold-cache handoff and pin-aware lifecycle eviction cuts.
 
+mod protection;
+
 use std::collections::{HashMap, HashSet};
 
 use super::lifecycle::connect_handshaking_tool;
@@ -42,6 +44,10 @@ impl ReadCut {
     }
 
     fn finish(self, h: &mut Harness) {
+        h.complete_history_read(self.receive());
+    }
+
+    fn receive(&self) -> crate::history_reader::HistoryReadCompleted {
         self.release.send(()).expect("release");
         let HarnessEvent::Command(HarnessCommand::HistoryReadCompleted(completed)) = self
             .completion
@@ -50,7 +56,7 @@ impl ReadCut {
         else {
             panic!("unexpected completion");
         };
-        h.complete_history_read(*completed);
+        *completed
     }
 }
 
@@ -1701,7 +1707,7 @@ fn cold_history_startup_pin_survives_progress_and_agent_retirement() {
     };
     wait_for_session_unlock(td.path(), "s1");
     let protected = agent.clone();
-    let mut h = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
+    let h = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
         "s1",
         td.path(),
         tau_proto::SessionStartReason::Resume,
@@ -1712,6 +1718,18 @@ fn cold_history_startup_pin_survives_progress_and_agent_retirement() {
                     .agent_store
                     .agent_history_is_evicted(&protected)
             );
+            // Force a fresh written edge regardless of what construction
+            // already observed, then consume it before enablement.
+            h.session_runtime
+                .agent_store
+                .append_agent_event(protected.as_str(), None, metadata(&protected, "startup"))
+                .expect("startup append");
+            let owner = h.session_runtime.persistence_owner.as_ref().expect("owner");
+            assert_eq!(
+                owner.wait_for_latest_durability_for_test(Duration::from_secs(2)),
+                tau_core::DurabilityBarrierOutcome::Durable
+            );
+            assert!(owner.drain_operational_status().agent_history_readable);
             h.observe_semantic_persistence_progress();
             h.retire_history_load(&protected);
             h.begin_history_preparation(&protected);
@@ -1725,7 +1743,6 @@ fn cold_history_startup_pin_survives_progress_and_agent_retirement() {
         })),
     )
     .expect("resumed harness");
-    h.evict_eligible_history();
     assert!(
         h.session_runtime
             .agent_store
@@ -1733,6 +1750,21 @@ fn cold_history_startup_pin_survives_progress_and_agent_retirement() {
         "the successful initialization tail releases startup without another write"
     );
     assert!(h.runtime_io.publication.pending_error.is_none());
+}
+
+fn discovery(load: &tau_proto::SessionAgentLoaded) -> tau_proto::AgentInitializationContextSet {
+    tau_proto::AgentInitializationContextSet {
+        discovery_items: Vec::new(),
+        discovery_revision: 0,
+        discovery_refreshes: Vec::new(),
+        discovery_diagnostics: Vec::new(),
+        session_id: load.session_id.clone(),
+        agent_id: load.agent_id.clone(),
+        agent_initialization_id: load.agent_initialization_id.clone(),
+        agents_message: None,
+        effective_skills: Vec::new(),
+        agents_files: Vec::new(),
+    }
 }
 
 /// Nested preparation, load reaction and discovery protect independently, and
@@ -1749,18 +1781,8 @@ fn cold_history_lifecycle_pins_release_only_their_exact_owner() {
         agent_initialization_id: "current-init".parse().expect("initialization"),
         ephemeral: false,
     };
-    let mut context = tau_proto::AgentInitializationContextSet {
-        discovery_items: Vec::new(),
-        discovery_revision: 0,
-        discovery_refreshes: Vec::new(),
-        discovery_diagnostics: Vec::new(),
-        session_id: load.session_id.clone(),
-        agent_id: agent.clone(),
-        agent_initialization_id: "stale-init".parse().expect("initialization"),
-        agents_message: None,
-        effective_skills: Vec::new(),
-        agents_files: Vec::new(),
-    };
+    let mut context = discovery(&load);
+    context.agent_initialization_id = "stale-init".parse().expect("initialization");
     h.begin_history_load(&load);
     h.begin_history_preparation(&agent);
     h.begin_history_preparation(&agent);

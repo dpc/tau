@@ -1,3 +1,5 @@
+mod frontier;
+
 use std::cell::Cell;
 use std::collections::VecDeque;
 #[cfg(unix)]
@@ -519,14 +521,20 @@ fn managed_history_cache_rejects_stale_completion_and_missing_suffix() {
         .prepare_existing_agent(agent_id.as_str())
         .expect("new lease");
     let recovered = store.agent_events(agent_id.as_str()).expect("recovered");
+    store
+        .evict_agent_history(&agent_id, None)
+        .expect("cold replacement");
     assert!(matches!(
         store.install_agent_history_prefix(stale),
         Err(AgentStoreError::Persistence(
             PersistenceAdmissionError::StaleLease
         ))
     ));
+    assert!(store.agent_history_is_evicted(&agent_id));
     assert_eq!(
-        store.agent_events(agent_id.as_str()).expect("unchanged"),
+        store
+            .snapshot_agent_events_for_test(agent_id.as_str())
+            .expect("unchanged"),
         recovered
     );
 }
