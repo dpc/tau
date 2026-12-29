@@ -11,7 +11,7 @@ usage() {
 route=$2
 mode=$5
 eval_require_commands jq cargo rustc diff env rm tee timeout
-candidate=$(eval_resolve_binary "$1" "$mode")
+candidate=$(eval_resolve_binary "$1")
 forwarded=$(cd "${TAU_FORWARDED_CONFIG_DIR:?Expected forwarded provider}" && pwd -P)
 timeout=${TEAM_TIMEOUT:-1200s}
 task "$3"

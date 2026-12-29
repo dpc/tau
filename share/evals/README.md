@@ -9,9 +9,9 @@ Use `false` for traditional tools or `hybrid` for traditional tools plus `exec`.
 With `true`, agents call `exec` and native controls directly if their role grants
 them. They call provider-hosted search directly if web policy selects it and use
 the Python catalog for other eligible tools.
-Pass the native Tau binary from the build or package, not
-a shell launcher. Symlinks to the binary work. For `true` or `hybrid`, the
-runner checks for an executable `tau-codemode-worker` beside that binary.
+Pass the path to the native Tau binary from your build or package. You can use
+a symlink to the binary, but not a shell launcher. For `true` or `hybrid`, use
+a standard build, which includes code mode.
 Use Bash, jq, GNU coreutils, and GNU tar. If tools differ by route, check the tool
 declarations and use the shell entry named for that route.
 
@@ -20,8 +20,8 @@ Record any tools that strict codemode cannot reach. On builds that support
 in each mode of the default parallel case. Use `incident` to compare lookup
 overlap and `pages` to compare reduction across dependent lookups.
 
-For a paired comparison, hold the binary, worker, provider route, case or
-variant, and extra flags such as `--scope` fixed. From this directory:
+For both runs in a pair, use the same binary, provider route, case or variant,
+and extra flags such as `--scope`. Run both commands from this directory:
 
 ```bash
 candidate=/absolute/path/to/tau
@@ -51,9 +51,8 @@ Neither `--nested=isolated` alone nor setting `TMPDIR` isolates literal
 Before comparing results, check `run.json` beside `nested.yaml`. Look there for
 the runner's mode, route, effort setting (`null` uses the candidate default),
 timeout, scope flag, and case or variant. The file also records hashes of the
-binary, the sibling worker if present, the suite and shared runner files, and
-the exact task input (`task.txt`). `fixture_base_revision` records Git `HEAD`
-for a tracked checkout. Use `fixture_sha256` to identify the actual files,
+binary, the suite and shared runner files, and the exact task input
+(`task.txt`). `fixture_base_revision` records Git `HEAD` for a tracked checkout. Use `fixture_sha256` to identify the actual files,
 including local edits, or to compare installed or copied fixtures.
 
 Check `tau-exit-status` for Tau's return code if Tau ran, and

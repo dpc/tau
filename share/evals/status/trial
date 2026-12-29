@@ -24,7 +24,7 @@ eval_require_commands jq cmp tee
 if [[ $eval_scope == true ]]; then
     eval_require_commands curl sleep
 fi
-candidate=$(eval_resolve_binary "$candidate" "$eval_mode") || exit 2
+candidate=$(eval_resolve_binary "$candidate") || exit 2
 
 unset TAU_MODEL_ALIASES
 forwarded=$(CDPATH='' cd -- "${TAU_FORWARDED_CONFIG_DIR:?Run in a shell with a forwarded Tau provider}" && pwd -P)

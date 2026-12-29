@@ -37,8 +37,8 @@ need the network during setup.
 
 ## Run one live trial
 
-Use a forwarded provider (`TAU_FORWARDED_CONFIG_DIR`) and a native binary
-with the worker alongside it. See [Compare tool modes](../README.md).
+Use a forwarded provider (`TAU_FORWARDED_CONFIG_DIR`) and a native Tau
+binary that includes code mode. See [Compare tool modes](../README.md).
 Each trial uses provider tokens.
 
 ```bash
@@ -100,8 +100,8 @@ success, both checks passing and test edits. Record team adherence separately.
 
 Run trials one at a time. For each model and task, collect at least three
 fresh pairs in this order: false/true, true/false, false/true. That makes at
-least 12 trials per model across the two tasks. Keep pilot runs separate. Check
-fixture, prompt and binary hashes before comparing arms.
+least 12 trials per model across the two tasks. Keep pilot runs separate. Before comparing
+arms, check the fixture, prompt, and binary hashes.
 
 For each model and task, report each pair and the median paired deltas for
 wall time, cost, tokens, prompts, turns and tool calls. Include descendant

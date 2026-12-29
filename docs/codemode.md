@@ -1,13 +1,15 @@
 # Code mode (`exec`)
 
-The `tau-with-codemode` Nix package bundles the Python and Scheme workers beside Tau. To build from
-source, use Rust 1.98 or newer and run
-`cargo build --release -p dpc-tau-codemode-worker --features monty-worker,scheme-worker`.
-Install `tau-codemode-worker` (Python), `tau-codemode-worker-scheme` (Scheme), or both next to the harness executable. Tau starts the
-selected worker only from that location; it does not search the agent workdir or `PATH`.
-Install the worker and harness from the same build.
+The standard `tau` binary includes restricted Python and experimental Scheme.
+When a snippet needs a new VM, Tau runs its own executable in a separate worker
+process, so you don’t need a second binary. Code mode is off by default.
 
-To try codemode in selected sessions, add this harness profile:
+To build from source, use Rust 1.98 or newer and run
+`cargo build --release -p dpc-tau --bin tau`. Add `--no-default-features`
+to omit both interpreters. With that build, Tau rejects code mode `exec` calls without
+looking for a worker on `PATH` or beside its executable.
+
+To enable code mode in selected sessions, add this harness profile:
 
 ```yaml
 profiles:
@@ -65,7 +67,7 @@ keeps the recovered model and selects its code mode using the new startup policy
 
 Each rule can specify `interpreter: python` (default) or `interpreter: scheme`.
 Scalar policies use Python. A live continuation keeps its interpreter.
-If the selected worker is missing, the call fails without falling back to the other interpreter.
+Tau does not substitute one interpreter for the other.
 Named VMs are local to an agent and language. Switching languages leaves the
 previous VM and its nested calls intact. Switch back to reuse live globals and
 tool futures or handles. Both languages count toward the same limits.
@@ -547,13 +549,12 @@ Display overflow alone does not raise `MemoryError`. If VM memory is low, the wo
 
 ## Tests
 
-Look for `codemode` when searching for the `exec` implementation and tests. For harness tests that exercise model calls through the real worker, see [`crates/tau-harness/src/harness/tests/dispatch/codemode.rs`](../crates/tau-harness/src/harness/tests/dispatch/codemode.rs). Build the debug workers first so the harness tests can find them beside their target profile:
+Search for `codemode` to find the `exec` implementation and tests. For harness tests that exercise model calls through the real worker, see [`crates/tau-harness/src/harness/tests/dispatch/codemode.rs`](../crates/tau-harness/src/harness/tests/dispatch/codemode.rs). Build the debug Tau binary before running the harness and end-to-end tests:
 
 ```sh
-cargo build -p dpc-tau-codemode-worker --features monty-worker,scheme-worker
-cargo nextest run -p dpc-tau-harness --features codemode-integration-tests -E 'test(/::codemode::/)'
 cargo build -p dpc-tau --bin tau
+cargo nextest run -p dpc-tau-harness --features codemode-integration-tests -E 'test(/::codemode::/)'
 cargo nextest run -p dpc-tau-e2e-tests --features codemode-integration-tests --test deterministic_provider -E 'test(owned_project_skill) | test(nested_message_receipts)'
 ```
 
-For worker protocol and interpreter tests, see [`scheme_session.rs`](../crates/tau-codemode-worker/tests/scheme_session.rs), [`crates/tau-codemode-worker/tests/session.rs`](../crates/tau-codemode-worker/tests/session.rs) and [`crates/tau-codemode-worker/src/tests.rs`](../crates/tau-codemode-worker/src/tests.rs). Run the worker tests with `cargo nextest run -p dpc-tau-codemode-worker --features monty-worker,scheme-worker`.
+For worker protocol and interpreter tests, see [`scheme_session.rs`](../crates/tau/tests/codemode/scheme_session.rs), [`session.rs`](../crates/tau/tests/codemode/session.rs) and [`crates/tau-codemode-worker/src/tests.rs`](../crates/tau-codemode-worker/src/tests.rs). Run the worker tests with `cargo nextest run -p dpc-tau -p dpc-tau-codemode-worker -E 'binary(codemode_python) | binary(codemode_scheme) | package(dpc-tau-codemode-worker)'`.

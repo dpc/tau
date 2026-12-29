@@ -2019,9 +2019,9 @@ tau message --wait-response 'SESSION/@AGENT' \
         <div class="feature-body">
           <div><p>Let the model run a short Python or Scheme program to make
             several tool calls, filter their output, and return a concise result.</p>
-            <p>To try optional code mode, look for the <code>tau-with-codemode</code>
-              Nix package, which includes both workers. Code mode runs inside
-              the agent workflow and is separate from the <code>tau exec</code> command.</p>
+            <p>You don’t need a separate binary to try code mode. Enable it in
+              a profile and grant <code>exec</code> to the roles that need it.
+              This tool is separate from the <code>tau exec</code> command.</p>
             <a href="https://github.com/dpc/tau/blob/master/docs/codemode.md">Set up code mode &rarr;</a></div>
           <div class="feature-example"><p>harness.yaml &middot; Python code mode profile</p><pre><code class="language-yaml"><span class="yaml-key">profiles</span>:
   <span class="yaml-key">python</span>:

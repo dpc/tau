@@ -11,9 +11,9 @@ bash trial /absolute/path/to/tau profile/model
 ```
 
 The runner makes live requests, sets effort to 0.5, and defaults to hybrid
-codemode. Put `tau-codemode-worker` beside the binary and make Bash, jq, awk,
-diff, GNU coreutils, and GNU tar available. See [Compare tool modes](../README.md) for
-`--codemode` and the run metadata.
+codemode. Use a standard Tau build. Make Bash, jq, awk, diff, GNU coreutils,
+and GNU tar available. See [Compare tool modes](../README.md) for `--codemode`
+and the run metadata.
 
 For the system-prompt comparison below, keep the route and build mode fixed
 across arms. Compare token counts and cache hits alongside elapsed time.

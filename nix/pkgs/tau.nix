@@ -14,7 +14,6 @@
   buildDirty ? null,
   # SelfCI exercises the same packaging/stamping recipe without release builds.
   buildType ? "release",
-  withCodemode ? false,
 }:
 
 assert buildRevision == null || builtins.stringLength buildRevision == 40;
@@ -22,7 +21,10 @@ assert buildDate == null || builtins.stringLength buildDate == 16;
 assert buildDirty == null || builtins.isBool buildDirty;
 
 let
-  cargoArgs = {
+  # Provenance is patched after compilation. Keep it out of this derivation so
+  # metadata variants share one compilation for each requested profile.
+  unstamped = rustPlatform.buildRustPackage {
+    pname = "tau";
     inherit buildType;
     version = (builtins.fromTOML (builtins.readFile ../../crates/tau/Cargo.toml)).package.version;
 
@@ -37,59 +39,32 @@ let
       ];
     };
 
-    cargoLock = {
-      lockFile = ../../Cargo.lock;
-      # The Monty workspace crates share one Git checkout.
-      outputHashes."monty-1.8.0-beta.2" = "sha256-tsXX/ajWHotjth5b2Bni7KHjW+P/6y1eKXx0vCsMug0=";
+    cargoLock.lockFile = ../../Cargo.lock;
+    doCheck = false;
+
+    cargoBuildFlags = [
+      "--package"
+      "dpc-tau"
+    ];
+
+    env = lib.optionalAttrs (buildType == "debug") {
+      CARGO_TERM_QUIET = "true";
     };
 
-    doCheck = false;
+    nativeBuildInputs = [
+      bbe
+      pkg-config
+    ];
+
+    buildInputs = [
+      aws-lc
+      libgit2
+      zstd
+    ];
   };
-
-  # Provenance is patched after compilation. Keep it out of this derivation so
-  # metadata variants share one compilation for each requested profile.
-  unstamped = rustPlatform.buildRustPackage (
-    cargoArgs
-    // {
-      pname = "tau";
-      cargoBuildFlags = [
-        "--package"
-        "dpc-tau"
-      ];
-
-      env = lib.optionalAttrs (buildType == "debug") {
-        CARGO_TERM_QUIET = "true";
-      };
-
-      nativeBuildInputs = [
-        bbe
-        pkg-config
-      ];
-
-      buildInputs = [
-        aws-lc
-        libgit2
-        zstd
-      ];
-    }
-  );
-
-  codemodeWorker = rustPlatform.buildRustPackage (
-    cargoArgs
-    // {
-      pname = "tau-codemode-worker";
-      cargoBuildFlags = [
-        "--package"
-        "dpc-tau-codemode-worker"
-        "--features"
-        "monty-worker,scheme-worker"
-      ];
-    }
-  );
 in
 stdenv.mkDerivation (finalAttrs: {
-  pname = if withCodemode then "tau-with-codemode" else unstamped.pname;
-  inherit (unstamped) version;
+  inherit (unstamped) pname version;
   dontUnpack = true;
   dontStrip = true;
   nativeBuildInputs = [ bbe ];
@@ -100,11 +75,6 @@ stdenv.mkDerivation (finalAttrs: {
     chmod -R u+w "$out"
     mkdir -p "$out/share"
     cp -r ${../../share} "$out/share/tau"
-    ${lib.optionalString withCodemode ''
-      # Tau finds the worker beside the executable path reported by the OS.
-      install -m755 ${codemodeWorker}/bin/tau-codemode-worker "$out/bin/"
-      install -m755 ${codemodeWorker}/bin/tau-codemode-worker-scheme "$out/bin/"
-    ''}
     runHook postInstall
   '';
 

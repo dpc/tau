@@ -24,7 +24,7 @@ eval_require_commands bash jq awk cat date sleep tee touch
 if [[ ${#eval_positionals[@]} == 0 || ${eval_positionals[0]} == interrupt ]]; then
     eval_require_commands mv timeout
 fi
-candidate=$(eval_resolve_binary "$candidate" true) || exit 2
+candidate=$(eval_resolve_binary "$candidate") || exit 2
 : "${TAU_FORWARDED_CONFIG_DIR:?Run in a shell with a forwarded Tau provider}"
 config=$(cd "$TAU_FORWARDED_CONFIG_DIR" && pwd -P)
 unset TAU_SESSION_ID TAU_MODEL_ALIASES TAU_PROVIDER_ALIASES

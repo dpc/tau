@@ -27,7 +27,7 @@ case $case_name in
     export) eval_require_commands cmp ;;
 esac
 mode=${eval_mode:-hybrid}
-candidate=$(eval_resolve_binary "$candidate" "$mode") || exit 2
+candidate=$(eval_resolve_binary "$candidate") || exit 2
 : "${TAU_FORWARDED_CONFIG_DIR:?Run in a shell with a forwarded Tau provider}"
 TAU_FORWARDED_CONFIG_DIR=$(cd "$TAU_FORWARDED_CONFIG_DIR" && pwd -P)
 unset TAU_MODEL_ALIASES

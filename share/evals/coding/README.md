@@ -31,8 +31,8 @@ graph with cycles. For these repairs, the grader checks code and tests.
 
 Run from this directory (`share/evals/coding` in a checkout or
 `share/tau/evals/coding` in an installed package). You need Bash, jq, Git,
-Python 3, GNU coreutils, and GNU tar. Live trials also need a forwarded Tau provider and
-`tau-codemode-worker` beside the Tau binary.
+Python 3, GNU coreutils, and GNU tar. For live trials, use a forwarded Tau
+provider and a standard Tau binary.
 
 ```bash
 bash trial /absolute/path/to/tau profile/model repair

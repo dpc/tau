@@ -105,8 +105,6 @@ int main(int argc, char **argv) {
 }
 EOF
 ln -s bin/tau "$scratch/tau"
-echo worker >"$scratch/bin/tau-codemode-worker"
-chmod +x "$scratch/bin/tau-codemode-worker"
 printf '#!/usr/bin/env bash\nexit 99\n' >"$scratch/wrapper"
 chmod +x "$scratch/wrapper"
 
@@ -157,7 +155,7 @@ export PATH=$scratch/mock:$PATH
 check_trial() {
     local suite=$1 case_name=$2 mode=$3 effort=$4 timeout=$5 scope=$6
     shift 6
-    local rc=0 trial expected_rc=1 binary_hash worker_hash prompt_hash config_mode=$mode
+    local rc=0 trial expected_rc=1 binary_hash prompt_hash config_mode=$mode
     if [[ $suite == parallel ]]; then expected_rc=23; fi
     if [[ $suite == status && $effort == null ]]; then config_mode=null; fi
     bash "$fixtures/$suite/trial" "$scratch/tau" "$route" "$@" >"$scratch/output" 2>&1 || rc=$?
@@ -184,12 +182,11 @@ check_trial() {
         [[ -x $trial/probe && -x $trial/work/lookup && ! -e $trial/expected.json && ! -e $trial/work/expected.json ]]
     fi
     binary_hash=$(sha256sum <"$scratch/bin/tau")
-    worker_hash=$(sha256sum <"$scratch/bin/tau-codemode-worker")
     prompt_hash=$(sha256sum <"$trial/task.txt")
     jq -e --argjson mode "$mode" --argjson config_mode "$config_mode" \
         --argjson effort "$effort" --argjson scope "$scope" --arg timeout "$timeout" \
         --arg route "$route" --arg suite "$suite" --arg case "$case_name" \
-        --arg binary "${binary_hash%% *}" --arg worker "${worker_hash%% *}" --arg prompt "${prompt_hash%% *}" \
+        --arg binary "${binary_hash%% *}" --arg prompt "${prompt_hash%% *}" \
         --slurpfile config "$trial/nested.yaml" '
         ($config[0] == ({agents: {model: $route}}
             | if $effort != null then .agents.effort = $effort else . end
@@ -197,7 +194,7 @@ check_trial() {
             | if $mode == "hybrid" or $mode == true then .agents.enable_tools = ["exec"] else . end))
         and .suite == $suite and .case == $case and .scope == $scope
         and .codemode == $mode and .route == $route and .effort == $effort and .timeout == $timeout
-        and .binary_sha256 == $binary and .worker_sha256 == $worker and .prompt_sha256 == $prompt
+        and .binary_sha256 == $binary and (has("worker_sha256") | not) and .prompt_sha256 == $prompt
         and (.fixture_sha256 | test("^[0-9a-f]{64}$"))
     ' "$trial/run.json" >/dev/null
     last_fixture_hash=$(jq -er .fixture_sha256 "$trial/run.json")
@@ -400,8 +397,6 @@ TEST_METRICS=ok check_wait_cancel TERM 143 interrupt --metrics-url "$metrics_url
 [[ $(wc -l <"$METRICS_LOG") == 9 ]]
 [[ ! -e $UNEXPECTED_CURL_LOG ]]
 
-mv "$scratch/bin/tau-codemode-worker" "$scratch/bin/disabled-worker"
-reject coding repair --codemode true
 bash "$fixtures/parallel/cascade/check"
 bash "$fixtures/parallel/pages/check"
 bash "$fixtures/parallel/shell-streams/check"

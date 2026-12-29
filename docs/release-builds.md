@@ -19,7 +19,7 @@ not remove the guard while the universal component graph remains in one
 executable. The recorded adoption limits and re-evaluation triggers below are
 evidence for the current profile rather than permanent product requirements.
 
-Ordinary workspace builds require stable Rust 1.97 or newer. The Flakebox
+Ordinary workspace builds require stable Rust 1.98 or newer. The Flakebox
 development shell selects its pinned stable channel and does not require a
 nightly compiler or alternate code-generation backend. The updated Crane
 version requires Nix 2.31.2 or newer for Nix builds.
