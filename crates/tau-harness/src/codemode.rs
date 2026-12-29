@@ -3,9 +3,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,8 +32,7 @@ pub const PYTHON_WORKER_ARG: &str = "__tau-codemode-python";
 /// Private, exact invocation of the process-isolated Scheme interpreter.
 pub const SCHEME_WORKER_ARG: &str = "__tau-codemode-scheme";
 
-static WORKER_EXECUTABLE: std::sync::OnceLock<fn() -> std::io::Result<PathBuf>> =
-    std::sync::OnceLock::new();
+static WORKER_EXECUTABLE: OnceLock<fn() -> std::io::Result<PathBuf>> = OnceLock::new();
 
 /// Declare once at startup that this executable implements both worker modes.
 ///

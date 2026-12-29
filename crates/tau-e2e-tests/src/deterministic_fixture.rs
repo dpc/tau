@@ -1278,7 +1278,7 @@ pub fn register_codemode_workers() {
     tau_harness::register_codemode_workers(|| {
         exact_tau_binary()
             .map(PathBuf::from)
-            .map_err(|error| std::io::Error::other(error.to_string()))
+            .map_err(|error| io::Error::other(error.to_string()))
     });
 }
 

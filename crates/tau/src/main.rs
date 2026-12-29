@@ -1,16 +1,19 @@
+use std::io;
+use std::process::ExitCode;
+
 #[cfg(feature = "codemode")]
 #[global_allocator]
 static ALLOCATOR: tau_codemode_worker::WorkerAllocator = tau_codemode_worker::WorkerAllocator;
 
-fn main() -> std::process::ExitCode {
+fn main() -> ExitCode {
     // Dispatch before config, logging or threads. Only a dedicated child
     // keeps Monty's live-byte counter and worker OOM exit behavior.
     if let Some(result) = worker_invocation() {
         return match result {
-            Ok(()) => std::process::ExitCode::SUCCESS,
+            Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error}");
-                std::process::ExitCode::FAILURE
+                ExitCode::FAILURE
             }
         };
     }
@@ -63,7 +66,7 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn worker_invocation() -> Option<std::io::Result<()>> {
+fn worker_invocation() -> Option<io::Result<()>> {
     use tau_harness::{PYTHON_WORKER_ARG, SCHEME_WORKER_ARG};
 
     let mut args = std::env::args_os().skip(1);
@@ -77,7 +80,7 @@ fn worker_invocation() -> Option<std::io::Result<()>> {
         #[cfg(feature = "codemode")]
         SCHEME_WORKER_ARG => Some(tau_codemode_worker::run_scheme()),
         #[cfg(not(feature = "codemode"))]
-        PYTHON_WORKER_ARG | SCHEME_WORKER_ARG => Some(Err(std::io::Error::other(
+        PYTHON_WORKER_ARG | SCHEME_WORKER_ARG => Some(Err(io::Error::other(
             "Tau was built without the codemode feature",
         ))),
         _ => None,
