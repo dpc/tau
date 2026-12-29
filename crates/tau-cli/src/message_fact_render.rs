@@ -223,12 +223,25 @@ pub(super) fn render(
         ));
     }
 
-    let mut output = format!(
-        "External `{}` {}",
-        escape(view.publisher().as_str()),
-        view.description()
-    );
-    let party_heading = preferred_party_heading(&view);
+    let route = preferred_incoming_route(&view);
+    let mut output = if let Some(route) = route {
+        // Validation requires the route's instance to match the publisher.
+        // Keep the full address so the transcript can fit it to the row width.
+        format!(
+            "External message received via \"{}\"",
+            escape_quoted(&route.message_address())
+        )
+    } else {
+        format!(
+            "External `{}` {}",
+            escape(view.publisher().as_str()),
+            view.description()
+        )
+    };
+    let party_heading = route
+        .is_none()
+        .then(|| preferred_party_heading(&view))
+        .flatten();
     let has_party = party_heading.is_some();
     let has_conversation = view.conversation().is_some();
     if let Some((preposition, name)) = party_heading {
@@ -315,8 +328,31 @@ fn push_compact_context_value(output: &mut String, value: &str) {
     }
 }
 
-/// Prefer a named participant, then a useful connection label, then canonical
-/// ID.
+/// Show a hierarchical route instead of an opaque sender or connection handle.
+fn preferred_incoming_route<'a>(
+    view: &UiMessageFact<'a>,
+) -> Option<&'a tau_proto::channel_route::RouteLocator> {
+    let UiMessageFact::Delivered(fact) = view else {
+        return None;
+    };
+    fact.connection_id?;
+    if fact
+        .sender
+        .display_name
+        .as_deref()
+        .is_some_and(useful_display)
+    {
+        return None;
+    }
+    fact.source_locator.as_ref().filter(|locator| {
+        locator
+            .segments()
+            .nth(1)
+            .is_some_and(|(_, name)| !name.is_empty())
+    })
+}
+
+/// Prefer a named participant, then a connection handle, then canonical ID.
 fn preferred_party_heading<'a>(view: &UiMessageFact<'a>) -> Option<(&'static str, Cow<'a, str>)> {
     let (preposition, party) = view.party()?;
     if let Some(display) = party
@@ -329,17 +365,6 @@ fn preferred_party_heading<'a>(view: &UiMessageFact<'a>) -> Option<(&'static str
     if let UiMessageFact::Delivered(fact) = view
         && let Some(connection_id) = fact.connection_id
     {
-        // A hierarchical source can describe the connection. A single opaque
-        // route segment would just trade one handle for another.
-        if let Some(locator) = &fact.source_locator
-            && locator
-                .segments()
-                .nth(1)
-                .is_some_and(|(_, name)| !name.is_empty())
-        {
-            // The route identifies where the message arrived, not who sent it.
-            return Some(("received via", locator.message_address().into()));
-        }
         return Some((preposition, format!("connection:{connection_id}").into()));
     }
     Some((preposition, party.stable_id.as_str().into()))

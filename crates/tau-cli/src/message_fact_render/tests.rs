@@ -33,16 +33,22 @@ fn equal_text_edit_remains_a_valid_visible_ui_fact() {
 #[test]
 fn delivered_connection_heading_precedence_preserves_canonical_fact() {
     let endpoint = "ed25519:0123456789abcdef0123456789abcdef/remote-agent";
-    let named = Some("gccp/ren/nix/a1");
+    let named = Some("gccp/william/tau-nix-builds");
     for (display, connection, source, preposition, expected) in [
         (Some("Alice"), Some(7), named, "from", "Alice"),
-        (None, Some(7), named, "received via", "!gccp/ren/nix/a1"),
+        (
+            None,
+            Some(7),
+            named,
+            "received via",
+            "!gccp/william/tau-nix-builds",
+        ),
         (
             Some(" \t\n"),
             Some(7),
             named,
             "received via",
-            "!gccp/ren/nix/a1",
+            "!gccp/william/tau-nix-builds",
         ),
         (None, Some(7), Some("gccp/conn-7"), "from", "connection:7"),
         (None, Some(7), None, "from", "connection:7"),
@@ -65,14 +71,16 @@ fn delivered_connection_heading_precedence_preserves_canonical_fact() {
         for verbose in [false, true] {
             let heading = render(&event, MessageFactTargetContext::Implied, verbose)
                 .expect("delivered heading");
-            let expected = if verbose {
+            let is_route = preposition == "received via";
+            let expected = if verbose || is_route {
                 escape_quoted(expected)
             } else {
                 compact_metadata(expected)
             };
+            let publisher = if is_route { "" } else { "`gccp` " };
             assert!(
                 heading.starts_with(&format!(
-                    "External `gccp` message {preposition} \"{expected}\""
+                    "External {publisher}message {preposition} \"{expected}\""
                 )),
                 "{heading}"
             );

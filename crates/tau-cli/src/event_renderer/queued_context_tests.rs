@@ -1,3 +1,5 @@
+use std::num::NonZeroU64;
+
 /// Incoming headers use the exact user-prompt queued style, independently of
 /// body/code styling; compact layouts retain the suffix under width pressure.
 #[test]
@@ -76,3 +78,49 @@ fn queued_context_marker_style_and_compact_priority_match_user_prompts() {
 }
 use crate::event_renderer::prompt_projection::queued_prompt_projection;
 use crate::event_renderer::tests::renderer_for_agent_id_tests;
+
+#[test]
+fn compact_incoming_route_uses_available_heading_width() {
+    use tau_proto::{Event, MessageAgentTarget, MessageDelivered, MessageFactId, MessageParty};
+
+    use crate::message_fact_render::{MessageFactTargetContext, render};
+
+    let renderer = {
+        let mut renderer = renderer_for_agent_id_tests();
+        renderer.presentation.verbose_mode = false;
+        renderer
+    };
+    let mut fact = MessageDelivered::new(
+        "gccp".parse().expect("publisher"),
+        MessageAgentTarget::new("worker"),
+        MessageFactId::new("route-message"),
+        MessageParty {
+            stable_id: "opaque-sender".into(),
+            display_name: None,
+            sender_auth: None,
+            sender_trust: None,
+        },
+        None,
+        "body",
+    );
+    fact.connection_id = NonZeroU64::new(7);
+    fact.source_locator = Some("gccp/william/tau-nix-builds".parse().expect("route"));
+    let event = Event::MessageDelivered(fact);
+    let compact = render(&event, MessageFactTargetContext::Implied, false).expect("message");
+    let block = renderer.external_message_block(&compact, "unused", None);
+    let line = block.priority_line_content().expect("compact priority row");
+    let at_width = |width| {
+        line.layout(width)
+            .iter()
+            .map(|cell| cell.ch)
+            .collect::<String>()
+    };
+    assert_eq!(
+        at_width(80).trim_end(),
+        "■ External message received via \"!gccp/william/tau-nix-builds\""
+    );
+    assert_eq!(
+        at_width(50).trim_end(),
+        "■ External message receiv┄/william/tau-nix-builds\""
+    );
+}
