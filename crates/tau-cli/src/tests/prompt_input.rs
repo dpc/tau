@@ -1557,7 +1557,7 @@ fn delegated_startup_survives_hidden_agent_switches_without_bootstrap() {
             sync(&handle);
             let compact = visible_lines(&vt, 120).join("\n");
             assert_eq!(
-                compact.matches("initialized child by parent").count(),
+                compact.matches("initialized @child by @parent").count(),
                 1,
                 "{compact}"
             );
@@ -2106,7 +2106,7 @@ fn agent_context_initialization_skill_stats_measure_prompt_description() {
 
     assert_eq!(
         text,
-        "▤ initialized agent-1\nskills:\n  focused 2L, 6B\n  empty 0L, 0B\nAGENTS.md:\n  /empty/AGENTS.md 0L, 0B"
+        "▤ initialized @agent-1\nskills:\n  focused 2L, 6B\n  empty 0L, 0B\nAGENTS.md:\n  /empty/AGENTS.md 0L, 0B"
     );
 }
 

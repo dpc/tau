@@ -960,7 +960,7 @@ fn deferred_worker_start_precedes_hidden_final() {
     renderer.handle(&stale_worker_delta());
     sync(&handle);
     let text = vt.screen_text(100).join("\n");
-    assert!(text.find("initialized worker").expect("init") < text.find("◆ done").expect("answer"));
+    assert!(text.find("initialized @worker").expect("init") < text.find("◆ done").expect("answer"));
     assert!(!text.contains("stale delta"));
     assert!(!renderer.main_agent_turn_active_for_test());
     assert!(
@@ -6523,7 +6523,7 @@ fn configured_markers_apply_to_live_and_replayed_transcripts() {
             "think> example reasoning",
             "msg> External `bridge` message from \"sender\":",
             "info> example notice",
-            "state> initialized main",
+            "state> initialized @main",
         ] {
             assert!(
                 transcript.screen_contains(100, text),

@@ -2141,10 +2141,10 @@ pub(crate) fn agent_context_initialized_block(
     text.push(info, marker);
     let agent_style = text.add_style(names::STATUS_ROLE);
     text.push(info, "initialized ");
-    text.push(agent_style, initialized.agent_id.to_string());
+    text.push(agent_style, format!("@{}", initialized.agent_id));
     if let Some(creator) = creator {
         text.push(info, " by ");
-        text.push(agent_style, creator);
+        text.push(agent_style, format!("@{creator}"));
     }
     if !initialized.listed_skills.is_empty() || 0 < unadvertised_skill_count {
         text.push(info, "\nskills:");

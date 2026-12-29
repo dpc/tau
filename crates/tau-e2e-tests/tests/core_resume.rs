@@ -834,11 +834,15 @@ fn assert_attach_semantics(
     let identity = format!("@{agent_id}");
     let status = rows
         .iter()
-        .position(|row| row.split_whitespace().any(|word| word == identity))
+        .enumerate()
+        .find(|(index, row)| {
+            *index >= editable && row.split_whitespace().any(|word| word == identity)
+        })
+        .map(|(index, _)| index)
         .ok_or_else(|| format!("missing status identity `{identity}` in:\n{frame}"))?;
     let valid_order = if attached {
         let announcement = find("attached session:")?;
-        !frame.contains(&format!("initialized {}", agent_id.as_str()))
+        !frame.contains(&format!("initialized {identity}"))
             && submitted < answered
             && answered < announcement
             && announcement < editable

@@ -936,7 +936,9 @@ fn selected_agent_status_styles(
     let matches = contents
         .lines()
         .enumerate()
-        .filter(|(_, line)| line.contains(&expected_identity))
+        .filter(|(_, line)| {
+            !line.starts_with("▤ initialized ") && line.contains(&expected_identity)
+        })
         .collect::<Vec<_>>();
     let [(row, _)] = matches.as_slice() else {
         return Err(format!(
@@ -993,6 +995,7 @@ fn prompt_ready_for(parser: &vt100::Parser, needle: &str) -> bool {
 #[test]
 fn selected_agent_status_styles_require_one_anchored_row() {
     let mut parser = vt100::Parser::new(4, 80, 0);
+    parser.process("▤ initialized @main by @parent\r\n".as_bytes());
     parser.process(b"message mentions main\r\n\x1b[1;35;44m@main status\x1b[0m");
     let styles = selected_agent_status_styles(&parser, "main").expect("unique status row");
     assert_eq!(

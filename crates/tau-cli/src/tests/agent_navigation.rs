@@ -714,7 +714,7 @@ fn agent_context_initialization_summary_is_concise_and_literal() {
         .collect::<String>();
     assert_eq!(
         text,
-        "▤ initialized agent-1\nskills:\n  advertised 1L, 28B\n  2 other unadvertised session skills available\nAGENTS.md:\n  /home/dpc/.config/agents/AGENTS.md 10L, 100B\n  /repo/AGENTS.md 20L, 200B"
+        "▤ initialized @agent-1\nskills:\n  advertised 1L, 28B\n  2 other unadvertised session skills available\nAGENTS.md:\n  /home/dpc/.config/agents/AGENTS.md 10L, 100B\n  /repo/AGENTS.md 20L, 200B"
     );
     assert!(!text.contains("\\n"));
     assert!(!text.contains("description must stay hidden"));
@@ -758,10 +758,10 @@ fn agent_context_initialization_summary_omits_empty_sections() {
         .collect::<String>()
     };
 
-    assert_eq!(text(0), "▤ initialized agent-1");
+    assert_eq!(text(0), "▤ initialized @agent-1");
     assert_eq!(
         text(1),
-        "▤ initialized agent-1\nskills:\n  1 other unadvertised session skill available"
+        "▤ initialized @agent-1\nskills:\n  1 other unadvertised session skill available"
     );
 }
 
@@ -813,7 +813,7 @@ fn agent_context_initialization_event_aggregates_session_skills() {
     ));
     sync(&handle);
 
-    assert!(vt.screen_contains(80, "initialized agent-1"));
+    assert!(vt.screen_contains(80, "initialized @agent-1"));
     assert!(vt.screen_contains(80, "advertised"));
     assert!(vt.screen_contains(80, "1 other unadvertised session skill available"));
     assert!(vt.screen_contains(80, "/repo/AGENTS.md"));

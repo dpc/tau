@@ -65,7 +65,7 @@ fn cli_message_first_agent_is_immediately_navigable() -> Result<(), Box<dyn std:
     )?;
     observer.wait_for_extension("e2e-fake-provider", deadline)?;
     let ready = target.wait_ready_for("main", deadline)?;
-    for marker in ["▝▜▛▀ tau", "▐▙▖ ", "started session:", "initialized main"] {
+    for marker in ["▝▜▛▀ tau", "▐▙▖ ", "started session:", "initialized @main"] {
         assert!(
             ready.contains(marker),
             "fresh main selection lost startup output {marker:?}:\n{ready}"
