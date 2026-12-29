@@ -168,6 +168,31 @@ For compact heading regressions, use a realistic narrow terminal width with long
 supported metadata that remains unchanged and verify that every required
 diagnostic is visible together.
 
+### Startup transcript continuity
+
+Before requesting the first review of a startup or initial-selection change,
+run both existing deterministic `core_resume` PTY tests against the same freshly
+built Tau binary. The ordinary startup test can pass even if automatic selection
+clears the startup screen.
+
+- `fresh_session_first_prompt_creates_agent`: On ordinary startup, Tau opens a
+  composer. The test checks that both lines of the startup banner (including the
+  tagline) and the session announcement remain visible after the first response.
+- `peer_navigation::cli_message_first_agent_is_immediately_navigable`: With
+  `main_priority` configured, Tau initializes the canonical `@main` automatically.
+  The test checks that the banner, session announcement, and initialization
+  details are visible together when the `@main` prompt first becomes ready,
+  before any input.
+
+Use these tests without adding a fixture or CI gate.
+
+```sh
+cargo build -p dpc-tau --bin tau && \
+  TAU_E2E_TAU_BIN="$PWD/target/debug/tau" cargo nextest run \
+    -p dpc-tau-e2e-tests --test core_resume --no-tests=fail --status-level pass \
+    -E 'test(=fresh_session_first_prompt_creates_agent) | test(=peer_navigation::cli_message_first_agent_is_immediately_navigable)'
+```
+
 ## Manual Tau terminal E2E checks
 
 Use `tau dev tmux` for agent-controlled manual checks of the real terminal UI
