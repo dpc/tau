@@ -1319,6 +1319,11 @@ impl EventRenderer {
         self.session.started_session = started;
     }
 
+    /// Marks the initial UI of a new session, not a resume or an attachment.
+    pub(crate) fn mark_fresh_session_launch(&mut self) {
+        self.session.fresh_session_launch = true;
+    }
+
     /// Records the admitted harness revision used to hide controls that an
     /// older peer cannot decode.
     pub(crate) fn set_harness_protocol_version(
@@ -1397,7 +1402,7 @@ impl EventRenderer {
         &mut self,
         agent_id: tau_proto::AgentId,
         intent_epoch: u64,
-        from_create_result: bool,
+        adopt_startup: bool,
     ) {
         if !self.selection_intent_matches(
             intent_epoch,
@@ -1406,11 +1411,11 @@ impl EventRenderer {
             return;
         }
         // A metadata-only placeholder separates an existing agent from the
-        // overview. It is not prior history for the startup composer's own
-        // first agent, unless work status or other output has already been
-        // written into it directly. Leave ordinary swaps and no-agent
-        // ownership checks to the transcript switch below.
-        if from_create_result
+        // overview. It is not prior history for a new session's first agent,
+        // unless work status or other output has been written into it
+        // directly. Leave ordinary swaps and no-agent ownership checks to
+        // the transcript switch below.
+        if adopt_startup
             && self.selection.displayed_agent_id.is_none()
             && !self.selection.awaiting_new_agent_selection
             && self
@@ -4469,11 +4474,22 @@ impl EventRenderer {
         delivery_id: RendererDeliveryId,
     ) {
         self.begin_cold_attach_redraw();
+        let fresh_session_launch = std::mem::take(&mut self.session.fresh_session_launch);
         match target {
             selection_intent::InitialAttachTarget::Agent(target_agent_id) => {
                 let claimed_epoch = self.claim_initial_selection_intent(target_agent_id.as_ref());
                 if let Some(intent_epoch) = claimed_epoch {
-                    self.apply_claimed_agent(*target_agent_id, intent_epoch);
+                    // Main can be created in response to initial UI demand,
+                    // before any prompt. Its first selection is part of the
+                    // same startup transcript, unlike a resume or attach.
+                    let adopt_startup = fresh_session_launch
+                        && matches!(
+                            event,
+                            Event::SessionReplayComplete(complete)
+                                if complete.error.is_none()
+                                    && complete.main_agent_id.as_ref() == Some(target_agent_id.as_ref())
+                        );
+                    self.apply_claimed_agent_inner(*target_agent_id, intent_epoch, adopt_startup);
                 }
             }
             selection_intent::InitialAttachTarget::FreshSession => {

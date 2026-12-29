@@ -4328,16 +4328,31 @@ fn check_fresh_first_agent_transcript(early_work_title: Option<&str>) {
     assert!(!vt.screen_contains(80, "startup scrollback canary"));
 }
 
-/// Cold attach must still select an existing agent's separate transcript even
-/// when its history contains only metadata.
+/// Selecting the main before the first prompt adopts startup output only in
+/// a newly launched session. Resume and cold attach still select a separate
+/// transcript even when main has only metadata.
 #[test]
-fn cold_attach_selects_separate_transcript_for_metadata_only_agent() {
+fn initial_main_selection_adopts_startup_only_for_a_fresh_launch() {
+    for (mode, fresh_launch, cold_attach) in [
+        ("fresh launch", true, false),
+        ("resume", false, false),
+        ("cold attach", false, true),
+    ] {
+        check_initial_main_selection(mode, fresh_launch, cold_attach);
+    }
+}
+
+fn check_initial_main_selection(mode: &str, fresh_launch: bool, cold_attach: bool) {
     let (_term, handle, vt) = crate::tests::setup(80, 24);
     let mut renderer = EventRenderer::new(
         handle.clone(),
         tau_cli_term::CompletionData::new(),
         crate::tests::cli_test_theme(),
     );
+    renderer.set_started_session(!cold_attach);
+    if fresh_launch {
+        renderer.mark_fresh_session_launch();
+    }
     renderer.handle(&tau_proto::Event::HarnessNotice(
         tau_proto::HarnessNotice::alert(
             tau_proto::notice_kind::HARNESS_NOTICE,
@@ -4347,24 +4362,28 @@ fn cold_attach_selects_separate_transcript_for_metadata_only_agent() {
     ));
     handle.redraw_sync();
     assert!(vt.screen_contains(80, "overview-only output"));
+    let before_selection = handle.full_render_count();
 
     let existing_agent = agent_id("existing-agent");
-    renderer.handle_cold_attach_replay_socket_delivery(
-        &tau_proto::Event::AgentStarted(tau_proto::AgentStarted {
-            agent_id: existing_agent.clone(),
-            parent_agent: None,
-            role: "engineer".to_owned(),
-            display_name: None,
-            creator: Some(tau_proto::AgentCreator::default()),
-            metadata: Vec::new(),
-            ephemeral: false,
-        }),
-        tau_proto::UnixMicros::new(1),
-        RendererDeliveryId::new(1),
-    );
+    let started = tau_proto::Event::AgentStarted(tau_proto::AgentStarted {
+        agent_id: existing_agent.clone(),
+        parent_agent: None,
+        role: "engineer".to_owned(),
+        display_name: None,
+        creator: Some(tau_proto::AgentCreator::default()),
+        metadata: Vec::new(),
+        ephemeral: false,
+    });
+    let recorded_at = tau_proto::UnixMicros::new(1);
+    let delivery_id = RendererDeliveryId::new(1);
+    if cold_attach {
+        renderer.handle_cold_attach_replay_socket_delivery(&started, recorded_at, delivery_id);
+    } else {
+        renderer.handle_owner_catch_up_socket_delivery(&started, recorded_at, delivery_id, true);
+    }
     renderer.handle_attach_agent_selection_socket_delivery(
         &tau_proto::Event::SessionReplayComplete(tau_proto::SessionReplayComplete {
-            main_agent_id: None,
+            main_agent_id: Some(existing_agent.clone()),
             session_id: "existing-session".parse().expect("valid session id"),
             error: None,
         }),
@@ -4375,9 +4394,18 @@ fn cold_attach_selects_separate_transcript_for_metadata_only_agent() {
     handle.redraw_sync();
     assert_eq!(
         renderer.displayed_agent_id_for_test(),
-        Some(&existing_agent)
+        Some(&existing_agent),
+        "{mode}"
     );
-    assert!(!vt.screen_contains(80, "overview-only output"));
+    assert_eq!(
+        vt.screen_contains(80, "overview-only output"),
+        fresh_launch,
+        "{mode}"
+    );
+    if fresh_launch {
+        assert_eq!(handle.full_render_count(), before_selection, "{mode}");
+        return;
+    }
 
     renderer.clear_selected_agent();
     handle.redraw_sync();

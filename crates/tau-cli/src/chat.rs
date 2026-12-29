@@ -1317,6 +1317,7 @@ pub(crate) fn run_chat(
     run_chat_session(
         session_id,
         attach,
+        session_status,
         startup_profile,
         ui_logging,
         daemon,
@@ -1335,6 +1336,7 @@ pub(crate) fn run_chat(
 fn run_chat_session(
     session_id: &tau_proto::SessionId,
     attach: bool,
+    session_status: SessionLaunchStatus,
     startup_profile: Option<tau_config::settings::ProfileSelection>,
     ui_logging: ui_logging::UiLogging,
     daemon: DaemonHandle,
@@ -1533,6 +1535,9 @@ fn run_chat_session(
     );
     renderer.set_cold_attach_redraw(cold_attach_redraw);
     renderer.set_started_session(!attach);
+    if !attach && matches!(session_status, SessionLaunchStatus::New) {
+        renderer.mark_fresh_session_launch();
+    }
     if explicit_startup_role {
         renderer.claim_explicit_startup_role();
     }
