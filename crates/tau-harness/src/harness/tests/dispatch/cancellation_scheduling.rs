@@ -1,5 +1,7 @@
 use super::*;
 
+mod bounded;
+
 fn intercept_cancellation(h: &mut Harness, event: tau_proto::EventName) {
     let _sink = connect_test_tool(h, "cancel-interceptor");
     h.handle_extension_event(

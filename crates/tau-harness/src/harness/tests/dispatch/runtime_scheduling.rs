@@ -8,6 +8,8 @@ use crate::harness::start_coordinator::{
     MAX_START_QUERY_ID_BYTES, MAX_START_RETAINED_BYTES, StartPhase, StartPhaseOwner,
 };
 
+mod bounded_start;
+
 /// Park acceptance so the coordinator's count bound is exercised without
 /// advancing or freeing any operation.
 #[test]
@@ -1193,6 +1195,20 @@ fn cold_restart_classifies_membership_and_prompt_prefixes_without_dispatch() {
                 .any(|record| matches!(record.event, Event::AgentStarted(_))),
             expect_creation
         );
+        for event in event_log_events(&h) {
+            let invented = match &event {
+                Event::StartAgentAccepted(a) => a.agent_id == agent_id,
+                Event::AgentStartFailed(a) => a.agent_id == agent_id,
+                Event::StartAgentResult(a) => a.query_id == format!("cut-{cut_name}"),
+                Event::AgentPromptCreated(a) => a.agent_id == agent_id,
+                _ => false,
+            };
+            assert!(
+                !invented,
+                "{cut_name}: unexpected {:?} on resume",
+                event.name()
+            );
+        }
         let submitted = agent_events
             .iter()
             .filter_map(|record| match &record.event {
