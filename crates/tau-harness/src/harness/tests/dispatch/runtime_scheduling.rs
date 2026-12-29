@@ -2009,6 +2009,13 @@ fn blocked_deferred_dispatch_does_not_head_of_line_block_other_agent() {
 /// remains eligible for a later repaired drain.
 #[test]
 fn render_failed_deferred_dispatch_does_not_block_other_agent() {
+    for release_first in [false, true] {
+        check_render_retry(release_first);
+    }
+}
+
+/// Wake.tla: release A's context barrier before or after B's first drain.
+fn check_render_retry(release_first: bool) {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
     let bad_cid = ensure_test_user_agent(&mut h);
@@ -2062,8 +2069,19 @@ fn render_failed_deferred_dispatch_does_not_block_other_agent() {
         .expect("bad agent")
         .identity
         .role = Some("deferred-render-fairness-bad".to_owned());
-    finish_test_agent_context_wait(&mut h, &bad_agent_id);
     finish_test_agent_context_wait(&mut h, &good_agent_id);
+    if !release_first {
+        h.drain_publish_idle_dispatches();
+        assert_eq!(h.runtime_io.publication.idle_dispatches.len(), 1);
+        assert_eq!(
+            h.runtime_io.publication.idle_dispatches[0],
+            retained_obligation
+        );
+        assert_eq!(event_log_events(&h).iter().filter(|event| matches!(
+            event, Event::AgentInferenceDispatchStarted(started) if started.agent_id == good_agent_id
+        )).count(), 1);
+    }
+    finish_test_agent_context_wait(&mut h, &bad_agent_id);
 
     h.drain_publish_idle_dispatches();
 
@@ -2136,17 +2154,14 @@ fn render_failed_deferred_dispatch_does_not_block_other_agent() {
         );
     h.drain_publish_idle_dispatches();
 
-    assert_eq!(
-        event_log_events(&h)
-            .iter()
-            .filter(|event| matches!(
-                event,
-                Event::AgentInferenceDispatchStarted(started)
-                    if started.agent_id == bad_agent_id
-            ))
-            .count(),
-        1
-    );
+    h.drain_publish_idle_dispatches();
+    let events = event_log_events(&h);
+    for agent_id in [bad_agent_id, good_agent_id] {
+        let count = events.iter().filter(|event| matches!(
+            event, Event::AgentInferenceDispatchStarted(started) if started.agent_id == agent_id
+        )).count();
+        assert_eq!(count, 1, "{agent_id:?} release_first={release_first}");
+    }
     assert!(h.runtime_io.publication.idle_dispatches.is_empty());
 }
 
@@ -2762,6 +2777,114 @@ fn outer_finish_alert_uses_terminal_snapshot_and_retains_hysteresis() {
         "high usage must not refire the same alert"
     );
     h.shutdown().expect("shutdown");
+}
+
+/// Wake.tla: queue and register at the same virtual receipt cut, then
+/// deliberately oversleep both deadlines. A full passive cohort must not
+/// turn a tie into a timeout on the next loop turn.
+#[test]
+fn wake_deadline_recheck_after_full_cohort() {
+    for queue_first in [true, false] {
+        for delay in [0, 59_999, 60_000, 60_001] {
+            let trace = (queue_first, delay);
+            let td = TempDir::new().expect("tempdir");
+            let mut h = quiet_provider_harness(td.path()).expect("start");
+            let cid = ensure_test_user_agent(&mut h);
+            let mut call = wait_input_call("bounded-wake");
+            seed_assistant_tool_round(
+                &mut h,
+                &cid,
+                &[("bounded-wake", "wait"), ("sibling", "slow")],
+            );
+            let call_ref = h.persisted_tool_call_ref(&cid, &call.id).expect("wait");
+            call.call_ref = Some(call_ref);
+            let activation = tau_proto::ObservationId::from_bytes([42; 16]);
+            let base = Instant::now();
+            let timeout = base + Duration::from_secs(60);
+            for enqueue in [queue_first, !queue_first] {
+                if enqueue {
+                    let schedule = DeliverySchedule::new(
+                        base,
+                        NotificationDeliveryPolicy::from_millis(delay, delay, delay)
+                            .expect("policy"),
+                    )
+                    .expect("schedule");
+                    let prompts = &mut h
+                        .agent_runtime
+                        .agent_registry
+                        .agents
+                        .get_mut(&cid)
+                        .expect("agent")
+                        .dispatch
+                        .pending_prompts;
+                    for _ in 0..256 {
+                        let mut prompt =
+                            PendingPrompt::passive_background_completion("passive".to_owned());
+                        prompt.delivery_schedule = Some(schedule.clone());
+                        prompts.push_back(prompt);
+                    }
+                    let mut prompt = PendingPrompt::user("target".to_owned());
+                    prompt.activation_observation = Some(activation);
+                    prompt.delivery_schedule = Some(schedule);
+                    prompts.push_back(prompt);
+                    h.process_new_notification_delivery(base);
+                } else {
+                    h.handle_wait_tool_call_at(&cid, &call, ToolName::new("wait"), base)
+                        .expect("register");
+                }
+            }
+            let immediate = queue_first && delay == 0;
+            if immediate {
+                assert_eq!(tool_result_count(&h, "bounded-wake"), 1, "{trace:?}");
+            } else {
+                assert_eq!(h.next_input_wait_deadline(), Some(timeout), "{trace:?}");
+                let due = base + Duration::from_millis(delay);
+                assert_eq!(
+                    h.next_notification_delivery_deadline(),
+                    Some(due),
+                    "{trace:?}"
+                );
+                if due <= timeout && delay != 0 {
+                    h.process_runtime_deadlines_at(timeout + Duration::from_secs(1));
+                    assert_eq!(
+                        h.next_notification_delivery_deadline(),
+                        Some(due),
+                        "{trace:?}"
+                    );
+                    assert_eq!(tool_result_count(&h, "bounded-wake"), 0, "{trace:?}");
+                }
+            }
+            for _ in 0..2 {
+                h.process_runtime_deadlines_at(timeout + Duration::from_secs(1));
+                assert_eq!(tool_result_count(&h, "bounded-wake"), 1, "{trace:?}");
+                assert!(!h.input_wait_pending_for(&cid), "{trace:?}");
+                let prompts = &h.agent_runtime.agent_registry.agents[&cid]
+                    .dispatch
+                    .pending_prompts;
+                assert_eq!(
+                    prompts
+                        .iter()
+                        .filter(|p| p.activation_observation == Some(activation))
+                        .count(),
+                    1,
+                    "{trace:?}"
+                );
+            }
+            let key = if delay <= 60_000 {
+                "input_available"
+            } else {
+                "timed_out"
+            };
+            assert!(
+                event_log_contains_any_source(&h, |event| matches!(
+                    event, Event::ToolResult(result) if result.call_id == call.id
+                        && result.result == CborValue::Map(vec![(CborValue::Text(key.to_owned()), CborValue::Bool(true))])
+                )),
+                "{trace:?}"
+            );
+            h.shutdown().expect("shutdown");
+        }
+    }
 }
 
 /// Runtime deadline processing completes a registered input wait normally,

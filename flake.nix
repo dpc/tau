@@ -751,6 +751,12 @@
         checks = {
           inherit vale;
           linked-specs-skills = projectSkills.check;
+          wake = pkgs.runCommand "tau-wake" { nativeBuildInputs = [ pkgs.tlaplus18 ]; } ''
+            cp ${./crates/tau-harness/models/Wake.tla} Wake.tla
+            cp ${./crates/tau-harness/models/Wake.cfg} Wake.cfg
+            tlc -workers 1 -seed 1 -fp 0 -config Wake.cfg Wake.tla
+            touch "$out"
+          '';
         };
 
         legacyPackages = multiBuild;
