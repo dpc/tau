@@ -15,7 +15,7 @@ fn active_prompt_uses_composing_marker() {
     .expect("default theme loads");
     let settings = path_tau_config_settings::CliSettings::built_in();
 
-    let prompt = active_prompt_marker(&theme, &settings.prompt_symbol, None);
+    let prompt = active_prompt_marker(&theme, &settings.symbols.prompt_symbol, None);
 
     assert_eq!(prompt.spans()[0].text, "◯ ");
 }

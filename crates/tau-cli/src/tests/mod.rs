@@ -39,6 +39,7 @@ use super::cli::{Command as CliCommand, DevCommand};
 use super::event_renderer::{EventRenderer, WatchedAgentActivity, watched_agent_tool_display};
 use super::tool_render::format_context_token_count;
 use super::{CliError, cli as path_super_cli};
+use crate::transcript_markers::TranscriptMarkers;
 
 /// Auto-generated session IDs must honor the same role overrides as startup,
 /// including overrides that make otherwise-invalid base settings valid.
@@ -133,8 +134,8 @@ pub(crate) fn marker_test_renderer(handle: TermHandle) -> EventRenderer {
         cli_test_theme(),
         path_tau_config_settings::CliState::default(),
         path_tau_config_settings::TauDirs::default(),
-        std::sync::Arc::new(crate::transcript_markers::TranscriptMarkers::from_settings(
-            &tau_config::settings::CliSettings::built_in(),
+        Arc::new(TranscriptMarkers::from_settings(
+            &path_tau_config_settings::CliSettings::built_in(),
         )),
     )
 }

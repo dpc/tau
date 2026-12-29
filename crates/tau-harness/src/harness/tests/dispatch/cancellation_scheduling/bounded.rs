@@ -41,7 +41,7 @@ fn bounded_cancellation_revisions() {
                         steps.insert(receipt, Receipt);
                         steps.insert(retire, Retire);
                         steps.insert(old_info, OldInfo);
-                        submissions[usize::from(delay > 0)] +=
+                        submissions[usize::from(0 < delay)] +=
                             usize::from(run(&mut h, target.into(), delay, &steps));
                         traces += 1;
                     }

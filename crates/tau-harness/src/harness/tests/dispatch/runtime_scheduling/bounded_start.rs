@@ -4,6 +4,7 @@
 use tau_proto::{AgentStartFailure as Failure, EventName as Name};
 
 use super::*;
+use crate::harness::tests::history_reader::reload_runtime_with_incarnation;
 
 const PHASES: [(Name, StartPhase); 5] = [
     (Name::AGENT_START_ACCEPTED, StartPhase::AwaitAcceptedCommit),
@@ -54,9 +55,7 @@ fn run(cut: usize, reason: Failure) {
                 .is_err(),
             "{trace:?}"
         );
-        crate::harness::tests::history_reader::reload_runtime_with_incarnation(
-            &mut h, &parent, 999,
-        );
+        reload_runtime_with_incarnation(&mut h, &parent, 999);
     }
     let _sink = connect_test_tool(&mut h, "startup");
     h.handle_extension_event(
@@ -129,9 +128,7 @@ fn run(cut: usize, reason: Failure) {
                 .identity
                 .runtime_incarnation;
             let next = h.mint_agent_runtime_incarnation();
-            crate::harness::tests::history_reader::reload_runtime_with_incarnation(
-                &mut h, &parent, next,
-            );
+            reload_runtime_with_incarnation(&mut h, &parent, next);
             assert_ne!(
                 h.agent_runtime.agent_registry.agents[&parent]
                     .identity
@@ -180,7 +177,7 @@ fn run(cut: usize, reason: Failure) {
     }
 
     let registry = &h.agent_runtime.agent_registry;
-    if cut >= 2 && reason == Failure::Canceled {
+    if 2 <= cut && reason == Failure::Canceled {
         assert!(!registry.agent_routes.contains_key(&parent), "{trace:?}");
     }
     let coordinator = &registry.start_coordinator;

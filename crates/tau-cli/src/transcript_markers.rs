@@ -33,17 +33,18 @@ impl TranscriptMarkers {
     /// Builds presentation prefixes, adding one space after each configured
     /// symbol.
     pub(crate) fn from_settings(settings: &CliSettings) -> Self {
+        let symbols = &settings.symbols;
         Self {
-            prompt: settings.prompt_symbol.clone(),
-            normal_prompt: settings.normal_prompt_symbol.clone(),
-            select_prompt: settings.select_prompt_symbol.clone(),
-            submitted_prompt: format!("{} ", settings.submitted_prompt_symbol),
-            streaming_response: format!("{} ", settings.streaming_response_symbol),
-            response: format!("{} ", settings.response_symbol),
-            thinking: format!("{} ", settings.thinking_symbol),
-            message: format!("{} ", settings.message_symbol),
-            status_update: format!("{} ", settings.status_update_symbol),
-            notice: format!("{} ", settings.notice_symbol),
+            prompt: symbols.prompt_symbol.clone(),
+            normal_prompt: symbols.normal_prompt_symbol.clone(),
+            select_prompt: symbols.select_prompt_symbol.clone(),
+            submitted_prompt: format!("{} ", symbols.submitted_prompt_symbol),
+            streaming_response: format!("{} ", symbols.streaming_response_symbol),
+            response: format!("{} ", symbols.response_symbol),
+            thinking: format!("{} ", symbols.thinking_symbol),
+            message: format!("{} ", symbols.message_symbol),
+            status_update: format!("{} ", symbols.status_update_symbol),
+            notice: format!("{} ", symbols.notice_symbol),
         }
     }
 
@@ -65,8 +66,9 @@ impl TranscriptMarkers {
     #[cfg(test)]
     pub(crate) fn test_default() -> Self {
         let mut settings = CliSettings::built_in();
-        settings.prompt_symbol = ">".into();
-        settings.submitted_prompt_symbol = ">".into();
+        let symbols = &mut settings.symbols;
+        symbols.prompt_symbol = ">".into();
+        symbols.submitted_prompt_symbol = ">".into();
         Self::from_settings(&settings)
     }
 }

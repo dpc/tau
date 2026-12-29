@@ -2200,10 +2200,29 @@ fn cli_settings_prompt_draft_content_defaults_false_and_layers() {
     assert!(settings.send_prompt_draft_content);
 }
 
+/// Flat markers keep the config loader's scalar-to-string conversion.
+#[test]
+fn cli_settings_accept_unquoted_scalar_markers() {
+    let config = TempDir::new().expect("tempdir");
+    std::fs::write(
+        config.path().join("cli.yaml"),
+        "prompt_symbol: 1\nresponse_symbol: false\n",
+    )
+    .expect("write");
+    let s = load_cli_settings_in(&dirs_with_config(config.path())).expect("load CLI config");
+    assert_eq!(s.symbols.prompt_symbol, "1");
+    assert_eq!(s.symbols.response_symbol, "false");
+}
+
 /// Reject typos and retired keys explicitly instead of silently ignoring them.
 #[test]
 fn cli_settings_reject_unknown_top_level_fields() {
-    for (key, value) in [("show_thnking", "true"), ("mouse_capture", "false")] {
+    for (key, value) in [
+        ("show_thnking", "true"),
+        ("mouse_capture", "false"),
+        ("symbols", "{prompt_symbol: wrong}"),
+        ("notice_symbl", "wrong"),
+    ] {
         let td = TempDir::new().expect("tempdir");
         std::fs::write(td.path().join("cli.yaml"), format!("{key}: {value}\n")).expect("write");
         let error = load_cli_settings_in(&dirs_with_config(td.path()))
@@ -8060,14 +8079,14 @@ fn cli_marker_overrides_preserve_unspecified_defaults() {
     )
     .expect("write partial CLI config");
     let s = load_cli_settings_in(&dirs_with_config(config.path())).expect("load CLI config");
-    assert_eq!(s.response_symbol, "done>");
-    assert_eq!(s.select_prompt_symbol, "選");
-    assert_eq!(s.prompt_symbol, "◯");
-    assert_eq!(s.normal_prompt_symbol, "◌");
-    assert_eq!(s.submitted_prompt_symbol, "⬤");
-    assert_eq!(s.streaming_response_symbol, "◇");
-    assert_eq!(s.thinking_symbol, "◈");
-    assert_eq!(s.message_symbol, "■");
-    assert_eq!(s.status_update_symbol, "▤");
-    assert_eq!(s.notice_symbol, "□");
+    assert_eq!(s.symbols.response_symbol, "done>");
+    assert_eq!(s.symbols.select_prompt_symbol, "選");
+    assert_eq!(s.symbols.prompt_symbol, "◯");
+    assert_eq!(s.symbols.normal_prompt_symbol, "◌");
+    assert_eq!(s.symbols.submitted_prompt_symbol, "⬤");
+    assert_eq!(s.symbols.streaming_response_symbol, "◇");
+    assert_eq!(s.symbols.thinking_symbol, "◈");
+    assert_eq!(s.symbols.message_symbol, "■");
+    assert_eq!(s.symbols.status_update_symbol, "▤");
+    assert_eq!(s.symbols.notice_symbol, "□");
 }

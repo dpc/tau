@@ -2386,8 +2386,7 @@ impl TermHandle {
     pub fn set_left_prompt(&self, text: impl Into<StyledText>) {
         let mut st = self.lock();
         st.editor.left_prompt = text.into();
-        st.editor.normal_left_prompt = None;
-        st.editor.select_left_prompt = None;
+        st.editor.modal_prompts = None;
         st.ensure_input_cursor_visible();
     }
 
@@ -2401,8 +2400,7 @@ impl TermHandle {
     ) {
         let mut st = self.lock();
         st.editor.left_prompt = insert;
-        st.editor.normal_left_prompt = Some(normal);
-        st.editor.select_left_prompt = Some(select);
+        st.editor.modal_prompts = Some(prompt_editor_state::ModalPrompts { normal, select });
         st.refresh_modal_prompt_geometry();
     }
 

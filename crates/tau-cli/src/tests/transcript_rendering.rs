@@ -2932,7 +2932,7 @@ fn compaction_lifecycle_notice_uses_info_style() {
     let theme = cli_test_theme();
     let lifecycle = render_harness_notice(
         &theme,
-        &crate::transcript_markers::TranscriptMarkers::test_default().notice,
+        &TranscriptMarkers::test_default().notice,
         &tau_proto::HarnessNotice::diagnostic(
             tau_proto::notice_kind::HARNESS_NOTICE,
             "Starting compaction request cr-35-0 for reviewer-sOqj (ct-35)",
@@ -2978,11 +2978,8 @@ fn harness_notice_severity_selects_distinct_styles() {
             level,
             purpose: tau_proto::NoticePurpose::Alert,
         };
-        let rendered = render_harness_notice(
-            &theme,
-            &crate::transcript_markers::TranscriptMarkers::test_default().notice,
-            &notice,
-        );
+        let rendered =
+            render_harness_notice(&theme, &TranscriptMarkers::test_default().notice, &notice);
         let spans = rendered.content.spans();
         assert_eq!(spans[0].style.fg, Some(color), "{level:?}");
         assert_eq!(spans[0].style.bold, bold, "{level:?}");
@@ -4333,7 +4330,7 @@ fn render_action_output_block_highlights_approval_ids_and_labels() {
     let theme = cli_test_theme();
     let block = render_action_output_block(
         &theme,
-        &crate::transcript_markers::TranscriptMarkers::test_default().notice,
+        &TranscriptMarkers::test_default().notice,
         "Incoming approval 7\nstatus: pending\n8 account=personal folder=INBOX\n",
     );
     let spans = block.content.spans();
@@ -4374,7 +4371,7 @@ fn render_action_error_block_uses_action_error_styles() {
     let theme = cli_test_theme();
     let block = render_action_error_block(
         &theme,
-        &crate::transcript_markers::TranscriptMarkers::test_default().notice,
+        &TranscriptMarkers::test_default().notice,
         "7",
         "invalid input",
     );
@@ -6251,8 +6248,8 @@ fn cold_attach_notices_follow_resolved_transcript() {
                 ..Default::default()
             },
             Default::default(),
-            std::sync::Arc::new(crate::transcript_markers::TranscriptMarkers::from_settings(
-                &tau_config::settings::CliSettings::built_in(),
+            Arc::new(TranscriptMarkers::from_settings(
+                &path_tau_config_settings::CliSettings::built_in(),
             )),
         );
         renderer.toggle_verbose_mode();
@@ -6354,9 +6351,10 @@ fn cold_attach_disconnect_publishes_pending_alerts() {
 
 #[test]
 fn configured_markers_apply_to_live_and_replayed_transcripts() {
-    use tau_config::settings::{CliSettings, CliState, TauDirs};
+    use tau_config::settings::{CliSettings, CliState, CliSymbols, TauDirs};
 
-    let settings = CliSettings {
+    let mut settings = CliSettings::built_in();
+    settings.symbols = CliSymbols {
         prompt_symbol: "queue>".into(),
         submitted_prompt_symbol: "sent>".into(),
         streaming_response_symbol: "stream>".into(),
@@ -6365,11 +6363,9 @@ fn configured_markers_apply_to_live_and_replayed_transcripts() {
         message_symbol: "msg>".into(),
         status_update_symbol: "state>".into(),
         notice_symbol: "info>".into(),
-        ..CliSettings::built_in()
+        ..settings.symbols
     };
-    let markers = std::sync::Arc::new(crate::transcript_markers::TranscriptMarkers::from_settings(
-        &settings,
-    ));
+    let markers = Arc::new(TranscriptMarkers::from_settings(&settings));
     let renderer = |handle| {
         let mut renderer = EventRenderer::new_with_state(
             handle,

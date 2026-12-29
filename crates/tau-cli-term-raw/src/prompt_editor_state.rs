@@ -14,6 +14,14 @@ pub(super) struct LastSubmission {
     pub(super) history_replacement: Option<String>,
 }
 
+/// Prompt overrides installed and cleared together.
+pub(super) struct ModalPrompts {
+    /// Live prompt in Normal mode.
+    pub(super) normal: StyledText,
+    /// Live prompt in Select mode.
+    pub(super) select: StyledText,
+}
+
 /// Prompt contents, editing history, and prompt-local viewport state.
 pub(super) struct PromptEditorState {
     /// User-gesture clipboard acquisition owner, separate from blob
@@ -27,10 +35,8 @@ pub(super) struct PromptEditorState {
     pub(super) next_paste_id: u64,
     /// Prompt rendered to the left of the editable input.
     pub(super) left_prompt: StyledText,
-    /// Optional prompt rendered in Helix Normal mode.
-    pub(super) normal_left_prompt: Option<StyledText>,
-    /// Optional prompt rendered in Helix Select mode.
-    pub(super) select_left_prompt: Option<StyledText>,
+    /// Paired overrides for Helix Normal and Select modes.
+    pub(super) modal_prompts: Option<ModalPrompts>,
     /// Prompt rendered at the right edge of the terminal.
     pub(super) right_prompt: StyledText,
     /// Placeholder rendered while the editable input is empty.
@@ -135,8 +141,7 @@ impl PromptEditorState {
             pending_paste: None,
             next_paste_id: 0,
             left_prompt,
-            normal_left_prompt: None,
-            select_left_prompt: None,
+            modal_prompts: None,
             right_prompt: StyledText::new(),
             input_placeholder: StyledText::new(),
             input_background: None,

@@ -48,12 +48,11 @@ impl PromptEditorState {
 
     /// Selects the same prompt for layout and drawing.
     fn active_left_prompt(&self) -> &StyledText {
-        match self.modal.mode {
-            Mode::Normal => self.normal_left_prompt.as_ref(),
-            Mode::Select => self.select_left_prompt.as_ref(),
-            Mode::Disabled | Mode::Insert => None,
+        match (&self.modal_prompts, self.modal.mode) {
+            (Some(prompts), Mode::Normal) => &prompts.normal,
+            (Some(prompts), Mode::Select) => &prompts.select,
+            _ => &self.left_prompt,
         }
-        .unwrap_or(&self.left_prompt)
     }
 
     pub(super) fn prompt_width(&self, width: usize) -> usize {

@@ -481,26 +481,9 @@ pub struct CliSettings {
     /// not a runtime `:set` option because prompt drafts can reach live
     /// subscribers and best-effort diagnostic logs.
     pub send_prompt_draft_content: bool,
-    /// Symbol shown before the input prompt and queued prompts.
-    pub prompt_symbol: String,
-    /// Symbol shown before submitted prompts in the transcript.
-    pub submitted_prompt_symbol: String,
-    /// Symbol shown before live prompt in Helix Normal mode.
-    pub normal_prompt_symbol: String,
-    /// Symbol shown before live prompt in Helix Select mode.
-    pub select_prompt_symbol: String,
-    /// Symbol shown before streaming agent responses.
-    pub streaming_response_symbol: String,
-    /// Symbol shown before completed agent responses.
-    pub response_symbol: String,
-    /// Symbol shown before visible thinking blocks.
-    pub thinking_symbol: String,
-    /// Symbol shown before agent and external messages.
-    pub message_symbol: String,
-    /// Symbol shown before structured status updates.
-    pub status_update_symbol: String,
-    /// Symbol shown before UI and harness notices.
-    pub notice_symbol: String,
+    /// Configurable markers, kept at the top level of cli.yaml.
+    #[serde(flatten)]
+    pub symbols: CliSymbols,
     /// Whether to render file-mutation diffs in their full expanded
     /// form by default.
     pub show_diff: bool,
@@ -546,6 +529,52 @@ pub struct CliSettings {
     /// `built-in.cli-bindings.yaml` underneath the user's bindings.
     #[serde(default)]
     pub bind: HashMap<String, CliBindingAction>,
+}
+
+/// Leading symbols for live prompts and transcript entries.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CliSymbols {
+    /// Symbol shown before the input prompt and queued prompts.
+    #[serde(deserialize_with = "deserialize_cli_symbol")]
+    pub prompt_symbol: String,
+    /// Symbol shown before submitted prompts in the transcript.
+    #[serde(deserialize_with = "deserialize_cli_symbol")]
+    pub submitted_prompt_symbol: String,
+    /// Symbol shown before live prompt in Helix Normal mode.
+    #[serde(deserialize_with = "deserialize_cli_symbol")]
+    pub normal_prompt_symbol: String,
+    /// Symbol shown before live prompt in Helix Select mode.
+    #[serde(deserialize_with = "deserialize_cli_symbol")]
+    pub select_prompt_symbol: String,
+    /// Symbol shown before streaming agent responses.
+    #[serde(deserialize_with = "deserialize_cli_symbol")]
+    pub streaming_response_symbol: String,
+    /// Symbol shown before completed agent responses.
+    #[serde(deserialize_with = "deserialize_cli_symbol")]
+    pub response_symbol: String,
+    /// Symbol shown before visible thinking blocks.
+    #[serde(deserialize_with = "deserialize_cli_symbol")]
+    pub thinking_symbol: String,
+    /// Symbol shown before agent and external messages.
+    #[serde(deserialize_with = "deserialize_cli_symbol")]
+    pub message_symbol: String,
+    /// Symbol shown before structured status updates.
+    #[serde(deserialize_with = "deserialize_cli_symbol")]
+    pub status_update_symbol: String,
+    /// Symbol shown before UI and harness notices.
+    #[serde(deserialize_with = "deserialize_cli_symbol")]
+    pub notice_symbol: String,
+}
+
+/// Flattening buffers scalars before decoding the marker fields. Restore
+/// the same conversion that config applies to top-level String fields.
+fn deserialize_cli_symbol<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    config::Value::deserialize(deserializer)?
+        .into_string()
+        .map_err(D::Error::custom)
 }
 
 /// Rejects fractional and coerced scalar values before applying the blob

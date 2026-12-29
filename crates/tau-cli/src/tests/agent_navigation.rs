@@ -702,7 +702,7 @@ fn agent_context_initialization_summary_is_concise_and_literal() {
 
     let block = crate::tool_render::agent_context_initialized_block(
         &cli_test_theme(),
-        &crate::transcript_markers::TranscriptMarkers::test_default().status_update,
+        &TranscriptMarkers::test_default().status_update,
         &initialized,
         2,
         None,
@@ -746,7 +746,7 @@ fn agent_context_initialization_summary_omits_empty_sections() {
     let text = |count| {
         crate::tool_render::agent_context_initialized_block(
             &cli_test_theme(),
-            &crate::transcript_markers::TranscriptMarkers::test_default().status_update,
+            &TranscriptMarkers::test_default().status_update,
             &initialized,
             count,
             None,

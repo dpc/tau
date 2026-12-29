@@ -2,6 +2,8 @@
 //! Barriers force progress for deterministic observations; they are not
 //! prerequisites for real eviction (nor guarantees about a crash).
 
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
@@ -24,7 +26,7 @@ fn with_stream(run: impl FnOnce(&SemanticPersistenceOwner, &mut AgentStore, &Age
     // Prefer memory-backed journals to avoid hundreds of disk flushes.
     #[cfg(target_os = "linux")]
     let temp = tempfile::Builder::new()
-        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .permissions(PermissionsExt::from_mode(0o700))
         .tempdir_in("/dev/shm")
         .or_else(|_| tempfile::tempdir())
         .expect("root");
