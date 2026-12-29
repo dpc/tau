@@ -57,7 +57,19 @@ impl Side {
             PeerLaneAuthority::Session {
                 session_rule: PeerSessionRule::Forward {
                     remote_main,
-                    connection: None,
+                    connection: self
+                        .h
+                        .current_peer_consent(&peer.owner.session)
+                        .map(|local| {
+                            (
+                                local.local.generation,
+                                peer.h
+                                    .current_peer_consent(&self.owner.session)
+                                    .expect("remote grant")
+                                    .local
+                                    .generation,
+                            )
+                        }),
                 },
             }
         } else {
@@ -185,53 +197,13 @@ fn direct_worker_callback_rechecks_sender_offer() {
     let Submission::Direct(pin) = selection.clone() else {
         panic!("expected direct")
     };
-    let client = crate::test_connection_id("worker-peer");
-    a.h.peer_messaging
-        .external_message_peer_versions
-        .insert(client.clone(), tau_proto::PROTOCOL_VERSION);
-    let call = ToolCallId::new("worker-send");
-    a.h.tool_routing
-        .tool_runtime
-        .tool_agents
-        .insert(call.clone(), r.sender_id.clone());
-    a.h.peer_messaging.pending_external_message_auth.insert(
-        r.message_id.clone(),
-        PendingExternalAgentMessageAuth {
-            pin: Some(Box::new(ActivePeerSend {
-                sender_incarnation: pin.worker.as_ref().expect("worker").incarnation,
-                selection,
-                conversation: r.sender_id.clone(),
-                call,
-                generation: a.h.session_runtime.current_session_generation,
-                release: None,
-            })),
-            delivery_delay: r.delivery_delay,
-            capability: r.capability.clone(),
-            sender_session_id: r.sender_session_id.clone(),
-            sender_id: r.sender_id.clone(),
-            recipient_session_id: r.recipient_session_id.clone(),
-            recipient: r.recipient.clone(),
-            kind: r.kind,
-            sender_notice: r.sender_notice.clone(),
-            message: r.message.clone(),
-        },
+    let (client, request) = install_callback(
+        &mut a,
+        r,
+        selection,
+        pin.worker.as_ref().expect("worker").incarnation,
     );
-    let callback = DirectPeerRequest {
-        pin,
-        request: ExternalAgentMessageAuthRequest {
-            request_id: r.request_id,
-            message_id: r.message_id,
-            delivery_delay: r.delivery_delay,
-            capability: r.capability,
-            sender_session_id: r.sender_session_id,
-            sender_id: r.sender_id,
-            recipient_session_id: r.recipient_session_id,
-            recipient: r.recipient,
-            kind: r.kind,
-            sender_notice: r.sender_notice,
-            message: r.message,
-        },
-    };
+    let callback = DirectPeerRequest { pin, request };
     assert!(
         a.h.direct_peer_callback(&client, callback.clone())
             .authorized
@@ -375,4 +347,174 @@ pub(super) fn park_peer_publications(h: &mut Harness) {
         intercepted_payload(&gate).0,
         Event::UiPromptDraft(_)
     ));
+}
+
+fn install_callback(
+    a: &mut Side,
+    r: ExternalAgentMessageRequest,
+    selection: Submission,
+    sender_incarnation: u64,
+) -> (tau_proto::ConnectionId, ExternalAgentMessageAuthRequest) {
+    let client = crate::test_connection_id("worker-peer");
+    a.h.peer_messaging
+        .external_message_peer_versions
+        .insert(client.clone(), tau_proto::PROTOCOL_VERSION);
+    let call = ToolCallId::new("worker-send");
+    a.h.tool_routing
+        .tool_runtime
+        .tool_agents
+        .insert(call.clone(), r.sender_id.clone());
+    a.h.peer_messaging.pending_external_message_auth.insert(
+        r.message_id.clone(),
+        PendingExternalAgentMessageAuth {
+            pin: Some(Box::new(ActivePeerSend {
+                sender_incarnation,
+                selection,
+                conversation: r.sender_id.clone(),
+                call,
+                generation: a.h.session_runtime.current_session_generation,
+                release: None,
+            })),
+            delivery_delay: r.delivery_delay,
+            capability: r.capability.clone(),
+            sender_session_id: r.sender_session_id.clone(),
+            sender_id: r.sender_id.clone(),
+            recipient_session_id: r.recipient_session_id.clone(),
+            recipient: r.recipient.clone(),
+            kind: r.kind,
+            sender_notice: r.sender_notice.clone(),
+            message: r.message.clone(),
+        },
+    );
+    (
+        client,
+        ExternalAgentMessageAuthRequest {
+            request_id: r.request_id,
+            message_id: r.message_id,
+            delivery_delay: r.delivery_delay,
+            capability: r.capability,
+            sender_session_id: r.sender_session_id,
+            sender_id: r.sender_id,
+            recipient_session_id: r.recipient_session_id,
+            recipient: r.recipient,
+            kind: r.kind,
+            sender_notice: r.sender_notice,
+            message: r.message,
+        },
+    )
+}
+
+// Local confirmation cut only: model reload by changing the live generation
+// without altering the durable actor. Each transition starts with a freshly
+// authorized send and changes exactly one side of its frozen evidence.
+#[test]
+fn bounded_worker_confirmation() {
+    use tau_proto::peer_lane::ConnectedPeerRequest;
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        Main,
+        Worker,
+        Assignment,
+        Consent,
+    }
+    for default in [false, true] {
+        for sender in [false, true] {
+            let dir = TempDir::new().expect("dir");
+            let (mut a, mut b, r) = pair(&dir, default);
+            let offer = a.decide(&b, PeerDecision::Offer);
+            b.decide(&a, PeerDecision::Accept(offer.generation));
+            assert_eq!(
+                b.h.peer_sender(
+                    &b.worker.agent,
+                    &a.owner.session,
+                    &Recipient::Exact(a.worker.agent.clone())
+                )
+                .is_some(),
+                !default
+            );
+            for change in [
+                Change::Main,
+                Change::Worker,
+                Change::Assignment,
+                Change::Consent,
+            ] {
+                let selection =
+                    a.h.test_peer_selection(&r, b.snapshot(&a))
+                        .expect("connected worker selection");
+                let Submission::Connected(pin) = selection.clone() else {
+                    panic!("connected")
+                };
+                let (client, request) =
+                    install_callback(&mut a, r.clone(), selection.clone(), pin.incarnation);
+                let callback = ConnectedPeerRequest { pin, request };
+                assert!(
+                    a.h.connected_peer_callback(&client, callback.clone())
+                        .authorized
+                );
+                assert!(b.h.accepts_submission(&selection, &r));
+
+                let (side, other) = if sender { (&mut a, &b) } else { (&mut b, &a) };
+                match change {
+                    Change::Main | Change::Worker => {
+                        let id = if matches!(change, Change::Main) {
+                            &side.owner.main.agent
+                        } else {
+                            &side.worker.agent
+                        };
+                        side.h
+                            .agent_runtime
+                            .agent_registry
+                            .agents
+                            .get_mut(id)
+                            .expect("live actor")
+                            .identity
+                            .runtime_incarnation += 1;
+                    }
+                    Change::Assignment => {
+                        let lane = side.h.peer_lanes()[0].clone();
+                        side.commit(Event::SessionPeerLaneChanged(Box::new(
+                            SessionPeerLaneChanged::Clear(lane),
+                        )));
+                        side.assign(other, !sender && default);
+                    }
+                    Change::Consent => {
+                        side.decide(other, PeerDecision::Revoke);
+                    }
+                }
+                let confirmed = a.h.connected_peer_callback(&client, callback).authorized;
+                let accepted = b.h.accepts_submission(&selection, &r);
+                // Neither local check observes changes at the other end.
+                assert_eq!(
+                    (confirmed, accepted),
+                    (!sender, sender),
+                    "default={default} sender={sender} {change:?}"
+                );
+            }
+            a.h.shutdown().expect("shutdown");
+            b.h.shutdown().expect("shutdown");
+        }
+    }
+}
+
+// A stale exact source still hides an otherwise live default route.
+// Compare unconnected and matched-grant lookups at the same identity cut.
+#[test]
+fn bounded_worker_shadowing() {
+    for stale in [false, true] {
+        let dir = TempDir::new().expect("dir");
+        let (mut a, mut b, _) = pair(&dir, true);
+        assert!(b.h.worker_landing(&a.owner, &a.worker).is_some());
+        b.assign(&a, false);
+        let mut actor = a.worker.clone();
+        if stale {
+            actor.creation = ObservationId::random();
+        }
+        assert_eq!(b.h.worker_landing(&a.owner, &actor).is_some(), !stale);
+        let offer = a.decide(&b, PeerDecision::Offer);
+        b.decide(&a, PeerDecision::Accept(offer.generation));
+        let grant = a.h.current_peer_consent(&b.owner.session).expect("grant");
+        assert_eq!(b.h.select_peer_lane(grant, &actor).is_some(), !stale);
+        a.h.shutdown().expect("shutdown");
+        b.h.shutdown().expect("shutdown");
+    }
 }

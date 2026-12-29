@@ -494,12 +494,21 @@ fn dropped_agent_started_phase_commits_one_correlated_failure() {
     )
     .expect("park creation");
     let accepted = directed_acceptance(&sink, "q-drop-started").expect("committed acceptance");
-    h.set_agent_watch(
+    assert!(
+        !h.agent_runtime
+            .agent_registry
+            .agent_routes
+            .contains_key(&accepted.agent_id)
+    );
+    // The builtin attaches the parent watch at acceptance, before the
+    // child's runtime route exists.
+    h.try_set_agent_watch(
         watcher_id.as_str(),
         accepted.agent_id.as_str(),
         true,
         tau_proto::AgentWatchUpdateCause::AgentStart,
-    );
+    )
+    .expect("automatic parent watch");
     h.handle_extension_event(
         "agent-started-interceptor",
         TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {

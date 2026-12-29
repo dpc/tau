@@ -2646,3 +2646,133 @@ fn assert_deferred_message_after_cancel(delay: Duration, crash_after: Option<usi
     );
     h.shutdown().expect("shutdown");
 }
+
+// All words up to length three over the two journal directions. Reuse
+// even the body and both endpoints: only occurrence and direction distinguish
+// a wake. Pull-only delivery keeps the uncovered set observable on resume.
+#[test]
+fn bounded_self_message_occurrences() {
+    for length in 1..=3 {
+        for word in 0..1 << length {
+            let td = TempDir::new().expect("tempdir");
+            let state = td.path().join("state");
+            let mut h = quiet_provider_harness(&state).expect("harness");
+            let source = start_parallel_tool_round(&mut h);
+            let id = &source.agent_id;
+            let receive = tau_proto::AgentMessageReceived {
+                delivery_delay: Some(Duration::MAX),
+                peer_address: None,
+                intended_recipient: None,
+                route_request: None,
+                peer_review: None,
+                message_id: tau_proto::AgentMessageId::parse("deferred-manager")
+                    .expect("message id"),
+                sender_id: source.agent_id.clone(),
+                sender_session_id: None,
+                cli_origin: None,
+                recipient_id: source.agent_id.clone(),
+                kind: tau_proto::AgentMessageKind::Message,
+                watch_provider_status: None,
+                watch_work_status: None,
+                watch_long_wait: None,
+                watch_lifecycle: None,
+                sender_notice: None,
+                recipient_notice: None,
+                message: "manager message".to_owned().into(),
+            };
+            let sent = tau_proto::AgentMessageSent {
+                message_id: receive.message_id.clone(),
+                sender_id: id.clone(),
+                recipient: tau_proto::AgentMessageRecipient::Agent {
+                    agent_id: id.clone(),
+                },
+                kind: receive.kind,
+                sender_notice: None,
+                peer_address: None,
+                review_recipient: None,
+                message: receive.message.clone(),
+            };
+            let mut expected = Vec::new();
+            let check = |h: &Harness, expected: &[_], materialized: bool| {
+                let route = &h.agent_runtime.agent_registry.agent_routes[id];
+                let wakes = &h.agent_runtime.agent_registry.agents[route]
+                    .dispatch
+                    .pending_message_wakes;
+                let tree = h
+                    .session_runtime
+                    .agent_store
+                    .agent(id.as_str())
+                    .expect("tree");
+                let seqs = wakes
+                    .iter()
+                    .map(|w| {
+                        let seq = w.source.durable_event_seq();
+                        assert_eq!(w.node_id.is_some(), materialized);
+                        assert_eq!(w.node_id, tree.node_for_durable_event_seq(seq));
+                        seq
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    seqs, expected,
+                    "{word:b}/{length}, materialized={materialized}"
+                );
+            };
+            for i in 0..length {
+                let inbound = word & (1 << i) != 0;
+                let event = if inbound {
+                    Event::AgentMessageReceived(receive.clone())
+                } else {
+                    Event::AgentMessageSent(sent.clone())
+                };
+                h.publish_event(Some(crate::harness::harness_connection_id()), event.clone());
+                let records = h
+                    .session_runtime
+                    .agent_store
+                    .snapshot_agent_events_for_test(id.as_str())
+                    .expect("journal");
+                let facts = records
+                    .iter()
+                    .filter(|r| {
+                        matches!(
+                            r.event,
+                            Event::AgentMessageReceived(_) | Event::AgentMessageSent(_)
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(facts.len(), i + 1);
+                let record = facts[i];
+                assert_eq!(record.event, event);
+                if inbound {
+                    expected.push(record.seq);
+                }
+                check(&h, &expected, false);
+            }
+            cancel_parallel_round(&mut h, &source, 2);
+            check(&h, &expected, true);
+            h.shutdown().expect("shutdown");
+            let mut resumed = resume_intercepting_repair(&state);
+            check(&resumed, &expected, true);
+            let replay = resumed
+                .session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(id.as_str())
+                .expect("resumed journal");
+            assert_eq!(
+                replay
+                    .iter()
+                    .filter(|r| matches!(
+                        r.event,
+                        Event::AgentMessageReceived(_) | Event::AgentMessageSent(_)
+                    ))
+                    .count(),
+                length,
+                "no republication on resume"
+            );
+            assert_eq!(
+                event_log_count(&resumed, |e| matches!(e, Event::AgentPromptCreated(_))),
+                0
+            );
+            resumed.shutdown().expect("shutdown");
+        }
+    }
+}

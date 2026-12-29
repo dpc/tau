@@ -319,3 +319,133 @@ fn delegate_cancel_releases_lifecycle_before_foreground_terminal() {
     );
     h.shutdown().expect("shutdown");
 }
+
+// A graph is legal iff some assignment of distinct ranks orders every
+// edge strictly forward. No reachability walk or incremental cycle checks.
+type Graph = [[bool; 3]; 3];
+
+fn ordered(graph: Graph) -> bool {
+    [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ]
+    .iter()
+    .any(|rank| (0..3).all(|i| (0..3).all(|j| !graph[i][j] || rank[i] < rank[j])))
+}
+
+#[test]
+fn bounded_watch_dags_and_retirement() {
+    use tau_proto::AgentWatchUpdateCause::{AgentStart, AgentWatchDisable, AgentWatchEnable};
+    let mut dags = 0;
+    for mask in 0..512 {
+        let graph: Graph =
+            std::array::from_fn(|i| std::array::from_fn(|j| mask & (1 << (3 * i + j)) != 0));
+        if !ordered(graph) {
+            continue;
+        }
+        dags += 1;
+        let tmp = TempDir::new().expect("tempdir");
+        let mut h = echo_harness(tmp.path()).expect("harness");
+        ensure_test_user_agent(&mut h);
+        let agents = [
+            create_agent(&mut h),
+            create_agent(&mut h),
+            create_agent(&mut h),
+        ];
+        let ids = agents.each_ref().map(|(id, _)| id.as_str());
+        let check = |h: &Harness, expected: Graph| {
+            let watches = &h.agent_runtime.agent_watch;
+            for (i, a) in ids.iter().copied().enumerate() {
+                for (j, b) in ids.iter().copied().enumerate() {
+                    let present = expected[i][j];
+                    assert_eq!(
+                        watches.forward.get(a).is_some_and(|s| s.contains(b)),
+                        present,
+                        "{expected:?} {i}->{j}"
+                    );
+                    assert_eq!(
+                        watches.reverse.get(b).is_some_and(|s| s.contains(a)),
+                        present
+                    );
+                    assert_eq!(
+                        watches
+                            .subscriptions
+                            .contains_key(&(a.to_owned(), b.to_owned())),
+                        present
+                    );
+                }
+            }
+        };
+        for (i, row) in graph.iter().enumerate() {
+            for (j, &edge) in row.iter().enumerate() {
+                if edge {
+                    h.try_set_agent_watch(ids[i], ids[j], true, AgentWatchEnable)
+                        .expect("build DAG");
+                }
+            }
+        }
+        check(&h, graph);
+        for (i, &a) in ids.iter().enumerate() {
+            for (j, &b) in ids.iter().enumerate() {
+                // Include the parent-enable operation issued by the builtin at
+                // StartAgentAccepted; not a test of the tool's own routing.
+                for (enable, cause) in [
+                    (true, AgentStart),
+                    (true, AgentWatchEnable),
+                    (false, AgentWatchDisable),
+                ] {
+                    let mut next = graph;
+                    next[i][j] = enable;
+                    let legal = i != j && ordered(next);
+                    let result = h.try_set_agent_watch(a, b, enable, cause);
+                    assert_eq!(
+                        result.is_ok(),
+                        legal,
+                        "{mask:b} {i}->{j} {cause:?}: {result:?}"
+                    );
+                    check(&h, if legal { next } else { graph });
+                    if legal && graph != next {
+                        h.try_set_agent_watch(
+                            a,
+                            b,
+                            !enable,
+                            if enable {
+                                AgentWatchDisable
+                            } else {
+                                AgentWatchEnable
+                            },
+                        )
+                        .expect("restore edge");
+                        check(&h, graph);
+                    }
+                }
+            }
+        }
+        // By relabelling, vertex 1 covers every retirement position.
+        h.remove_agent(&agents[1].1);
+        let mut surviving = graph;
+        for (i, row) in surviving.iter_mut().enumerate() {
+            row[1] = false;
+            if i != 1 {
+                assert_eq!(
+                    lifecycle_count(&h.session_runtime.agent_store, &agents[i].0),
+                    usize::from(graph[i][1]),
+                    "{mask:b} watcher={i}"
+                );
+            }
+        }
+        surviving[1] = [false; 3];
+        check(&h, surviving);
+        assert!(
+            h.try_set_agent_watch(ids[0], ids[1], true, AgentWatchEnable)
+                .is_err()
+        );
+        check(&h, surviving);
+        h.shutdown().expect("shutdown");
+    }
+    assert_eq!(dags, 25);
+}
