@@ -16,11 +16,17 @@ impl AgentTree {
         let declaration = *self
             .indexes
             .assistant_response_nodes_by_observation
-            .get(&call.declaration)?;
+            .get(&ObservationKey::from(call.declaration))?;
         if self.pending_tool_rounds.contains_key(&declaration) {
             return Some(AgentEventParent::Under(declaration));
         }
-        let anchor = match self.indexes.tool_outputs.get(&call)?.occurrences.last() {
+        let anchor = match self
+            .indexes
+            .tool_outputs
+            .get(&ToolOutputKey::from(&call))?
+            .occurrences
+            .last()
+        {
             None => self.terminal_tool_result_node_id(id).unwrap_or(declaration),
             Some(seq) => match self.node_for_durable_event_seq(*seq) {
                 Some(node) => node,
@@ -101,7 +107,7 @@ impl AgentTree {
             .assistant_response_nodes_by_observation
             .iter()
             .find_map(|(observation, node)| (*node == declaration_node).then_some(*observation))?;
-        let state = self.indexes.tool_outputs.get(&tau_proto::ToolCallRef {
+        let state = self.indexes.tool_outputs.get(&ToolOutputKey {
             declaration,
             item_index,
         })?;
@@ -144,7 +150,7 @@ impl AgentTree {
     pub fn tool_output_has_terminal_source(&self, call: tau_proto::ToolCallRef) -> bool {
         self.indexes
             .tool_outputs
-            .get(&call)
+            .get(&ToolOutputKey::from(&call))
             .is_some_and(|state| state.terminal && !state.occurrences.is_empty())
     }
 
@@ -154,7 +160,7 @@ impl AgentTree {
     pub fn tool_output_is_native(&self, call: tau_proto::ToolCallRef) -> bool {
         self.indexes
             .tool_outputs
-            .get(&call)
+            .get(&ToolOutputKey::from(&call))
             .is_some_and(|state| state.native)
     }
 
@@ -167,7 +173,7 @@ impl AgentTree {
     ) -> bool {
         self.indexes
             .tool_outputs
-            .get(&call)
+            .get(&ToolOutputKey::from(&call))
             .is_some_and(|state| state.native && state.occurrences.contains(&seq))
     }
 
@@ -196,7 +202,7 @@ impl AgentTree {
         let state = self
             .indexes
             .tool_outputs
-            .get_mut(&call)
+            .get_mut(&ToolOutputKey::from(&call))
             .expect("native declaration");
         assert_eq!(
             updates.len(),
@@ -229,7 +235,7 @@ impl AgentTree {
     pub fn tool_output_is_streamed(&self, call: tau_proto::ToolCallRef) -> bool {
         self.indexes
             .tool_outputs
-            .get(&call)
+            .get(&ToolOutputKey::from(&call))
             .is_some_and(|state| state.streamed)
     }
 
@@ -237,14 +243,17 @@ impl AgentTree {
     /// have materialized, including context deferred by a sibling or inference.
     #[must_use]
     pub fn tool_output_needs_residency(&self, call: tau_proto::ToolCallRef) -> bool {
-        self.indexes.tool_outputs.get(&call).is_some_and(|state| {
-            state.streamed
-                && (!state.terminal
-                    || state
-                        .occurrences
-                        .iter()
-                        .any(|seq| self.node_for_durable_event_seq(*seq).is_none()))
-        })
+        self.indexes
+            .tool_outputs
+            .get(&ToolOutputKey::from(&call))
+            .is_some_and(|state| {
+                state.streamed
+                    && (!state.terminal
+                        || state
+                            .occurrences
+                            .iter()
+                            .any(|seq| self.node_for_durable_event_seq(*seq).is_none()))
+            })
     }
 
     /// Reconstruct cold repair debt, never processes. Foreground repair is
@@ -257,7 +266,8 @@ impl AgentTree {
         self.indexes
             .tool_outputs
             .iter()
-            .filter_map(|(call, state)| {
+            .filter_map(|(&key, state)| {
+                let call = &tau_proto::ToolCallRef::from(key);
                 if !state.streamed {
                     return None;
                 }
@@ -274,7 +284,7 @@ impl AgentTree {
                 let foreground = self
                     .indexes
                     .assistant_response_nodes_by_observation
-                    .get(&call.declaration)
+                    .get(&ObservationKey::from(call.declaration))
                     .and_then(|node| self.pending_tool_rounds.get(node).zip(self.node(*node)))
                     .is_some_and(|(round, node)| {
                         let AgentEntry::AssistantResponse { output_items, .. } = &node.entry else {
@@ -291,7 +301,10 @@ impl AgentTree {
     /// Native nonstreaming terminals also fence later incremental reports.
     pub(super) fn close_tool_output(&mut self, call_id: &ToolCallId) {
         if let Some(call) = self.indexes.tool_output_calls.get(call_id)
-            && let Some(state) = self.indexes.tool_outputs.get_mut(call)
+            && let Some(state) = self
+                .indexes
+                .tool_outputs
+                .get_mut(&ToolOutputKey::from(call))
         {
             state.terminal = true;
         }

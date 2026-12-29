@@ -9519,3 +9519,112 @@ fn plural_wait_wins_after_compaction_rollback() {
         check_plural_restoration(h, td.path(), false);
     }
 }
+
+/// Repair appends to a full prefix before startup can release residency.
+/// A foreground wait must not hide background placeholders from recovery, or
+/// cause any tool to be dispatched again on a second cold start.
+#[test]
+fn full_prefix_repair_preserves_wait_and_background_history() {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    for id in ["bg-a", "bg-b"] {
+        seed_background_placeholder(&state, id, "slow_bg");
+    }
+    {
+        let mut store = project_agent_fixture(&state);
+        store
+            .append_agent_event(
+                "main",
+                None,
+                Event::ProviderResponseFinished(accepted_user_tool_calls(
+                    test_agent_prompt_id("sp-interrupted-wait"),
+                    crate::parse_agent_id("main"),
+                    vec![ContextItem::ToolCall(ToolCallItem {
+                        call_id: "lost-wait".into(),
+                        name: ToolName::new("wait"),
+                        tool_type: tau_proto::ToolType::Function,
+                        arguments: CborValue::Map(Vec::new()),
+                        raw_arguments_json: None,
+                        responses_envelope: None,
+                    })],
+                )),
+            )
+            .expect("interrupted wait");
+        assert_eq!(store.agent_events("main").expect("prefix").len(), 8);
+    }
+    for pass in 0..2 {
+        let mut h =
+            echo_harness_with_start_reason("s1", &state, tau_proto::SessionStartReason::Resume)
+                .expect("cold restart");
+        let cid = ensure_test_user_agent(&mut h);
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test("main")
+            .expect("accepted history");
+        assert!(
+            records
+                .iter()
+                .enumerate()
+                .all(|(i, r)| r.seq.get() == i as u64)
+        );
+        let waits = records.iter().filter(|r| {
+            matches!(&r.event,
+        Event::ProviderToolError(error) if error.call_id.as_str() == "lost-wait")
+        });
+        assert_eq!(waits.count(), 1);
+        for id in ["bg-a", "bg-b"] {
+            let repairs = records.iter().filter(|r| matches!(&r.event,
+            Event::ToolBackgroundError(error) if error.call_id.as_str() == id && error.restart_repair));
+            assert_eq!(repairs.count(), 1);
+        }
+        assert!(!event_log_contains_any_source(&h, |event| matches!(
+            event,
+            Event::ToolRequest(_) | Event::ToolStarted(_)
+        )));
+        // The late observer must see both distinct placeholders before their
+        // repair facts, with no duplicates at the prefix/suffix handoff.
+        let sink = connect_test_tool(&mut h, "repair-observer");
+        let names = [
+            tau_proto::EventName::PROVIDER_TOOL_RESULT,
+            tau_proto::EventName::PROVIDER_TOOL_ERROR,
+            tau_proto::EventName::TOOL_BACKGROUND_ERROR,
+        ];
+        h.handle_extension_message(
+            &crate::test_connection_id("repair-observer"),
+            subscribe_history_and_live(names.iter().cloned().map(EventSelector::Exact).collect()),
+        )
+        .expect("subscribe");
+        drive_harness_until_history_complete(&mut h);
+        let expected = records
+            .iter()
+            .filter(|r| names.contains(&r.event.name()))
+            .map(|r| r.observation_id)
+            .collect::<Vec<_>>();
+        let delivered = sink
+            .lock()
+            .expect("deliveries")
+            .iter()
+            .filter_map(|routed| match &routed.frame {
+                HarnessOutputMessage::Deliver(delivery)
+                    if delivery.replay && names.contains(&delivery.event.name()) =>
+                {
+                    delivery.agent_observation
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 5);
+        assert_eq!(delivered, expected);
+        if pass == 1 {
+            let wait = wait_no_args_call("after-restart");
+            h.handle_wait_tool_call(&cid, &wait, ToolName::new("wait"))
+                .expect("subsequent wait");
+            assert!(event_log_contains_any_source(
+                &h,
+                |event| matches!(event, Event::ToolResult(r) if r.call_id == wait.id)
+            ));
+        }
+        h.shutdown().expect("shutdown");
+    }
+}

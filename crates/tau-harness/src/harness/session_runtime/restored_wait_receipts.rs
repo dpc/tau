@@ -10,10 +10,10 @@ use tau_proto::{
 
 /// Return the restored background calls that a published wait already
 /// collected.
-pub(super) fn consumed_background_calls(
+pub(super) fn consumed_background_calls<'a>(
     tree: &AgentTree,
     head: Option<NodeId>,
-    events: &[PersistedAgentEvent],
+    events: impl Iterator<Item = &'a PersistedAgentEvent> + Clone,
     states: &[BackgroundToolCallState],
 ) -> HashSet<ToolCallId> {
     if !states.iter().any(|state| state.completion.is_some()) {
@@ -24,7 +24,7 @@ pub(super) fn consumed_background_calls(
     let mut declarations = HashSet::new();
     let mut reused_ids = HashSet::new();
     let mut selected_calls = HashMap::new();
-    for entry in events {
+    for entry in events.clone() {
         let Event::ProviderResponseFinished(response) = &entry.event else {
             continue;
         };

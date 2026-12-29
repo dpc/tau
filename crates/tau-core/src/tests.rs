@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs as path_std_fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -394,10 +394,10 @@ fn agent_started(agent_id: &str) -> Event {
     })
 }
 
-fn full_scan_loaded_tool_call_ids(store: &AgentStore) -> HashSet<ToolCallId> {
-    let mut ids = HashSet::new();
+fn full_scan_loaded_tool_call_ids(store: &AgentStore) -> BTreeSet<ToolCallId> {
+    let mut ids = BTreeSet::new();
     for tree in store.agents() {
-        for node in tree.nodes() {
+        for node in tree.nodes().iter() {
             let AgentEntry::AssistantResponse { output_items, .. } = &node.entry else {
                 continue;
             };
@@ -1409,7 +1409,7 @@ fn agent_store_loaded_tool_call_ids_match_live_and_cold_multi_agent_trees() {
         )
         .expect("append cross-agent collision");
 
-    let expected = HashSet::from([
+    let expected = BTreeSet::from([
         ToolCallId::from("shared-call"),
         ToolCallId::from("other-call"),
     ]);
@@ -1620,7 +1620,7 @@ fn benchmark_loaded_tool_call_id_index_against_full_tree_scan() {
     for _ in 0..1_000 {
         let mut ids = HashSet::new();
         for tree in store.agents() {
-            for node in tree.nodes() {
+            for node in tree.nodes().iter() {
                 let AgentEntry::AssistantResponse { output_items, .. } = &node.entry else {
                     continue;
                 };

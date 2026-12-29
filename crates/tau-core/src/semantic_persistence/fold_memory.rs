@@ -480,3 +480,22 @@ macro_rules! structure {
 }
 structure!(SerializeStruct);
 structure!(SerializeStructVariant);
+
+/// Bounds new nodes for independent inserts in std's 11-slot BTree. A split
+/// allocates one sibling per level plus possibly a new root. Every non-root
+/// node has at least five keys and each internal non-root has six children.
+/// Include parent, index, length, twelve child pointers and padding between
+/// the header, key, value and edge arrays (including final alignment).
+pub(crate) fn btree_growth<K, V>(len: usize, additional: usize) -> usize {
+    if additional == 0 {
+        return 0;
+    }
+    let entries = len.saturating_add(additional);
+    let levels = 1 + entries.saturating_add(1).saturating_div(2).ilog(6) as usize;
+    let node = size_of::<K>()
+        .saturating_add(size_of::<V>())
+        .saturating_mul(11)
+        .saturating_add(16 * size_of::<usize>())
+        .saturating_add(4 * align_of::<(K, V, usize)>());
+    additional.saturating_mul(levels + 1).saturating_mul(node)
+}

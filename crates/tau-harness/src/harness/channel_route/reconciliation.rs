@@ -143,7 +143,7 @@ impl Harness {
             .map(|r| r.observation_id);
         routes
             .evidence
-            .observe_import(session, agent, creation, records);
+            .observe_import(session, agent, creation, records.iter());
     }
 
     /// Session-only fallback preserves a collision, never acceptance.

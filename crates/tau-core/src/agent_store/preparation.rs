@@ -80,7 +80,7 @@ impl AgentPreparation {
             summary.apply(record);
         }
         let mut tool_call_ids = LoadedToolCallIds::default();
-        tool_call_ids.extend_nodes(tree.nodes());
+        tool_call_ids.extend_nodes(tree.nodes().iter());
         Ok(RecoveredAgent {
             agent_id: self.agent_id,
             directory: self.directory,

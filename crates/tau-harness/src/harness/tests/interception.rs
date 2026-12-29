@@ -746,14 +746,18 @@ fn double_navigation_preserves_retained_response_fold_parent() {
             .pending_publish_completions
             .contains_key(&cid)
     );
-    let live_nodes = default_agent_tree(&h).nodes().to_vec();
+    let live_nodes = default_agent_tree(&h)
+        .nodes()
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>();
     h.shutdown().expect("flush journal");
     let mut replay = AgentStore::open_fixture(state_dir.join("agents")).expect("cold agent store");
     let replayed = replay
         .load_agent(agent_id.as_str())
         .expect("replay journal")
         .expect("agent tree");
-    assert_eq!(replayed.nodes(), live_nodes);
+    assert!(replayed.nodes().iter().eq(&live_nodes));
     assert_eq!(replayed.marked_inference_through(&prompt_id), None);
 }
 

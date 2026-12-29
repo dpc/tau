@@ -374,7 +374,7 @@ impl Harness {
                 .agent_event_history(agent_id.as_str())
             {
                 Ok(events) => {
-                    let tree = tau_core::AgentTree::from_events(agent_id.clone(), &events);
+                    let tree = tau_core::AgentTree::from_events(agent_id.clone(), events.iter());
                     let metadata_events = tree
                         .metadata()
                         .iter()
@@ -627,7 +627,7 @@ impl Harness {
             .agent_store
             .agent_events(agent_id.as_str())
             .map(|events| {
-                let tree = tau_core::AgentTree::from_events(agent_id.clone(), &events);
+                let tree = tau_core::AgentTree::from_events(agent_id.clone(), events.iter());
                 (tree, events)
             })
             .map_err(|error| format!("failed to load agent `{agent_id}` for replay: {error}"));

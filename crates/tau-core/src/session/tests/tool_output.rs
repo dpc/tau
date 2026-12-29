@@ -17,7 +17,7 @@ impl AgentTree {
 
     /// Assert accepted context directly, including both deferred input queues.
     fn accepted_source(&self, call: tau_proto::ToolCallRef) -> AcceptedSource {
-        let state = &self.indexes.tool_outputs[&call];
+        let state = &self.indexes.tool_outputs[&ToolOutputKey::from(&call)];
         let mut text = String::new();
         for seq in &state.occurrences {
             if let Some(input) = self

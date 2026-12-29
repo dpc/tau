@@ -1,19 +1,19 @@
 //! Exact tool-call identities reserved by an agent store.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use tau_proto::{ContextItem, ToolCallId};
 
-use crate::semantic_persistence::fold_memory::hash_growth;
+use crate::semantic_persistence::fold_memory::btree_growth;
 use crate::session::{AgentEntry, AgentNode, AgentTree};
 
 /// Non-persisted exact index of tool-call identities in live and retired trees.
 #[derive(Debug, Default)]
 pub(super) struct LoadedToolCallIds {
     /// Unique provider-visible identities reserved by all indexed trees.
-    ids: HashSet<ToolCallId>,
+    ids: BTreeSet<ToolCallId>,
     /// Existing identities held across rebuilds after an explicit unload.
-    retired_ids: HashSet<ToolCallId>,
+    retired_ids: BTreeSet<ToolCallId>,
     /// Exact nodes examined by rebuilds and incremental folds in tests.
     #[cfg(test)]
     nodes_examined: usize,
@@ -36,11 +36,7 @@ impl LoadedToolCallIds {
                 bytes = bytes.saturating_add(call.call_id.as_str().len());
             }
         }
-        bytes.saturating_add(hash_growth::<ToolCallId>(
-            self.ids.len(),
-            self.ids.capacity(),
-            count,
-        ))
+        bytes.saturating_add(btree_growth::<ToolCallId, ()>(self.ids.len(), count))
     }
 
     /// Keeps exact identities reserved when the declaring tree leaves memory.
@@ -55,12 +51,12 @@ impl LoadedToolCallIds {
     }
 
     /// Adds identities from nodes appended by one successful canonical fold.
-    pub(super) fn extend_nodes(&mut self, nodes: &[AgentNode]) {
-        #[cfg(test)]
-        {
-            self.nodes_examined = self.nodes_examined.saturating_add(nodes.len());
-        }
+    pub(super) fn extend_nodes<'a>(&mut self, nodes: impl Iterator<Item = &'a AgentNode>) {
         for node in nodes {
+            #[cfg(test)]
+            {
+                self.nodes_examined = self.nodes_examined.saturating_add(1);
+            }
             let AgentEntry::AssistantResponse { output_items, .. } = &node.entry else {
                 continue;
             };
@@ -101,12 +97,12 @@ impl LoadedToolCallIds {
         self.ids.clear();
         self.ids.extend(self.retired_ids.iter().cloned());
         for tree in trees {
-            self.extend_nodes(tree.nodes());
+            self.extend_nodes(tree.nodes().iter());
         }
     }
 
     /// Returns the exact identities reserved by live and retired trees.
-    pub(super) fn ids(&self) -> &HashSet<ToolCallId> {
+    pub(super) fn ids(&self) -> &BTreeSet<ToolCallId> {
         &self.ids
     }
 

@@ -100,12 +100,12 @@ impl HistoricalCut {
 impl Evidence {
     /// Verify the overlapping omitted prefix before counting a complete import
     /// afresh. A fork may preserve the creation and every sequence number.
-    pub(super) fn observe_import(
+    pub(super) fn observe_import<'a>(
         &mut self,
         session: &tau_proto::SessionId,
         agent: &AgentId,
         creation: Option<ObservationId>,
-        records: &[tau_core::PersistedAgentEvent],
+        records: impl IntoIterator<Item = &'a tau_core::PersistedAgentEvent> + Clone,
     ) {
         let journal = Journal::Agent(agent.clone(), creation);
         let mut overlaps: HashMap<_, _> = self
@@ -121,7 +121,7 @@ impl Evidence {
                 ))
             })
             .collect();
-        for r in records {
+        for r in records.clone() {
             self.enroll(session, &r.event);
             if let Event::MessageDelivered(m) = &r.event
                 && let Some((expected, actual)) = overlaps.get_mut(&m.publisher_extension_id)

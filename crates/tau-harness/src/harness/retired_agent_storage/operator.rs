@@ -176,7 +176,7 @@ impl Harness {
         if !restored.resumable
             || !restored.originator.is_user()
             || restored.navigation_mode != tau_proto::AgentNavigationMode::ActiveAuto
-            || !Self::settled_worker_history(tree, &records)
+            || !Self::settled_worker_history(tree, records.iter())
             || !self.derive_replay_message_wakes(id.as_str()).is_empty()
             || !self
                 .derive_replay_prompt_activations(id.as_str())
@@ -189,24 +189,31 @@ impl Harness {
 
     /// Startup's ordinary-worker classification also covers user adoption and
     /// certain failure paths. Neither is sufficient proof for retirement.
-    pub(in crate::harness) fn settled_worker_history(
+    pub(in crate::harness) fn settled_worker_history<'a>(
         tree: &tau_core::AgentTree,
-        records: &[tau_core::PersistedAgentEvent],
+        records: impl DoubleEndedIterator<Item = &'a tau_core::PersistedAgentEvent> + Clone,
     ) -> bool {
-        let Some((seq, response)) = records.iter().rev().find_map(|record| match &record.event {
-            Event::ProviderResponseFinished(response) => Some((record.seq, response)),
-            _ => None,
-        }) else {
+        let Some((seq, response)) = records
+            .clone()
+            .rev()
+            .find_map(|record| match &record.event {
+                Event::ProviderResponseFinished(response) => Some((record.seq, response)),
+                _ => None,
+            })
+        else {
             return false;
         };
         // A cancellation or a pending retry can close the checkpoint without
         // a response. An earlier turn's EndTurn cannot settle that dispatch.
-        let latest_dispatch = records.iter().rev().find_map(|record| match &record.event {
-            Event::AgentInferenceDispatchStarted(start) if start.operation.is_inference() => {
-                Some((record.seq, &start.agent_prompt_id))
-            }
-            _ => None,
-        });
+        let latest_dispatch = records
+            .clone()
+            .rev()
+            .find_map(|record| match &record.event {
+                Event::AgentInferenceDispatchStarted(start) if start.operation.is_inference() => {
+                    Some((record.seq, &start.agent_prompt_id))
+                }
+                _ => None,
+            });
         if !latest_dispatch.is_some_and(|(start, prompt)| {
             start.get() < seq.get() && prompt == &response.agent_prompt_id
         }) {
@@ -230,7 +237,7 @@ impl Harness {
                 .iter()
                 .any(|item| matches!(item, ContextItem::ToolCall(_)))
             && !records
-                .iter()
+                .clone()
                 .any(|record| idle_delegate::human_adoption(&record.event))
             && matches!(
                 tree.inference_dispatch_recovery(),

@@ -3383,7 +3383,7 @@ fn delegate_retry_is_unsettled_and_busy() {
         .agent_store
         .snapshot_agent_events_for_test(id.as_str())
         .expect("journal");
-    assert!(!Harness::settled_worker_history(tree, &history));
+    assert!(!Harness::settled_worker_history(tree, history.iter()));
     let unload = request(id.clone());
     request_unload(&mut h, &unload);
     assert_eq!(

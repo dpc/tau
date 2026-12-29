@@ -6,9 +6,9 @@ use super::*;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct ProviderRetryFold {
     /// Failed finite attempts and their atomically committed retry obligations.
-    pub(super) failures: HashMap<tau_proto::AgentPromptId, tau_proto::ProviderAttemptFailed>,
+    pub(super) failures: BTreeMap<tau_proto::AgentPromptId, tau_proto::ProviderAttemptFailed>,
     /// Exact predecessor of each pre-minted retry attempt.
-    pub(super) sources: HashMap<tau_proto::AgentPromptId, tau_proto::AgentPromptId>,
+    pub(super) sources: BTreeMap<tau_proto::AgentPromptId, tau_proto::AgentPromptId>,
 }
 
 impl AgentTree {

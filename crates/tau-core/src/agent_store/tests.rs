@@ -342,7 +342,10 @@ fn managed_history_cache_prefetch_merges_current_pinned_suffix() {
     let nodes = projection.tree.nodes().len();
     assert_eq!(
         store.agent_history_pin_usage(&agent_id, 1).expect("pin"),
-        (managed_agent_encoded_event_bytes(&suffix), 2),
+        (
+            managed_agent_encoded_event_bytes(&suffix.iter().cloned().collect::<Vec<_>>()),
+            2
+        ),
     );
     assert_eq!(
         owner.wait_for_latest_durability_for_test(Duration::from_secs(2)),
@@ -357,7 +360,7 @@ fn managed_history_cache_prefetch_merges_current_pinned_suffix() {
     store
         .install_agent_history_prefix(prefetched)
         .expect("atomic cache handoff");
-    let expected: Vec<_> = first.into_iter().chain(suffix).collect();
+    let expected: Vec<_> = first.into_iter().chain(suffix.iter().cloned()).collect();
     assert_eq!(
         store.agent_events(agent_id.as_str()).expect("complete"),
         expected
@@ -373,8 +376,8 @@ fn managed_history_cache_prefetch_merges_current_pinned_suffix() {
         .expect("release pin");
     let history = &store.managed_projections[&agent_id].history;
     assert_eq!(history.first_resident_seq, 3);
-    assert_eq!(history.records.capacity(), 0);
-    assert_eq!(history.record_bytes.capacity(), 0);
+    assert!(history.records.is_empty());
+    assert!(history.record_bytes.is_empty());
     assert_eq!(history.encoded_event_bytes, accepted_bytes);
     assert_eq!(store.loaded_agent_record_count(&agent_id), Some(3));
 }
@@ -926,7 +929,9 @@ fn managed_history_prompt_cursor_covers_all_id_families() {
         history.push(history_record(index as u64, event), 0);
         assert_eq!(history.next_prompt_index, (index as u64 + 1) * 10 + 1);
         assert_eq!(
-            AgentHistory::next_prompt_index_in(&history.records),
+            AgentHistory::next_prompt_index_in(
+                &history.records.iter().cloned().collect::<Vec<_>>()
+            ),
             history.next_prompt_index
         );
     }
@@ -984,7 +989,9 @@ fn managed_history_cursor_preserves_automatic_terminal_reservations() {
         history.push(history_record(seq as u64, event), 0);
         assert_eq!(history.next_prompt_index, expected);
         assert_eq!(
-            AgentHistory::next_prompt_index_in(&history.records),
+            AgentHistory::next_prompt_index_in(
+                &history.records.iter().cloned().collect::<Vec<_>>()
+            ),
             expected
         );
         history.evict_before(seq as u64 + 1);
@@ -3435,4 +3442,104 @@ fn identity_probe_matches_strict_history_with_independent_limits() {
         probe.resolve(),
         Err(AgentStoreError::IdentityProbeLimit)
     ));
+}
+
+/// A completely full cold prefix used to make even the first repair append
+/// permanently impossible. Genuine pressure must still reject without mutation,
+/// then release the same small append across eviction and a second restart.
+#[test]
+fn managed_history_full_cold_prefix_allows_small_suffix_under_pressure() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let id = AgentId::parse("full-prefix").expect("agent");
+    let append = |store: &mut AgentStore, seq: u64| {
+        store.append_agent_event(
+            id.as_str(),
+            None,
+            display_name_event(&id, &format!("name-{seq}")),
+        )
+    };
+    {
+        let seed = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("seed owner"));
+        let mut fixture = AgentStore::open_managed(temp.path(), seed.clone()).expect("seed store");
+        fixture.reserve_new_agent(id.as_str()).expect("reserve");
+        fixture
+            .append_agent_event(id.as_str(), None, started_event(&id))
+            .expect("create");
+        for seq in 1..1024 {
+            append(&mut fixture, seq).expect("seed record");
+        }
+        seed.release(
+            &fixture.managed_persistence_leases(),
+            Duration::from_secs(2),
+        )
+        .expect("release generation");
+    }
+    let owner = Arc::new(
+        SemanticPersistenceOwner::new(crate::PersistenceCapacity {
+            max_bytes: 2 * 1024 * 1024,
+            max_frames: 1,
+            ..Default::default()
+        })
+        .expect("bounded owner"),
+    );
+    let mut store = AgentStore::open_managed(temp.path(), owner.clone()).expect("managed store");
+    store.prepare_existing_agent(id.as_str()).expect("recover");
+    let durable = || {
+        assert_eq!(
+            owner.wait_for_latest_durability_for_test(Duration::from_secs(2)),
+            crate::DurabilityBarrierOutcome::Durable
+        )
+    };
+    for seq in 1024..1090 {
+        append(&mut store, seq).expect("append suffix");
+        durable();
+    }
+    let complete = store.agent_events(id.as_str()).expect("complete snapshot");
+    assert_eq!(complete.len(), 1090);
+    assert!(
+        store
+            .resident_agent_records(&id)
+            .expect("resident")
+            .iter()
+            .eq(&complete)
+    );
+    let pin = (managed_agent_encoded_event_bytes(&complete[1055..]), 35);
+    assert_eq!(store.agent_history_pin_usage(&id, 1055).expect("pin"), pin);
+    let held = store.persistence_leases[&id]
+        .try_reserve_frame()
+        .expect("hold only slot");
+    store
+        .evict_agent_history(&id, Some(1055))
+        .expect("evict prefix");
+    assert_eq!(
+        store
+            .agent_history_pin_usage(&id, 1055)
+            .expect("preserved pin"),
+        pin
+    );
+    assert!(matches!(
+        append(&mut store, 1090),
+        Err(AgentStoreError::Persistence(
+            PersistenceAdmissionError::Full
+        ))
+    ));
+    assert_eq!(store.loaded_agent_record_count(&id), Some(1090));
+    assert_eq!(
+        store.agent(id.as_str()).expect("agent").display_name(),
+        Some("name-1089")
+    );
+    drop(held);
+    append(&mut store, 1090).expect("retry");
+    owner
+        .release(&store.managed_persistence_leases(), Duration::from_secs(2))
+        .expect("release");
+    drop(store);
+    let cold = AgentStore::open(temp.path()).expect("cold store");
+    let replay = cold.agent_events(id.as_str()).expect("replay");
+    assert_eq!(&replay[..1090], &complete);
+    assert_eq!(replay.len(), 1091);
+    assert_eq!(
+        cold.agent(id.as_str()).expect("cold agent").display_name(),
+        Some("name-1090")
+    );
 }

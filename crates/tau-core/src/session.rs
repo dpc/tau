@@ -8,7 +8,7 @@
 //! other API mutates the tree, so the on-disk log and the cached
 //! view cannot drift.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io as path_std_io;
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -138,7 +138,9 @@ fn validate_display_name(display_name: &str) -> Result<(), AgentEventValidationE
 /// [`crate::PersistedSessionEventSeq`]. The value is persisted as corruption
 /// detection metadata; replay semantics are still defined by file order, so
 /// load code verifies that stored values match their implied position.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Ord, PartialOrd, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct PersistedAgentEventSeq(u64);
 
@@ -358,9 +360,46 @@ struct ProviderWindowBoundaryAnchor {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct ProviderWindowIndex {
     /// Logical position corresponding to every materialized transcript node.
-    positions: Vec<ProviderWindowPosition>,
+    positions: crate::Paged<ProviderWindowPosition>,
     /// Surviving-suffix start keyed by each replacement boundary node.
     boundary_anchors: HashMap<NodeId, ProviderWindowBoundaryAnchor>,
+}
+
+/// Private storage order only; opaque observations have no chronology.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ObservationKey([u8; 16]);
+
+impl From<tau_proto::ObservationId> for ObservationKey {
+    fn from(id: tau_proto::ObservationId) -> Self {
+        Self(*id.as_bytes())
+    }
+}
+
+/// Exact declaration and item identity in the ordered output cursor index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ToolOutputKey {
+    /// Opaque identity of the declaring response.
+    declaration: ObservationKey,
+    /// Position within the response.
+    item_index: u32,
+}
+
+impl From<&tau_proto::ToolCallRef> for ToolOutputKey {
+    fn from(call: &tau_proto::ToolCallRef) -> Self {
+        Self {
+            declaration: call.declaration.into(),
+            item_index: call.item_index,
+        }
+    }
+}
+
+impl From<ToolOutputKey> for tau_proto::ToolCallRef {
+    fn from(key: ToolOutputKey) -> Self {
+        Self {
+            declaration: tau_proto::ObservationId::from_bytes(key.declaration.0),
+            item_index: key.item_index,
+        }
+    }
 }
 
 /// Complete non-persisted query indexes rebuilt by agent-journal replay.
@@ -371,13 +410,13 @@ struct AgentTreeIndexes {
     /// Admission clocks by journal occurrence, including inputs whose
     /// transcript placement is deferred. Synthetic and historical unknown
     /// clocks are zero.
-    recorded_at_by_event_seq: Vec<UnixMicros>,
+    recorded_at_by_event_seq: crate::Paged<UnixMicros>,
     /// Output cursors and recovery references, independent of provider
     /// compaction.
-    tool_outputs: HashMap<tau_proto::ToolCallRef, ToolOutputState>,
+    tool_outputs: BTreeMap<ToolOutputKey, ToolOutputState>,
     /// Latest declared generation for routing terminals that carry a display
     /// ID.
-    tool_output_calls: HashMap<ToolCallId, tau_proto::ToolCallRef>,
+    tool_output_calls: BTreeMap<ToolCallId, tau_proto::ToolCallRef>,
     /// Typed discovery receipts keyed by their canonical injected occurrence.
     /// Replacement text cannot create these receipts.
     discovery_by_event_seq: HashMap<PersistedAgentEventSeq, tau_proto::DiscoveryContextDelivery>,
@@ -405,21 +444,21 @@ struct AgentTreeIndexes {
         HashMap<(tau_proto::ExtensionName, String), (bool, tau_proto::PassiveOperationIdentity)>,
     /// Opt-in incoming message identity retained independently of node caches.
     accepted_messages:
-        HashMap<message_acceptance::AcceptedMessageKey, message_acceptance::AcceptedMessage>,
+        BTreeMap<message_acceptance::AcceptedMessageKey, message_acceptance::AcceptedMessage>,
     /// Producing model from canonical prompt/boundary facts, never item JSON.
-    provider_models_by_node: HashMap<NodeId, tau_proto::ModelId>,
+    provider_models_by_node: BTreeMap<NodeId, tau_proto::ModelId>,
     /// Materialized provider-context input nodes keyed by journal occurrence.
-    context_nodes_by_event_seq: HashMap<PersistedAgentEventSeq, NodeId>,
+    context_nodes_by_event_seq: BTreeMap<PersistedAgentEventSeq, NodeId>,
     /// Assistant answers with no provider observation of their own.
-    exec_final_nodes: HashSet<NodeId>,
+    exec_final_nodes: BTreeSet<NodeId>,
     /// Materialized assistant-response nodes keyed by journal occurrence.
-    assistant_response_nodes_by_event_seq: HashMap<PersistedAgentEventSeq, NodeId>,
+    assistant_response_nodes_by_event_seq: BTreeMap<PersistedAgentEventSeq, NodeId>,
     /// Exact declaration occurrences for branch-qualified tool recovery,
     /// retained independently of journal-cache residency.
-    assistant_response_nodes_by_observation: HashMap<tau_proto::ObservationId, NodeId>,
+    assistant_response_nodes_by_observation: BTreeMap<ObservationKey, NodeId>,
     /// Prompt nodes whose committed source event carried exact background
     /// completion provenance.
-    background_completion_prompt_nodes: HashSet<NodeId>,
+    background_completion_prompt_nodes: BTreeSet<NodeId>,
     /// Logical active provider-window positions and boundary anchors.
     provider_window: ProviderWindowIndex,
     /// Replay-derived compaction-chain observability facts.
@@ -690,7 +729,7 @@ pub struct AgentNode {
 pub struct AgentTree {
     pub(crate) agent_id: AgentId,
     pub(crate) metadata: BTreeMap<tau_proto::AgentMetadataKey, AgentMetadataEntry>,
-    pub(crate) nodes: Vec<AgentNode>,
+    pub(crate) nodes: crate::Paged<AgentNode>,
     /// Complete replay-derived in-memory query indexes.
     indexes: AgentTreeIndexes,
     pub(crate) head: Option<NodeId>,
@@ -713,7 +752,7 @@ pub struct AgentTree {
         tau_proto::MaterializedPromptGeneration,
     )>,
     /// Unique content-free materialization facts keyed by provider prompt id.
-    prompt_starts: HashMap<tau_proto::AgentPromptId, tau_proto::AgentPromptStarted>,
+    prompt_starts: BTreeMap<tau_proto::AgentPromptId, tau_proto::AgentPromptStarted>,
     /// Failed finite attempts and their atomically committed retry obligations.
     provider_retries: provider_retry::ProviderRetryFold,
     /// Replay-derived outer turn state and foreground exec answer ownership.
@@ -722,11 +761,11 @@ pub struct AgentTree {
     /// events, including branches and compaction replacement windows.
     retained_provider_image_bytes: u64,
     /// Sole tree-global foreground round, keyed by its assistant node.
-    pending_tool_rounds: HashMap<NodeId, PendingToolRound>,
+    pending_tool_rounds: BTreeMap<NodeId, PendingToolRound>,
     /// Materialized terminal result node indexed by globally unique call id.
-    terminal_tool_result_nodes: HashMap<ToolCallId, NodeId>,
+    terminal_tool_result_nodes: BTreeMap<ToolCallId, NodeId>,
     /// Reverse ownership from every open call ID to the sole round's assistant.
-    tool_call_rounds: HashMap<ToolCallId, NodeId>,
+    tool_call_rounds: BTreeMap<ToolCallId, NodeId>,
     /// Branch-applicable context committed while provider tool adjacency is
     /// open.
     ///
@@ -735,7 +774,7 @@ pub struct AgentTree {
     pending_context_inputs: Vec<PendingToolContextInput>,
     /// Globally unique tool calls that already have one real background
     /// completion event.
-    background_completed_tool_calls: HashSet<ToolCallId>,
+    background_completed_tool_calls: BTreeSet<ToolCallId>,
     /// Durable standalone-compaction transactions and their accounting state.
     compaction_transactions: StandaloneCompactionTransactions,
     /// Failed authorities cleared by a successful explicit successor chain.
@@ -753,9 +792,9 @@ pub struct AgentTree {
     /// Typed self-compaction deliveries keyed by accepted request.
     self_compaction_deliveries: HashMap<tau_proto::CompactionRequestId, SelfCompactionDelivery>,
     /// All durable inference checkpoints keyed by their provider prompt id.
-    inference_dispatches: HashMap<tau_proto::AgentPromptId, InferenceDispatchFold>,
+    inference_dispatches: BTreeMap<tau_proto::AgentPromptId, InferenceDispatchFold>,
     /// Durable inference checkpoint insertion order.
-    inference_dispatch_order: Vec<tau_proto::AgentPromptId>,
+    inference_dispatch_order: crate::Paged<tau_proto::AgentPromptId>,
     /// Context occurrences waiting behind marked ordinary inference ownership.
     pending_inference_inputs: Vec<PendingInferenceInput>,
     /// Number of durable selected-head moves folded so far.
@@ -2580,8 +2619,8 @@ impl AgentTree {
 
     /// Returns all nodes.
     #[must_use]
-    pub fn nodes(&self) -> &[AgentNode] {
-        &self.nodes
+    pub fn nodes(&self) -> crate::AgentNodes<'_> {
+        crate::AgentNodes(&self.nodes)
     }
 
     /// Returns the entries along the current branch (root to head).
@@ -2755,17 +2794,17 @@ impl AgentTree {
     /// calls are returned in durable completion-event order; unfinished
     /// placeholders follow in provider-placeholder order.
     #[must_use]
-    pub fn background_tool_calls_from(
+    pub fn background_tool_calls_from<'a>(
         &self,
         head: Option<NodeId>,
-        events: &[PersistedAgentEvent],
+        events: impl IntoIterator<Item = &'a PersistedAgentEvent> + Clone,
     ) -> Vec<BackgroundToolCallState> {
         let branch_nodes = self
             .branch_node_ids_from(head)
             .into_iter()
             .collect::<HashSet<_>>();
         let mut branch_calls = HashMap::new();
-        for entry in events {
+        for entry in events.clone() {
             let Event::ProviderResponseFinished(response) = &entry.event else {
                 continue;
             };
@@ -2918,10 +2957,10 @@ impl AgentTree {
     /// Returns background placeholders on `head`'s branch that lack a real
     /// background result or error in the durable event log.
     #[must_use]
-    pub fn unresolved_background_tool_calls_from(
+    pub fn unresolved_background_tool_calls_from<'a>(
         &self,
         head: Option<NodeId>,
-        events: &[PersistedAgentEvent],
+        events: impl IntoIterator<Item = &'a PersistedAgentEvent> + Clone,
     ) -> Vec<BackgroundToolPlaceholder> {
         self.background_tool_calls_from(head, events)
             .into_iter()
@@ -2930,17 +2969,12 @@ impl AgentTree {
             .collect()
     }
 
-    fn tool_call_ids_from_branch(&self, head: Option<NodeId>) -> HashSet<ToolCallId> {
-        let mut call_ids = HashSet::new();
-        for node_id in self.branch_node_ids_from(head) {
-            let Some(AgentEntry::AssistantResponse { output_items, .. }) =
-                self.node(node_id).map(|node| &node.entry)
-            else {
-                continue;
-            };
-            call_ids.extend(output_items.calls().map(|call| call.id.clone()));
-        }
-        call_ids
+    /// Visit the selected branch without materializing a path or thawing
+    /// archived transcript payloads during validation.
+    fn branch_backwards(&self, head: Option<NodeId>) -> impl Iterator<Item = &AgentNode> {
+        std::iter::successors(head.and_then(|id| self.node(id)), |node| {
+            node.parent_id.and_then(|id| self.node(id))
+        })
     }
 
     /// Returns node identifiers on the selected branch in root-to-head order.
@@ -3567,7 +3601,7 @@ impl AgentTree {
         let Some(node_id) = self
             .indexes
             .assistant_response_nodes_by_observation
-            .get(&call.declaration)
+            .get(&ObservationKey::from(call.declaration))
             .copied()
         else {
             return false;
@@ -3633,7 +3667,10 @@ impl AgentTree {
     /// durable replay. Store callers should use the fallible replay path
     /// instead of this convenience constructor.
     #[must_use]
-    pub fn from_events(agent_id: AgentId, events: &[PersistedAgentEvent]) -> Self {
+    pub fn from_events<'a>(
+        agent_id: AgentId,
+        events: impl IntoIterator<Item = &'a PersistedAgentEvent>,
+    ) -> Self {
         Self::try_from_events(agent_id, events).expect("validated agent events")
     }
 
@@ -3642,14 +3679,14 @@ impl AgentTree {
     /// Returns the first semantic or parent validation error instead of
     /// panicking, allowing recovery classifiers to fail closed on invalid
     /// input.
-    pub fn try_from_events(
+    pub fn try_from_events<'a>(
         agent_id: AgentId,
-        events: &[PersistedAgentEvent],
+        events: impl IntoIterator<Item = &'a PersistedAgentEvent>,
     ) -> Result<Self, AgentEventValidationError> {
         let mut tree = Self {
             agent_id,
             metadata: BTreeMap::new(),
-            nodes: Vec::new(),
+            nodes: crate::Paged::default(),
             indexes: AgentTreeIndexes::default(),
             head: None,
             display_name: None,
@@ -3657,15 +3694,15 @@ impl AgentTree {
             next_event_seq: PersistedAgentEventSeq::new(0),
             ordinary_inference_generation: InferenceGeneration::default(),
             ordinary_episode: None,
-            prompt_starts: HashMap::new(),
+            prompt_starts: BTreeMap::new(),
             provider_retries: provider_retry::ProviderRetryFold::default(),
             outer_turns: OuterTurnState::default(),
             retained_provider_image_bytes: 0,
-            pending_tool_rounds: HashMap::new(),
-            terminal_tool_result_nodes: HashMap::new(),
-            tool_call_rounds: HashMap::new(),
+            pending_tool_rounds: BTreeMap::new(),
+            terminal_tool_result_nodes: BTreeMap::new(),
+            tool_call_rounds: BTreeMap::new(),
             pending_context_inputs: Vec::new(),
-            background_completed_tool_calls: HashSet::new(),
+            background_completed_tool_calls: BTreeSet::new(),
             compaction_transactions: StandaloneCompactionTransactions::default(),
             resolved_compaction_failures: HashSet::new(),
             automatic_compaction_decisions: HashMap::new(),
@@ -3673,8 +3710,8 @@ impl AgentTree {
             manual_compaction_requests: HashMap::new(),
             manual_compaction_request_order: Vec::new(),
             self_compaction_deliveries: HashMap::new(),
-            inference_dispatches: HashMap::new(),
-            inference_dispatch_order: Vec::new(),
+            inference_dispatches: BTreeMap::new(),
+            inference_dispatch_order: crate::Paged::default(),
             pending_inference_inputs: Vec::new(),
             head_move_generation: HeadMoveGeneration::default(),
         };
@@ -3949,10 +3986,12 @@ impl AgentTree {
                 record.seq.get()
             )));
         }
-        self.indexes
-            .recorded_at_by_event_seq
-            .resize(record.seq.get() as usize + 1, UnixMicros::default());
-        self.indexes.recorded_at_by_event_seq[record.seq.get() as usize] = record.recorded_at;
+        let clocks = &mut self.indexes.recorded_at_by_event_seq;
+        // Synthetic events can advance the cursor without a journal clock.
+        while clocks.len() < record.seq.get() as usize {
+            clocks.push(UnixMicros::default());
+        }
+        clocks.push(record.recorded_at);
         let node_id = if record.event.name().category() == &tau_proto::EventCategory::Message {
             // Message facts are canonical raw journal records. Their transcript
             // projection is a post-commit consumer and cannot veto the fact.
@@ -4015,7 +4054,7 @@ impl AgentTree {
         {
             self.indexes
                 .assistant_response_nodes_by_observation
-                .insert(record.observation_id, node);
+                .insert(record.observation_id.into(), node);
             for (item_index, item) in response.output_items.iter().enumerate() {
                 if let ContextItem::ToolCall(call) = item
                     && let Ok(item_index) = u32::try_from(item_index)
@@ -4028,7 +4067,7 @@ impl AgentTree {
                         .tool_output_calls
                         .insert(call.call_id.clone(), reference);
                     self.indexes.tool_outputs.insert(
-                        reference,
+                        ToolOutputKey::from(&reference),
                         ToolOutputState {
                             streamed: response
                                 .streamed_tool_items
@@ -4993,7 +5032,7 @@ impl AgentTree {
                 let state = self
                     .indexes
                     .tool_outputs
-                    .get_mut(&update.call)
+                    .get_mut(&ToolOutputKey::from(&update.call))
                     .expect("validated output declaration");
                 state.sequence = update.output.sequence + 1;
                 state.bytes += update.output.text.len();
@@ -5268,7 +5307,10 @@ impl AgentTree {
         output: tau_proto::ToolFinalOutput,
     ) -> Option<NodeId> {
         let call = self.indexes.tool_output_calls.get(call_id)?;
-        let state = self.indexes.tool_outputs.get_mut(call)?;
+        let state = self
+            .indexes
+            .tool_outputs
+            .get_mut(&ToolOutputKey::from(call))?;
         let sequence = state.sequence;
         state.terminal = true;
         state.occurrences.push(durable_event_seq);
@@ -5842,17 +5884,13 @@ impl AgentTree {
                                 .then_some(checkpoint)
                         })
                         .and_then(|checkpoint| {
-                            let path = self.branch_node_ids_from(match checkpoint.through {
-                                tau_proto::AgentHead::Root => None,
-                                tau_proto::AgentHead::Node(node) => Some(node),
-                            });
-                            match checkpoint.activation_cut {
-                                tau_proto::AgentHead::Root => path.first().copied(),
-                                tau_proto::AgentHead::Node(cut) => path
-                                    .iter()
-                                    .position(|candidate| *candidate == cut)
-                                    .and_then(|index| path.get(index.saturating_add(1)).copied()),
-                            }
+                            // The activation is the first child after the cut
+                            // on this branch, not necessarily the current head.
+                            self.branch_backwards(checkpoint.through.as_option())
+                                .find(|node| {
+                                    node.parent_id == checkpoint.activation_cut.as_option()
+                                })
+                                .map(|node| node.id)
                         })
                         .map(tau_proto::AgentHead::Node)
                         != Some(claimed)
@@ -6556,8 +6594,9 @@ impl AgentTree {
                             .response_node
                             .is_some_and(|node_id| active_nodes.contains(&node_id))
                 })
-            && !self.inference_dispatch_order[order.saturating_add(1)..]
-                .iter()
+            && !self
+                .inference_dispatch_order
+                .iter_from(order.saturating_add(1))
                 .filter_map(|prompt_id| self.inference_dispatches.get(prompt_id))
                 .any(|dispatch| {
                     dispatch.finished
@@ -7387,8 +7426,9 @@ impl AgentTree {
             return None;
         }
         // Another model may already have settled or rearmed this turn.
-        let settled = self.inference_dispatch_order[dispatch.output_length_owner_index?..]
-            .iter()
+        let settled = self
+            .inference_dispatch_order
+            .iter_from(dispatch.output_length_owner_index?)
             .any(|prompt| {
                 let later = &self.inference_dispatches[prompt];
                 matches!(&later.output_length_disposition,
@@ -8316,7 +8356,7 @@ impl AgentTree {
         };
         if let Some((call_id, capture, final_kind)) = native_call {
             let source_unexposed = self.indexes.tool_output_calls.get(call_id)
-                .and_then(|call| self.indexes.tool_outputs.get(call).map(|state| (call, state)))
+                .and_then(|call| self.indexes.tool_outputs.get(&ToolOutputKey::from(call)).map(|state| (call, state)))
                 .is_some_and(|(call, state)| state.streamed && !state.terminal
                     && state.occurrences.iter().all(|seq| self.pending_context_inputs.iter().any(|input|
                         input.durable_event_seq == *seq
@@ -8344,11 +8384,14 @@ impl AgentTree {
         match event {
             Event::ToolOutputUpdated(update) => Some((|| {
                 let output = &update.output;
-                let state = self.indexes.tool_outputs.get(&update.call);
+                let state = self
+                    .indexes
+                    .tool_outputs
+                    .get(&ToolOutputKey::from(&update.call));
                 let declaration = self
                     .indexes
                     .assistant_response_nodes_by_observation
-                    .get(&update.call.declaration)
+                    .get(&ObservationKey::from(update.call.declaration))
                     .and_then(|node| self.node(*node));
                 let identity_matches = declaration.is_some_and(|node| {
                     matches!(&node.entry, AgentEntry::AssistantResponse { output_items, .. }
@@ -9013,7 +9056,7 @@ impl AgentTree {
             return false;
         };
         name.as_str() == "exec" && self.indexes.assistant_response_nodes_by_observation
-            .get(&reference.declaration)
+            .get(&ObservationKey::from(reference.declaration))
             .and_then(|node| self.node(*node))
             .is_some_and(|node| matches!(&node.entry, AgentEntry::AssistantResponse { output_items, .. }
                 if output_items.call_at(reference.item_index as usize).is_some_and(|c| c.id == call_id && c.exec == Some(tool_type))))
@@ -9029,8 +9072,11 @@ impl AgentTree {
                 "duplicate background tool completion for call_id: {call_id}"
             )));
         }
-        if !self.tool_call_ids_from_branch(head).contains(call_id)
-            && !self.tool_call_rounds.contains_key(call_id)
+        if !self.tool_call_rounds.contains_key(call_id)
+            && !self.branch_backwards(head).any(|node| {
+                matches!(&node.entry, AgentEntry::AssistantResponse { output_items, .. }
+                    if output_items.calls().any(|call| call.id == call_id))
+            })
         {
             return Err(AgentEventValidationError::new(format!(
                 "background tool completion for unknown call_id: {call_id}"

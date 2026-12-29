@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use tau_proto::{AgentOuterTurnId, NodeId};
 
@@ -7,7 +7,7 @@ use tau_proto::{AgentOuterTurnId, NodeId};
 pub(super) struct OuterTurnState {
     /// Durable outer turns keyed by stable identity and their session/terminal
     /// state.
-    pub(super) by_id: HashMap<AgentOuterTurnId, OuterTurnFold>,
+    pub(super) by_id: BTreeMap<AgentOuterTurnId, OuterTurnFold>,
     /// Sole currently open durable outer turn.
     pub(super) active: Option<AgentOuterTurnId>,
     /// Latest successful foreground exec aggregate. ToolResultItem itself

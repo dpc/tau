@@ -1105,7 +1105,7 @@ impl Harness {
         cid: &AgentId,
     ) -> Vec<tau_core::BackgroundToolCallState> {
         self.restored_agent_tool_history(cid)
-            .map(|(tree, head, events)| tree.background_tool_calls_from(head, &events))
+            .map(|(tree, head, events)| tree.background_tool_calls_from(head, events.iter()))
             .unwrap_or_default()
     }
 
@@ -1115,11 +1115,15 @@ impl Harness {
     ) -> Option<(
         &tau_core::AgentTree,
         Option<tau_core::NodeId>,
-        Vec<tau_core::PersistedAgentEvent>,
+        tau_core::AgentEventHistory<'_>,
     )> {
         let conv = self.agent_runtime.agent_registry.agents.get(cid)?;
         let agent_id = conv.identity.agent_id.as_deref()?;
-        let Ok(events) = self.session_runtime.agent_store.agent_events(agent_id) else {
+        let Ok(events) = self
+            .session_runtime
+            .agent_store
+            .agent_event_history(agent_id)
+        else {
             tracing::warn!(target: "tau_harness", %agent_id, "failed to load restored agent events");
             return None;
         };
@@ -1151,9 +1155,13 @@ impl Harness {
             let Some((tree, head, events)) = self.restored_agent_tool_history(&cid) else {
                 continue;
             };
-            let states = tree.background_tool_calls_from(head, &events);
-            let consumed =
-                restored_wait_receipts::consumed_background_calls(tree, head, &events, &states);
+            let states = tree.background_tool_calls_from(head, events.iter());
+            let consumed = restored_wait_receipts::consumed_background_calls(
+                tree,
+                head,
+                events.iter(),
+                &states,
+            );
             for state in states {
                 let call = state.placeholder;
                 let call_id = call.call_id.clone();

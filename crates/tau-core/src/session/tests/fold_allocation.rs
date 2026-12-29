@@ -61,7 +61,8 @@ fn contextual_edit_scratch_and_suppressed_allocation_match_replay() {
     assert!(changed_charge >= 600 * 2_048);
     edit.previous_text = Some(edit.text.clone());
     let equal = trace.candidate(Event::MessageEdited(edit), AgentEventParent::InheritHead);
-    assert!(trace.tree.fold_allocation_charge(&equal) < 1_024);
+    // The first raw occurrence still owns a clock page and directory.
+    assert!(trace.tree.fold_allocation_charge(&equal) < 2_048);
     assert!(trace.append(equal).is_none());
     assert!(trace.tree.nodes().is_empty());
     trace.assert_cold_equivalent();
@@ -658,5 +659,144 @@ fn opaque_carrier_usage_models_reserve_formatting_before_size_counting() {
             decoded, event,
             "formatting accounting preserves wire meaning"
         );
+    }
+}
+
+/// Each small dispatch, prompt and tool round fits the same small fold budget
+/// across simultaneous index splits. Old identities survive compaction, a
+/// branch change, reuse of a display ID and cold replay.
+#[test]
+fn growing_agent_indexes_admit_small_rounds_across_compaction() {
+    let mut trace = AllocationTrace::new();
+    let mut peak = 0;
+    for i in 0..257u32 {
+        if i == 128 {
+            let mut start = compaction_start("ct-growth");
+            start.cut = AgentHead::Node(trace.tree.head().expect("pre-compaction head"));
+            start.resume_through = None;
+            trace.append(trace.candidate(
+                Event::AgentStandaloneCompactionStarted(start.clone()),
+                AgentEventParent::InheritHead,
+            ));
+            trace.append(trace.candidate(
+                Event::AgentCompacted(tau_proto::AgentCompacted {
+                    effectiveness: None,
+                    compaction_input_bytes: None,
+                    original_input_tokens: None,
+                    compaction_output_tokens: None,
+                    agent_id: agent_id(),
+                    replacement_window: vec![ContextItem::Message(MessageItem {
+                        provider_content: Vec::new(),
+                        role: ContextRole::Assistant,
+                        content: vec![ContentPart::Text {
+                            text: "summary".into(),
+                        }],
+                        phase: None,
+                        responses_raw_json: None,
+                    })],
+                    transaction_id: start.transaction_id,
+                    cut: start.cut,
+                    suffix_end: start.cut,
+                    compact_prompt_id: start.compact_prompt_id,
+                    model: start.model,
+                    operation: start.operation,
+                }),
+                AgentEventParent::InheritHead,
+            ));
+        }
+        let head = if i == 256 {
+            AgentHead::Root
+        } else {
+            trace.tree.head().map_or(AgentHead::Root, AgentHead::Node)
+        };
+        let call = format!("call-{}", i % 256);
+        let id = format!("ap-round-{i}");
+        let dispatch = tau_proto::AgentInferenceDispatchStarted {
+            agent_id: agent_id(),
+            transaction_id: None,
+            agent_prompt_id: id.parse().expect("prompt"),
+            through: head,
+            model: "provider/model".into(),
+            operation: tau_proto::PromptOperation::Inference,
+            activation_cut: head,
+            output_length_continuation: None,
+        };
+        let started = tau_proto::AgentPromptStarted {
+            compaction_recall_blob: None,
+            agent_prompt_id: dispatch.agent_prompt_id.clone(),
+            agent_id: agent_id(),
+            session_id: "session".parse().expect("session"),
+            model: dispatch.model.clone(),
+            model_params: Some(Default::default()),
+            outer_turn_id: None,
+            operation: dispatch.operation,
+            originator: PromptOriginator::User,
+            ctx_id: None,
+        };
+        for event in [
+            Event::AgentInferenceDispatchStarted(dispatch),
+            Event::AgentPromptStarted(started.clone()),
+            Event::ProviderResponseFinished(tool_calling_response(
+                &agent_id(),
+                &id,
+                vec![call.as_str().into()],
+            )),
+            allocation_tool_result(&call, tau_proto::CborValue::Null),
+        ] {
+            let parent = if matches!(event, Event::ProviderToolResult(_)) {
+                AgentEventParent::InheritHead
+            } else {
+                AgentEventParent::from_head(head)
+            };
+            let mut record = trace.candidate(event, parent);
+            record.observation_id =
+                tau_proto::ObservationId::from_bytes(u128::from(record.seq.get()).to_le_bytes());
+            peak = peak.max(trace.tree.fold_allocation_charge(&record));
+            trace.append(record);
+        }
+        assert_eq!(
+            trace.tree.prompt_started(&started.agent_prompt_id),
+            Some(&started)
+        );
+    }
+    assert!(peak < 256 * 1024, "peak small fold: {peak}");
+    for i in [0, 127, 128, 256] {
+        let id = format!("ap-round-{i}").parse().expect("lookup");
+        assert_eq!(
+            trace
+                .tree
+                .prompt_started(&id)
+                .expect("retained start")
+                .agent_prompt_id,
+            id
+        );
+        assert!(trace.tree.inference_dispatches[&id].finished);
+    }
+    assert_eq!(trace.tree.nodes().len(), 515);
+    assert_eq!(trace.tree.nodes()[513].parent_id, None);
+    let cold = AgentTree::try_from_events(agent_id(), &trace.records).expect("cold replay");
+    assert_eq!(trace.tree, cold);
+    let refs = trace
+        .records
+        .iter()
+        .filter(|record| matches!(record.event, Event::ProviderResponseFinished(_)))
+        .map(|record| tau_proto::ToolCallRef {
+            declaration: record.observation_id,
+            item_index: 0,
+        })
+        .collect::<Vec<_>>();
+    for tree in [&trace.tree, &cold] {
+        // Round 256 forks at Root; the lexicographically last prompt is 99.
+        assert_eq!(
+            tree.inference_dispatch_recovery(),
+            Some(InferenceDispatchRecovery::CompletedThrough(AgentHead::Root))
+        );
+        for (head, old, new) in [
+            (Some(NodeId::new(512)), true, false),
+            (Some(NodeId::new(514)), false, true),
+        ] {
+            assert_eq!(tree.tool_call_is_on_branch(refs[0], head), old);
+            assert_eq!(tree.tool_call_is_on_branch(refs[256], head), new);
+        }
     }
 }

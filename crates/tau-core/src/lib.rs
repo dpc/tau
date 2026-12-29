@@ -18,6 +18,10 @@ pub use record_log::encoded_size_with_limit;
 mod retained_items;
 mod semantic_persistence;
 pub use retained_items::RetainedItems;
+mod paged;
+use paged::Paged;
+mod agent_nodes;
+pub use agent_nodes::AgentNodes;
 mod session;
 pub mod session_detach;
 mod session_store;
@@ -36,10 +40,10 @@ pub use agent_checkpoint::{
 pub use agent_retention::latest_agent_record_timestamp;
 pub use agent_store::{
     AgentAppendOutcome, AgentCreationFacts, AgentCreationFactsBudget,
-    AgentCreationFactsBudgetExceeded, AgentIdentityProbe, AgentJournalReader, AgentJournalSnapshot,
-    AgentPersistenceMode, AgentPreparation, AgentStore, AgentStoreError, PrefetchedAgentHistory,
-    RecoveredAgent, agent_is_locked, read_agent_creation_record, retired_agent_tombstone,
-    retired_agents_dir,
+    AgentCreationFactsBudgetExceeded, AgentEventHistory, AgentIdentityProbe, AgentJournalReader,
+    AgentJournalSnapshot, AgentPersistenceMode, AgentPreparation, AgentStore, AgentStoreError,
+    PrefetchedAgentHistory, RecoveredAgent, agent_is_locked, read_agent_creation_record,
+    retired_agent_tombstone, retired_agents_dir,
 };
 pub use bus::{DeliveryOutcomeCount, EventBus};
 pub use compaction_chain_view::{

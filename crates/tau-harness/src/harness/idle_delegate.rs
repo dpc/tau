@@ -131,7 +131,7 @@ impl Harness {
             return false;
         };
         matches!(records.first().map(|r| &r.event), Some(Event::AgentStarted(start)) if start.parent_agent.is_some())
-            && Self::settled_worker_history(tree, &records)
+            && Self::settled_worker_history(tree, records.iter())
     }
 
     /// Do not count passive discovery and metadata refresh as worker activity.

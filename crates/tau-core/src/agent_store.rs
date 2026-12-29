@@ -9,6 +9,9 @@
 //! precedes and cannot be vetoed by post-commit projection.
 
 mod agent_history;
+mod event_history;
+pub use event_history::AgentEventHistory;
+use event_history::Records;
 mod history_cache;
 mod loaded_tool_call_ids;
 mod preparation;
@@ -777,7 +780,7 @@ impl AgentStore {
             self.created_agents.insert(aid.clone());
         }
         self.summaries.insert(aid.clone(), summary);
-        self.loaded_tool_call_ids.extend_nodes(tree.nodes());
+        self.loaded_tool_call_ids.extend_nodes(tree.nodes().iter());
         self.agents.insert(aid, tree);
         Ok(())
     }
@@ -1483,7 +1486,7 @@ impl AgentStore {
         let selected_head_id = tree.head();
         if self.persistence_owner.is_none() {
             self.loaded_tool_call_ids
-                .extend_nodes(&tree.nodes()[prior_node_count..]);
+                .extend_nodes(tree.nodes().iter_from(prior_node_count));
         }
         if matches!(&record.event, Event::AgentStarted(_)) {
             self.created_agents.insert(sid.clone());
@@ -1652,7 +1655,7 @@ impl AgentStore {
                 *summary = next_summary;
                 history.push(record, measured);
                 self.loaded_tool_call_ids
-                    .extend_nodes(&tree.nodes()[prior_node_count..]);
+                    .extend_nodes(tree.nodes().iter_from(prior_node_count));
                 AgentAppendOutcome {
                     observation_id,
                     seq: next_seq,
@@ -1840,15 +1843,16 @@ impl AgentStore {
         &self,
         agent_id: &str,
     ) -> Result<Vec<PersistedAgentEvent>, AgentStoreError> {
-        self.agent_event_history(agent_id).map(Cow::into_owned)
+        self.agent_event_history(agent_id)
+            .map(AgentEventHistory::into_owned)
     }
 
-    /// Like [Self::agent_events], borrowing complete resident histories and
-    /// owning records only when reading an unprepared journal from disk.
+    /// Like [Self::agent_events], borrowing all resident records across pages.
+    /// Only unprepared disk reads return owned records.
     pub fn agent_event_history(
         &self,
         agent_id: &str,
-    ) -> Result<Cow<'_, [PersistedAgentEvent]>, AgentStoreError> {
+    ) -> Result<AgentEventHistory<'_>, AgentStoreError> {
         let parsed_agent_id =
             AgentId::parse(agent_id).map_err(|source| AgentStoreError::InvalidAgentId {
                 agent_id: agent_id.to_owned(),
@@ -1862,7 +1866,9 @@ impl AgentStore {
                 .unwrap_or_default();
             AgentTree::try_from_events(parsed_agent_id, events)
                 .map_err(|source| AgentStoreError::InvalidEvent { source })?;
-            return Ok(Cow::Borrowed(events));
+            return Ok(AgentEventHistory(Records::Contiguous(Cow::Borrowed(
+                events,
+            ))));
         }
         if let Some(projection) = self.managed_projections.get(&parsed_agent_id) {
             if projection.history.first_resident_seq != 0 {
@@ -1870,11 +1876,13 @@ impl AgentStore {
                     agent_id: parsed_agent_id,
                 });
             }
-            return Ok(Cow::Borrowed(&projection.history.records));
+            return Ok(AgentEventHistory(Records::Managed(
+                &projection.history.records,
+            )));
         }
         self.agent_identity_probe(&parsed_agent_id)
             .read(None)
-            .map(Cow::Owned)
+            .map(|records| AgentEventHistory(Records::Contiguous(Cow::Owned(records))))
     }
 
     /// Returns the first start role known to this store without reading a
@@ -2060,7 +2068,7 @@ impl AgentStore {
     /// This runtime-only projection is seeded by replay and updated by the same
     /// accepted folds as [`Self::agents`].
     #[must_use]
-    pub fn loaded_tool_call_ids(&self) -> &HashSet<tau_proto::ToolCallId> {
+    pub fn loaded_tool_call_ids(&self) -> &std::collections::BTreeSet<tau_proto::ToolCallId> {
         self.loaded_tool_call_ids.ids()
     }
 

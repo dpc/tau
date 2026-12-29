@@ -53,16 +53,20 @@ impl AgentHistoryPrefix {
 }
 
 impl AgentStore {
-    /// Borrow a complete resident journal at a lifecycle handoff, without a
-    /// filesystem read or a clone of message bodies. An evicted or unprepared
-    /// journal cannot establish absence.
-    pub fn resident_agent_records(&self, agent: &AgentId) -> Option<&[PersistedAgentEvent]> {
+    /// Borrow a complete resident journal at a lifecycle handoff without
+    /// cloning payloads. An evicted or unprepared journal cannot prove absence.
+    pub fn resident_agent_records(&self, agent: &AgentId) -> Option<super::AgentEventHistory<'_>> {
+        use super::{AgentEventHistory, Records};
         if let Some(projection) = self.managed_projections.get(agent) {
-            return (projection.history.first_resident_seq == 0)
-                .then_some(projection.history.records.as_slice());
+            return (projection.history.first_resident_seq == 0).then_some(AgentEventHistory(
+                Records::Managed(&projection.history.records),
+            ));
         }
-        self.ephemeral_events.get(agent).map(Vec::as_slice)
+        self.ephemeral_events.get(agent).map(|events| {
+            AgentEventHistory(Records::Contiguous(std::borrow::Cow::Borrowed(events)))
+        })
     }
+
     /// Takes a blocking, non-mutating full accepted-history snapshot for test
     /// assertions, including the accepted-but-unwritten suffix.
     ///
@@ -94,7 +98,12 @@ impl AgentStore {
                 "test snapshot accepted suffix is unavailable",
             ));
         }
-        records.extend_from_slice(&history.records[(cut - history.first_resident_seq) as usize..]);
+        records.extend(
+            history
+                .records
+                .iter_from((cut - history.first_resident_seq) as usize)
+                .cloned(),
+        );
         if records.len() as u64 != history.accepted_count {
             return Err(history_invariant(
                 "test snapshot does not cover the accepted cut",
@@ -153,8 +162,9 @@ impl AgentStore {
             ));
         }
         let offset = (from_seq - history.first_resident_seq) as usize;
-        let bytes = history.record_bytes[offset..]
-            .iter()
+        let bytes = history
+            .record_bytes
+            .iter_from(offset)
             .fold(0_usize, |sum, size| sum.saturating_add(*size));
         Ok((bytes, history.accepted_count - from_seq))
     }
@@ -222,10 +232,10 @@ impl AgentStore {
             .expect("validated history projection")
             .history;
         let offset = (end - history.first_resident_seq) as usize;
-        record_bytes.extend_from_slice(&history.record_bytes[offset..]);
-        records.extend_from_slice(&history.records[offset..]);
-        history.records = records;
-        history.record_bytes = record_bytes;
+        record_bytes.extend(history.record_bytes.iter_from(offset).copied());
+        records.extend(history.records.iter_from(offset).cloned());
+        history.records = records.into();
+        history.record_bytes = record_bytes.into();
         history.first_resident_seq = 0;
         Ok(())
     }

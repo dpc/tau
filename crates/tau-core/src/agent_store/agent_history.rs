@@ -1,21 +1,21 @@
 //! Accepted replay records and exact facts needed without scanning those
 //! records.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use tau_proto::{ContextItem, Event, ToolCallId, ToolCallRef};
 
 use super::managed_agent_encoded_event_bytes;
-use crate::PersistedAgentEvent;
+use crate::{Paged, PersistedAgentEvent};
 
 /// Accepted history cache with immutable live-query facts independent of
 /// residency.
 #[derive(Clone, Debug, Default)]
 pub(super) struct AgentHistory {
     /// Resident accepted suffix, beginning at `first_resident_seq`.
-    pub(super) records: Vec<PersistedAgentEvent>,
+    pub(super) records: Paged<PersistedAgentEvent>,
     /// Encoded sizes parallel to resident records, for bounded pin accounting.
-    pub(super) record_bytes: Vec<usize>,
+    pub(super) record_bytes: Paged<usize>,
     /// Sequence of the first resident record, or accepted end for an empty
     /// suffix.
     pub(super) first_resident_seq: u64,
@@ -28,10 +28,10 @@ pub(super) struct AgentHistory {
     pub(super) first_started_role: Option<String>,
     /// First declaration occurrence for every historical provider-visible call
     /// id.
-    pub(super) tool_declarations: HashMap<ToolCallId, ToolCallRef>,
+    pub(super) tool_declarations: BTreeMap<ToolCallId, ToolCallRef>,
     /// Exact distinct internal-message texts across all accepted branches.
     /// Live notice deduplication must survive replay-cache eviction.
-    pub(super) internal_prompt_texts: HashSet<String>,
+    pub(super) internal_prompt_texts: BTreeSet<String>,
     /// First unused numeric suffix across persisted prompt/transaction ids,
     /// including successors reserved by failure records.
     pub(super) next_prompt_index: u64,
@@ -43,7 +43,7 @@ impl AgentHistory {
     /// Bounds only this append's record/fact ownership and backing-store
     /// growth.
     pub(super) fn append_allocation_charge(&self, record: &PersistedAgentEvent) -> usize {
-        use crate::semantic_persistence::fold_memory::{hash_growth, owned_value, vec_growth};
+        use crate::semantic_persistence::fold_memory::{btree_growth, owned_value};
         let calls = match &record.event {
             Event::ProviderResponseFinished(response) => response
                 .output_items
@@ -75,16 +75,14 @@ impl AgentHistory {
         payload
             .saturating_add(call_payload)
             .saturating_add(text.map_or(0, str::len))
-            .saturating_add(vec_growth(&self.records, 1))
-            .saturating_add(vec_growth(&self.record_bytes, 1))
-            .saturating_add(hash_growth::<(ToolCallId, ToolCallRef)>(
+            .saturating_add(self.records.growth(1))
+            .saturating_add(self.record_bytes.growth(1))
+            .saturating_add(btree_growth::<ToolCallId, ToolCallRef>(
                 self.tool_declarations.len(),
-                self.tool_declarations.capacity(),
                 calls,
             ))
-            .saturating_add(hash_growth::<String>(
+            .saturating_add(btree_growth::<String, ()>(
                 self.internal_prompt_texts.len(),
-                self.internal_prompt_texts.capacity(),
                 usize::from(text.is_some()),
             ))
     }
@@ -149,12 +147,13 @@ impl AgentHistory {
         history.record_bytes = records
             .iter()
             .map(|record| managed_agent_encoded_event_bytes(std::slice::from_ref(record)))
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         history.encoded_event_bytes = history
             .record_bytes
             .iter()
             .fold(0_usize, |sum, size| sum.saturating_add(*size));
-        history.records = records;
+        history.records = records.into();
         history
     }
 
@@ -176,8 +175,8 @@ impl AgentHistory {
         if count == 0 {
             return;
         }
-        self.records = self.records.split_off(count);
-        self.record_bytes = self.record_bytes.split_off(count);
+        self.records.discard_before(count);
+        self.record_bytes.discard_before(count);
         self.first_resident_seq = next_seq;
     }
 

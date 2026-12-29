@@ -134,7 +134,7 @@ fn check_cache(
                 "{cut} evict={evict}"
             );
             assert_eq!(history.records.len(), accepted.len() - first, "{cut}");
-            for (seq, record) in (first..).zip(&history.records) {
+            for (seq, record) in (first..).zip(history.records.iter()) {
                 assert_eq!(record.seq.get(), seq as u64, "{cut}");
                 assert_eq!(record.event, accepted[seq], "{cut}");
             }

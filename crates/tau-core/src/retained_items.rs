@@ -304,7 +304,8 @@ impl AgentTree {
         }
         let mut batch = Batch::default();
         let mut next = start;
-        for node in self.nodes.iter_mut().skip(start).take(64) {
+        for index in (start..self.nodes.len()).take(64) {
+            let node = &mut self.nodes[index];
             match &mut node.entry {
                 AgentEntry::ToolResults { items } => batch.pack(items, provenance),
                 AgentEntry::AssistantResponse { output_items, .. } => {

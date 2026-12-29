@@ -6,7 +6,9 @@
 //! serializers: the caller must hold its separate validation-scratch permit.
 
 use super::*;
-use crate::semantic_persistence::fold_memory::{hash_growth, owned_value, vec_growth};
+use crate::semantic_persistence::fold_memory::{
+    btree_growth, hash_growth, owned_value, vec_growth,
+};
 
 impl AgentTree {
     /// Bounds allocations caused by this event, without copying historical
@@ -21,6 +23,9 @@ impl AgentTree {
             .indexes
             .compaction_chains
             .observe_allocation_charge(event);
+        let clocks = &self.indexes.recorded_at_by_event_seq;
+        let missing = (self.next_event_seq().get() as usize).saturating_sub(clocks.len());
+        charge = charge.saturating_add(clocks.growth(missing.saturating_add(1)));
         let mut additions = NodeAdditions::default();
         let parent = record.parent.resolve(self.head);
         // A native terminal gathers typed deferred batches, renders them once,
@@ -66,7 +71,7 @@ impl AgentTree {
                 && message.idempotent_acceptance
             {
                 charge = charge
-                    .saturating_add(map_growth(&self.indexes.accepted_messages, 1))
+                    .saturating_add(ordered_map_growth(&self.indexes.accepted_messages, 1))
                     .saturating_add(owned_value(&message.publisher_extension_id))
                     .saturating_add(owned_value(&message.message_id))
                     .saturating_add(message.native_binding.as_ref().map_or(0, owned_value));
@@ -158,7 +163,7 @@ impl AgentTree {
         if let Some(bytes) = output_text_bytes {
             charge = charge
                 .saturating_add(bytes.saturating_mul(8).saturating_add(2048))
-                .saturating_add(map_growth(&self.indexes.tool_outputs, 1))
+                .saturating_add(ordered_map_growth(&self.indexes.tool_outputs, 1))
                 // One bounded cursor's occurrence vector can grow at most once
                 // per accepted update and once for its terminal.
                 .saturating_add(
@@ -197,7 +202,7 @@ impl AgentTree {
             Event::AgentStarted(started) => {
                 charge = charge.saturating_add(owned_value(started));
                 charge = charge
-                    .saturating_add(metadata_growth(self.metadata.len(), started.metadata.len()));
+                    .saturating_add(ordered_map_growth(&self.metadata, started.metadata.len()));
             }
             Event::AgentDisplayNameSet(name) => {
                 charge = charge.saturating_add(owned_value(&name.display_name));
@@ -208,23 +213,23 @@ impl AgentTree {
             Event::AgentMetadataSet(set) => {
                 charge = charge.saturating_add(owned_value(set));
                 if !self.metadata.contains_key(&set.key) {
-                    charge = charge.saturating_add(metadata_growth(self.metadata.len(), 1));
+                    charge = charge.saturating_add(ordered_map_growth(&self.metadata, 1));
                 }
             }
             Event::AgentOuterTurnStarted(started) => {
                 charge = charge
-                    .saturating_add(map_growth(&self.outer_turns.by_id, 1))
+                    .saturating_add(ordered_map_growth(&self.outer_turns.by_id, 1))
                     .saturating_add(owned_value(started))
                     .saturating_add(owned_value(&started.outer_turn_id));
             }
             Event::ToolBackgroundResult(result) => {
                 charge = charge
-                    .saturating_add(set_growth(&self.background_completed_tool_calls, 1))
+                    .saturating_add(ordered_set_growth(&self.background_completed_tool_calls, 1))
                     .saturating_add(owned_value(&result.call_id));
             }
             Event::ToolBackgroundError(error) => {
                 charge = charge
-                    .saturating_add(set_growth(&self.background_completed_tool_calls, 1))
+                    .saturating_add(ordered_set_growth(&self.background_completed_tool_calls, 1))
                     .saturating_add(owned_value(&error.call_id));
             }
             Event::AgentPassiveContextAppended(appended) => {
@@ -361,7 +366,7 @@ impl AgentTree {
                 additions.nodes = 1;
                 additions.responses = 1;
                 charge = charge
-                    .saturating_add(set_growth(&self.indexes.exec_final_nodes, 1))
+                    .saturating_add(ordered_set_growth(&self.indexes.exec_final_nodes, 1))
                     .saturating_add(answer.text.len())
                     .saturating_add(new_vec::<ContextItem>(1))
                     .saturating_add(new_vec::<ContentPart>(1));
@@ -395,8 +400,8 @@ impl AgentTree {
                     charge = charge
                         .saturating_add(new_vec::<ToolCallId>(calls))
                         .saturating_add(hash_growth::<ToolCallId>(0, 0, calls))
-                        .saturating_add(map_growth(&self.indexes.tool_outputs, calls))
-                        .saturating_add(map_growth(&self.indexes.tool_output_calls, calls));
+                        .saturating_add(ordered_map_growth(&self.indexes.tool_outputs, calls))
+                        .saturating_add(ordered_map_growth(&self.indexes.tool_output_calls, calls));
                     for item in &response.output_items {
                         if let ContextItem::ToolCall(call) = item {
                             charge = charge.saturating_add(owned_value(&call.call_id));
@@ -415,8 +420,8 @@ impl AgentTree {
                             charge.saturating_add(sort_scratch::<PendingInferenceInput>(owned));
                     } else {
                         charge = charge
-                            .saturating_add(map_growth(&self.pending_tool_rounds, 1))
-                            .saturating_add(map_growth(&self.tool_call_rounds, calls))
+                            .saturating_add(ordered_map_growth(&self.pending_tool_rounds, 1))
+                            .saturating_add(ordered_map_growth(&self.tool_call_rounds, calls))
                             .saturating_add(vec_growth(&self.pending_context_inputs, owned));
                     }
                 }
@@ -430,8 +435,8 @@ impl AgentTree {
                 charge = charge
                     .saturating_add(self.partition_allocation_charge(owned))
                     .saturating_add(hash_growth::<(PersistedAgentEventSeq, NodeId)>(0, 0, owned))
-                    .saturating_add(map_growth(&self.provider_retries.failures, 1))
-                    .saturating_add(map_growth(&self.provider_retries.sources, 1))
+                    .saturating_add(ordered_map_growth(&self.provider_retries.failures, 1))
+                    .saturating_add(ordered_map_growth(&self.provider_retries.sources, 1))
                     .saturating_add(owned_value(failed))
                     .saturating_add(owned_value(&failed.agent_prompt_id).saturating_mul(2))
                     .saturating_add(owned_value(&failed.retry.successor_agent_prompt_id));
@@ -498,7 +503,6 @@ impl AgentTree {
     /// remain separate.
     pub(crate) fn validation_allocation_charge(&self, event: &Event) -> usize {
         match event {
-            Event::AgentOuterTurnStarted(_) => new_vec::<NodeId>(self.nodes.len()),
             Event::AgentStandaloneCompactionStarted(started)
                 if matches!(
                     started.trigger,
@@ -544,53 +548,44 @@ impl AgentTree {
             Event::ProviderResponseFinished(response) => self
                 .lineage_owner_allocation_charge(&response.agent_prompt_id)
                 .saturating_add(self.outer_turns.active.as_ref().map_or(0, owned_value)),
-            Event::ToolBackgroundResult(_) | Event::ToolBackgroundError(_) => {
-                let mut calls = 0usize;
-                let mut charge = new_vec::<NodeId>(self.nodes.len());
-                for node in &self.nodes {
-                    if let AgentEntry::AssistantResponse { output_items, .. } = &node.entry {
-                        for call in output_items.calls() {
-                            calls = calls.saturating_add(1);
-                            // Borrowing IDs cannot thaw opaque provider items.
-                            charge = charge.saturating_add(owned_value(call.id));
-                        }
-                    }
-                }
-                charge.saturating_add(hash_growth::<ToolCallId>(0, 0, calls))
-            }
+            // Outer-turn and background completion validation walk borrowed
+            // ancestors and call indexes without allocating branch scratch.
             _ => 0,
         }
     }
 
     /// Charges only indexes receiving newly materialized nodes.
     fn node_allocation_charge(&self, additions: NodeAdditions) -> usize {
-        vec_growth(&self.nodes, additions.nodes)
-            .saturating_add(vec_growth(
-                &self.indexes.provider_window.positions,
-                additions.nodes,
-            ))
+        self.nodes
+            .growth(additions.nodes)
+            .saturating_add(
+                self.indexes
+                    .provider_window
+                    .positions
+                    .growth(additions.nodes),
+            )
             .saturating_add(map_growth(
                 &self.indexes.provider_window.boundary_anchors,
                 additions.boundaries,
             ))
-            .saturating_add(map_growth(
+            .saturating_add(ordered_map_growth(
                 &self.indexes.provider_models_by_node,
                 additions.models,
             ))
-            .saturating_add(map_growth(
+            .saturating_add(ordered_map_growth(
                 &self.indexes.context_nodes_by_event_seq,
                 additions.context,
             ))
-            .saturating_add(map_growth(
+            .saturating_add(ordered_map_growth(
                 &self.indexes.assistant_response_nodes_by_event_seq,
                 additions.responses,
             ))
-            .saturating_add(map_growth(
+            .saturating_add(ordered_map_growth(
                 &self.indexes.assistant_response_nodes_by_observation,
                 additions.responses,
             ))
             .saturating_add(vec_growth(&self.indexes.prompt_anchors, additions.anchors))
-            .saturating_add(set_growth(
+            .saturating_add(ordered_set_growth(
                 &self.indexes.background_completion_prompt_nodes,
                 additions.background,
             ))
@@ -667,7 +662,7 @@ impl AgentTree {
         charge = charge
             .saturating_add(item_charge)
             .saturating_add(new_vec::<ToolResultItem>(round.call_order.len()))
-            .saturating_add(map_growth(
+            .saturating_add(ordered_map_growth(
                 &self.terminal_tool_result_nodes,
                 round.call_order.len(),
             ))
@@ -758,22 +753,14 @@ fn sort_scratch<T>(len: usize) -> usize {
     }
 }
 
-/// Bounds root-to-leaf splits in the current 11-slot Rust BTree representation.
-fn metadata_growth(len: usize, additional: usize) -> usize {
-    if additional == 0 {
-        return 0;
-    }
-    let entries = len.saturating_add(additional);
-    // Every internal level has at least two descendants; binary height is
-    // deliberately weaker than BTree's actual minimum branching factor.
-    let height = (usize::BITS - entries.leading_zeros()) as usize;
-    let node = size_of::<(tau_proto::AgentMetadataKey, AgentMetadataEntry)>()
-        .saturating_mul(11)
-        // Up to 12 child pointers, parent pointer/index, length and alignment.
-        .saturating_add(size_of::<usize>().saturating_mul(16));
-    additional
-        .saturating_mul(height.saturating_add(2))
-        .saturating_mul(node)
+/// Charge possible splits using the concrete key and value layout.
+fn ordered_map_growth<K, V>(map: &BTreeMap<K, V>, additional: usize) -> usize {
+    btree_growth::<K, V>(map.len(), additional)
+}
+
+/// Ordered sets store unit values.
+fn ordered_set_growth<K>(set: &BTreeSet<K>, additional: usize) -> usize {
+    btree_growth::<K, ()>(set.len(), additional)
 }
 
 /// Accounts for cloned source text, split substrings and the two new vectors.
@@ -938,8 +925,8 @@ impl AgentTree {
                 }
             }
             Event::AgentInferenceDispatchStarted(checkpoint) => {
-                charge = map_growth(&self.inference_dispatches, 1)
-                    .saturating_add(vec_growth(&self.inference_dispatch_order, 1))
+                charge = ordered_map_growth(&self.inference_dispatches, 1)
+                    .saturating_add(self.inference_dispatch_order.growth(1))
                     .saturating_add(owned_value(checkpoint))
                     .saturating_add(owned_value(&checkpoint.agent_prompt_id).saturating_mul(2));
                 // Interrupted continuation may inherit older, longer
@@ -970,7 +957,7 @@ impl AgentTree {
                 }
             }
             Event::AgentPromptStarted(started) => {
-                charge = map_growth(&self.prompt_starts, 1)
+                charge = ordered_map_growth(&self.prompt_starts, 1)
                     .saturating_add(owned_value(started))
                     .saturating_add(owned_value(&started.agent_prompt_id));
             }
