@@ -93,10 +93,16 @@ only `!`. An acceptance timeout leaves
 the outcome unconfirmed: do not blindly retry. Running user commands keep idle sessions alive after UI detach,
 but not through explicit shutdown/crash.
 
-On Linux, Android, and macOS, shell stdout/stderr use independent PTYs. Stdin
-stays closed; commands cannot accept interactive input. Tau sets `PAGER`,
-`GIT_PAGER`, `GH_PAGER`, `JJ_PAGER`, and `SYSTEMD_PAGER` to `cat` unless
-`shell.non_interactive_pager: false`. Other pager variables remain unchanged.
+Agent shell tools and user `!` and `!!` commands use separate pipes for stdout
+and stderr. Tau connects stdin to the null device, so reads return EOF. Tau
+defaults to `TERM=dumb`; you can override it in `shell.extra_env`. Tau sets
+`PAGER`, `GIT_PAGER`, `GH_PAGER`, `JJ_PAGER`, and `SYSTEMD_PAGER` to `cat`
+unless you set `shell.non_interactive_pager: false`. Tau leaves other pager
+variables unchanged.
+
+For line numbers and file headings in search results, run `rg -n --heading`.
+Tau does not add these flags for you. Omit them in machine-readable pipelines.
+
 Commands may queue; exhausted queue budgets return backpressure errors.
 
 ## Output limits

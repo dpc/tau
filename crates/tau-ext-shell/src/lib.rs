@@ -45,8 +45,6 @@ pub use project_catalog::scan_project_catalog;
 mod display;
 mod isolation;
 mod path_completion;
-#[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
-mod pty_stdio;
 mod response_order;
 mod runtime;
 mod scheduler;
@@ -1112,7 +1110,9 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
              Invalid UTF-8 is shown with Unicode replacement characters and \
              an `invalid-utf8` line flag. Lines that would exceed the 15 KiB output budget \
              are marker-only, e.g. `err(truncated)`. Truncated results include complete totals, a warning, and normally an exact temporary path to up to 16 MiB of rendered output; output beyond that saved cap is explicitly marked incomplete, while platforms or filesystems that cannot enforce private storage report `saved_output_unavailable: true`. Byte totals and artifacts count the complete rendered UTF-8 records, including stream prefixes, flags, and separators, rather than raw process bytes. \
-             Stdin is closed and commands cannot receive interactive input. Stdout and stderr may be TTY-backed even though no controlling terminal exists. Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors. \
+             Stdin is at EOF, stdout and stderr are separate pipes, and `TERM` defaults to `dumb`. \
+             Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors. \
+             For compact search output to read, use `rg -n --heading`; omit these flags in machine-readable pipelines. \
              Commands taking longer than 5 seconds include duration metadata."
         )),
         tool_type: tau_proto::ToolType::Function,
@@ -1173,7 +1173,9 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
              trailing newlines are marked with `(no_nl)`. Streamed source labels bounded \
              line segments: `(no_nl)` means no source newline at that boundary, not process EOF; \
              later same-pipe output can continue it across updates or intervening stderr/stdout. \
-             CRLF and CR endings use `(crlf)` and `(cr)`. Stdin is closed and commands cannot receive interactive input. Stdout and stderr may be TTY-backed even though no controlling terminal exists. Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors."
+             CRLF and CR endings use `(crlf)` and `(cr)`. Stdin is at EOF, stdout and stderr are separate pipes, and `TERM` defaults to `dumb`. \
+             Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors. \
+             For compact search output to read, use `rg -n --heading`; omit these flags in machine-readable pipelines."
         )),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({

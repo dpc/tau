@@ -1534,7 +1534,6 @@ dependencies = [
  "regex",
  "regex-syntax",
  "rustix 1.1.4",
- "rustix-openpty",
  "serde",
  "serde_json",
  "serde_yaml_ng",

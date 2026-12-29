@@ -189,11 +189,13 @@ overlap, earlier queued blockers, and cancellation in both lock backends.
 Full-dispatch tests check the bounded automatic-holder message with
 large command payloads.
 
-Process tests cover Linux/Android/macOS TTY-backed output descriptors, persistent
-stdin EOF/readiness, separated stdout/stderr capture, explicit termination
-classification for foreground exits, user-shell timeout, cancellation, signals, bounded
-output, truncation, and descendants retaining PTY user endpoints. Unix-only
-helpers are gated and may skip when unavailable.
+Process tests check the same spawn defaults for agent shell tools and user `!`
+and `!!` commands: non-TTY output, EOF on stdin, `TERM=dumb`, and separate pipes
+for stdout and stderr. Other cases cover stdin poll readiness, foreground
+termination classification, user-shell timeout,
+cancellation, signals, bounded output, truncation, and descendants holding output
+pipes open after the foreground exits. Unix-only helpers are gated and may skip
+when unavailable.
 
 Model shell calls have no local execution deadline. Harness cancellation
 scheduling regressions cover replacement, immediate expiry, frozen capability,

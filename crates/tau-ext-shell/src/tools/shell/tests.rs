@@ -410,8 +410,6 @@ fn missing_lifecycle_pipe_does_not_strand_closed_output_exit_or_cancellation() {
             child,
             stdout: None,
             stderr: None,
-            #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
-            output_users: None,
         };
         let (cancel_tx, cancel_rx) = mpsc::channel();
         let pid = process.child.id();
@@ -627,8 +625,6 @@ fn cancellation_before_first_observation_preserves_real_exit() {
             child,
             stdout: None,
             stderr: None,
-            #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
-            output_users: None,
         },
         Some(cancel_rx),
         None,
@@ -661,7 +657,7 @@ fn cancellation_before_first_observation_preserves_real_exit() {
     );
 }
 
-/// Exercise the real pipe/PTY coordinator, not only the capture clock: a
+/// Exercise the real pipe coordinator, not only the capture clock: a
 /// nonterminal report arrives while the process is alive, cancellation reaps
 /// it, and VCR replay retains the same output without executing it again.
 #[test]

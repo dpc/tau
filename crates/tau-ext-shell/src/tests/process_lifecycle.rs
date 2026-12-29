@@ -483,7 +483,7 @@ fn command_details_value_records_slow_command_exec_time() {
 
 /// Ensures closed stdin presents persistent poll-visible readiness rather than
 /// leaving event-driven consumers waiting for input forever.
-#[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
+#[cfg(unix)]
 #[test]
 fn shell_tool_closed_stdin_provides_poll_visible_readiness() {
     let helper = std::env::current_exe()
@@ -1186,19 +1186,18 @@ fn shell_tool_use_state_mode_can_show_inferred_access_mode() {
     assert_eq!(output.display.args, "printf hello");
 }
 
-/// Ensures PTY-supported shell commands see TTY-backed output descriptors while
-/// stdin stays closed and the result still distinguishes stdout from stderr.
-#[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
+/// Agent tools and both bang modes share EOF, non-TTY output and a dumb
+/// terminal type, but still distinguish stdout from stderr.
 #[test]
-fn shell_tool_runs_with_tty_outputs_closed_stdin_and_separate_streams() {
+fn model_and_user_shells_share_noninteractive_streams() {
+    use tau_proto::ShellStream;
+
+    let command = "[ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] \
+                   && ! read -r input && [ \"$TERM\" = dumb ] \
+                   && printf 'stdout\\n' && printf 'stderr\\n' >&2";
     let args = CborValue::Map(vec![(
         CborValue::Text("command".to_owned()),
-        CborValue::Text(
-            "[ ! -t 0 ] && [ -t 1 ] && [ -t 2 ] \
-             && printf 'tty stdout\\n' \
-             && printf 'tty stderr\\n' >&2"
-                .to_owned(),
-        ),
+        CborValue::Text(command.to_owned()),
     )]);
 
     let CommandOutcome::Finished(output) = run_command_live(
@@ -1208,15 +1207,54 @@ fn shell_tool_runs_with_tty_outputs_closed_stdin_and_separate_streams() {
         false,
         None,
     )
-    .expect("run TTY probe") else {
+    .expect("run model shell probe") else {
         panic!("expected finished shell outcome");
     };
 
     assert_eq!(cbor_int_field(&output.result, "exit_code"), Some(0));
-    assert_eq!(
-        cbor_map_text(&output.result, "output"),
-        Some("out tty stdout\nerr tty stderr")
-    );
+    let model_output = cbor_map_text(&output.result, "output").expect("captured output");
+    let mut lines: Vec<_> = model_output.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["err stderr", "out stdout"]);
+
+    for include_in_context in [false, true] {
+        let (tx, rx) = path_std_sync::mpsc::channel();
+        let (_cancel_tx, cancel_rx) = path_std_sync::mpsc::channel();
+        path_crate_tools::shell::dispatch_user_shell_command(
+            tau_proto::UiShellCommand {
+                session_id: "s1".parse().expect("valid session id"),
+                command_id: tau_proto::ShellCommandId::parse("ui-sh-noninteractive")
+                    .expect("valid command id"),
+                command: command.to_owned(),
+                include_in_context,
+                target_agent_id: None,
+            },
+            path_crate_config::ShellConfig::default(),
+            &Output::channel(tx),
+            cancel_rx,
+            std::env::current_dir().expect("current dir"),
+        );
+
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        let mut exit = None;
+        for message in rx.try_iter() {
+            let HarnessInputMessage::Emit(emit) = message else {
+                continue;
+            };
+            match *emit.event {
+                Event::ShellCommandProgressReported(event) => match event.stream {
+                    ShellStream::Stdout => stdout.push_str(&event.chunk),
+                    ShellStream::Stderr => stderr.push_str(&event.chunk),
+                },
+                Event::ShellCommandFinishedReported(event) => exit = event.exit_code,
+                _ => {}
+            }
+        }
+        assert_eq!(exit, Some(0));
+        assert_eq!(stdout, "stdout\n");
+        assert_eq!(stderr, "stderr\n");
+    }
 }
 
 /// Ensures the documented bare-`cat` dependency fails as an ordinary missing
@@ -1264,7 +1302,7 @@ fn protected_pager_reports_command_not_found_when_cat_is_absent() {
 
 /// Repository-owned subprocess helper that asserts closed stdin is immediately
 /// poll-ready without depending on an external interpreter.
-#[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
+#[cfg(unix)]
 #[test]
 #[ignore = "invoked explicitly by shell_tool_closed_stdin_provides_poll_visible_readiness"]
 fn shell_tool_poll_stdin_helper() {

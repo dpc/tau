@@ -25,20 +25,16 @@ local execution timer; the harness sends an immediate cooperative request when
 its live cancellation schedule expires. The extension does not cancel work in response to informational schedule events. See
 [SPEC-tool-cancellation-scheduling](../../../specs/SPEC-tool-cancellation-scheduling.md).
 
-On Linux, Android, and macOS, commands attach stdout and stderr to independent PTYs.
-This retains stream identity while making both output descriptors TTY-like;
-stdin remains closed and persistently ready at EOF. PTY readers are nonblocking
-and shell completion does not depend on stdout/stderr EOF because escaped
-descendants can keep user endpoints open after the foreground shell exits.
-Other Unix targets, including unvalidated BSD targets, retain pipe capture. The
-supported allocators create Tau's PTY endpoints atomically close-on-exec; this
-guarantee does not cover independent descriptors allocated inside the
-platform's process-spawn implementation. On all Unix targets,
-commands run in a separate session/process group and cancellation or timeout
-targets that process group while the foreground child is running. On
-non-Unix/Windows, cancellation and timeout use direct-child termination and a
-bounded post-terminal pipe drain; descendants outside the direct child may still
-survive, but they must not make the shell result wait indefinitely for pipe EOF.
+Model and user shell commands use independent stdout and stderr pipes and stdin
+reads EOF from the null device. On Unix, output readers are nonblocking and
+commands run in a separate session/process group without a controlling terminal.
+Cancellation or timeout targets that process group while the foreground child is
+running. On non-Unix/Windows, cancellation and timeout use direct-child
+termination. Both paths drain available output after foreground exit without
+waiting indefinitely for EOF, since detached descendants may hold the pipes open.
+On macOS, the extension serializes child creation, not command execution, to
+prevent one shell child from inheriting another's capture pipes before Rust
+marks them close-on-exec.
 Model shell calls carry cancellation state across scheduling and automatic-lock
 handoffs, including [late waiter registration](SPEC-tau-ext-shell-directory-locking.md#cleanup-recovery-and-ui).
 Cancellation before the shared effect-start transition prevents spawn
@@ -49,7 +45,8 @@ Model shells may briefly retry Unix spawn failures from resource contention
 cancellable and runs within the original call. Once spawned, the command is
 never retried.
 Before spawning either a model or user shell command, the shared boundary
-normally applies the protected non-interactive pager environment. Agent-issued
+sets `TERM=dumb` before applying ordinary `shell.extra_env` and normally applies
+the protected non-interactive pager environment afterward. Agent-issued
 commands default \`AI_AGENT\` to \`tau\` when the inherited value is absent or
 empty. User-issued \`!\` and \`!!\` commands do not get this default, even when
 their output enters the agent context. On both paths, \`shell.extra_env\` can

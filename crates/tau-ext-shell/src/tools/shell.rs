@@ -32,7 +32,7 @@ use crate::argument::{argument_text, optional_argument_bool, optional_argument_t
 use crate::config::{ShellCommandOrigin, ShellConfig};
 use crate::display::{ToolFailure, ToolOutput, ok_display, text_stats};
 use crate::shell_output_spool::{MAX_SAVED_OUTPUT_BYTES, SavedArtifact};
-use crate::shell_process::{ShellProcess, ShellStderr, ShellStdout};
+use crate::shell_process::ShellProcess;
 use crate::tools::world::{RecordedShellUpdate, ShellWorld, WorldShellOutcome};
 use crate::truncate::{
     MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, truncate_line_oriented_lines_with_byte_limit,
@@ -1301,12 +1301,9 @@ struct ShellWaitState {
     /// Child process id used as process-group id for termination.
     pid: u32,
     /// Nonblocking stdout endpoint owned by the foreground wait loop.
-    stdout_pipe: Option<ShellStdout>,
+    stdout_pipe: Option<std::process::ChildStdout>,
     /// Nonblocking stderr endpoint owned by the foreground wait loop.
-    stderr_pipe: Option<ShellStderr>,
-    /// PTY user guards retained across child pre-exec on supported targets.
-    #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
-    output_users: Option<[std::fs::File; 2]>,
+    stderr_pipe: Option<std::process::ChildStderr>,
     /// Wake fd signalled when the child exits or cancellation arrives.
     wake_read: Option<path_std_os::fd::OwnedFd>,
     /// Receiver for child-exit and cancellation events.
@@ -1398,8 +1395,6 @@ impl ShellWaitState {
             pid,
             stdout_pipe,
             stderr_pipe,
-            #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
-            output_users: process.output_users,
             wake_read,
             event_rx,
             foreground: Some(foreground),
@@ -1439,8 +1434,6 @@ impl ShellWaitState {
     ) -> (Option<std::process::ExitStatus>, bool, bool) {
         let child = self.foreground.take().expect("single foreground wait");
         let result = child.finish(event);
-        #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
-        drop(self.output_users.take());
         match result {
             Ok((status, reason)) => (
                 Some(status),

@@ -41,7 +41,7 @@ Call `audio(key)` with an audio blob key (WAV, MP3, M4A, WebM or Ogg including O
 {{/if}}
 {{#if capabilities.tools.exec_shell}}
 
-Shell: check `r["shell_process_facts"]["exit_code"]` (nonzero isn't ToolError), `truncated`, `valid_utf8`. `stdout` + `stderr` ≤1 MiB; `body` is a shorter ordered preview. `stream=False` skips updates only.
+Shell: check `r["shell_process_facts"]["exit_code"]` (nonzero isn't ToolError), `truncated`, `valid_utf8`. `stdout` + `stderr` ≤1 MiB; `body` is a shorter ordered preview. `stream=False` skips updates only. For compact search output to read, use `rg -n --heading`; omit these flags in machine-readable pipelines.
 
 ```python
 import asyncio

@@ -607,12 +607,15 @@ prompt paths merge labeled results. See
 [the endpoint contract](../specs/SPEC-extension-owned-shell-interaction.md) and
 [generic passive append API](../specs/SPEC-passive-extension-context.md).
 
-Core-shell protects non-interactive model and user shell commands from pager
-prompts by applying `PAGER=cat`, `GIT_PAGER=cat`, `GH_PAGER=cat`,
-`JJ_PAGER=cat`, and `SYSTEMD_PAGER=cat` after inherited variables and
-`config.shell.extra_env`. It preserves `TERM`. To intentionally run a configured
-pager, set `config.shell.non_interactive_pager: false`; this explicit opt-out
-forfeits Tau's protection for these pagers:
+Core-shell uses the same noninteractive defaults for agent shell tools and user
+`!` and `!!` commands. It connects stdin to the null device
+(so reads return EOF) and captures stdout and stderr through separate pipes. `TERM` defaults to
+`dumb`; you can override it in `config.shell.extra_env`.
+
+Core-shell sets `PAGER`, `GIT_PAGER`, `GH_PAGER`, `JJ_PAGER`, and
+`SYSTEMD_PAGER` to `cat` after applying `config.shell.extra_env`. To use a
+configured pager instead, set `config.shell.non_interactive_pager: false`. It
+will still run without a terminal:
 
 ```yaml
 extensions:

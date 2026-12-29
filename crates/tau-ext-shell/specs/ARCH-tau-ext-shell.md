@@ -168,19 +168,11 @@ bytes or earlier live batches leave only a terminal tail. Shell VCR replay
 preserves recorded batches without executing the command. User-shell endpoints
 and non-model adapters retain their existing separate lifecycle.
 
-On Linux, Android, and macOS, model and user shell commands attach independent
-pseudo-terminals to stdout and stderr. This makes both output descriptors
-TTY-like without merging the captured streams. Stdin remains closed, preserving
-persistent EOF/readiness for the input-less tool surface. Output PTYs disable
-terminal newline translation to preserve the line-ending, byte-count, and
-truncation contracts. Tau creates its PTY endpoints atomically close-on-exec;
-this does not strengthen independent descriptor allocation in Rust's macOS
-fork/exec implementation, whose exec-status pipe retains a small inheritance
-race. The child still starts in its own session without gaining the harness
-terminal as a controlling terminal. Other targets, including unvalidated BSD
-targets, retain pipe capture and closed stdin. On Unix, both command paths
-share foreground observation, cancellation and reaping.
-See
+Model shell tools and user `!`/`!!` commands use the same noninteractive spawn
+path on all platforms: stdin reads EOF from the null device, and stdout and
+stderr are captured through separate pipes. On Unix, both command paths start
+without a controlling terminal and share foreground observation, cancellation
+and reaping. See
 [SPEC-tau-ext-shell-process-lifecycle](SPEC-tau-ext-shell-process-lifecycle.md).
 
 Inside `exec`, `read`, `ls`, `find`, `grep`, and coordinate `edit` mismatch
@@ -225,7 +217,8 @@ temporary file unavailable.
 
 At the shared spawn boundary for both model and user shell commands, ext-shell
 applies ordinary `shell.extra_env`, then normally protects `PAGER`, `GIT_PAGER`,
-`GH_PAGER`, `JJ_PAGER`, and `SYSTEMD_PAGER` with `cat`. It preserves `TERM`.
+`GH_PAGER`, `JJ_PAGER`, and `SYSTEMD_PAGER` with `cat`. `TERM` defaults to
+`dumb` and can be overridden by `shell.extra_env`.
 The explicit `shell.non_interactive_pager: false` opt-out disables this
 protection. `MANPAGER`, `BAT_PAGER`, and arbitrary application-specific pagers
 remain ordinary.

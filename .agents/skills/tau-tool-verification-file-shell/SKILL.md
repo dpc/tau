@@ -73,16 +73,14 @@ timeout or accepts a `timeout` argument. Test execution timeouts on user `!`
 and `!!` with `user_command_timeout_secs`. A timeout does not guarantee
 termination of every descendant process.
 
-On Linux, Android, and macOS, ext-shell shell commands use independent PTYs for stdout
-and stderr while stdin remains closed. Verify `[ ! -t 0 ]`, `[ -t 1 ]`, and
-`[ -t 2 ]`; verify stdout and stderr remain separately prefixed in captured
-output; and verify a poll/select-driven input consumer sees persistent readiness
-rather than hanging.
-Also re-check user-command timeouts, plus
-cancellation, signal, background-descendant, invalid-UTF-8, line-ending, and
-output-bound behavior through the PTY path. Terminal output newline translation
-must not rewrite the command's original bytes. Other implementations retain
-their platform pipe behavior.
+Agent shell tools and user `!` and `!!` commands use separate pipes for stdout
+and stderr. Tau connects stdin to the null device, so reads return EOF. Verify
+`[ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ]`. Check that rendered model output
+labels stdout and stderr separately and that an input consumer using poll or
+select continues to see stdin as ready. Check that a child gets `TERM=dumb` by default
+even if Tau inherits a different value.
+Re-check user-command timeouts, cancellation, signals, background descendants,
+invalid UTF-8, original line endings and output bounds with pipe capture.
 
 Run `cargo nextest run -p dpc-tau-ext-shell shell_agent_hint_follows_command_origin_and_environment`
 to check the shared spawn helper's `AI_AGENT` default, inheritance, and
@@ -95,13 +93,13 @@ user commands.
 For both model shell calls and user `!`/`!!` commands, verify the default
 protected overlay wins over inherited values and `shell.extra_env` by exposing
 `PAGER=cat`, `GIT_PAGER=cat`, `GH_PAGER=cat`, `JJ_PAGER=cat`, and
-`SYSTEMD_PAGER=cat`. Verify it preserves `TERM` and leaves `MANPAGER` and
-`BAT_PAGER` ordinary.
+`SYSTEMD_PAGER=cat`. Verify it leaves `MANPAGER` and `BAT_PAGER` ordinary and
+honors an explicit `shell.extra_env.TERM` override.
 
 Run every focused internal regression:
 
 ```console
-cargo nextest run -p dpc-tau-ext-shell -E 'test(non_interactive_pager_overlay_has_final_precedence_and_narrow_scope) or test(shell_isolation_preserves_inherited_term_by_default) or test(model_and_user_shells_share_protected_pager_environment) or test(protected_pager)'
+cargo nextest run -p dpc-tau-ext-shell -E 'test(non_interactive_pager_overlay_has_final_precedence_and_narrow_scope) or test(shell_isolation_defaults_term_to_dumb) or test(model_and_user_shells_share) or test(protected_pager)'
 ```
 
 Then verify the live surfaces. Configure every listed variable to a distinct

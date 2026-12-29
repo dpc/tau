@@ -777,10 +777,10 @@ fn non_interactive_pager_overlay_has_final_precedence_and_narrow_scope() {
     );
 }
 
-/// Ensures the full shared preparation sequence preserves an inherited TERM
-/// even when ordinary shell configuration does not mention TERM.
+/// Ensures an inherited terminal type does not leak into a noninteractive
+/// shell.
 #[test]
-fn shell_isolation_preserves_inherited_term_by_default() {
+fn shell_isolation_defaults_term_to_dumb() {
     let config = ShellConfig::default();
     let mut command = config.command_for("printf '%s' \"$TERM\"");
     command.env("TERM", "inherited-test-term");
@@ -789,10 +789,7 @@ fn shell_isolation_preserves_inherited_term_by_default() {
 
     let output = command.output().expect("run inherited TERM probe");
     assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "inherited-test-term"
-    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "dumb");
 }
 
 /// Ensures the documented opt-out is explicit and leaves ordinary
