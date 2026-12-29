@@ -5349,6 +5349,16 @@ fn overview_messages_show_both_endpoint_task_labels() {
 #[test]
 fn watch_work_status_renders_all_reportable_states() {
     let mut renderer = renderer_for_agent_id_tests();
+    renderer.apply_theme(
+        tau_themes::Theme::parse(
+            r#"{ styles: {
+                "system.info": { fg: "white", bg: "black" },
+                "progress.indicator": { bold: true },
+                "tool.status.info": { fg: "blue" },
+            } }"#,
+        )
+        .expect("test theme"),
+    );
     renderer.remember_agent_display_name(&agent_id("worker"), "implementation");
     renderer.presentation.show_messages = path_tau_config_settings::ShowMessages::None;
     for (phase, label, symbol) in [
@@ -5391,9 +5401,23 @@ fn watch_work_status_renders_all_reportable_states() {
             message: "must not render".to_owned().into(),
         });
 
+        let block = renderer.render_agent_message_block(&event);
         assert_eq!(
-            block_text(&renderer.render_agent_message_block(&event)),
+            block_text(&block),
             format!("▤ Status update from @worker (implementation): {symbol} {label} task")
+        );
+        let spans = block.content.spans();
+        let [heading, phase, title] = &spans[spans.len() - 3..] else {
+            unreachable!("status row contains heading, phase, and title");
+        };
+        assert_eq!(heading.style.fg, Some(tau_cli_term::Color::White));
+        assert_eq!(phase.style.fg, Some(tau_cli_term::Color::White));
+        assert!(phase.style.bold);
+        assert_eq!(title.style.fg, Some(tau_cli_term::Color::Blue));
+        assert!(
+            [heading, phase, title]
+                .iter()
+                .all(|span| span.style.bg == Some(tau_cli_term::Color::Black))
         );
     }
 }

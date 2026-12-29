@@ -64,7 +64,7 @@ pub(crate) fn render_provider_turn_stats_block_with_cumulative_usage(
     turn_latency: Option<Duration>,
     total_latency: Option<Duration>,
 ) -> tau_cli_term::StyledBlock {
-    render_turn_stats_parts(
+    tau_cli_term::StyledBlock::new(render_turn_stats_parts(
         theme,
         turn_stats_parts_from_provider(
             usage,
@@ -73,7 +73,7 @@ pub(crate) fn render_provider_turn_stats_block_with_cumulative_usage(
             turn_latency,
             total_latency,
         ),
-    )
+    ))
 }
 
 /// Renders one retained turn-stat presentation projection.
@@ -100,13 +100,13 @@ pub(crate) fn render_turn_stats_projection_block(
             ),
         );
     }
-    render_turn_stats_parts(theme, parts)
+    tau_cli_term::StyledBlock::new(render_turn_stats_parts(theme, parts))
 }
 
 fn render_turn_stats_parts(
     theme: &tau_themes::Theme,
-    parts: Vec<TurnStatsPart>,
-) -> tau_cli_term::StyledBlock {
+    parts: impl IntoIterator<Item = TurnStatsPart>,
+) -> tau_cli_term::StyledText {
     use tau_cli_term::resolve::themed_text;
     use tau_themes::{SpanTree, ThemedText, names};
 
@@ -118,7 +118,7 @@ fn render_turn_stats_parts(
         children.push(SpanTree::span(style, vec![SpanTree::text(part.text)]));
     }
     themed.push_tree(SpanTree::span(root, children));
-    tau_cli_term::StyledBlock::new(themed_text(theme, &themed))
+    themed_text(theme, &themed)
 }
 
 const CACHE_HIT_WARNING_PERCENT: u8 = 90;
@@ -225,20 +225,7 @@ fn turn_stats_parts(
     }
 
     parts.push(TurnStatsPart::new(" Σ", names::TOKEN_STATS_SIGMA));
-    parts.push(TurnStatsPart::new("↑", names::TOKEN_STATS_UP));
-    parts.push(TurnStatsPart::new(
-        format!(
-            "{}/{}",
-            format_token_count(cumulative_usage.cached_tokens),
-            format_token_count(cumulative_usage.sent_tokens),
-        ),
-        names::TOKEN_STATS_INPUT,
-    ));
-    parts.push(TurnStatsPart::new(" ↓", names::TOKEN_STATS_DOWN));
-    parts.push(TurnStatsPart::new(
-        format_token_count(cumulative_usage.received_tokens),
-        names::TOKEN_STATS_OUTPUT,
-    ));
+    parts.extend(cumulative_token_parts(cumulative_usage));
     if let Some(latency) = total_latency {
         parts.push(TurnStatsPart::new(
             format!(" {}", StatusBarDuration(latency)),
@@ -247,6 +234,35 @@ fn turn_stats_parts(
     }
 
     parts
+}
+
+fn cumulative_token_parts(usage: CumulativeTurnUsageProjection) -> [TurnStatsPart; 4] {
+    use tau_themes::names;
+
+    [
+        TurnStatsPart::new("↑", names::TOKEN_STATS_UP),
+        TurnStatsPart::new(
+            format!(
+                "{}/{}",
+                format_token_count(usage.cached_tokens),
+                format_token_count(usage.sent_tokens),
+            ),
+            names::TOKEN_STATS_INPUT,
+        ),
+        TurnStatsPart::new(" ↓", names::TOKEN_STATS_DOWN),
+        TurnStatsPart::new(
+            format_token_count(usage.received_tokens),
+            names::TOKEN_STATS_OUTPUT,
+        ),
+    ]
+}
+
+/// Renders totals with the same token styles as the cumulative turn metrics.
+pub(crate) fn cumulative_token_text(
+    theme: &tau_themes::Theme,
+    usage: tau_proto::TokenUsageCounts,
+) -> tau_cli_term::StyledText {
+    render_turn_stats_parts(theme, cumulative_token_parts(usage.into()))
 }
 
 #[cfg(test)]
@@ -1219,11 +1235,8 @@ fn tool_status_style(status: ToolStatus) -> &'static str {
 
     match status {
         ToolStatus::Success => names::TOOL_STATUS_SUCCESS,
-        // Warning/Pending have no dedicated tokens yet — share the info
-        // colour so the chip still reads as "non-error" without a theme
-        // migration.
-        ToolStatus::Warning
-        | ToolStatus::Pending
+        ToolStatus::Warning => names::SYSTEM_WARNING,
+        ToolStatus::Pending
         | ToolStatus::Info
         | ToolStatus::WorkTitle
         | ToolStatus::Agent
@@ -1731,7 +1744,12 @@ fn push_segments(
     }
 }
 
-fn overlay_style(base: tau_cli_term::Style, overlay: tau_cli_term::Style) -> tau_cli_term::Style {
+/// Applies a semantic span style over the attributes inherited from its
+/// surface.
+pub(crate) fn overlay_style(
+    base: tau_cli_term::Style,
+    overlay: tau_cli_term::Style,
+) -> tau_cli_term::Style {
     tau_cli_term::Style {
         fg: overlay.fg.or(base.fg),
         bg: overlay.bg.or(base.bg),

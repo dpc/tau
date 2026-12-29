@@ -431,8 +431,14 @@ fn resumed_session_replay_populates_session_stats() {
     ));
 
     assert_eq!(
-        renderer.session_token_stats_text(),
-        "session token totals: ↑3/7 ↓2"
+        renderer
+            .session_token_stats_block()
+            .content
+            .spans()
+            .iter()
+            .map(|span| span.text.as_str())
+            .collect::<String>(),
+        "□ session token totals: ↑3/7 ↓2"
     );
 }
 

@@ -5,6 +5,71 @@ use tau_cli_term::RendererDeliveryId;
 use super::super::event_renderer::{ToolTimerNotifier, UiIoStats, unix_time_millis};
 use super::*;
 
+/// Single and grouped tool warnings share the harness warning cue without
+/// recoloring ordinary tool information.
+#[test]
+fn tool_warning_chips_match_harness_warnings() {
+    use tau_cli_term::Color;
+    use tau_proto::{HarnessNotice, NoticeLevel, NoticePurpose, ToolUseState, ToolUseStatus};
+
+    use crate::tool_render::{ToolSummaryDisplay, build_tool_summary_display};
+
+    let theme = tau_themes::Theme::parse(
+        r#"{ styles: {
+            "system.warning": { fg: "yellow", bold: true },
+            "tool.status.info": { fg: "cyan" },
+        } }"#,
+    )
+    .expect("test theme");
+    let harness_warning = render_harness_notice(
+        &theme,
+        "□ ",
+        &HarnessNotice {
+            kind: "test-warning".to_owned(),
+            message: "Warning message".to_owned(),
+            level: NoticeLevel::Warning,
+            purpose: NoticePurpose::Alert,
+        },
+    );
+    let warning_style = harness_warning.content.spans()[0].style;
+    assert_eq!(warning_style.fg, Some(Color::Yellow));
+    for (label, display) in [
+        (
+            "warn",
+            render_tool_use_state(
+                "read",
+                &ToolUseState {
+                    status: ToolUseStatus::Warning,
+                    status_text: String::new(),
+                    info_chips: vec!["metadata".to_owned()],
+                    ..Default::default()
+                },
+            ),
+        ),
+        (
+            "warn: 2",
+            build_tool_summary_display(&ToolSummaryDisplay {
+                total: 2,
+                completed: 2,
+                warn: 2,
+                ..Default::default()
+            }),
+        ),
+    ] {
+        let cells = priority_header_cells(&render_tool_block(&theme, &display, true), 80);
+        let chip = |label: &str| {
+            cells
+                .windows(label.chars().count())
+                .find(|cells| cells.iter().map(|cell| cell.ch).eq(label.chars()))
+                .expect("chip is visible")
+        };
+        assert!(chip(label).iter().all(|cell| cell.style == warning_style));
+        if label == "warn" {
+            assert_eq!(chip("metadata")[0].style.fg, Some(Color::Cyan));
+        }
+    }
+}
+
 #[test]
 fn other_agent_final_preserves_foreground_tools_and_continuation() {
     for store_main in [false, true] {
@@ -1779,12 +1844,19 @@ fn status_agent_chip_keeps_id_primary_and_display_name_secondary() {
     assert!(!status_row.contains("@engineer-junior (engineer-junior_b)"));
 }
 
-/// The selected-agent work title keeps the watched-row informational style,
-/// while the selected agent identity retains its role style.
+/// Selected and watched agents share work and activity cues, while the selected
+/// agent identity retains its role style.
 #[test]
 fn status_agent_work_title_matches_watched_agent_status_style() {
     let (_term, handle, _vt) = setup(100, 24);
-    let theme = cli_test_theme();
+    let theme = tau_themes::Theme::parse(
+        r#"{ styles: {
+            "status.role": { fg: "magenta" },
+            "progress.indicator": { fg: "cyan", bold: true },
+            "tool.status.info": { fg: "blue" },
+        } }"#,
+    )
+    .expect("test theme");
     let mut renderer =
         EventRenderer::new(handle, tau_cli_term::CompletionData::new(), theme.clone());
     let agent = agent_id("engineer-junior_b");
@@ -1858,11 +1930,41 @@ fn status_agent_work_title_matches_watched_agent_status_style() {
         .style;
 
     assert_eq!(title_style, watched_title_style);
+    let glyph_style = |cells: &[tau_cli_term::Cell], glyph| {
+        cells
+            .iter()
+            .find(|cell| cell.ch == glyph)
+            .expect("activity glyph is visible")
+            .style
+    };
+    for glyph in ['🚀', '💤'] {
+        assert_eq!(
+            glyph_style(&status_cells, glyph),
+            glyph_style(&watched_cells, glyph)
+        );
+        assert_ne!(glyph_style(&status_cells, glyph), agent_style);
+    }
     assert_eq!(
         agent_style,
         tau_cli_term::resolve::resolve(&theme, tau_themes::names::STATUS_ROLE)
     );
     assert_ne!(title_style, agent_style);
+
+    renderer.apply_theme(
+        tau_themes::Theme::parse(
+            r#"{ styles: {
+                "model.status": { bg: "black" },
+                "status.role": { fg: "white" },
+            } }"#,
+        )
+        .expect("sparse test theme"),
+    );
+    let sparse_rows = tau_term_screen::layout_block(&renderer.build_model_status_block(), 100);
+    for glyph in ['🚀', '💤'] {
+        let style = glyph_style(&sparse_rows[0], glyph);
+        assert_eq!(style.fg, Some(tau_cli_term::Color::White));
+        assert_eq!(style.bg, Some(tau_cli_term::Color::Black));
+    }
 }
 
 /// A selected agent without an explicit display name must not show its role as

@@ -44,7 +44,7 @@ fn render_tool_ui_catalog() {
             "tool.range": { fg: "magenta" },
             "tool.status.success": { fg: "green" },
             "tool.status.error": { fg: "red" },
-            "tool.status.warning": { fg: "yellow" },
+            "system.warning": { fg: "yellow" },
             "tool.status.info": { fg: "dark_cyan" },
         }
     }"##,
@@ -88,8 +88,8 @@ fn render_tool_ui_catalog() {
                     let name = match suffix.status {
                         ToolStatus::Success => tau_themes::names::TOOL_STATUS_SUCCESS,
                         ToolStatus::Error => tau_themes::names::TOOL_STATUS_ERROR,
-                        ToolStatus::Warning
-                        | ToolStatus::Pending
+                        ToolStatus::Warning => tau_themes::names::SYSTEM_WARNING,
+                        ToolStatus::Pending
                         | ToolStatus::Info
                         | ToolStatus::Counter
                         | ToolStatus::Agent => tau_themes::names::TOOL_STATUS_INFO,

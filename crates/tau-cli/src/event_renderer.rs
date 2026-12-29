@@ -3442,20 +3442,21 @@ impl EventRenderer {
         ) {
             (Some(agent_id), _, _) => {
                 let (phase, title) = self.selected_agent_work_status(agent_id);
-                line.push(
-                    StatusElement::Identity.priority(),
-                    left,
-                    status_chip(
-                        &self.resources.theme,
-                        names::STATUS_ROLE,
-                        format!(
-                            "{phase}{} @{agent_id}",
-                            crate::list_agents::turn_activity_symbol(
-                                self.selected_agent_turn_activity(agent_id),
-                            ),
-                        ),
-                    ),
+                let theme = &self.resources.theme;
+                let turn = crate::list_agents::turn_activity_symbol(
+                    self.selected_agent_turn_activity(agent_id),
                 );
+                let role_style = tau_cli_term::resolve::resolve(theme, names::STATUS_ROLE);
+                let progress_style = crate::tool_render::overlay_style(
+                    role_style,
+                    tau_cli_term::resolve::resolve(theme, names::PROGRESS_INDICATOR),
+                );
+                let mut identity = tau_cli_term::StyledText::from(tau_cli_term::Span::new(
+                    format!("{phase}{turn}"),
+                    progress_style,
+                ));
+                identity.push(tau_cli_term::Span::new(format!(" @{agent_id}"), role_style));
+                line.push(StatusElement::Identity.priority(), left, identity);
                 if let Some(title) = title {
                     line.push_truncated(
                         StatusElement::WorkTitle.priority(),
@@ -6282,17 +6283,8 @@ impl EventRenderer {
                 summary,
             );
         }
-        if let Some(summary) =
-            self.watch_work_status_summary_with_local_names(event, use_local_names)
-        {
-            if !self.presentation.verbose_mode {
-                return Self::empty_block();
-            }
-            return self.marked_plain_block(
-                tau_themes::names::SYSTEM_INFO,
-                &self.resources.markers.status_update,
-                summary,
-            );
+        if let Some(block) = self.watch_work_status_block_with_local_names(event, use_local_names) {
+            return block;
         }
         match Self::message_render_mode(self.presentation.show_messages) {
             MessageRenderMode::Hidden => Self::empty_block(),
@@ -6499,25 +6491,48 @@ impl EventRenderer {
 
     /// Renders a structured watched-agent work report as purpose-built content,
     /// never as an ordinary message with an empty compatibility body.
-    fn watch_work_status_summary_with_local_names(
+    fn watch_work_status_block_with_local_names(
         &self,
         event: &Event,
         use_local_names: bool,
-    ) -> Option<String> {
+    ) -> Option<tau_cli_term::StyledBlock> {
+        use tau_cli_term::Span;
+        use tau_cli_term::resolve::resolve;
+        use tau_themes::names;
+
         let Event::AgentMessageReceived(message) = event else {
             return None;
         };
         let status = message.watch_work_status.as_ref()?;
+        if !self.presentation.verbose_mode {
+            return Some(Self::empty_block());
+        }
         let phase_symbol = crate::list_agents::work_status_symbol(Some(status.work_status.phase()));
         let sender = self.agent_message_received_sender_label(message, use_local_names);
-        let title = status
-            .work_status
-            .title()
-            .map(tau_proto::visible_escape_metadata)
-            .unwrap_or_else(|| "no reported task".to_owned());
-        Some(format!(
-            "Status update from {sender}: {phase_symbol} {title}"
-        ))
+        let mut block = self.marked_plain_block(
+            names::SYSTEM_INFO,
+            &self.resources.markers.status_update,
+            format!("Status update from {sender}: "),
+        );
+        let theme = &self.resources.theme;
+        let notice_style = resolve(theme, names::SYSTEM_INFO);
+        let notice_span_style =
+            |name| crate::tool_render::overlay_style(notice_style, resolve(theme, name));
+        block.content.push(Span::new(
+            phase_symbol,
+            notice_span_style(names::PROGRESS_INDICATOR),
+        ));
+        let (title, style) = match status.work_status.title() {
+            Some(title) => (
+                tau_proto::visible_escape_metadata(title),
+                names::TOOL_STATUS_INFO,
+            ),
+            None => ("no reported task".to_owned(), names::SYSTEM_INFO),
+        };
+        block
+            .content
+            .push(Span::new(format!(" {title}"), notice_span_style(style)));
+        Some(block)
     }
 
     #[cfg(test)]

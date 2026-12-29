@@ -2174,12 +2174,22 @@ fn watched_agent_blocks_are_sorted_by_agent_id() {
 /// durable provider terminal.
 #[test]
 fn turn_stats_and_session_stats_keep_token_scopes_separate() {
+    use tau_cli_term::Color;
+
     let (_term, handle, vt) = setup(80, 24);
-    let mut renderer = EventRenderer::new(
-        handle.clone(),
-        tau_cli_term::CompletionData::new(),
-        cli_test_theme(),
-    );
+    let theme = tau_themes::Theme::parse(
+        r#"{ styles: {
+            "system.info": { fg: "magenta", bg: "black" },
+            "token.stats": { italic: true },
+            "token.stats.symbol.up": { fg: "yellow" },
+            "token.stats.symbol.down": { bold: true },
+            "token.stats.metric.input": { fg: "green" },
+            "token.stats.metric.output": { fg: "blue" },
+        } }"#,
+    )
+    .expect("test theme");
+    let mut renderer =
+        EventRenderer::new(handle.clone(), tau_cli_term::CompletionData::new(), theme);
     renderer.apply_setting("show-turn-stats", "true");
     renderer.switch_agent(agent_id("worker-1"));
 
@@ -2216,9 +2226,35 @@ fn turn_stats_and_session_stats_keep_token_scopes_separate() {
 
     assert!(vt.screen_contains(80, "Σ↑70/150 ↓15"));
     assert!(!vt.screen_contains(80, "Σ↑670/850 ↓95"));
+    let report = renderer.session_token_stats_block();
+    let spans: Vec<_> = report
+        .content
+        .spans()
+        .iter()
+        .map(|span| {
+            assert_eq!(span.style.bg, Some(Color::Black));
+            (
+                span.text.as_str(),
+                span.style.fg,
+                span.style.bold,
+                span.style.italic,
+            )
+        })
+        .collect();
     assert_eq!(
-        renderer.session_token_stats_text(),
-        "session token totals: ↑670/850 ↓95"
+        spans,
+        [
+            (
+                "□ session token totals: ",
+                Some(Color::Magenta),
+                false,
+                false
+            ),
+            ("↑", Some(Color::Yellow), false, true),
+            ("670/850", Some(Color::Green), false, true),
+            (" ↓", Some(Color::Magenta), true, true),
+            ("95", Some(Color::Blue), false, true),
+        ],
     );
     renderer.show_session_token_stats();
     sync(&handle);
