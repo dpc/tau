@@ -2310,14 +2310,25 @@ impl EventRenderer {
             .unwrap_or_else(|| identity.to_owned())
     }
 
-    fn watched_by_status(&self, agent_id: &tau_proto::AgentId) -> Option<String> {
+    fn watched_by_status(&self, agent_id: &tau_proto::AgentId) -> Option<tau_cli_term::StyledText> {
         let watchers = self.watches.agent_watchers.get(agent_id)?;
         let first = watchers.first()?;
-        match watchers.len() {
-            0 => None,
-            1 => Some(first.to_string()),
-            count => Some(format!("{first}, +{} more agents", count.saturating_sub(1))),
+        let mut label = status_chip(
+            &self.resources.theme,
+            tau_themes::names::WATCHING_NAME,
+            first.to_string(),
+        );
+        if watchers.len() > 1 {
+            let count = status_chip(
+                &self.resources.theme,
+                tau_themes::names::MODEL_STATUS,
+                format!(", +{} more agents", watchers.len() - 1),
+            );
+            for span in count.spans() {
+                label.push(span.clone());
+            }
         }
+        Some(label)
     }
 
     fn remember_agent(&mut self, agent_id: tau_proto::AgentId) {
@@ -3462,11 +3473,7 @@ impl EventRenderer {
                     );
                 }
                 if let Some(watched_by) = self.watched_by_status(agent_id) {
-                    line.push(
-                        StatusElement::Watchers.priority(),
-                        left,
-                        status_chip(&self.resources.theme, names::MODEL_STATUS, watched_by),
-                    );
+                    line.push(StatusElement::Watchers.priority(), left, watched_by);
                 }
             }
             (None, Some(role), _) => line.push(

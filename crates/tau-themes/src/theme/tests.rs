@@ -430,6 +430,32 @@ fn builtin_watching_name_differs_from_tool_name() {
     }
 }
 
+/// Keeps agent identities visually consistent without reusing the stats color.
+#[test]
+fn tau_dpc_distinguishes_agent_identities_from_statistics() {
+    use crate::names;
+
+    let theme = Theme::builtin_named("tau-dpc").expect("built-in theme");
+    for name in [
+        names::STATUS_ROLE,
+        names::WATCHING_NAME,
+        names::AGENT_MESSAGE_IDENTITY,
+    ] {
+        assert_eq!(
+            theme.resolve_style(&StyleName::new(name)).fg,
+            Some(Color::Magenta),
+            "{name}"
+        );
+    }
+    for name in [names::STATUS_CONTEXT, names::STATUS_INNER_TURNS] {
+        assert_eq!(
+            theme.resolve_style(&StyleName::new(name)).fg,
+            Some(Color::DarkYellow),
+            "{name}"
+        );
+    }
+}
+
 /// Keeps presentation-only status rows distinct from ordinary invocations.
 #[test]
 fn builtin_pseudo_tool_name_has_a_distinct_foreground() {

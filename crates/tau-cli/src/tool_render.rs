@@ -1500,7 +1500,12 @@ fn render_tool_block_with_payload(
             continue;
         }
         let element = tool_suffix_element(suffix.status);
-        let text = tool_line_text(theme, style_name, suffix.text.clone());
+        let text = if matches!(suffix.status, ToolStatus::Agent) && suffix.text.starts_with("-> @")
+        {
+            watched_agent_context_text(theme, &suffix.text)
+        } else {
+            tool_line_text(theme, style_name, suffix.text.clone())
+        };
         let alignment = if display.right_align_metrics
             && matches!(
                 suffix.status,
@@ -2116,9 +2121,12 @@ pub(crate) fn agent_context_initialized_block(
     let path_style = text.add_style(names::SYSTEM_PATH);
     let stats_style = text.add_style(names::TOOL_STATUS_INFO);
     text.push(info, marker);
-    text.push(info, format!("initialized {}", initialized.agent_id));
+    let agent_style = text.add_style(names::STATUS_ROLE);
+    text.push(info, "initialized ");
+    text.push(agent_style, initialized.agent_id.to_string());
     if let Some(creator) = creator {
-        text.push(info, format!(" by {creator}"));
+        text.push(info, " by ");
+        text.push(agent_style, creator);
     }
     if !initialized.listed_skills.is_empty() || 0 < unadvertised_skill_count {
         text.push(info, "\nskills:");

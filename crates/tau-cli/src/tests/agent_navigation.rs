@@ -2534,6 +2534,36 @@ fn watched_agent_indirect_attribution_respects_width_priorities() {
     assert_eq!(priority_header_text(&block, 24), "🚀💤 @reviewer");
 }
 
+/// A running descendant uses the watched identity color, not the arrow color.
+#[test]
+fn watched_agent_witness_uses_identity_style() {
+    let theme = cli_test_theme();
+    let display = watched_agent_tool_display(
+        None,
+        "reviewer",
+        None,
+        None,
+        WatchedAgentActivity::Watching { witness: "worker" },
+        None,
+    );
+    let block = render_tool_block(&theme, &display, true);
+    assert_eq!(
+        priority_header_text(&block, 100),
+        "❓💤 @reviewer watching -> @worker"
+    );
+    let cells = priority_header_cells(&block, 100);
+    let identity = cells.iter().rfind(|cell| cell.ch == '@').expect("witness");
+    let arrow = cells.iter().find(|cell| cell.ch == '-').expect("arrow");
+    assert_eq!(
+        identity.style,
+        tau_cli_term::resolve::resolve(&theme, tau_themes::names::WATCHING_NAME)
+    );
+    assert_eq!(
+        arrow.style,
+        tau_cli_term::resolve::resolve(&theme, tau_themes::names::TOOL_STATUS_INFO)
+    );
+}
+
 /// A message that arrived while unloaded belongs to the overview until
 /// replay can also place it in the worker's transcript, exactly once.
 #[test]
