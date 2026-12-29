@@ -20,7 +20,10 @@ pub(super) struct Session {
 
 impl Session {
     pub(super) fn start() -> Self {
-        let mut child = Command::new(super::WORKER)
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tau"))
+            .arg(super::WORKER)
+            .env_clear()
+            .envs(tau_test_support::llvm_profile_environment())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

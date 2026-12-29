@@ -5,13 +5,11 @@ use serde_json::json;
 use super::{bridge, events, process};
 
 fn start_worker() -> process::Process {
-    let path = std::env::current_exe()
-        .expect("test executable")
-        .ancestors()
-        .map(|dir| dir.join("tau-codemode-worker"))
-        .find(|p| p.is_file())
-        .expect("candidate worker in test profile");
-    process::Process::start(&path).expect("worker")
+    process::Process::start(&super::Worker {
+        executable: super::test_executable(),
+        argument: super::PYTHON_WORKER_ARG,
+    })
+    .expect("worker")
 }
 
 #[test]
@@ -222,4 +220,15 @@ await asyncio.gather(reader(f), terminal_path(f))"#,
     assert_eq!(outcome.result.expect("snippet"), "['enriched', 'sealed']");
     ev.idle();
     assert!(ev.reclaimable());
+}
+
+#[test]
+fn disabled_policy_never_resolves_workers_and_missing_capability_has_no_fallback() {
+    let disabled = super::Runtime::with_resolver(
+        &super::Codemode::Disabled.into(),
+        Some(|| panic!("disabled integration")),
+    );
+    assert!(disabled.workers.is_empty());
+    let unavailable = super::Runtime::with_resolver(&super::Codemode::ExecOnly.into(), None);
+    assert!(unavailable.workers.is_empty());
 }

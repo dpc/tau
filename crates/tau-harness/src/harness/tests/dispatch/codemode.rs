@@ -1,4 +1,4 @@
-//! Model-owned outer calls through the real optional worker binary.
+//! Model-owned outer calls through the real built-in workers.
 
 use std::os::unix::fs::symlink;
 
@@ -78,16 +78,10 @@ fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) 
 fn enable_worker(h: &mut Harness, mode: Codemode) {
     h.config.accepted_harness_settings.startup.codemode = mode.into();
     h.install_internal_tool_handlers(Vec::new());
-    let path = std::env::current_exe()
-        .expect("test executable")
-        .ancestors()
-        .map(|dir| dir.join("tau-codemode-worker"))
-        .find(|p| p.is_file())
-        .expect("candidate worker binary in target profile");
-    h.runtime_io
-        .codemode
-        .workers
-        .insert(Interpreter::Python, path);
+    h.runtime_io.codemode.install_workers(
+        &h.config.accepted_harness_settings.startup.codemode,
+        &crate::codemode::test_executable(),
+    );
 }
 
 fn start_exec_prompt(h: &mut Harness, enabled: bool) -> AgentPromptCreated {
@@ -2933,7 +2927,7 @@ fn record_worker_pid(h: &mut Harness, td: &TempDir) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = td.path().join("launch-worker");
     let pidfile = td.path().join("pid");
-    let real = h
+    let mut real = h
         .runtime_io
         .codemode
         .workers
@@ -2942,17 +2936,18 @@ fn record_worker_pid(h: &mut Harness, td: &TempDir) -> std::path::PathBuf {
     std::fs::write(
         &path,
         format!(
-            "#!/bin/sh\necho $$ > '{}'\nexec '{}'\n",
+            "#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n",
             pidfile.display(),
-            real.display()
+            real.executable.display()
         ),
     )
     .expect("launcher");
     std::fs::set_permissions(&path, Permissions::from_mode(0o700)).expect("executable");
+    real.executable = path;
     h.runtime_io
         .codemode
         .workers
-        .insert(Interpreter::Python, path);
+        .insert(Interpreter::Python, real);
     pidfile
 }
 

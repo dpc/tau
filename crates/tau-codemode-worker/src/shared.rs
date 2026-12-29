@@ -4,8 +4,6 @@ use std::sync::atomic::Ordering;
 
 use monty_types::{BASELINE_MEMORY, LIVE_MEMORY};
 use serde::Serialize;
-#[global_allocator]
-static ALLOCATOR: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
 
 pub(crate) const MAX_CODE: usize = 32 * 1024;
 pub(crate) const MAX_OUTPUT: usize = 16 * 1024;

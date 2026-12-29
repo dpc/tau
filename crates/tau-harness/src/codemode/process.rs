@@ -3,7 +3,6 @@
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -56,12 +55,13 @@ pub(super) struct Process {
 }
 
 impl Process {
-    pub(super) fn start(path: &Path) -> io::Result<Self> {
+    pub(super) fn start(worker: &super::Worker) -> io::Result<Self> {
         let (stream, remote) = UnixStream::pair()?;
         let deadline = Some(Duration::from_secs(5));
         stream.set_read_timeout(deadline)?;
         stream.set_write_timeout(deadline)?;
-        let child = Command::new(path)
+        let child = Command::new(&worker.executable)
+            .arg(worker.argument)
             .env_clear()
             .current_dir("/")
             .stdin(Stdio::from(OwnedFd::from(remote.try_clone()?)))

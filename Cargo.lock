@@ -1137,12 +1137,85 @@ dependencies = [
 ]
 
 [[package]]
+name = "dpc-monty"
+version = "1.8.0-beta.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4568d45ed0588e4a9dfea554e3b6d18a755f24246cba2c07b60954c7bc38033"
+dependencies = [
+ "ahash",
+ "bytecount",
+ "dpc-monty-types",
+ "fancy-regex 0.20.2",
+ "getrandom 0.4.3",
+ "hashbrown 0.17.1",
+ "indexmap",
+ "itoa",
+ "jiff 1.1.0",
+ "jiter",
+ "libm",
+ "memchr",
+ "minicbor-serde",
+ "monty-macros",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "ruff_python_ast",
+ "ruff_python_codegen",
+ "ruff_python_parser",
+ "ruff_python_stdlib",
+ "ruff_source_file",
+ "ruff_text_size",
+ "serde",
+ "serde_bytes",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "smallvec",
+ "speedate",
+ "strum",
+ "unicode-general-category",
+ "unicode-normalization",
+ "unicode_names2",
+ "wide",
+ "zmij",
+]
+
+[[package]]
+name = "dpc-monty-alloc"
+version = "1.8.0-beta.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e3bd96cbf045c3f2302f5ab76d272279752ecd9ea9507eded5556d741d40d9"
+dependencies = [
+ "dpc-monty-types",
+]
+
+[[package]]
+name = "dpc-monty-types"
+version = "1.8.0-beta.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1232c23c717984e8df1b159e1aa7e92a79940c47c42ee652da02be7025a5d2ef"
+dependencies = [
+ "jiff 1.1.0",
+ "monty-macros",
+ "nix 0.32.0",
+ "num-bigint",
+ "num-traits",
+ "ruff_python_stdlib",
+ "serde",
+ "serde_bytes",
+ "strum",
+ "unicode-general-category",
+ "web-time",
+]
+
+[[package]]
 name = "dpc-tau"
 version = "0.4.1"
 dependencies = [
+ "ciborium",
  "dpc-tau-blob",
  "dpc-tau-cli",
  "dpc-tau-client",
+ "dpc-tau-codemode-worker",
  "dpc-tau-core",
  "dpc-tau-ext-provider-builtin",
  "dpc-tau-ext-shell",
@@ -1297,10 +1370,10 @@ version = "0.1.0"
 dependencies = [
  "ciborium",
  "ciborium-ll",
+ "dpc-monty",
+ "dpc-monty-alloc",
+ "dpc-monty-types",
  "dpc-tau-scheme",
- "monty",
- "monty-alloc",
- "monty-types",
  "serde",
  "serde_json",
 ]
@@ -3639,81 +3712,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "monty"
-version = "1.8.0-beta.2"
-source = "git+https://github.com/dpc/monty?rev=aa66b37e5c3a8a10785b8670800dd39d46a7bd6e#aa66b37e5c3a8a10785b8670800dd39d46a7bd6e"
-dependencies = [
- "ahash",
- "bytecount",
- "fancy-regex 0.20.2",
- "getrandom 0.4.3",
- "hashbrown 0.17.1",
- "indexmap",
- "itoa",
- "jiff 1.1.0",
- "jiter",
- "libm",
- "memchr",
- "minicbor-serde",
- "monty-macros",
- "monty-types",
- "num-bigint",
- "num-integer",
- "num-traits",
- "ruff_python_ast",
- "ruff_python_codegen",
- "ruff_python_parser",
- "ruff_python_stdlib",
- "ruff_source_file",
- "ruff_text_size",
- "serde",
- "serde_bytes",
- "sha1 0.11.0",
- "sha2 0.11.3",
- "smallvec",
- "speedate",
- "strum",
- "unicode-general-category",
- "unicode-normalization",
- "unicode_names2",
- "wide",
- "zmij",
-]
-
-[[package]]
-name = "monty-alloc"
-version = "1.8.0-beta.2"
-source = "git+https://github.com/dpc/monty?rev=aa66b37e5c3a8a10785b8670800dd39d46a7bd6e#aa66b37e5c3a8a10785b8670800dd39d46a7bd6e"
-dependencies = [
- "monty-types",
-]
-
-[[package]]
 name = "monty-macros"
 version = "1.8.0-beta.2"
-source = "git+https://github.com/dpc/monty?rev=aa66b37e5c3a8a10785b8670800dd39d46a7bd6e#aa66b37e5c3a8a10785b8670800dd39d46a7bd6e"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb0fe7524edae1fdb8cf95c33905f71165589b8fd8ae6e1295447b102ae97efd"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "monty-types"
-version = "1.8.0-beta.2"
-source = "git+https://github.com/dpc/monty?rev=aa66b37e5c3a8a10785b8670800dd39d46a7bd6e#aa66b37e5c3a8a10785b8670800dd39d46a7bd6e"
-dependencies = [
- "jiff 1.1.0",
- "monty-macros",
- "nix 0.32.0",
- "num-bigint",
- "num-traits",
- "ruff_python_stdlib",
- "serde",
- "serde_bytes",
- "strum",
- "unicode-general-category",
- "web-time",
 ]
 
 [[package]]

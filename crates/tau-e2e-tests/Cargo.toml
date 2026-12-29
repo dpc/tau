@@ -12,7 +12,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-# Run scenarios requiring the bundled optional worker.
+# Run scenarios requiring a Tau binary with built-in code mode.
 codemode-integration-tests = []
 
 [lib]

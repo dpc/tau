@@ -10,21 +10,28 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 license.workspace = true
-rust-version.workspace = true
+rust-version = "1.98"
+
+[features]
+codemode = ["dep:tau-codemode-worker"]
+default = ["codemode"]
 
 [lints]
 workspace = true
 
 [dependencies]
 tau-cli.workspace = true
+tau-codemode-worker = { workspace = true, optional = true }
 tau-ext-provider-builtin.workspace = true
 tau-ext-shell.workspace = true
 tau-ext-std-notifications.workspace = true
 tau-ext-test-dummy.workspace = true
 tau-ext-utils.workspace = true
 tau-ext-websearch.workspace = true
+tau-harness.workspace = true
 
 [dev-dependencies]
+ciborium.workspace = true
 fs2.workspace = true
 nix = { version = "0.29", default-features = false, features = [
   "fs",
@@ -36,7 +43,6 @@ serde_json.workspace = true
 tau-blob.workspace = true
 tau-client.workspace = true
 tau-core = { workspace = true, features = ["test-persistence"] }
-tau-harness.workspace = true
 tau-proto.workspace = true
 tau-socket.workspace = true
 tau-test-support.workspace = true
@@ -51,3 +57,13 @@ path = "src/main.rs"
 name = "owned_process_group_sigterm_stdin_canary"
 path = "tests/owned_process_group_sigterm_stdin_canary.rs"
 harness = false
+
+[[test]]
+name = "codemode_python"
+path = "tests/codemode/session.rs"
+required-features = ["codemode"]
+
+[[test]]
+name = "codemode_scheme"
+path = "tests/codemode/scheme_session.rs"
+required-features = ["codemode"]

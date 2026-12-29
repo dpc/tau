@@ -5,7 +5,8 @@ edition.workspace = true
 description = "Restricted Scheme evaluator for Tau experiments."
 license.workspace = true
 rust-version.workspace = true
-publish = false
+homepage.workspace = true
+repository.workspace = true
 
 [lib]
 name = "tau_scheme"

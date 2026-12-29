@@ -43,6 +43,8 @@ fn main() {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = parse_daemon_args()?;
     install_output_length_cut(args.output_length_cut.take())?;
+    #[cfg(feature = "codemode-integration-tests")]
+    tau_e2e_tests::register_codemode_workers();
     launch_daemon(args)
 }
 

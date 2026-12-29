@@ -6,8 +6,8 @@ use ciborium_ll::{Decoder, Header};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::shared::{remaining_memory, write_frame};
 use crate::watchdog::FeedBudget;
-use crate::write_frame;
 // Keep in sync with tau-harness/src/codemode/process.rs.
 const MAX_REQUEST: usize = 200 * 1024;
 const MAX_CONTROL_REPLY: usize = 200 * 1024;
@@ -71,14 +71,14 @@ pub(crate) struct ReplyBudget {
 impl ReplyBudget {
     pub(crate) fn new() -> Self {
         Self {
-            remaining: crate::remaining_memory(),
+            remaining: remaining_memory(),
         }
     }
 
     /// Four copies of the compact wire value alone must fit. The fixed
     /// overhead in `charge` more than covers counting the `{"ok":…}` wrapper.
     pub(crate) fn admits_frame(&self, size: usize) -> bool {
-        size <= self.remaining.min(crate::remaining_memory()) / 4
+        size <= self.remaining.min(remaining_memory()) / 4
     }
 
     /// Charge the entire successful event before materializing it. Control

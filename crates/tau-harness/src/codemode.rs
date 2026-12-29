@@ -27,6 +27,43 @@ pub(crate) use bridge::{AdmitError, Callback, Intent};
 pub(crate) use events::Admission;
 pub(crate) use process::FinishText;
 
+/// Private, exact invocation of the process-isolated Python interpreter.
+pub const PYTHON_WORKER_ARG: &str = "__tau-codemode-python";
+/// Private, exact invocation of the process-isolated Scheme interpreter.
+pub const SCHEME_WORKER_ARG: &str = "__tau-codemode-scheme";
+
+static WORKER_EXECUTABLE: std::sync::OnceLock<fn() -> std::io::Result<PathBuf>> =
+    std::sync::OnceLock::new();
+
+/// Declare once at startup that this executable implements both worker modes.
+///
+/// The harness only resolves the absolute executable path when policy enables
+/// code mode. Embedders without the private entry points must not register.
+pub fn register_codemode_workers(resolve: fn() -> std::io::Result<PathBuf>) {
+    WORKER_EXECUTABLE
+        .set(resolve)
+        .expect("code mode already registered");
+}
+
+/// An exact command, including the interpreter selector for this VM.
+#[derive(Clone)]
+pub(crate) struct Worker {
+    /// Absolute path, never a PATH lookup.
+    pub(crate) executable: PathBuf,
+    /// Private language-specific argument.
+    pub(crate) argument: &'static str,
+}
+
+#[cfg(all(test, feature = "codemode-integration-tests"))]
+pub(crate) fn test_executable() -> PathBuf {
+    std::env::current_exe()
+        .expect("test executable")
+        .ancestors()
+        .map(|dir| dir.join("tau"))
+        .find(|p| p.is_file())
+        .expect("build dpc-tau in the test profile")
+}
+
 pub(crate) const NAME: &str = "exec";
 
 const MAX_NESTED_CALLS: usize = 1024;
@@ -396,37 +433,49 @@ pub(crate) struct Runtime {
     /// Override the shared live call limit in deterministic routing fixtures.
     #[cfg(test)]
     nested_limit: Option<usize>,
-    /// Workers installed beside Tau when this harness started.
-    pub(crate) workers: HashMap<Interpreter, PathBuf>,
+    /// Built-in interpreters enabled at harness startup.
+    pub(crate) workers: HashMap<Interpreter, Worker>,
 }
 
 impl Runtime {
-    /// Snapshot installed workers before the event loop. A missing worker
-    /// must not displace another agent's VM just to discover it cannot start.
+    /// Check availability before admission: a missing worker must not evict a
+    /// VM.
     pub(crate) fn new(policy: &CodemodePolicy) -> Self {
+        Self::with_resolver(policy, WORKER_EXECUTABLE.get().copied())
+    }
+
+    fn with_resolver(
+        policy: &CodemodePolicy,
+        resolver: Option<fn() -> std::io::Result<PathBuf>>,
+    ) -> Self {
         let mut runtime = Self::default();
         if policy.reserves_exec()
-            && let Ok(executable) = std::env::current_exe()
+            && let Some(resolve) = resolver
+            && let Ok(executable) = resolve()
+            && executable.is_absolute()
         {
-            runtime.discover_workers(policy, &executable);
+            runtime.install_workers(policy, &executable);
         }
         runtime
     }
 
-    pub(crate) fn discover_workers(
+    pub(crate) fn install_workers(
         &mut self,
         policy: &CodemodePolicy,
         executable: &std::path::Path,
     ) {
-        for (language, binary) in [
-            (Interpreter::Python, "tau-codemode-worker"),
-            (Interpreter::Scheme, "tau-codemode-worker-scheme"),
+        for (language, argument) in [
+            (Interpreter::Python, PYTHON_WORKER_ARG),
+            (Interpreter::Scheme, SCHEME_WORKER_ARG),
         ] {
             if policy.uses_interpreter(language) {
-                let path = executable.with_file_name(binary);
-                if path.is_file() {
-                    self.workers.insert(language, path);
-                }
+                self.workers.insert(
+                    language,
+                    Worker {
+                        executable: executable.to_owned(),
+                        argument,
+                    },
+                );
             }
         }
     }
@@ -688,11 +737,15 @@ impl crate::Harness {
     fn admit_vm(&mut self, key: &Key) -> Result<(), &'static str> {
         let runtime = &mut self.runtime_io.codemode;
         let agent = runtime.acquire_agent(&key.0)?;
-        let path = runtime.workers.get(&key.1).cloned().ok_or(match key.1 {
-            Interpreter::Python => "Python exec worker unavailable; install tau-codemode-worker beside Tau and restart",
-            Interpreter::Scheme => "Scheme exec worker unavailable; install tau-codemode-worker-scheme beside Tau and restart",
+        let worker = runtime.workers.get(&key.1).cloned().ok_or(match key.1 {
+            Interpreter::Python => {
+                "Python exec worker unavailable; use Tau built with the codemode feature"
+            }
+            Interpreter::Scheme => {
+                "Scheme exec worker unavailable; use Tau built with the codemode feature"
+            }
         })?;
-        let (vm, assignment) = Vm::new(key.clone(), path, agent, runtime.nested_call_limit());
+        let (vm, assignment) = Vm::new(key.clone(), worker, agent, runtime.nested_call_limit());
         if let Some(session) = runtime.acquire_session() {
             assignment.start(self.runtime_io.tx.clone(), session)?;
         } else {
@@ -772,8 +825,8 @@ impl Runtime {
 /// One incarnation on a session-charged supervisor. Each handoff creates
 /// fresh channels; no snippets or callbacks cross the process boundary.
 struct Assignment {
-    /// Each successor selects its own binary even when reusing a slot.
-    path: PathBuf,
+    /// Each successor selects its own interpreter even when reusing a slot.
+    worker: Worker,
     /// Owner and VM name.
     key: Key,
     /// Identity shared with the central loop.
@@ -817,7 +870,7 @@ impl Assignment {
             rx,
             ..
         } = self;
-        let mut process = process::Process::start(&self.path).ok();
+        let mut process = process::Process::start(&self.worker).ok();
         loop {
             let code = match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(code) => Some(code),
@@ -873,12 +926,12 @@ impl Vm {
             && self.events.reclaimable()
     }
 
-    fn new(key: Key, path: PathBuf, agent: Arc<()>, nested_limit: usize) -> (Self, Assignment) {
+    fn new(key: Key, worker: Worker, agent: Arc<()>, nested_limit: usize) -> (Self, Assignment) {
         let (feed, rx) = mpsc::sync_channel(1);
         let (successor, next) = mpsc::sync_channel(1);
         let alive = Arc::new(AtomicBool::new(true));
         let assignment = Assignment {
-            path,
+            worker,
             key,
             incarnation: alive.clone(),
             rx,

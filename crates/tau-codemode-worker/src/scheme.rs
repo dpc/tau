@@ -8,14 +8,10 @@ use serde::Serialize;
 use serde_json::Value as Json;
 use tau_scheme::{Eval, Host, Value, Vm};
 
-mod print_capture;
-mod shared;
-mod watchdog;
-mod wire;
-use print_capture::PrintCapture;
-use shared::*;
-use watchdog::{FeedBudget, Watchdog};
-use wire::{Failure, ReplyBudget};
+use crate::print_capture::PrintCapture;
+use crate::shared::*;
+use crate::watchdog::{FeedBudget, Watchdog};
+use crate::wire::{self, Failure, ReplyBudget};
 
 const HOST: &[&str] = &[
     "import-tool",
@@ -31,7 +27,8 @@ const HOST: &[&str] = &[
     "print-user",
 ];
 
-fn main() -> io::Result<()> {
+/// Serve one restricted Scheme VM in a dedicated worker process.
+pub fn run_scheme() -> io::Result<()> {
     monty_alloc::set_hard_limit(Some(HEAP_BYTES + 4 * 1024 * 1024)).map_err(io::Error::other)?;
     let mut vm = Vm::new(HOST);
     let watchdog = Watchdog::new(Duration::from_secs(3));

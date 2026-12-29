@@ -8,9 +8,9 @@ pub(super) fn add_scheme(h: &mut Harness, raw: bool, implicit_wait: bool) {
         ]))
         .expect("policy");
     let python = h.runtime_io.codemode.workers[&Interpreter::Python].clone();
-    h.runtime_io.codemode.discover_workers(
+    h.runtime_io.codemode.install_workers(
         &h.config.accepted_harness_settings.startup.codemode,
-        &python,
+        &python.executable,
     );
     let original: tau_proto::ModelId = "test/model".into();
     let id: tau_proto::ModelId = "test/scheme".into();
@@ -181,17 +181,8 @@ fn pressure_reselects_the_worker_for_each_successor() {
 fn missing_scheme_worker_is_not_a_python_fallback() {
     let td = TempDir::new().expect("directory");
     let (mut h, prompt) = setup(td.path(), true);
-    let python = td.path().join("tau-codemode-worker");
-    symlink(
-        &h.runtime_io.codemode.workers[&Interpreter::Python],
-        &python,
-    )
-    .expect("link");
-    h.runtime_io
-        .codemode
-        .workers
-        .insert(Interpreter::Python, python);
     add_scheme(&mut h, false, false);
+    h.runtime_io.codemode.workers.remove(&Interpreter::Scheme);
     let cid = ensure_test_user_agent(&mut h);
     h.runtime_io.codemode.session_limit = Some(1);
     batch(&mut h, &prompt, &[("first", "main", "x = 42")]);

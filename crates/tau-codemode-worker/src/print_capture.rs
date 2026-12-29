@@ -1,4 +1,4 @@
-use super::MAX_OUTPUT;
+use crate::shared::{MAX_OUTPUT, remaining_memory};
 
 const MAX_RETAINED: usize = 1024 * 1024;
 const GLOBAL: &str = "_tau_last_print";
@@ -64,7 +64,7 @@ impl PrintCapture {
         let Self { prefix, total } = self;
         let retained = prefix.len();
         // Leave room for a VM copy and feed bookkeeping.
-        if crate::remaining_memory() < retained + 64 * 1024 {
+        if remaining_memory() < retained + 64 * 1024 {
             "not saved; low VM memory".to_owned()
         } else if save(GLOBAL, prefix) {
             let extent = if retained == total {

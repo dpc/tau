@@ -51,6 +51,7 @@ mod client_writer_lifecycle;
 #[cfg(test)]
 mod client_writer_lifecycle_tests;
 mod codemode;
+pub use codemode::{PYTHON_WORKER_ARG, SCHEME_WORKER_ARG, register_codemode_workers};
 mod compaction_recall;
 mod daemon;
 mod debug_log;

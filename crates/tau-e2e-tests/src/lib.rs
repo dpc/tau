@@ -22,6 +22,8 @@ pub mod scenario;
 use std::path::{Path, PathBuf};
 
 pub use deterministic_fixture::DeterministicFixture;
+#[cfg(feature = "codemode-integration-tests")]
+pub use deterministic_fixture::register_codemode_workers;
 pub use durable_session_snapshot::DurableSessionSnapshot;
 pub use durable_snapshot::DurableSnapshot;
 pub use provider_builtin_fixture::{

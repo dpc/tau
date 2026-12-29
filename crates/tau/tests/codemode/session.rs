@@ -7,11 +7,14 @@ use serde_json::{Value, json};
 
 mod common;
 use common::Session;
-const WORKER: &str = env!("CARGO_BIN_EXE_tau-codemode-worker");
+const WORKER: &str = tau_harness::PYTHON_WORKER_ARG;
 
 /// Run frames through the production child, including its allocator and limits.
 fn run(snippets: &[&str]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tau-codemode-worker"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tau"))
+        .arg(WORKER)
+        .env_clear()
+        .envs(tau_test_support::llvm_profile_environment())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

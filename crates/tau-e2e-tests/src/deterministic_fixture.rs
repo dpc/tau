@@ -1272,6 +1272,16 @@ impl DeterministicFixture {
     }
 }
 
+/// Route worker launches from test-only daemon hosts to the real Tau binary.
+#[cfg(feature = "codemode-integration-tests")]
+pub fn register_codemode_workers() {
+    tau_harness::register_codemode_workers(|| {
+        exact_tau_binary()
+            .map(PathBuf::from)
+            .map_err(|error| std::io::Error::other(error.to_string()))
+    });
+}
+
 fn exact_tau_binary() -> Result<String, Box<dyn std::error::Error>> {
     let candidate = if let Some(path) = std::env::var_os("TAU_E2E_TAU_BIN") {
         PathBuf::from(path)

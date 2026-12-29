@@ -19,20 +19,16 @@ use monty_types::{
     PrintWriterCallback, RandomStart, ResourceLimits, ResourceTracker, SleepMode,
 };
 
+use crate::shared::*;
 use crate::watchdog::Watchdog;
+use crate::{host_bridge, print_capture};
 
-mod host_bridge;
-mod print_capture;
-mod watchdog;
-
-mod shared;
-mod wire;
-use shared::*;
-fn main() -> io::Result<()> {
+/// Serve one restricted Python VM in a dedicated worker process.
+pub fn run_python() -> io::Result<()> {
     serve(HEAP_BYTES + 4 * 1024 * 1024, Duration::from_secs(3))
 }
 
-fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
+pub(super) fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
     monty_alloc::set_hard_limit(Some(hard_bytes)).map_err(io::Error::other)?;
     let tracker = ResourceTracker::new(
         ResourceLimits::default()
@@ -205,6 +201,3 @@ impl PrintWriterCallback for print_capture::PrintCapture {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

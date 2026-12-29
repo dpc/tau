@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 mod common;
 use common::Session;
-const WORKER: &str = env!("CARGO_BIN_EXE_tau-codemode-worker-scheme");
+const WORKER: &str = tau_harness::SCHEME_WORKER_ARG;
 
 impl Session {
     fn explicit(&mut self, source: &str) {

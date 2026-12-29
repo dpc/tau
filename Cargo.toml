@@ -83,6 +83,7 @@ tau-cli-picker = { package = "dpc-tau-cli-picker", path = "crates/tau-cli-picker
 tau-cli-term = { package = "dpc-tau-cli-term", path = "crates/tau-cli-term", version = "=0.4.0" }
 tau-cli-term-raw = { package = "dpc-tau-cli-term-raw", path = "crates/tau-cli-term-raw", version = "=0.4.0" }
 tau-client = { package = "dpc-tau-client", path = "crates/tau-client", version = "=0.72.0" }
+tau-codemode-worker = { package = "dpc-tau-codemode-worker", path = "crates/tau-codemode-worker", version = "=0.1.0" }
 tau-config = { package = "dpc-tau-config", path = "crates/tau-config", version = "=0.4.0" }
 tau-core = { package = "dpc-tau-core", path = "crates/tau-core", version = "=0.4.0" }
 tau-delivery-memory = { package = "dpc-tau-delivery-memory", path = "crates/tau-delivery-memory", version = "=0.4.0" }

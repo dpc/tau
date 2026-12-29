@@ -37,3 +37,29 @@ fn expected_builtin_component_names() -> BTreeSet<String> {
         })
         .collect()
 }
+
+#[test]
+fn code_mode_requires_an_exact_private_invocation() {
+    for selector in [
+        tau_harness::PYTHON_WORKER_ARG,
+        tau_harness::SCHEME_WORKER_ARG,
+    ] {
+        let root = tempfile::tempdir().expect("private root");
+        let mut command = support::isolated_tau_command(env!("CARGO_BIN_EXE_tau"), root.path());
+        command.arg(selector);
+        let output = command.output().expect("worker at EOF");
+        assert!(output.stdout.is_empty());
+        #[cfg(feature = "codemode")]
+        assert!(output.status.success(), "{output:?}");
+        #[cfg(not(feature = "codemode"))]
+        {
+            assert!(!output.status.success());
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("without the codemode feature")
+            );
+        }
+        let extra = command.arg("unexpected").output().expect("extra argument");
+        assert!(!extra.status.success(), "{extra:?}");
+        assert!(!String::from_utf8_lossy(&extra.stderr).contains("without the codemode feature"));
+    }
+}

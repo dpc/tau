@@ -3,7 +3,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{HEAP_BYTES, serve};
+use crate::python::serve;
+use crate::shared::HEAP_BYTES;
 
 #[test]
 fn hard_limits_retire_only_the_worker() {
