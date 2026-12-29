@@ -36,8 +36,14 @@ fn delivered_connection_heading_precedence_preserves_canonical_fact() {
     let named = Some("gccp/ren/nix/a1");
     for (display, connection, source, preposition, expected) in [
         (Some("Alice"), Some(7), named, "from", "Alice"),
-        (None, Some(7), named, "via", "!gccp/ren/nix/a1"),
-        (Some(" \t\n"), Some(7), named, "via", "!gccp/ren/nix/a1"),
+        (None, Some(7), named, "received via", "!gccp/ren/nix/a1"),
+        (
+            Some(" \t\n"),
+            Some(7),
+            named,
+            "received via",
+            "!gccp/ren/nix/a1",
+        ),
         (None, Some(7), Some("gccp/conn-7"), "from", "connection:7"),
         (None, Some(7), None, "from", "connection:7"),
         (None, None, named, "from", endpoint),
@@ -65,7 +71,9 @@ fn delivered_connection_heading_precedence_preserves_canonical_fact() {
                 compact_metadata(expected)
             };
             assert!(
-                heading.contains(&format!("{preposition} \"{expected}\"")),
+                heading.starts_with(&format!(
+                    "External `gccp` message {preposition} \"{expected}\""
+                )),
                 "{heading}"
             );
             if connection.is_some() {

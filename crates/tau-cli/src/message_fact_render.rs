@@ -338,7 +338,7 @@ fn preferred_party_heading<'a>(view: &UiMessageFact<'a>) -> Option<(&'static str
                 .is_some_and(|(_, name)| !name.is_empty())
         {
             // The route identifies where the message arrived, not who sent it.
-            return Some(("via", locator.message_address().into()));
+            return Some(("received via", locator.message_address().into()));
         }
         return Some((preposition, format!("connection:{connection_id}").into()));
     }
