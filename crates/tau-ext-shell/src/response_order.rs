@@ -1,5 +1,8 @@
 //! Response-local execution barriers. Only the manual loop mutates queues.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
