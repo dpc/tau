@@ -59,6 +59,12 @@ rand.workspace = true
 rustix-v1 = { workspace = true, features = ["event"] }
 socket2.workspace = true
 
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+rustix-openpty.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix-v1 = { workspace = true, features = ["alloc", "fs", "pty", "termios"] }
+
 [dev-dependencies]
 image.workspace = true
 serde_yaml_ng.workspace = true

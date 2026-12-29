@@ -607,15 +607,19 @@ prompt paths merge labeled results. See
 [the endpoint contract](../specs/SPEC-extension-owned-shell-interaction.md) and
 [generic passive append API](../specs/SPEC-passive-extension-context.md).
 
-Core-shell uses the same noninteractive defaults for agent shell tools and user
-`!` and `!!` commands. It connects stdin to the null device
-(so reads return EOF) and captures stdout and stderr through separate pipes. `TERM` defaults to
-`dumb`; you can override it in `config.shell.extra_env`.
+On Linux, Android and macOS, agent shell tools and user `!` and `!!` commands
+use a terminal sized at 120 columns by 40 rows for direct stdout. On other
+platforms, direct stdout uses a pipe. The terminal lets tools such as ripgrep
+format output for a limited display. Stderr uses a separate pipe, and reads
+from stdin return EOF. For machine output, redirect stdout or use `| cat`.
+A pipeline can mask the upstream exit status.
 
-Core-shell sets `PAGER`, `GIT_PAGER`, `GH_PAGER`, `JJ_PAGER`, and
-`SYSTEMD_PAGER` to `cat` after applying `config.shell.extra_env`. To use a
-configured pager instead, set `config.shell.non_interactive_pager: false`. It
-will still run without a terminal:
+`TERM` defaults to `dumb`; you can override it in `config.shell.extra_env`.
+Core-shell sets `PAGER`, `GIT_PAGER`, `GH_PAGER`, `JJ_PAGER`,
+`SYSTEMD_PAGER` and `NEXTEST_PAGER` to `cat` after applying
+`config.shell.extra_env`. To disable the pager override, set
+`config.shell.non_interactive_pager: false`. This leaves the standard streams
+unchanged:
 
 ```yaml
 extensions:
@@ -627,10 +631,13 @@ extensions:
           PAGER: less
 ```
 
+If Tau cannot allocate a stdout terminal, it falls back to a pipe.
+
 The protected `cat` command must resolve through the child's effective `PATH`;
 an environment without `cat` fails normally with a shell “not found” error.
 `MANPAGER`, `BAT_PAGER`, and other application-specific pager variables remain
-ordinary configuration.
+ordinary configuration. Programs can ignore these defaults; use `--no-pager`
+with older nextest versions.
 
 Core-shell can also apply an optional best-effort command guardrail:
 

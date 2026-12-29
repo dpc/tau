@@ -28,7 +28,7 @@ Use `(audio key)` for WAV, MP3, M4A, WebM or Ogg including Opus, up to 8 MiB inc
 {{/if}}
 {{#if capabilities.tools.exec_shell}}
 
-Process shell `stdout` and `stderr` (1 MiB combined); check `truncated`, `valid_utf8` and `shell_process_facts.exit_code`. A nonzero exit is a shell result. `body` is a shorter ordered preview. `'stream #f` skips updates but keeps the capture. For compact search output to read, use `rg -n --heading`; omit these flags in machine-readable pipelines.
+Process shell `stdout` and `stderr` (1 MiB combined); check `truncated`, `valid_utf8` and `shell_process_facts.exit_code`. A nonzero exit is a shell result. `body` is a shorter ordered preview. `'stream #f` skips updates but keeps the capture. Core-shell uses a terminal for stdout where available, for readable output; stdin is at EOF. For machine output, redirect stdout or use `| cat`. A pipeline can mask the upstream exit status.
 
 ```scheme
 (define run (import-tool "functions" "{{capabilities.tools.exec_shell}}"))

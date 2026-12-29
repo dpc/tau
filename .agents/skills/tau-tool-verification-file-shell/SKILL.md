@@ -73,14 +73,19 @@ timeout or accepts a `timeout` argument. Test execution timeouts on user `!`
 and `!!` with `user_command_timeout_secs`. A timeout does not guarantee
 termination of every descendant process.
 
-Agent shell tools and user `!` and `!!` commands use separate pipes for stdout
-and stderr. Tau connects stdin to the null device, so reads return EOF. Verify
-`[ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ]`. Check that rendered model output
-labels stdout and stderr separately and that an input consumer using poll or
-select continues to see stdin as ready. Check that a child gets `TERM=dumb` by default
-even if Tau inherits a different value.
-Re-check user-command timeouts, cancellation, signals, background descendants,
-invalid UTF-8, original line endings and output bounds with pipe capture.
+On Linux, Android and macOS, agent shell tools and user `!` and `!!` commands
+use a terminal sized at 120 columns by 40 rows for direct stdout. On other
+platforms, direct stdout uses a pipe. On PTY platforms, run
+`[ -t 1 ] && stty size <&1` and expect `40 120` (rows, then columns).
+Compare `rg pattern` with `rg pattern | cat` on a fixture with multiple matches.
+Check file grouping and line numbers without rewriting either command. Verify `[ ! -t 0 ] && [ ! -t 2 ]`
+and that Unix commands have no controlling terminal. Check that stdout/stderr
+labels remain distinct, stdin is ready at EOF, and `TERM=dumb` is the default
+even if Tau inherits a different value. Re-check timeouts, cancellation,
+signals, detached descendants, invalid UTF-8, original line endings and output
+bounds.
+
+If Tau cannot allocate a stdout terminal, it falls back to a pipe.
 
 Run `cargo nextest run -p dpc-tau-ext-shell shell_agent_hint_follows_command_origin_and_environment`
 to check the shared spawn helper's `AI_AGENT` default, inheritance, and
@@ -90,11 +95,12 @@ then run `printf '%s\n' "${AI_AGENT-unset}"` through `shell`, `exec_command`,
 `!`, and `!!`. Expect `tau` in both agent tool calls and `unset` in both
 user commands.
 
-For both model shell calls and user `!`/`!!` commands, verify the default
-protected overlay wins over inherited values and `shell.extra_env` by exposing
-`PAGER=cat`, `GIT_PAGER=cat`, `GH_PAGER=cat`, `JJ_PAGER=cat`, and
-`SYSTEMD_PAGER=cat`. Verify it leaves `MANPAGER` and `BAT_PAGER` ordinary and
-honors an explicit `shell.extra_env.TERM` override.
+For both model shell calls and user `!` and `!!` commands, check that the
+default pager overlay takes precedence over inherited values and
+`shell.extra_env`. Expect `PAGER=cat`, `GIT_PAGER=cat`, `GH_PAGER=cat`,
+`JJ_PAGER=cat`, `SYSTEMD_PAGER=cat` and `NEXTEST_PAGER=cat`. Check that
+`MANPAGER` and `BAT_PAGER` remain configurable and that an explicit
+`shell.extra_env.TERM` override takes effect.
 
 Run every focused internal regression:
 
@@ -110,12 +116,12 @@ through an exposed model `shell` / `exec_command` and once as user
 shell instance; no default executor is inferred):
 
 ```sh
-printf '%s|%s|%s|%s|%s|%s|%s|%s\n' \
+printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
   "$PAGER" "$GIT_PAGER" "$GH_PAGER" "$JJ_PAGER" "$SYSTEMD_PAGER" \
-  "$TERM" "$MANPAGER" "$BAT_PAGER"
+  "$NEXTEST_PAGER" "$TERM" "$MANPAGER" "$BAT_PAGER"
 ```
 
-Both surfaces must print five `cat` values, the configured TERM, and the two
+Both surfaces must print six `cat` values, the configured TERM, and the two
 ordinary tool-specific values in that order.
 
 With an agent selected, compare `!instance command` with `!!instance command`.

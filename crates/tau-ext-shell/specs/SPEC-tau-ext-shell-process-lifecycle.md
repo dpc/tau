@@ -25,16 +25,15 @@ local execution timer; the harness sends an immediate cooperative request when
 its live cancellation schedule expires. The extension does not cancel work in response to informational schedule events. See
 [SPEC-tool-cancellation-scheduling](../../../specs/SPEC-tool-cancellation-scheduling.md).
 
-Model and user shell commands use independent stdout and stderr pipes and stdin
-reads EOF from the null device. On Unix, output readers are nonblocking and
-commands run in a separate session/process group without a controlling terminal.
-Cancellation or timeout targets that process group while the foreground child is
-running. On non-Unix/Windows, cancellation and timeout use direct-child
-termination. Both paths drain available output after foreground exit without
-waiting indefinitely for EOF, since detached descendants may hold the pipes open.
-On macOS, the extension serializes child creation, not command execution, to
-prevent one shell child from inheriting another's capture pipes before Rust
-marks them close-on-exec.
+Model and user shell commands share
+[SPEC-tau-ext-shell-stdio](SPEC-tau-ext-shell-stdio.md). On Unix, output readers
+are nonblocking, and cancellation or timeout targets the command's separate
+process group while the foreground child is running. On non-Unix/Windows,
+cancellation and timeout use direct-child termination. Both paths drain available
+output after foreground exit without waiting indefinitely for EOF, since
+detached descendants may hold output endpoints open. On macOS, the extension
+serializes child creation, not command execution, to prevent one shell child
+from inheriting another's stderr pipe before Rust marks it close-on-exec.
 Model shell calls carry cancellation state across scheduling and automatic-lock
 handoffs, including [late waiter registration](SPEC-tau-ext-shell-directory-locking.md#cleanup-recovery-and-ui).
 Cancellation before the shared effect-start transition prevents spawn

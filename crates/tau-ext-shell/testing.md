@@ -189,12 +189,14 @@ overlap, earlier queued blockers, and cancellation in both lock backends.
 Full-dispatch tests check the bounded automatic-holder message with
 large command payloads.
 
-Process tests check the same spawn defaults for agent shell tools and user `!`
-and `!!` commands: non-TTY output, EOF on stdin, `TERM=dumb`, and separate pipes
-for stdout and stderr. Other cases cover stdin poll readiness, foreground
-termination classification, user-shell timeout,
-cancellation, signals, bounded output, truncation, and descendants holding output
-pipes open after the foreground exits. Unix-only helpers are gated and may skip
+Process tests check shared spawn defaults for agent tools and user `!` and
+`!!` commands. They check that direct stdout uses a terminal sized at 120 columns
+by 40 rows on Linux, Android and macOS and a pipe elsewhere. They also check
+non-TTY upstream stdout in a pipeline, no controlling terminal on Unix, null
+stdin, `TERM=dumb` and separate stderr capture. Other cases
+cover poll readiness, termination classification, timeout, cancellation,
+signals, bounded capture, truncation, and descendants retaining output
+endpoints after foreground exit. Unix-only helpers are gated and may skip
 when unavailable.
 
 Model shell calls have no local execution deadline. Harness cancellation
@@ -227,10 +229,11 @@ incomplete metadata rather than persisting a stale path.
 `exec_shell_capture_replays` checks split streams at the shared cap and
 overflow recovery. It also checks that replay rejects mismatched requests and
 damaged machine data.
-Repository-owned pager fixtures cover protected environment precedence, preserved
-`TERM`, protected `JJ_PAGER`, deliberately ordinary `MANPAGER` / `BAT_PAGER`,
-the explicit opt-out, post-EOF pager stalls, timeout, and model/user surface
-parity without relying on host pager configuration.
+The pager tests use repository fixtures so they do not depend on host pager
+configuration. They check that the pager overlay takes precedence, covers
+`JJ_PAGER` and leaves `TERM`, `MANPAGER` and `BAT_PAGER` alone. They also cover
+the opt-out, pager stalls after EOF, timeouts and parity between agent and user
+commands.
 The dedicated grep regressions exercise in-process matching, ignore overrides,
 explicit symlink and special-file policy, Unicode/BOM/invalid-byte rendering,
 the global extra-match sentinel, search-buffer exhaustion and cooperative read

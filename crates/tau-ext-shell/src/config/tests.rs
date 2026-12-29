@@ -756,13 +756,14 @@ fn non_interactive_pager_overlay_has_final_precedence_and_narrow_scope() {
             "TERM": "tau-term",
             "JJ_PAGER": "configured-jj-pager",
             "MANPAGER": "configured-man-pager",
-            "BAT_PAGER": "configured-bat-pager"
+            "BAT_PAGER": "configured-bat-pager",
+            "NEXTEST_PAGER": "configured-nextest-pager"
         }
     }))
     .expect("parse shell config");
     let mut command = config.command_for(
         "printf '%s\\n' \"$PAGER\" \"$GIT_PAGER\" \"$GH_PAGER\" \
-         \"$SYSTEMD_PAGER\" \"$TERM\" \"$JJ_PAGER\" \"$MANPAGER\" \"$BAT_PAGER\"",
+         \"$SYSTEMD_PAGER\" \"$TERM\" \"$JJ_PAGER\" \"$MANPAGER\" \"$BAT_PAGER\" \"$NEXTEST_PAGER\"",
     );
     command
         .env("PAGER", "inherited-pager")
@@ -773,7 +774,7 @@ fn non_interactive_pager_overlay_has_final_precedence_and_narrow_scope() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "cat\ncat\ncat\ncat\ntau-term\ncat\nconfigured-man-pager\nconfigured-bat-pager\n"
+        "cat\ncat\ncat\ncat\ntau-term\ncat\nconfigured-man-pager\nconfigured-bat-pager\ncat\n"
     );
 }
 
@@ -801,18 +802,20 @@ fn non_interactive_pager_opt_out_preserves_configured_environment() {
         "extra_env": {
             "PAGER": "custom-pager",
             "GIT_PAGER": "custom-git-pager",
+            "NEXTEST_PAGER": "custom-nextest-pager",
             "TERM": "custom-term"
         }
     }))
     .expect("parse shell config");
-    let mut command = config.command_for("printf '%s\\n' \"$PAGER\" \"$GIT_PAGER\" \"$TERM\"");
+    let mut command =
+        config.command_for("printf '%s\\n' \"$PAGER\" \"$GIT_PAGER\" \"$NEXTEST_PAGER\" \"$TERM\"");
     config.apply_environment(&mut command, ShellCommandOrigin::Agent);
 
     let output = command.output().expect("run opt-out probe");
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "custom-pager\ncustom-git-pager\ncustom-term\n"
+        "custom-pager\ncustom-git-pager\ncustom-nextest-pager\ncustom-term\n"
     );
 }
 

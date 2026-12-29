@@ -45,6 +45,8 @@ pub use project_catalog::scan_project_catalog;
 mod display;
 mod isolation;
 mod path_completion;
+#[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
+mod pty_stdio;
 mod response_order;
 mod runtime;
 mod scheduler;
@@ -1110,9 +1112,8 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
              Invalid UTF-8 is shown with Unicode replacement characters and \
              an `invalid-utf8` line flag. Lines that would exceed the 15 KiB output budget \
              are marker-only, e.g. `err(truncated)`. Truncated results include complete totals, a warning, and normally an exact temporary path to up to 16 MiB of rendered output; output beyond that saved cap is explicitly marked incomplete, while platforms or filesystems that cannot enforce private storage report `saved_output_unavailable: true`. Byte totals and artifacts count the complete rendered UTF-8 records, including stream prefixes, flags, and separators, rather than raw process bytes. \
-             Stdin is at EOF, stdout and stderr are separate pipes, and `TERM` defaults to `dumb`. \
+             Stdin is at EOF; stdout can be a 120×40 terminal, stderr is a separate pipe, and `TERM` defaults to `dumb`. \
              Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors. \
-             For compact search output to read, use `rg -n --heading`; omit these flags in machine-readable pipelines. \
              Commands taking longer than 5 seconds include duration metadata."
         )),
         tool_type: tau_proto::ToolType::Function,
@@ -1173,9 +1174,8 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
              trailing newlines are marked with `(no_nl)`. Streamed source labels bounded \
              line segments: `(no_nl)` means no source newline at that boundary, not process EOF; \
              later same-pipe output can continue it across updates or intervening stderr/stdout. \
-             CRLF and CR endings use `(crlf)` and `(cr)`. Stdin is at EOF, stdout and stderr are separate pipes, and `TERM` defaults to `dumb`. \
-             Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors. \
-             For compact search output to read, use `rg -n --heading`; omit these flags in machine-readable pipelines."
+             CRLF and CR endings use `(crlf)` and `(cr)`. Stdin is at EOF; stdout can be a 120×40 terminal, stderr is a separate pipe, and `TERM` defaults to `dumb`. \
+             Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors."
         )),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
@@ -1376,11 +1376,18 @@ impl tau_client::TauExtension for ShellExtension {
             } else {
                 shell_tool_group.clone()
             };
-            builder.tool_with_group_and_prompt_fragment(tool, Some(tool_group), None, |cx| {
-                let local_tool_name = cx.local_tool_name().clone();
-                cx.state
-                    .handle_scoped_tool_started(cx.invoke.clone(), &local_tool_name)
-            });
+            let prompt_fragment =
+                is_shell_command_tool(tool.name.as_str()).then(shell_stdio_prompt_fragment);
+            builder.tool_with_group_and_prompt_fragment(
+                tool,
+                Some(tool_group),
+                prompt_fragment,
+                |cx| {
+                    let local_tool_name = cx.local_tool_name().clone();
+                    cx.state
+                        .handle_scoped_tool_started(cx.invoke.clone(), &local_tool_name)
+                },
+            );
         }
         if let Some(body) = self.initial_config.shell.allowlist_prompt_fragment() {
             builder.publish_prompt_fragment(shell_allowlist_prompt_fragment(body));
@@ -3080,6 +3087,17 @@ fn is_echo_tool(name: &str) -> bool {
 #[cfg(not(any(test, feature = "echo-agent")))]
 fn is_echo_tool(_name: &str) -> bool {
     false
+}
+
+fn shell_stdio_prompt_fragment() -> PromptFragment {
+    PromptFragment::new(
+        "shell.stdio",
+        PromptPriority::new(900),
+        "Stdout uses a terminal where available, for readable output. \
+         Stdin is at EOF; interactive input is not supported. For machine output, \
+         redirect stdout or pipe the command to `cat`. A pipeline can mask the upstream exit status.",
+    )
+    .with_section(tau_proto::PromptSection::Tools)
 }
 
 fn shell_allowlist_prompt_fragment(body: String) -> PromptFragment {

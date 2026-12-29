@@ -41,7 +41,7 @@ Call `audio(key)` with an audio blob key (WAV, MP3, M4A, WebM or Ogg including O
 {{/if}}
 {{#if capabilities.tools.exec_shell}}
 
-Shell: check `r["shell_process_facts"]["exit_code"]` (nonzero isn't ToolError), `truncated`, `valid_utf8`. `stdout` + `stderr` ≤1 MiB; `body` is a shorter ordered preview. `stream=False` skips updates only. For compact search output to read, use `rg -n --heading`; omit these flags in machine-readable pipelines.
+Shell: check `r["shell_process_facts"]["exit_code"]` (nonzero isn't ToolError), `truncated`, `valid_utf8`. `stdout` + `stderr` ≤1 MiB; `body` is a shorter ordered preview. `stream=False` skips updates only. Core-shell uses a terminal for stdout where available, for readable output; stdin is at EOF. For machine output, redirect stdout or use `| cat`. A pipeline can mask the upstream exit status.
 
 ```python
 import asyncio

@@ -21,12 +21,13 @@ use crate::isolation::{apply_command_isolation, apply_read_only_cwd_mount};
 use crate::shell_process::ShellProcess;
 
 /// Pager variables protected at the shared model/user shell spawn boundary.
-const NON_INTERACTIVE_PAGER_ENV: [(&str, &str); 5] = [
+const NON_INTERACTIVE_PAGER_ENV: [(&str, &str); 6] = [
     ("PAGER", "cat"),
     ("GIT_PAGER", "cat"),
     ("GH_PAGER", "cat"),
     ("JJ_PAGER", "cat"),
     ("SYSTEMD_PAGER", "cat"),
+    ("NEXTEST_PAGER", "cat"),
 ];
 
 /// Identifies who submitted the command, regardless of where its output goes.
@@ -124,7 +125,7 @@ pub(crate) struct ShellConfig {
     /// they override or supplement it. Keys with an empty value still
     /// clear the variable in the child env. Protected pager variables
     /// override this map unless `non_interactive_pager` is false. Does
-    /// not affect the `rg` child used by `grep`.
+    /// not affect the in-process `grep` tool.
     extra_env: BTreeMap<String, String>,
     /// Owned by this live extension, never taken from operator or parent env.
     #[serde(skip)]
@@ -321,7 +322,7 @@ impl ShellConfig {
             None
         };
         self.apply_environment(&mut child_cmd, origin);
-        let child = ShellProcess::spawn(&mut child_cmd);
+        let child = ShellProcess::spawn(child_cmd);
         if let Some(read_only_warning) = read_only_warning {
             read_only_warning.log_after_spawn();
         }

@@ -193,12 +193,13 @@ fn model_and_user_shells_share_protected_pager_environment() {
             "GH_PAGER": "hostile-gh-pager",
             "JJ_PAGER": "hostile-jj-pager",
             "SYSTEMD_PAGER": "hostile-systemd-pager",
+            "NEXTEST_PAGER": "hostile-nextest-pager",
             "TERM": "tau-test-term"
         }
     }))
     .expect("parse shell config");
-    let command = "printf '%s|%s|%s|%s|%s|%s' \"$PAGER\" \"$GIT_PAGER\" \"$GH_PAGER\" \
-         \"$JJ_PAGER\" \"$SYSTEMD_PAGER\" \"$TERM\"";
+    let command = "printf '%s|%s|%s|%s|%s|%s|%s' \"$PAGER\" \"$GIT_PAGER\" \"$GH_PAGER\" \
+         \"$JJ_PAGER\" \"$SYSTEMD_PAGER\" \"$NEXTEST_PAGER\" \"$TERM\"";
     let args = CborValue::Map(vec![(
         CborValue::Text("command".to_owned()),
         CborValue::Text(command.to_owned()),
@@ -216,7 +217,7 @@ fn model_and_user_shells_share_protected_pager_environment() {
     };
     assert_eq!(
         cbor_map_text(&model_output.result, "output"),
-        Some("out(no_nl) cat|cat|cat|cat|cat|tau-test-term")
+        Some("out(no_nl) cat|cat|cat|cat|cat|cat|tau-test-term")
     );
 
     let (tx, rx) = path_std_sync::mpsc::channel();
@@ -249,7 +250,7 @@ fn model_and_user_shells_share_protected_pager_environment() {
             _ => None,
         })
         .expect("user shell finished event");
-    assert_eq!(finished.output, "cat|cat|cat|cat|cat|tau-test-term");
+    assert_eq!(finished.output, "cat|cat|cat|cat|cat|cat|tau-test-term");
     assert_eq!(finished.exit_code, Some(0));
 }
 
@@ -1186,18 +1187,35 @@ fn shell_tool_use_state_mode_can_show_inferred_access_mode() {
     assert_eq!(output.display.args, "printf hello");
 }
 
-/// Agent tools and both bang modes share EOF, non-TTY output and a dumb
-/// terminal type, but still distinguish stdout from stderr.
+/// Agent tools and both bang modes distinguish direct stdout from piped
+/// program output without making stderr or stdin terminals.
 #[test]
-fn model_and_user_shells_share_noninteractive_streams() {
+fn model_and_user_shells_share_stdout_terminal_behavior() {
     use tau_proto::ShellStream;
 
-    let command = "[ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] \
-                   && ! read -r input && [ \"$TERM\" = dumb ] \
-                   && printf 'stdout\\n' && printf 'stderr\\n' >&2";
+    let (direct, stdout_expected) = if cfg!(any(
+        target_os = "android",
+        target_os = "linux",
+        target_os = "macos"
+    )) {
+        (r#"[ -t 1 ] && stty size <&1"#, "40 120\nstdout\npipeline\n")
+    } else {
+        ("[ ! -t 1 ]", "stdout\npipeline\n")
+    };
+    let no_ctty = if cfg!(unix) {
+        "! ( : </dev/tty ) 2>/dev/null"
+    } else {
+        ":"
+    };
+    let command = format!(
+        r#"[ ! -t 0 ] && [ ! -t 2 ] && ! read -r input && [ "$TERM" = dumb ] \
+           && {no_ctty} && {direct} \
+           && printf 'stdout\n' && printf 'stderr\n' >&2 \
+           && sh -c '[ ! -t 1 ] && printf "pipeline\n"' | cat"#
+    );
     let args = CborValue::Map(vec![(
         CborValue::Text("command".to_owned()),
-        CborValue::Text(command.to_owned()),
+        CborValue::Text(command.clone()),
     )]);
 
     let CommandOutcome::Finished(output) = run_command_live(
@@ -1213,9 +1231,18 @@ fn model_and_user_shells_share_noninteractive_streams() {
 
     assert_eq!(cbor_int_field(&output.result, "exit_code"), Some(0));
     let model_output = cbor_map_text(&output.result, "output").expect("captured output");
-    let mut lines: Vec<_> = model_output.lines().collect();
-    lines.sort_unstable();
-    assert_eq!(lines, ["err stderr", "out stdout"]);
+    let stdout = model_output
+        .lines()
+        .filter_map(|line| line.strip_prefix("out "))
+        .collect::<Vec<_>>();
+    assert!(stdout.into_iter().eq(stdout_expected.lines()));
+    assert_eq!(
+        model_output
+            .lines()
+            .filter(|line| !line.starts_with("out "))
+            .collect::<Vec<_>>(),
+        ["err stderr"]
+    );
 
     for include_in_context in [false, true] {
         let (tx, rx) = path_std_sync::mpsc::channel();
@@ -1225,7 +1252,7 @@ fn model_and_user_shells_share_noninteractive_streams() {
                 session_id: "s1".parse().expect("valid session id"),
                 command_id: tau_proto::ShellCommandId::parse("ui-sh-noninteractive")
                     .expect("valid command id"),
-                command: command.to_owned(),
+                command: command.clone(),
                 include_in_context,
                 target_agent_id: None,
             },
@@ -1252,7 +1279,7 @@ fn model_and_user_shells_share_noninteractive_streams() {
             }
         }
         assert_eq!(exit, Some(0));
-        assert_eq!(stdout, "stdout\n");
+        assert_eq!(stdout, stdout_expected);
         assert_eq!(stderr, "stderr\n");
     }
 }

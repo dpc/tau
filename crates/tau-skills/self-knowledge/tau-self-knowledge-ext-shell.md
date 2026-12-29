@@ -93,15 +93,21 @@ only `!`. An acceptance timeout leaves
 the outcome unconfirmed: do not blindly retry. Running user commands keep idle sessions alive after UI detach,
 but not through explicit shutdown/crash.
 
-Agent shell tools and user `!` and `!!` commands use separate pipes for stdout
-and stderr. Tau connects stdin to the null device, so reads return EOF. Tau
-defaults to `TERM=dumb`; you can override it in `shell.extra_env`. Tau sets
-`PAGER`, `GIT_PAGER`, `GH_PAGER`, `JJ_PAGER`, and `SYSTEMD_PAGER` to `cat`
-unless you set `shell.non_interactive_pager: false`. Tau leaves other pager
-variables unchanged.
+On Linux, Android and macOS, agent shell tools and user `!` and `!!` commands
+use a terminal sized at 120 columns by 40 rows for direct stdout. On other
+platforms, direct stdout uses a pipe. With terminal output, ripgrep can group
+matches under file headings and show line numbers. Stderr uses a separate
+pipe, and reads from stdin return EOF.
+For machine output, redirect stdout or use `| cat`; a pipeline can mask the
+upstream exit status.
 
-For line numbers and file headings in search results, run `rg -n --heading`.
-Tau does not add these flags for you. Omit them in machine-readable pipelines.
+Tau defaults to `TERM=dumb`, which `shell.extra_env` can override. It sets
+`PAGER`, `GIT_PAGER`, `GH_PAGER`, `JJ_PAGER`, `SYSTEMD_PAGER` and
+`NEXTEST_PAGER` to `cat` unless you set `shell.non_interactive_pager: false`.
+Tools that ignore these settings can still invoke a pager. For older nextest,
+use `--no-pager`.
+
+If Tau cannot allocate a stdout terminal, it falls back to a pipe.
 
 Commands may queue; exhausted queue budgets return backpressure errors.
 

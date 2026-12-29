@@ -33,6 +33,8 @@ use crate::config::{ShellCommandOrigin, ShellConfig};
 use crate::display::{ToolFailure, ToolOutput, ok_display, text_stats};
 use crate::shell_output_spool::{MAX_SAVED_OUTPUT_BYTES, SavedArtifact};
 use crate::shell_process::ShellProcess;
+#[cfg(unix)]
+use crate::shell_process::ShellStdout;
 use crate::tools::world::{RecordedShellUpdate, ShellWorld, WorldShellOutcome};
 use crate::truncate::{
     MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, truncate_line_oriented_lines_with_byte_limit,
@@ -1301,7 +1303,7 @@ struct ShellWaitState {
     /// Child process id used as process-group id for termination.
     pid: u32,
     /// Nonblocking stdout endpoint owned by the foreground wait loop.
-    stdout_pipe: Option<std::process::ChildStdout>,
+    stdout_pipe: Option<ShellStdout>,
     /// Nonblocking stderr endpoint owned by the foreground wait loop.
     stderr_pipe: Option<std::process::ChildStderr>,
     /// Wake fd signalled when the child exits or cancellation arrives.

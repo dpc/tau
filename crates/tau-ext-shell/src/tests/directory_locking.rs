@@ -3479,17 +3479,16 @@ fn workdir_schema_keeps_path_optional() {
     assert_eq!(parameters["properties"]["path"]["minLength"], 1);
 }
 
-/// Startup publishes one shell-owned fragment separate from tool registrations
-/// and leaves dynamic paths and the optional allowlist out of the default text.
+/// Keep shared workdir guidance separate from shell-command-only stdio
+/// guidance, without publishing dynamic paths or a disabled allowlist.
 #[test]
-fn startup_registers_shell_workdir_prompt_fragment() {
+fn startup_separates_shell_workdir_and_stdio_prompt_fragments() {
     // The cwd prompt prose is owned by the shell extension rather than repeated
     // on every prefixed tool registration.
     let (mut reader, mut writer) = spawn_extension();
 
     let mut found_context_provider = false;
     let mut found_fragment = false;
-    let mut saw_tool_fragment = false;
     for _ in 0..crate::registered_tool_specs(false).len() + 3 {
         let event = reader
             .read_event()
@@ -3497,7 +3496,20 @@ fn startup_registers_shell_workdir_prompt_fragment() {
             .expect("startup event should arrive");
         match event {
             Event::ToolRegistrationDeclared(register) => {
-                saw_tool_fragment |= register.prompt_fragment.is_some();
+                let expected = matches!(
+                    register.tool.name.as_str(),
+                    SHELL_TOOL_NAME | GPT_SHELL_TOOL_NAME
+                )
+                .then_some("shell.stdio");
+                assert_eq!(
+                    register
+                        .prompt_fragment
+                        .as_ref()
+                        .map(|fragment| fragment.name.as_str()),
+                    expected,
+                    "unexpected prompt fragment on {}",
+                    register.tool.name
+                );
             }
             Event::ExtensionContextProviderRegister(_) => {
                 found_context_provider = true;
@@ -3530,7 +3542,6 @@ fn startup_registers_shell_workdir_prompt_fragment() {
         "shell cwd context must gate first prompt dispatch"
     );
     assert!(found_fragment, "expected shell cwd prompt fragment publish");
-    assert!(!saw_tool_fragment, "cwd must not be attached to any tool");
 
     writer
         .write_frame(&disconnect_frame(None))

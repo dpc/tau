@@ -168,12 +168,10 @@ bytes or earlier live batches leave only a terminal tail. Shell VCR replay
 preserves recorded batches without executing the command. User-shell endpoints
 and non-model adapters retain their existing separate lifecycle.
 
-Model shell tools and user `!`/`!!` commands use the same noninteractive spawn
-path on all platforms: stdin reads EOF from the null device, and stdout and
-stderr are captured through separate pipes. On Unix, both command paths start
-without a controlling terminal and share foreground observation, cancellation
-and reaping. See
-[SPEC-tau-ext-shell-process-lifecycle](SPEC-tau-ext-shell-process-lifecycle.md).
+Model shell tools and user `!`/`!!` commands share spawn and output-capture
+defaults. See [SPEC-tau-ext-shell-stdio](SPEC-tau-ext-shell-stdio.md) for
+terminal formatting and [SPEC-tau-ext-shell-process-lifecycle](SPEC-tau-ext-shell-process-lifecycle.md)
+for foreground observation, cancellation and reaping.
 
 Inside `exec`, `read`, `ls`, `find`, `grep`, and coordinate `edit` mismatch
 recovery use a 1 MiB limit for rendered UTF-8 text in place of the direct-call
@@ -217,7 +215,7 @@ temporary file unavailable.
 
 At the shared spawn boundary for both model and user shell commands, ext-shell
 applies ordinary `shell.extra_env`, then normally protects `PAGER`, `GIT_PAGER`,
-`GH_PAGER`, `JJ_PAGER`, and `SYSTEMD_PAGER` with `cat`. `TERM` defaults to
+`GH_PAGER`, `JJ_PAGER`, `SYSTEMD_PAGER`, and `NEXTEST_PAGER` with `cat`. `TERM` defaults to
 `dumb` and can be overridden by `shell.extra_env`.
 The explicit `shell.non_interactive_pager: false` opt-out disables this
 protection. `MANPAGER`, `BAT_PAGER`, and arbitrary application-specific pagers
