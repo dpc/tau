@@ -3,12 +3,13 @@ This is the static page served at <https://tau-agent.dev>.
 ## Refresh the terminal preview
 
 Update the HTML terminal excerpt in [`index.html`](index.html) from a fresh
-capture with the built-in `tau-dpc` theme. Keep the logo, tagline, and session
-announcement above the first exchange. Match the prompt and status rows to the
-capture. Leave out local paths, build metadata, extension and skill inventories,
-and notices specific to the test fixture. Use the same replacement wherever a
-generated session ID repeats. Keep the text selectable and let long rows wrap
-on narrow screens.
+capture with the built-in `tau-dpc` theme. Keep the logo, tagline, session
+announcement, profile, ready extensions, and project context above the first
+exchange. Include both project skills and the project AGENTS.md entry. Use
+the same fictional paths, IDs, and profile names throughout. In the public
+excerpt, replace the fixture provider name with `provider-builtin`. Omit build
+metadata, built-in skill counts, and fixture-specific rows. Keep the
+text selectable and let long rows wrap on narrow screens.
 
 ### Capture a first turn without a model account
 
@@ -18,56 +19,27 @@ From the repository root, build Tau and its test provider:
 cargo build -p dpc-tau -p dpc-tau-e2e-tests --bin tau --bin tau-e2e-fake-provider
 ```
 
-From the repository root, run this setup in a POSIX shell. Use the same shell
-for the capture commands below. You'll start a private tmux server with fresh
-Tau configuration and state, and use a canned provider response without an
-account or credentials.
+Run the setup from the repository root in a POSIX shell, and use the same
+shell for the capture commands below. The setup starts a private tmux server
+with fresh Tau configuration and state. Use the hidden
+[capture fixture](.terminal-preview/) for a canned response and fictional
+repository context. You don't need a model account, and the site build excludes
+the fixture.
 
 ```sh
 repo=$PWD
+fixture="$repo/site/.terminal-preview"
 demo=$(mktemp -d)
-mkdir -p "$demo"/config/tau "$demo"/home "$demo"/run "$demo"/parser
+work="$demo/home/work/parser"
+mkdir -p "$demo/config/tau" "$demo/run" "$work"
 chmod 700 "$demo/run"
-cat >"$demo/config/tau/harness.yaml" <<EOF_CONFIG
-agents:
-  enable: false
-  role_groups:
-    site-demo:
-      enable: true
-      roles:
-        site-demo:
-          model: fake/test
-extensions:
-  provider-builtin: { enable: false }
-  core-shell: { enable: false }
-  site-provider:
-    role: provider
-    require: true
-    command: ["$repo/target/debug/tau-e2e-fake-provider"]
-    cwd: "$demo"
-    config:
-      scenario:
-        version: 0
-        name: implicit-fresh-create
-        lanes:
-          - ctx_id: implicit-fresh-create
-            actions:
-              - kind: text_with_usage
-                user_text: |-
-                  <user source="ui">
-                  Fix empty input in the parser and get an independent review.
-                  </user>
-                response: |-
-                  I added a regression test and fixed the empty-input path. All 24 parser tests pass. The reviewer found no issues.
-
-                  tau-status: done - Fix parser empty input
-EOF_CONFIG
+cp "$fixture/harness.yaml" "$demo/config/tau/"
+cp -R "$fixture/project/." "$work/"
 socket="$demo/tmux.sock"
-tmux -f /dev/null -S "$socket" new-session -d -x 140 -y 32 -c "$demo/parser" \
-  "env -i PATH='$PATH' HOME='$demo/home' TAU_THEME=tau-dpc \
-    XDG_CONFIG_HOME='$demo/config' XDG_STATE_HOME='$demo/state' \
-    XDG_CACHE_HOME='$demo/cache' XDG_RUNTIME_DIR='$demo/run' \
-    '$repo/target/debug/tau' --role site-demo"
+tmux -f /dev/null -S "$socket" new-session -d -x 140 -y 38 -c "$work" \
+  "env -i PATH='$repo/target/debug:$PATH' HOME='$demo/home' TAU_THEME=tau-dpc \
+    XDG_CONFIG_HOME='$demo/config' XDG_RUNTIME_DIR='$demo/run' \
+    '$repo/target/debug/tau' --profile project-dev"
 ```
 
 Capture the pane once the startup prompt appears, then send the test message.

@@ -1,0 +1,35 @@
+profiles:
+  project-dev: {}
+
+agents:
+  enable: false
+  role_groups:
+    site-demo:
+      enable: true
+      roles:
+        site-demo:
+          model: fake/test
+          main_priority: 10
+
+extensions:
+  provider-builtin: { enable: false }
+  site-provider:
+    role: provider
+    require: true
+    command: [tau-e2e-fake-provider]
+    config:
+      scenario:
+        version: 0
+        name: implicit-fresh-create
+        lanes:
+          - ctx_id: implicit-fresh-create
+            actions:
+              - kind: text_with_usage
+                user_text: |-
+                  <user source="ui">
+                  Fix empty input in the parser and get an independent review.
+                  </user>
+                response: |-
+                  I added a regression test and fixed the empty-input path. All 24 parser tests pass. The reviewer found no issues.
+
+                  tau-status: done - Fix parser empty input

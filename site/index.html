@@ -433,6 +433,10 @@
       white-space: pre;
     }
 
+    .terminal-context-item {
+      padding-inline-start: 2ch;
+    }
+
     .terminal-row-spaced {
       margin-top: 0.75rem;
     }
@@ -1594,14 +1598,27 @@
         <span class="terminal-title"><img class="terminal-title-logo" src="logo-transparent.svg" alt="">Tau Coding Agent</span>
       </div>
       <div class="terminal-body">
+        <div><span class="term-cyan">dev</span>@workstation:<span class="term-blue">~/work/parser</span><span class="term-white">$</span> tau --profile project-dev</div>
         <div class="terminal-row terminal-banner">
           <span class="term-white" aria-hidden="true">▝▜▛▀</span><span><strong class="term-white">tau</strong> <span class="term-dim">0.4.1</span></span>
         </div>
         <div class="terminal-row terminal-banner">
-          <span class="term-white" aria-hidden="true"> ▐▙▖</span><span class="term-yellow">One shell to Tau them all.</span>
+          <span class="term-white" aria-hidden="true"> ▐▙▖</span><span class="term-yellow">Tau-powered, Unix-native.</span>
         </div>
-        <div class="terminal-row"><span class="term-dim" aria-hidden="true">▤</span><span><span class="term-dim">started session:</span> parser-k48q2m</span></div>
-        <div class="terminal-row"><span class="term-dim" aria-hidden="true">▤</span><span class="term-dim">initialized <span class="term-magenta">main</span></span></div>
+        <div class="terminal-row term-dim"><span aria-hidden="true">▤</span><span>ui dir: <span class="term-blue">~/.local/state/tau/uis/<wbr>ui-1798520000000-p7x4q2/</span></span></div>
+        <div class="terminal-row term-dim"><span aria-hidden="true">▤</span><span>started session: <span class="term-white">parser-k48q2m</span>, dir: <span class="term-blue">~/.local/state/tau/sessions/<wbr>parser-k48q2m/</span></span></div>
+        <div class="terminal-row term-dim"><span aria-hidden="true">▤</span><span>config profile stack: project-dev</span></div>
+        <div class="terminal-row term-dim"><span aria-hidden="true">□</span><span>extension core-shell <span class="term-white">ready</span></span></div>
+        <div class="terminal-row term-dim"><span aria-hidden="true">□</span><span>extension provider-builtin <span class="term-white">ready</span></span></div>
+        <div class="terminal-row term-dim"><span aria-hidden="true">□</span><span>extension std-utils <span class="term-white">ready</span></span></div>
+        <div class="terminal-row term-dim"><span aria-hidden="true">□</span><span>extension std-websearch <span class="term-white">ready</span></span></div>
+        <div class="terminal-row term-dim"><span aria-hidden="true">□</span><span>Welcome to Tau! Ask your model to introduce you to Tau, or ask it to hide this message.</span></div>
+        <div class="terminal-row term-dim"><span aria-hidden="true">▤</span><span>initialized <span class="term-magenta">main</span></span></div>
+        <div class="term-dim">skills:</div>
+        <div class="terminal-context-item term-blue">parser-fixtures 1L, 55B</div>
+        <div class="terminal-context-item term-blue">review-checklist 1L, 48B</div>
+        <div class="term-dim">AGENTS.md:</div>
+        <div class="terminal-context-item term-blue">/home/dev/work/parser/<wbr>AGENTS.md 6L, 254B</div>
         <div class="terminal-row terminal-row-spaced term-white"><span class="term-bold" aria-hidden="true">⬤</span><span>Fix empty input in the parser and get an independent review.</span></div>
         <div class="terminal-row term-cyan"><span aria-hidden="true">◆</span><span>I added a regression test and fixed the empty-input path.<br>All 24 parser tests pass. The reviewer found no issues.</span></div>
         <div class="terminal-prompt terminal-split">
