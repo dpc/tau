@@ -399,114 +399,65 @@
       opacity: 1;
     }
 
+    /* Semantic colors from tau-dpc, rendered with the demo's Solarized-style ANSI palette. */
     .terminal-body {
+      --term-white: #eee8d5;
+      --term-grey: #93a1a1;
+      --term-dim: #839496;
+      --term-blue: #569bf2;
+      --term-cyan: #5dd0f9;
+      --term-magenta: #d781d8;
+      --term-yellow: #e6bc1a;
+
       position: relative;
       z-index: 1;
-      min-height: 20rem;
-      margin: 0;
       padding: 1.25rem;
-      background: rgb(6 22 24);
+      background: #061618;
       border: 1px solid rgb(255 255 255 / 0.08);
-      color: var(--base1);
-      overflow-x: auto;
-      font: inherit;
+      color: var(--term-grey);
       font-size: 0.9rem;
-      letter-spacing: -0.01em;
-      line-height: 1.3;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
     }
 
     .terminal-row {
-      min-height: 1.3em;
-      white-space: pre;
+      display: grid;
+      grid-template-columns: 2.35ch minmax(0, 1fr);
+    }
+
+    .terminal-row-spaced {
+      margin-top: 0.75rem;
     }
 
     .terminal-split {
       display: flex;
       justify-content: space-between;
-      gap: 1rem;
-      white-space: nowrap;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 0 1.5rem;
     }
 
-    .terminal-left,
-    .terminal-right {
-      min-width: 0;
+    .terminal-prompt {
+      margin-top: 1rem;
+      background: #020d10;
+      padding-inline: 0.25rem;
     }
 
-    .terminal-left {
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
+    .term-white { color: var(--term-white); }
+    .term-bold { font-weight: 700; }
+    .term-dim { color: var(--term-dim); }
+    .term-blue { color: var(--term-blue); }
+    .term-cyan { color: var(--term-cyan); }
+    .term-magenta { color: var(--term-magenta); }
+    .term-yellow { color: var(--term-yellow); }
+    .term-placeholder { color: var(--term-dim); font-style: italic; }
 
-    .terminal-right {
-      flex: none;
-      text-align: right;
-    }
-
-    .term-white {
-      color: #eee8d5;
-    }
-
-    .term-grey {
-      color: #d5d9d6;
-    }
-
-    .term-bold {
-      font-weight: 700;
-    }
-
-    .term-italic {
-      font-style: italic;
-    }
-
-    .term-dim {
-      color: #526c74;
-    }
-
-    .term-placeholder {
-      color: #2a3a40;
-      font-style: italic;
-    }
-
-    .terminal-split .terminal-right.term-dim {
-      color: #2a3a40;
-    }
-
-    .term-cursor {
-      color: #eee8d5;
-      font-weight: 700;
-    }
-
-    .term-blue {
-      color: #268bd2;
-    }
-
-    .term-cyan {
-      color: #2aa198;
-    }
-
-    .term-bright-cyan {
-      color: #00ffff;
-    }
-
-    .term-magenta {
-      color: #b56cff;
-    }
-
-    .term-green {
-      color: var(--base1);
-    }
-
-    .term-yellow {
-      color: #b58900;
-    }
-
-    .term-dark-yellow {
-      color: #8a6d00;
-    }
-
-    .term-user {
-      color: #eee8d5;
-      font-weight: 700;
+    .term-placeholder::before {
+      content: "";
+      display: inline-block;
+      height: 1em;
+      border-left: 1px solid var(--term-white);
+      vertical-align: -0.15em;
     }
 
     .hero-cta {
@@ -1536,20 +1487,6 @@
         padding: 0.85rem;
       }
 
-      .terminal-row {
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-      }
-
-      .terminal-split {
-        flex-direction: column;
-        gap: 0.25rem;
-      }
-
-      .terminal-right {
-        text-align: left;
-      }
-
       .extension-list {
         grid-template-columns: 1fr;
       }
@@ -1636,44 +1573,29 @@
         View on GitHub
       </a>
     </div>
-    <div class="terminal-preview" aria-label="Tau terminal preview">
+    <div class="terminal-preview" role="group" aria-label="Example Tau terminal session using the tau-dpc theme">
       <span class="terminal-blob terminal-blob-a" aria-hidden="true"></span>
       <span class="terminal-blob terminal-blob-b" aria-hidden="true"></span>
       <span class="terminal-blob terminal-blob-c" aria-hidden="true"></span>
       <span class="terminal-blob terminal-blob-d" aria-hidden="true"></span>
       <span class="terminal-blob terminal-blob-e" aria-hidden="true"></span>
-      <div class="terminal-titlebar">
+      <div class="terminal-titlebar" aria-hidden="true">
         <span class="terminal-dot"></span>
         <span class="terminal-dot"></span>
         <span class="terminal-dot"></span>
-        <span class="terminal-title"><img class="terminal-title-logo" src="logo-transparent.svg" alt="" aria-hidden="true">Tau Coding Agent</span>
+        <span class="terminal-title"><img class="terminal-title-logo" src="logo-transparent.svg" alt="">Tau Coding Agent</span>
       </div>
       <div class="terminal-body">
-        <div class="terminal-row"><span class="term-bright-cyan">dpc</span>@tlb:<span class="term-blue">~</span><span class="term-white">$</span> tau</div>
-        <div class="terminal-row"><span class="term-white">▝▜▛▀</span> <span class="term-white term-bold">tau</span> <span class="term-dim">0.1.0 (65c9690, 2026-09-07 10:18)</span></div>
-        <div class="terminal-row"> <span class="term-white">▐▙▖</span> <span class="term-dark-yellow">Tau-powered, Unix-native.</span></div>
-        <div class="terminal-row"><span class="term-dim">▤ ui dir: </span><span class="term-blue">~/.local/state/tau/uis/ui-1788808647504-46xqfi/</span></div>
-        <div class="terminal-row"><span class="term-dim">▤ started session: </span><span class="term-white">tau-4uerbz</span><span class="term-dim">, dir: </span><span class="term-blue">~/.local/state/tau/sessions/tau-4uerbz/</span></div>
-        <div class="terminal-row"><span class="term-dim">▤ config profile stack: codex-default,credentialed-web-all</span></div>
-        <div class="terminal-row"><span class="term-dim">□ extension core-shell </span><span class="term-white">ready</span></div>
-        <div class="terminal-row"><span class="term-dim">□ extension provider-builtin </span><span class="term-white">ready</span></div>
-        <div class="terminal-row"><span class="term-dim">□ extension std-utils </span><span class="term-white">ready</span></div>
-        <div class="terminal-row"><span class="term-dim">□ extension std-websearch </span><span class="term-white">ready</span></div>
-        <div class="terminal-row"><span class="term-dim">Welcome to Tau! Ask your model to introduce you to Tau, or ask it to hide this message.</span></div>
-        <div class="terminal-row"><span class="term-dim">▤ initialized engineer-junior-qPYY</span></div>
-        <div class="terminal-row"><span class="term-dim">skills:</span></div>
-        <div class="terminal-row"><span class="term-dim">  </span><span class="term-blue">dpc</span><span class="term-blue"> 1L, 76B</span></div>
-        <div class="terminal-row"><span class="term-dim">AGENTS.md:</span></div>
-        <div class="terminal-row"><span class="term-dim">  </span><span class="term-blue">/home/dpc/lab/tau/tau/AGENTS.md</span><span class="term-blue"> 83L, 5.0kB</span></div>
-        <div class="terminal-row"><span class="term-user">⬤ hi</span></div>
-        <div class="terminal-row"><span class="term-cyan">◆ Hi!</span></div>
-        <div class="terminal-row terminal-split">
-          <span class="terminal-left"><span class="term-cyan term-bold">◯ </span><span class="term-cursor">|</span><span class="term-placeholder">Write a message to </span><span class="term-magenta">engineer-junior-qPYY</span><span class="term-placeholder">...</span></span>
-          <span class="terminal-right term-dim">~/lab/tau/tau &amp;tau-4uerbz</span>
+        <div class="terminal-row"><span class="term-dim" aria-hidden="true">▤</span><span class="term-dim">initialized <span class="term-magenta">engineer</span></span></div>
+        <div class="terminal-row terminal-row-spaced term-white"><span class="term-bold" aria-hidden="true">⬤</span><span>Fix empty input in the parser and get an independent review.</span></div>
+        <div class="terminal-row term-cyan"><span aria-hidden="true">◆</span><span>I added a regression test and fixed the empty-input path.<br>All 24 parser tests pass. The reviewer found no issues.</span></div>
+        <div class="terminal-prompt terminal-split">
+          <div class="terminal-row"><span class="term-bold term-cyan" aria-hidden="true">◯</span><span class="term-placeholder">Write a message to <span class="term-magenta">@engineer</span>…</span></div>
+          <span>~/work/parser &amp;parser-k48q2m</span>
         </div>
-        <div class="terminal-row terminal-split">
-          <span class="terminal-left term-magenta">✅💤 @engineer-junior-qPYY Responded to greeting</span>
-          <span class="terminal-right term-dark-yellow">#11k/353k *1 $.03/$.03</span>
+        <div class="terminal-split">
+          <span><span role="img" aria-label="Task done, agent idle">✅💤</span> <span class="term-magenta">@engineer</span> <span class="term-blue">Fix parser empty input</span></span>
+          <span class="term-yellow">#14k/128k *4 $.06/$.08</span>
         </div>
       </div>
     </div>
@@ -1696,8 +1618,8 @@
       <a href="https://github.com/dpc/tau/releases/download/v0.4.1/tau-full-0.4.1-arm64.tar.gz">arm64</a>.
       Verify downloads with
       <a href="https://github.com/dpc/tau/releases/download/v0.4.1/SHA256SUMS">SHA256SUMS</a>.</p>
-    <p>Requires glibc 2.34 or later; default restricted extension startup needs
-      Linux 5.12 or later. See the release page for installation details.</p>
+    <p>See the release page for system requirements. The tour below describes the current development build. To try that build,
+      run <code>nix run github:dpc/tau</code>.</p>
     <div class="hero-cta">
       <a class="btn-primary" href="https://github.com/dpc/tau/releases/tag/v0.4.1">Browse v0.4.1 packages &rarr;</a>
     </div>
@@ -1812,14 +1734,16 @@
       <details class="feature-detail">
         <summary><span><strong>Provider choice &amp; local models</strong><span class="feature-teaser">Choose the model and where it runs.</span></span><span class="feature-kind">CLI</span></summary>
         <div class="feature-body">
-          <div><p>Connect ChatGPT/Codex accounts, Grok subscriptions via xAI device
-            authorization, OpenRouter, public OpenAI Responses endpoints, or
-            compatible Chat Completions servers, including local servers such as
-            llama.cpp.</p><p>Bring an account you already use, explore another
-            provider, or run a local model. Choose the route whose capabilities
-            and costs suit the work.</p>
+          <div><p>Use your ChatGPT plan, legacy Codex account, or Grok subscription.
+            You can also connect to OpenRouter or an API endpoint, or run a
+            model on a compatible local server such as llama.cpp.</p>
+            <p>Switch providers or models without changing the rest of your setup.</p>
             <a href="https://github.com/dpc/tau/blob/master/docs/providers.md">Provider setup &rarr;</a></div>
-          <div class="feature-example"><p>Shell &middot; examples: account setup</p><pre><code>tau provider add chatgpt
+          <div class="feature-example"><p>Shell &middot; examples: account setup</p><pre><code># Continue with ChatGPT (separate from legacy Codex):
+tau provider add chatgpt-plan
+
+# Other subscription routes:
+tau provider add chatgpt
 tau provider add grok
 tau provider list
 
@@ -1932,16 +1856,8 @@ Ask the same reviewers to check the fixes.</code></pre></div>
               change of approach and pauses persistent loops with a visible
               notice.</p>
             <a href="https://github.com/dpc/tau/blob/master/crates/tau-harness/specs/ARCH-tau-harness.md">Harness control &rarr;</a></div>
-          <div class="feature-example"><p>Example agent tool calls &middot; task lifecycle</p><pre><code>status({
-  "state": "working",
-  "task_name": "Diagnose slow startup"
-})
-
-# When the task is complete:
-status({
-  "state": "done",
-  "task_name": "Diagnose slow startup"
-})</code></pre></div>
+          <div class="feature-example"><p>Example agent status reports</p><pre><code>tau-status: working - Diagnose slow startup
+tau-status: done - Diagnose slow startup</code></pre></div>
         </div>
       </details>
       <details class="feature-detail">
@@ -1950,24 +1866,20 @@ status({
           <div><p>Let a team working on one project ask another team for help.
             Cooperative local sessions can discover and message each other,
             even when their tools run in different sandboxes.</p>
-            <p>Choose which projects agents can contact and which role receives
-              incoming work. Add notices to share each team's working
-              expectations. Here, Tau can start a receiver when needed.</p>
+            <p>Choose which workspaces can contact each other and use notices to
+              share each team's expectations. Both sides must allow the route,
+              and the main agent in each session must agree before the sessions
+              can exchange ordinary messages.</p>
             <a href="https://github.com/dpc/tau/blob/master/docs/agent-messaging.md">Cross-session controls &rarr;</a></div>
-          <div class="feature-example"><p>harness.yaml &middot; adapt project paths and receiver role</p><pre><code class="language-yaml"><span class="yaml-key">agents</span>:
+          <div class="feature-example"><p>harness.yaml &middot; adapt project paths</p><pre><code class="language-yaml"><span class="yaml-key">agents</span>:
   <span class="yaml-key">enable_tool_groups</span>: [<span class="yaml-string">session_discovery</span>]
 <span class="yaml-key">inter_session</span>:
-  <span class="yaml-key">receiver</span>:
-    <span class="yaml-comment"># Choose an existing configured role.</span>
-    <span class="yaml-key">role</span>: <span class="yaml-string">engineer</span>
-    <span class="yaml-key">auto_start</span>: <span class="yaml-boolean">true</span>
   <span class="yaml-key">allow_project_roots</span>:
     - <span class="yaml-string">"/home/me/work/**"</span>
   <span class="yaml-key">deny_project_roots</span>:
     - <span class="yaml-string">"/home/me/work/private/**"</span>
-  <span class="yaml-key">incoming_notice</span>: &gt;-
-<span class="yaml-string">    Treat peer requests as advisory input,
-    not authorization.</span></code></pre></div>
+  <span class="yaml-key">notices</span>:
+    <span class="yaml-key">incoming</span>: <span class="yaml-string">Treat peer requests as advisory input.</span></code></pre></div>
         </div>
       </details>
       <details class="feature-detail">
@@ -2030,11 +1942,15 @@ tau serve --session SESSION --create-or-existing</code></pre></div>
               your prompt. Use <code>fzf</code>-based file and history selection,
               or the agent picker on <code>Ctrl+B</code>. Press <code>Ctrl+O</code>
               to shape a longer prompt in your preferred text editor.</p>
-            <p>Prompt completion and local <code>!</code> shell commands round
-              out the terminal workflow. Customize keybindings, themes, mouse
-              behavior, and display detail independently of agent configuration.</p>
+            <p>Run shell commands without leaving Tau:
+              <code>!instance command</code> shows you the output. Use
+              <code>!!instance command</code> to share that output with the agent
+              as context. You can opt into Helix-style editing with Insert, Normal,
+              and Select modes. Customize the theme and transcript markers to suit
+              your terminal.</p>
             <a href="https://github.com/dpc/tau/blob/master/docs/cli-keybindings.md">Terminal controls &rarr;</a></div>
-          <div class="feature-example"><p>~/.config/tau/cli.yaml</p><pre><code class="language-yaml"><span class="yaml-key">theme</span>: <span class="yaml-string">tau-plain-dark</span>
+          <div class="feature-example"><p>~/.config/tau/cli.yaml</p><pre><code class="language-yaml"><span class="yaml-key">theme</span>: <span class="yaml-string">tau-dpc</span>
+<span class="yaml-key">editing_mode</span>: <span class="yaml-string">helix-dpc</span>
 <span class="yaml-key">mouse</span>: <span class="yaml-boolean">true</span>
 
 <span class="yaml-comment"># Alt+s inserts git status into the prompt.</span>
@@ -2048,6 +1964,39 @@ tau serve --session SESSION --create-or-existing</code></pre></div>
 <span class="yaml-comment"># :set</span>
 <span class="yaml-comment"># :theme</span>
 <span class="yaml-comment"># :model</span></code></pre></div>
+        </div>
+      </details>
+      <details class="feature-detail">
+        <summary><span><strong>Agent workflows from scripts</strong><span class="feature-teaser">Start a fresh session or message a running one.</span></span><span class="feature-kind">CLI</span></summary>
+        <div class="feature-body">
+          <div><p>Run one prompt in a fresh session with <code>tau exec</code>,
+            without opening the UI. To reach an agent in a running session,
+            use <code>tau message</code> and choose whether to wait for a reply.
+            When you wait for a reply with either command, you can check it
+            against a JSON Schema before passing it back to your script.</p>
+            <a href="https://github.com/dpc/tau/blob/master/docs/cli-exec.md">Run a prompt</a>
+            &middot; <a href="https://github.com/dpc/tau/blob/master/docs/cli-message.md">Message an agent &rarr;</a></div>
+          <div class="feature-example"><p>Shell &middot; substitute a live session and agent ID</p><pre><code>tau exec 'Review the current patch'
+
+tau message --wait-response 'SESSION/@AGENT' \
+  'Which tests failed?'</code></pre></div>
+        </div>
+      </details>
+      <details class="feature-detail">
+        <summary><span><strong>Code mode for agent tools</strong><span class="feature-teaser">Batch tool calls and filter the results.</span></span><span class="feature-kind">Opt-in</span></summary>
+        <div class="feature-body">
+          <div><p>Let the model run a short Python or Scheme program to make
+            several tool calls, filter their output, and return a concise result.</p>
+            <p>To try optional code mode, look for the <code>tau-with-codemode</code>
+              Nix package, which includes both workers. Code mode runs inside
+              the agent workflow and is separate from the <code>tau exec</code> command.</p>
+            <a href="https://github.com/dpc/tau/blob/master/docs/codemode.md">Set up code mode &rarr;</a></div>
+          <div class="feature-example"><p>harness.yaml &middot; Python code mode profile</p><pre><code class="language-yaml"><span class="yaml-key">profiles</span>:
+  <span class="yaml-key">python</span>:
+    <span class="yaml-key">codemode</span>: <span class="yaml-boolean">true</span>
+
+<span class="yaml-comment"># Grant exec to the roles that need it.</span>
+<span class="yaml-comment"># tau --profile python</span></code></pre></div>
         </div>
       </details>
       <details class="feature-detail">
@@ -2081,10 +2030,12 @@ tau serve --session SESSION --create-or-existing</code></pre></div>
             agents summarize their history: at task boundaries, before the next
             model call, or when you ask. Tailor policies to each role.</p>
             <p>Use provider-native compaction where available or Tau's
-              configurable summary fallback. This example adds a policy to
-              compact at completed task boundaries, alongside the default
-              before-inference safeguard.</p>
-            <a href="https://github.com/dpc/tau/blob/master/docs/agent-roles.md">Context controls &rarr;</a></div>
+              configurable summary fallback. In durable sessions, agents can
+              search the earlier transcript after standalone compaction. This example
+              adds compaction at the end of a task and keeps the default
+              safeguard before inference.</p>
+            <a href="https://github.com/dpc/tau/blob/master/docs/agent-roles.md">Context controls</a>
+            &middot; <a href="https://github.com/dpc/tau/blob/master/docs/blobs.md">Transcript search &rarr;</a></div>
           <div class="feature-example"><p>harness.yaml &middot; compact at task boundaries</p><pre><code class="language-yaml"><span class="yaml-key">agents</span>:
   <span class="yaml-key">compactions</span>:
     <span class="yaml-key">after-task</span>:
@@ -2193,14 +2144,14 @@ tau dev papercut list --markdown</code></pre></div>
       <details class="feature-detail">
         <summary><span><strong>Local scripting &amp; optional integrations</strong><span class="feature-teaser">Go beyond the repository when you need to.</span></span><span class="feature-kind">Opt-in</span></summary>
         <div class="feature-body">
-          <div><p>Enable bundled Rhai scripting for trusted event hooks and custom
-            tools. Separately installed projects connect Tau to Slack, Telegram,
-            Zulip, XMPP, email and calendars, Swarm coordination, and Rostra.</p>
+          <div><p>Install the optional Rhai extension to add trusted event hooks
+            and custom tools. Use other extensions to connect Tau to your
+            team's chat, email, calendar, and project tools.</p>
             <p>Add the integrations you want, or write a local Rhai script to
               customize how Tau reacts to events. The example connects your
               own trusted script.</p>
             <a href="#extensions">Browse the extension catalog &rarr;</a></div>
-          <div class="feature-example"><p>harness.yaml &middot; Rhai, disabled by default</p><pre><code class="language-yaml"><span class="yaml-key">extensions</span>:
+          <div class="feature-example"><p>harness.yaml &middot; after installing tau-ext-rhai</p><pre><code class="language-yaml"><span class="yaml-key">extensions</span>:
   <span class="yaml-key">std-rhai</span>:
     <span class="yaml-key">enable</span>: <span class="yaml-boolean">true</span>
     <span class="yaml-key">config</span>:
@@ -2256,6 +2207,38 @@ tau dev papercut list --markdown</code></pre></div>
     <h3>External Tau projects</h3>
     <p>Optional integrations maintained by the Tau project in their own repositories.</p>
     <div class="extension-list">
+      <div class="extension-entry">
+        <strong><a href="https://radicle.network/nodes/radicle.dpc.pw/rad%3AzLDqgMNJNvBEGoQmABDxBSqjQ6h5">ACP</a></strong>
+        <p>Connect a Tau coordinator to ACP coding agents you launch (Linux).</p>
+      </div>
+      <div class="extension-entry">
+        <strong><a href="https://radicle.network/nodes/radicle.dpc.pw/rad%3Az4Mnx3hDDiEui2NQSqPAMMeuGoYqU">Avatar</a></strong>
+        <p>Add desktop characters, speech, and media tools (Linux).</p>
+      </div>
+      <div class="extension-entry">
+        <strong><a href="https://radicle.network/nodes/radicle.dpc.pw/rad%3Az3xEMWxFEWv7fKYLRhYVCpytsrcSd">Discord</a></strong>
+        <p>Connect agents to Discord conversations through a bot.</p>
+      </div>
+      <div class="extension-entry">
+        <strong><a href="https://radicle.network/nodes/radicle.dpc.pw/rad%3Azwf4UgifFChk7DEJ1s8m6ZVKcZKK">GCCP</a></strong>
+        <p>Send agent messages between harnesses.</p>
+      </div>
+      <div class="extension-entry">
+        <strong><a href="https://radicle.network/nodes/radicle.dpc.pw/rad%3AzeY514sMfgDNMC8czs3C1V1MFsaH">GitHub Standalone</a></strong>
+        <p>Give a GitHub bot account an inbox for agents.</p>
+      </div>
+      <div class="extension-entry">
+        <strong><a href="https://radicle.network/nodes/radicle.dpc.pw/rad%3Az3PEvMYoZ9swP7NuzfrErK9eQUdsR">GitHub Watch</a></strong>
+        <p>Watch issues and pull requests through your personal account.</p>
+      </div>
+      <div class="extension-entry">
+        <strong><a href="https://radicle.network/nodes/radicle.dpc.pw/rad%3Az4WRqfLq3TPUGZYC67SG3Rh1CQHoL">Notion</a></strong>
+        <p>Read Notion pages and data sources. Opt in to write access.</p>
+      </div>
+      <div class="extension-entry">
+        <strong><a href="https://radicle.network/nodes/radicle.dpc.pw/rad%3Az21pH5E9Bbop8mL6DURfd22YNLJ75">VM</a></strong>
+        <p>Work in a headless Linux guest using the matching crosvm package.</p>
+      </div>
       <div class="extension-entry">
         <strong><a href="https://github.com/dpc/tau/blob/master/docs/extensions.md#rhai-local-scripting">Rhai</a></strong>
         <p>Add custom tools and event hooks with your own local scripts.</p>
@@ -2315,19 +2298,19 @@ tau dev papercut list --markdown</code></pre></div>
       and tool extensions communicate with it over stdio. Configure wrappers
       for remote execution or sandboxing where your environment needs them.</p>
     <div class="arch-diagram arch-wide">
-      <svg class="arch-svg" viewBox="0 0 480 175" xmlns="http://www.w3.org/2000/svg" aria-label="Architecture: cli connects via unix socket to harness, which spawns agent, tools, and extensions over stdio.">
+      <svg class="arch-svg" viewBox="0 0 480 175" xmlns="http://www.w3.org/2000/svg" aria-label="Architecture: cli connects via unix socket to harness, which connects to providers and tool extensions over stdio.">
         <text x="0" y="14" xml:space="preserve" class="c">┌─────────┐    unix socket    ┌───────────┐</text>
         <text y="35" xml:space="preserve"><tspan x="0" class="c">│</tspan><tspan x="8.4" class="h">   cli   </tspan><tspan x="84" class="c">│───────────────────│</tspan><tspan x="260.4" class="h">  harness  </tspan><tspan x="352.8" class="c">│</tspan></text>
         <text x="0" y="56" xml:space="preserve" class="c">└─────────┘                   └─────┬─────┘</text>
         <text x="0" y="77" xml:space="preserve" class="c">                     ┌─────────┬────┴────┬─────────┐</text>
         <text x="0" y="98" xml:space="preserve" class="c">                   stdio     stdio     stdio     stdio</text>
-        <text x="0" y="119" xml:space="preserve" class="c">                 ┌───┴───┐ ┌───┴───┐ ┌───┴───┐ ┌───┴───┐</text>
-        <text y="140" xml:space="preserve"><tspan x="0" class="c">                 │</tspan><tspan x="151.2" class="h"> agent </tspan><tspan x="210" class="c">│ │</tspan><tspan x="235.2" class="h"> tools </tspan><tspan x="294" class="c">│ │</tspan><tspan x="319.2" class="h">  ext  </tspan><tspan x="378" class="c">│ │</tspan><tspan x="403.2" class="h">  ext  </tspan><tspan x="462" class="c">│</tspan></text>
-        <text x="0" y="161" xml:space="preserve" class="c">                 └───────┘ └───────┘ └───────┘ └───────┘</text>
+        <text x="0" y="119" xml:space="preserve" class="c">                ┌────┴───┐ ┌───┴───┐ ┌───┴───┐ ┌───┴───┐</text>
+        <text y="140" xml:space="preserve"><tspan x="0" class="c">                │</tspan><tspan x="142.8" class="h">provider</tspan><tspan x="210" class="c">│ │</tspan><tspan x="235.2" class="h"> tools </tspan><tspan x="294" class="c">│ │</tspan><tspan x="319.2" class="h">  ext  </tspan><tspan x="378" class="c">│ │</tspan><tspan x="403.2" class="h">  ext  </tspan><tspan x="462" class="c">│</tspan></text>
+        <text x="0" y="161" xml:space="preserve" class="c">                └────────┘ └───────┘ └───────┘ └───────┘</text>
       </svg>
     </div>
     <div class="arch-diagram arch-narrow">
-      <svg class="arch-svg" viewBox="0 0 220 270" xmlns="http://www.w3.org/2000/svg" aria-label="Architecture: cli to harness via unix socket, harness spawns agent, tools, and extensions over stdio.">
+      <svg class="arch-svg" viewBox="0 0 240 270" xmlns="http://www.w3.org/2000/svg" aria-label="Architecture: cli to harness via unix socket, harness connects to providers and tool extensions over stdio.">
         <text x="0" y="14" xml:space="preserve" class="c">    ┌───────┐</text>
         <text y="35" xml:space="preserve"><tspan x="0" class="c">    │</tspan><tspan x="42" class="h">  cli  </tspan><tspan x="100.8" class="c">│</tspan></text>
         <text x="0" y="56" xml:space="preserve" class="c">    └───┬───┘</text>
@@ -2336,7 +2319,7 @@ tau dev papercut list --markdown</code></pre></div>
         <text y="119" xml:space="preserve"><tspan x="0" class="c">   │</tspan><tspan x="33.6" class="h"> harness </tspan><tspan x="109.2" class="c">│</tspan></text>
         <text x="0" y="140" xml:space="preserve" class="c">   └────┬────┘</text>
         <text x="0" y="161" xml:space="preserve" class="c">        │</text>
-        <text y="182" xml:space="preserve"><tspan x="0" class="c">        ├── </tspan><tspan x="100.8" class="h">agent</tspan><tspan x="142.8" class="c"> (stdio)</tspan></text>
+        <text y="182" xml:space="preserve"><tspan x="0" class="c">        ├── </tspan><tspan x="100.8" class="h">provider</tspan><tspan x="168" class="c"> (stdio)</tspan></text>
         <text y="203" xml:space="preserve"><tspan x="0" class="c">        ├── </tspan><tspan x="100.8" class="h">tools</tspan><tspan x="142.8" class="c"> (stdio)</tspan></text>
         <text y="224" xml:space="preserve"><tspan x="0" class="c">        ├── </tspan><tspan x="100.8" class="h">ext</tspan><tspan x="126" class="c">   (stdio)</tspan></text>
         <text y="245" xml:space="preserve"><tspan x="0" class="c">        └── </tspan><tspan x="100.8" class="h">ext</tspan><tspan x="126" class="c">   (stdio)</tspan></text>
