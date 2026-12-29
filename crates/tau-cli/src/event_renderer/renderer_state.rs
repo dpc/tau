@@ -319,6 +319,9 @@ pub(super) struct AgentUiState {
     pub(super) output: tau_cli_term::OutputSnapshot,
     /// Bookkeeping that must move with the output model.
     pub(super) transcript: TranscriptState,
+    /// Created by AgentStarted and not yet replaced by a folded or viewed
+    /// transcript.
+    pub(super) placeholder_from_agent_started: bool,
 }
 
 /// Session-wide extension and presentation state.

@@ -4183,6 +4183,17 @@ fn cold_attach_suppresses_routine_snapshots_and_announces_session_once() {
 /// the previous agent view.
 #[test]
 fn fresh_first_agent_keeps_startup_scrollback_but_later_new_clears_it() {
+    check_fresh_first_agent_transcript(None);
+}
+
+/// A real work-status row must survive selection even if it reaches the
+/// still-hidden agent before the create result.
+#[test]
+fn fresh_first_agent_keeps_work_status_published_before_create_result() {
+    check_fresh_first_agent_transcript(Some("Early work status"));
+}
+
+fn check_fresh_first_agent_transcript(early_work_title: Option<&str>) {
     let (_term, handle, vt) = crate::tests::setup(80, 8);
     let mut renderer = super::EventRenderer::new(
         handle.clone(),
@@ -4223,9 +4234,82 @@ fn fresh_first_agent_keeps_startup_scrollback_but_later_new_clears_it() {
     assert!(vt.scrollback_contains(80, 40, "startup scrollback canary"));
     let before_first_agent = handle.full_render_count();
 
-    renderer.switch_agent(agent_id("first-agent"));
+    let first_agent = agent_id("first-agent");
+    let request = crate::ui_prompt::create_user_agent_prompt(
+        &"fresh-session".parse().expect("valid session id"),
+        "engineer",
+        "first prompt",
+        CreateUserAgentPromptOptions::default(),
+    );
+    renderer
+        .current_agent_state()
+        .lock()
+        .expect("selection intent")
+        .stage_create(request.clone(), handle.get_buffer_revision(), None)
+        .expect("fresh composer accepts the initial create");
+    renderer.handle(&tau_proto::Event::AgentStarted(tau_proto::AgentStarted {
+        agent_id: first_agent.clone(),
+        parent_agent: None,
+        role: "engineer".to_owned(),
+        display_name: None,
+        creator: Some(tau_proto::AgentCreator::default()),
+        metadata: Vec::new(),
+        ephemeral: false,
+    }));
+    renderer.handle(&tau_proto::Event::HarnessAgentContextInitialized(
+        tau_proto::HarnessAgentContextInitialized {
+            session_id: request.session_id.clone(),
+            agent_id: first_agent.clone(),
+            agent_initialization_id: "first-init".parse().expect("valid initialization id"),
+            discovery_revision: 0,
+            discovery_refreshes: Vec::new(),
+            discovery_diagnostics: Vec::new(),
+            effective_skills: Vec::new(),
+            listed_skills: Vec::new(),
+            agents_files: Vec::new(),
+        },
+    ));
+    if let Some(title) = early_work_title {
+        renderer.handle(&tau_proto::Event::AgentStatsUpdated(
+            tau_proto::AgentStatsUpdated {
+                session_id: request.session_id.clone(),
+                agent_id: first_agent.clone(),
+                work_status: tau_proto::WorkStatusSnapshot::new(
+                    tau_proto::AgentWorkStatusPhase::Blocked,
+                    Some(title.to_owned()),
+                )
+                .expect("canonical status"),
+                navigation_mode: tau_proto::AgentNavigationMode::Active,
+                runtime_state: tau_proto::AgentRuntimeState::Idle,
+                turn_activity: tau_proto::AgentTurnActivity::Idle,
+                tools: Default::default(),
+                context: Default::default(),
+                inner_turns_total: None,
+                queued_context_items: None,
+                estimated_api_cost: Default::default(),
+                creator_subtree_estimated_api_cost: Default::default(),
+            },
+        ));
+        handle.redraw_sync();
+        assert!(!vt.screen_contains(80, &format!("status blocked - {title}")));
+    }
+    renderer.handle(&tau_proto::Event::UiCreateAgentResult(
+        tau_proto::UiCreateAgentResult {
+            request_id: request.request_id,
+            session_id: request.session_id,
+            outcome: tau_proto::UiCreateAgentOutcome::Created {
+                agent_id: first_agent.clone(),
+                initial_prompt: tau_proto::UiCreateAgentInitialPrompt::Queued,
+            },
+        },
+    ));
     handle.redraw_sync();
 
+    assert_eq!(renderer.displayed_agent_id_for_test(), Some(&first_agent));
+    if let Some(title) = early_work_title {
+        assert!(vt.screen_contains(80, &format!("status blocked - {title}")));
+        return;
+    }
     assert_eq!(
         handle.full_render_count(),
         before_first_agent,
@@ -4242,6 +4326,62 @@ fn fresh_first_agent_keeps_startup_scrollback_but_later_new_clears_it() {
         "explicit :new must still replace the selected agent view"
     );
     assert!(!vt.screen_contains(80, "startup scrollback canary"));
+}
+
+/// Cold attach must still select an existing agent's separate transcript even
+/// when its history contains only metadata.
+#[test]
+fn cold_attach_selects_separate_transcript_for_metadata_only_agent() {
+    let (_term, handle, vt) = crate::tests::setup(80, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        crate::tests::cli_test_theme(),
+    );
+    renderer.handle(&tau_proto::Event::HarnessNotice(
+        tau_proto::HarnessNotice::alert(
+            tau_proto::notice_kind::HARNESS_NOTICE,
+            "overview-only output",
+            tau_proto::NoticeLevel::Info,
+        ),
+    ));
+    handle.redraw_sync();
+    assert!(vt.screen_contains(80, "overview-only output"));
+
+    let existing_agent = agent_id("existing-agent");
+    renderer.handle_cold_attach_replay_socket_delivery(
+        &tau_proto::Event::AgentStarted(tau_proto::AgentStarted {
+            agent_id: existing_agent.clone(),
+            parent_agent: None,
+            role: "engineer".to_owned(),
+            display_name: None,
+            creator: Some(tau_proto::AgentCreator::default()),
+            metadata: Vec::new(),
+            ephemeral: false,
+        }),
+        tau_proto::UnixMicros::new(1),
+        RendererDeliveryId::new(1),
+    );
+    renderer.handle_attach_agent_selection_socket_delivery(
+        &tau_proto::Event::SessionReplayComplete(tau_proto::SessionReplayComplete {
+            main_agent_id: None,
+            session_id: "existing-session".parse().expect("valid session id"),
+            error: None,
+        }),
+        &existing_agent,
+        tau_proto::UnixMicros::new(2),
+        RendererDeliveryId::new(2),
+    );
+    handle.redraw_sync();
+    assert_eq!(
+        renderer.displayed_agent_id_for_test(),
+        Some(&existing_agent)
+    );
+    assert!(!vt.screen_contains(80, "overview-only output"));
+
+    renderer.clear_selected_agent();
+    handle.redraw_sync();
+    assert!(vt.screen_contains(80, "overview-only output"));
 }
 
 /// A late optional roster result remains overview-owned across unique automatic

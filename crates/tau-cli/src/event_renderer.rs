@@ -1390,11 +1390,38 @@ impl EventRenderer {
     /// Applies a target already claimed by the input or attach CAS boundary
     /// only while the exact intent epoch and target remain current.
     pub(crate) fn apply_claimed_agent(&mut self, agent_id: tau_proto::AgentId, intent_epoch: u64) {
+        self.apply_claimed_agent_inner(agent_id, intent_epoch, false);
+    }
+
+    fn apply_claimed_agent_inner(
+        &mut self,
+        agent_id: tau_proto::AgentId,
+        intent_epoch: u64,
+        from_create_result: bool,
+    ) {
         if !self.selection_intent_matches(
             intent_epoch,
             &selection_intent::UiTarget::Viewing(agent_id.clone()),
         ) {
             return;
+        }
+        // A metadata-only placeholder separates an existing agent from the
+        // overview. It is not prior history for the startup composer's own
+        // first agent, unless work status or other output has already been
+        // written into it directly. Leave ordinary swaps and no-agent
+        // ownership checks to the transcript switch below.
+        if from_create_result
+            && self.selection.displayed_agent_id.is_none()
+            && !self.selection.awaiting_new_agent_selection
+            && self
+                .selection
+                .agents_ui_state
+                .get(&agent_id)
+                .is_some_and(|state| {
+                    state.placeholder_from_agent_started && state.output.block_count() == 0
+                })
+        {
+            self.selection.agents_ui_state.remove(&agent_id);
         }
         self.switch_agent_after_display_update_inner(agent_id, || {}, false);
     }
@@ -2232,6 +2259,7 @@ impl EventRenderer {
         AgentUiState {
             output,
             transcript: std::mem::take(&mut self.transcript),
+            placeholder_from_agent_started: false,
         }
     }
 
@@ -4579,7 +4607,7 @@ impl EventRenderer {
             UiCreateResultEffect::Select {
                 agent_id,
                 intent_epoch,
-            } => self.apply_claimed_agent(agent_id.clone(), *intent_epoch),
+            } => self.apply_claimed_agent_inner(agent_id.clone(), *intent_epoch, true),
             UiCreateResultEffect::RestoreDraft {
                 text,
                 intent_epoch,
@@ -4594,7 +4622,7 @@ impl EventRenderer {
                 text,
                 editor_revision,
             } => {
-                self.apply_claimed_agent(agent_id.clone(), *intent_epoch);
+                self.apply_claimed_agent_inner(agent_id.clone(), *intent_epoch, true);
                 self.restore_create_draft_if_owned(
                     text,
                     *intent_epoch,
@@ -5288,6 +5316,18 @@ impl EventRenderer {
         self.resources
             .handle
             .suppress_selected_delivery_observation();
+        // AgentStarted has already updated metadata. Keep a placeholder for
+        // existing-agent selection without folding it as transcript history.
+        if matches!(event, Event::AgentStarted(_)) {
+            self.selection
+                .agents_ui_state
+                .entry(target_agent_id)
+                .or_insert_with(|| AgentUiState {
+                    placeholder_from_agent_started: true,
+                    ..Default::default()
+                });
+            return;
+        }
         let previous_activity = matches!(
             event,
             Event::AgentCompacted(_) | Event::AgentStandaloneCompactionFailed(_)

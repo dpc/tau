@@ -428,6 +428,14 @@ fn fresh_session_first_prompt_creates_agent() -> Result<(), Box<dyn std::error::
         &format!("Write a message to start a new {DUMMY_ROLE} agent"),
         deadline,
     )?;
+    let startup = terminal.screen_contents()?;
+    let startup_lines = ["▝▜▛▀ tau", "▐▙▖ ", "started session:"].map(|marker| {
+        startup
+            .lines()
+            .find(|line| line.contains(marker))
+            .unwrap_or_else(|| panic!("missing {marker:?} in startup screen:\n{startup}"))
+            .trim_end()
+    });
     terminal.send_line("first create prompt")?;
     observer.recv_until(deadline, |observed| {
         !observed.replay
@@ -438,6 +446,13 @@ fn fresh_session_first_prompt_creates_agent() -> Result<(), Box<dyn std::error::
             )
     })?;
     terminal.wait_for("first create complete", deadline)?;
+    let after_create = terminal.screen_contents()?;
+    for line in startup_lines {
+        assert!(
+            after_create.lines().any(|row| row.trim_end() == line),
+            "first-agent setup removed startup line {line:?}:\n{after_create}"
+        );
+    }
     drop(observer);
     terminal.finish()?;
     fixture.require_boot_gone(session_id.as_str())?;
