@@ -3066,7 +3066,7 @@ fn renderer_output_length_diagnostics_match_disposition_and_visible_output() {
         sync(&handle);
 
         assert!(
-            eventually_screen_contains(&vt, 160, warning),
+            eventually_screen_contains(&vt, 160, &format!("◆ @main: {warning}")),
             "missing output-limit warning in case {index}: {:?}",
             vt.screen_text(160)
         );
@@ -3783,7 +3783,7 @@ fn empty_provider_response_final_omits_synthetic_response_row() {
 }
 
 #[test]
-fn render_provider_error_from_non_context_field() {
+fn provider_error_in_startup_overview_names_its_agent() {
     let (_term, handle, vt) = setup(80, 24);
     let mut renderer = EventRenderer::new(
         handle.clone(),
@@ -3791,8 +3791,9 @@ fn render_provider_error_from_non_context_field() {
         cli_test_theme(),
     );
     let mut finished = finished_response("sp-error", Vec::new());
+    finished.agent_id = agent_id("worker-1");
     finished.stop_reason = ProviderStopReason::Error;
-    finished.error = Some("LLM error: boom".to_owned());
+    finished.error = Some("LLM error: provider rejected the request (cyber_policy)".to_owned());
 
     // Regression: provider/runtime failures should be visible to the user but
     // must not be represented as assistant output_items that replay into the
@@ -3800,7 +3801,32 @@ fn render_provider_error_from_non_context_field() {
     renderer.handle(&Event::ProviderResponseFinished(finished));
     sync(&handle);
 
-    assert!(vt.screen_contains(80, "LLM error: boom"));
+    assert!(vt.screen_contains(
+        80,
+        "◆ @worker-1: LLM error: provider rejected the request (cyber_policy)"
+    ));
+}
+
+#[test]
+fn provider_error_retained_off_screen_names_its_agent_when_viewed() {
+    let (_term, handle, vt) = setup(80, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    renderer.switch_agent(agent_id("worker-1"));
+    let mut finished = finished_response("sp-error", Vec::new());
+    finished.agent_id = agent_id("worker-2");
+    finished.stop_reason = ProviderStopReason::Error;
+    finished.error = Some("provider unavailable".to_owned());
+    renderer.handle(&Event::ProviderResponseFinished(finished));
+    sync(&handle);
+    assert!(!vt.screen_contains(80, "provider unavailable"));
+
+    renderer.switch_agent(agent_id("worker-2"));
+    sync(&handle);
+    assert!(vt.screen_contains(80, "◆ @worker-2: provider unavailable"));
 }
 
 /// Ensures failed and terminated standalone lifecycles remove their private

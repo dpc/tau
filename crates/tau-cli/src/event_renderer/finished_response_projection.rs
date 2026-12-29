@@ -713,7 +713,7 @@ impl EventRenderer {
         Some(markdown_prefixed_block_with_osc8(
             &self.resources.theme,
             names::AGENT_RESPONSE,
-            COMPLETED_AGENT_RESPONSE_PREFIX,
+            &format!("{COMPLETED_AGENT_RESPONSE_PREFIX}@{}: ", finished.agent_id),
             text,
             self.presentation.osc8_links,
         ))
