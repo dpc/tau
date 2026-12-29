@@ -44,8 +44,8 @@ Model shells may briefly retry Unix spawn failures from resource contention
 cancellable and runs within the original call. Once spawned, the command is
 never retried.
 Before spawning either a model or user shell command, the shared boundary
-sets `TERM=dumb` before applying ordinary `shell.extra_env` and normally applies
-the protected non-interactive pager environment afterward. Agent-issued
+applies the environment defaults in
+[SPEC-tau-ext-shell-stdio](SPEC-tau-ext-shell-stdio.md). Agent-issued
 commands default \`AI_AGENT\` to \`tau\` when the inherited value is absent or
 empty. User-issued \`!\` and \`!!\` commands do not get this default, even when
 their output enters the agent context. On both paths, \`shell.extra_env\` can

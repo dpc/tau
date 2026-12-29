@@ -194,12 +194,13 @@ fn model_and_user_shells_share_protected_pager_environment() {
             "JJ_PAGER": "hostile-jj-pager",
             "SYSTEMD_PAGER": "hostile-systemd-pager",
             "NEXTEST_PAGER": "hostile-nextest-pager",
+            "LESS": "-R",
             "TERM": "tau-test-term"
         }
     }))
     .expect("parse shell config");
-    let command = "printf '%s|%s|%s|%s|%s|%s|%s' \"$PAGER\" \"$GIT_PAGER\" \"$GH_PAGER\" \
-         \"$JJ_PAGER\" \"$SYSTEMD_PAGER\" \"$NEXTEST_PAGER\" \"$TERM\"";
+    let command = "printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \"$PAGER\" \"$GIT_PAGER\" \"$GH_PAGER\" \
+         \"$JJ_PAGER\" \"$SYSTEMD_PAGER\" \"$NEXTEST_PAGER\" \"$TERM\" \"$LESS\" \"$MANPAGER\" \"$BAT_PAGER\"";
     let args = CborValue::Map(vec![(
         CborValue::Text("command".to_owned()),
         CborValue::Text(command.to_owned()),
@@ -217,7 +218,7 @@ fn model_and_user_shells_share_protected_pager_environment() {
     };
     assert_eq!(
         cbor_map_text(&model_output.result, "output"),
-        Some("out(no_nl) cat|cat|cat|cat|cat|cat|tau-test-term")
+        Some("out(no_nl) cat|cat|cat|cat|cat|cat|tau-test-term|-R|cat|cat")
     );
 
     let (tx, rx) = path_std_sync::mpsc::channel();
@@ -250,7 +251,10 @@ fn model_and_user_shells_share_protected_pager_environment() {
             _ => None,
         })
         .expect("user shell finished event");
-    assert_eq!(finished.output, "cat|cat|cat|cat|cat|cat|tau-test-term");
+    assert_eq!(
+        finished.output,
+        "cat|cat|cat|cat|cat|cat|tau-test-term|-R|cat|cat"
+    );
     assert_eq!(finished.exit_code, Some(0));
 }
 

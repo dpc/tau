@@ -213,13 +213,13 @@ side file must start with the exact machine data. Replay fails if that prefix
 is missing or corrupt. A missing or corrupt rendering suffix only makes the
 temporary file unavailable.
 
-At the shared spawn boundary for both model and user shell commands, ext-shell
-applies ordinary `shell.extra_env`, then normally protects `PAGER`, `GIT_PAGER`,
-`GH_PAGER`, `JJ_PAGER`, `SYSTEMD_PAGER`, and `NEXTEST_PAGER` with `cat`. `TERM` defaults to
-`dumb` and can be overridden by `shell.extra_env`.
-The explicit `shell.non_interactive_pager: false` opt-out disables this
-protection. `MANPAGER`, `BAT_PAGER`, and arbitrary application-specific pagers
-remain ordinary.
+At the shared spawn boundary for model and user shell commands, ext-shell
+applies the terminal defaults in
+[SPEC-tau-ext-shell-stdio](SPEC-tau-ext-shell-stdio.md). The pager policy clears
+inherited `LESS` and sets `MANPAGER` and `BAT_PAGER` to `cat` before applying
+`shell.extra_env`. After overrides, it protects `PAGER`, `GIT_PAGER`,
+`GH_PAGER`, `JJ_PAGER`, `SYSTEMD_PAGER` and `NEXTEST_PAGER` with `cat`.
+`shell.non_interactive_pager: false` disables the pager defaults.
 
 An optional `shell.allowlist` provides a best-effort command/cwd guardrail for
 model `shell`, ChatGPT-facing `exec_command`, and user `!`/`!!`. It is not a

@@ -230,10 +230,10 @@ incomplete metadata rather than persisting a stale path.
 overflow recovery. It also checks that replay rejects mismatched requests and
 damaged machine data.
 The pager tests use repository fixtures so they do not depend on host pager
-configuration. They check that the pager overlay takes precedence, covers
-`JJ_PAGER` and leaves `TERM`, `MANPAGER` and `BAT_PAGER` alone. They also cover
-the opt-out, pager stalls after EOF, timeouts and parity between agent and user
-commands.
+configuration. They verify that protected pager values win over ordinary
+overrides and that inherited `LESS`, `MANPAGER` and `BAT_PAGER` are reset
+without displacing explicit settings. They also cover the opt-out, pager
+stalls after EOF, timeouts and parity between agent and user commands.
 The dedicated grep regressions exercise in-process matching, ignore overrides,
 explicit symlink and special-file policy, Unicode/BOM/invalid-byte rendering,
 the global extra-match sentinel, search-buffer exhaustion and cooperative read

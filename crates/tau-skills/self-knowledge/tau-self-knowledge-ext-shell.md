@@ -101,11 +101,16 @@ pipe, and reads from stdin return EOF.
 For machine output, redirect stdout or use `| cat`; a pipeline can mask the
 upstream exit status.
 
-Tau defaults to `TERM=dumb`, which `shell.extra_env` can override. It sets
-`PAGER`, `GIT_PAGER`, `GH_PAGER`, `JJ_PAGER`, `SYSTEMD_PAGER` and
-`NEXTEST_PAGER` to `cat` unless you set `shell.non_interactive_pager: false`.
-Tools that ignore these settings can still invoke a pager. For older nextest,
-use `--no-pager`.
+Before applying `shell.extra_env`, Tau sets `TERM=dumb`, `NO_COLOR=1` and
+`CLICOLOR=0` and clears inherited terminal size and color overrides.
+
+With the pager policy enabled (the default), Tau also clears inherited `LESS`
+and sets `MANPAGER` and `BAT_PAGER` to `cat` before applying `shell.extra_env`.
+After applying `shell.extra_env`, Tau sets `PAGER`, `GIT_PAGER`, `GH_PAGER`,
+`JJ_PAGER`, `SYSTEMD_PAGER` and `NEXTEST_PAGER` to `cat`. Set
+`shell.non_interactive_pager: false` to skip the pager changes and keep the
+terminal defaults. Shell startup files can override these settings. Tools can
+still invoke a pager; older nextest may need `--no-pager`.
 
 If Tau cannot allocate a stdout terminal, it falls back to a pipe.
 
@@ -364,9 +369,12 @@ extensions: {
 
 `working_directory` sets startup cwd, never restored agent state; late changes
 are rejected. Execution uses `<command> -c <user command>` after `shell.prefix`.
-`extra_env` overrides inherited values; empty values remove variables. The pager
-overlay applies afterward. `user_command_timeout_secs` affects user commands
-only; model tool calls use harness-owned cancellation scheduling.
+`extra_env` overrides inherited values and the terminal and pager defaults;
+empty values remove variables. With the pager policy enabled, only the six
+protected pager variables (`PAGER`, `GIT_PAGER`, `GH_PAGER`, `JJ_PAGER`,
+`SYSTEMD_PAGER` and `NEXTEST_PAGER`) are set afterward.
+`user_command_timeout_secs` affects user commands only; model tool calls use
+harness-owned cancellation scheduling.
 
 `allowlist` is a guardrail, not a sandbox. Omission permits all commands; `[]`
 denies all model/user shell commands. Each rule requires canonical absolute

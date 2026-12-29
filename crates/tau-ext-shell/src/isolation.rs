@@ -45,8 +45,9 @@ const CARGO_BUILD_ENV_VARS: &[&str] = &[
 /// harness's controlling terminal:
 ///
 /// - Overrides color-request environment variables with `NO_COLOR=1` /
-///   `CLICOLOR=0` and defaults `TERM` to `dumb`. Shell configuration may
-///   override these defaults.
+///   `CLICOLOR=0` and defaults `TERM` to `dumb`. Clears inherited terminal size
+///   and color overrides so they cannot defeat those defaults or hide the
+///   capture terminal's geometry. Shell configuration can supply its own.
 /// - Clears Cargo build-time variables that can confuse tools executed outside
 ///   the extension's build context.
 /// - The spawn layer closes stdin on every platform, so interactive prompts
@@ -57,7 +58,13 @@ const CARGO_BUILD_ENV_VARS: &[&str] = &[
 pub(crate) fn apply_command_isolation(cmd: &mut Command) {
     cmd.env("NO_COLOR", "1")
         .env("CLICOLOR", "0")
-        .env("TERM", "dumb");
+        .env("TERM", "dumb")
+        .env_remove("COLUMNS")
+        .env_remove("LINES")
+        .env_remove("COLORTERM")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("FORCE_COLOR")
+        .env_remove("CARGO_TERM_COLOR");
 
     // Work around Cargo leaking build-time environment into commands run during
     // development, which can make nested Cargo invocations rebuild needlessly:

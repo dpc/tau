@@ -133,9 +133,9 @@ pub(crate) struct ShellConfig {
     /// Owned by this live extension only.
     #[serde(skip)]
     pub(crate) blob_socket: Option<PathBuf>,
-    /// Whether Tau overrides common pager variables with `cat` after
-    /// `extra_env`. This defaults to true. Setting it to false is the single
-    /// explicit opt-out from the protected pager environment.
+    /// Whether Tau clears inherited `LESS` and defaults `MANPAGER`/`BAT_PAGER`
+    /// before `extra_env`, then applies protected pager values. Defaults to
+    /// true.
     non_interactive_pager: bool,
     /// Optional best-effort allowlist for shell-style command surfaces.
     ///
@@ -267,6 +267,12 @@ impl ShellConfig {
             && std::env::var_os(AI_AGENT).is_none_or(|value| value.is_empty())
         {
             child_cmd.env(AI_AGENT, "tau");
+        }
+        if self.non_interactive_pager {
+            child_cmd
+                .env_remove("LESS")
+                .env("MANPAGER", "cat")
+                .env("BAT_PAGER", "cat");
         }
         for (key, value) in &self.extra_env {
             if value.is_empty() {

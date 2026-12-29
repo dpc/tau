@@ -614,12 +614,18 @@ format output for a limited display. Stderr uses a separate pipe, and reads
 from stdin return EOF. For machine output, redirect stdout or use `| cat`.
 A pipeline can mask the upstream exit status.
 
-`TERM` defaults to `dumb`; you can override it in `config.shell.extra_env`.
-Core-shell sets `PAGER`, `GIT_PAGER`, `GH_PAGER`, `JJ_PAGER`,
-`SYSTEMD_PAGER` and `NEXTEST_PAGER` to `cat` after applying
-`config.shell.extra_env`. To disable the pager override, set
-`config.shell.non_interactive_pager: false`. This leaves the standard streams
-unchanged:
+To keep interactive terminal preferences out of captured output, core-shell
+sets `TERM=dumb`, `NO_COLOR=1` and `CLICOLOR=0` and clears inherited size and
+color overrides (`COLUMNS`, `LINES`, `COLORTERM`,
+`CLICOLOR_FORCE`, `FORCE_COLOR` and `CARGO_TERM_COLOR`) before applying
+`config.shell.extra_env`. Use that setting to supply your own values.
+
+By default, core-shell clears inherited `LESS` and sets `MANPAGER` and
+`BAT_PAGER` to `cat` before applying `config.shell.extra_env`. After applying
+that configuration, it sets `PAGER`,
+`GIT_PAGER`, `GH_PAGER`, `JJ_PAGER`, `SYSTEMD_PAGER` and `NEXTEST_PAGER` to
+`cat`. Set `config.shell.non_interactive_pager: false` to disable the pager
+policy. This leaves the terminal defaults and standard streams unchanged:
 
 ```yaml
 extensions:
@@ -635,9 +641,9 @@ If Tau cannot allocate a stdout terminal, it falls back to a pipe.
 
 The protected `cat` command must resolve through the child's effective `PATH`;
 an environment without `cat` fails normally with a shell “not found” error.
-`MANPAGER`, `BAT_PAGER`, and other application-specific pager variables remain
-ordinary configuration. Programs can ignore these defaults; use `--no-pager`
-with older nextest versions.
+These settings apply at spawn. Shell startup files and inline assignments can
+change them, and programs can ignore them. Use `--no-pager` with older
+nextest versions.
 
 Core-shell can also apply an optional best-effort command guardrail:
 

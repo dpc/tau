@@ -96,33 +96,43 @@ then run `printf '%s\n' "${AI_AGENT-unset}"` through `shell`, `exec_command`,
 user commands.
 
 For both model shell calls and user `!` and `!!` commands, check that the
-default pager overlay takes precedence over inherited values and
+protected pager overlay takes precedence over inherited values and
 `shell.extra_env`. Expect `PAGER=cat`, `GIT_PAGER=cat`, `GH_PAGER=cat`,
-`JJ_PAGER=cat`, `SYSTEMD_PAGER=cat` and `NEXTEST_PAGER=cat`. Check that
-`MANPAGER` and `BAT_PAGER` remain configurable and that an explicit
-`shell.extra_env.TERM` override takes effect.
+`JJ_PAGER=cat`, `SYSTEMD_PAGER=cat` and `NEXTEST_PAGER=cat`.
+
+Launch Tau with exported `LESS`, `COLUMNS`, `LINES`, `COLORTERM`,
+`CLICOLOR_FORCE`, `FORCE_COLOR` and `CARGO_TERM_COLOR`. Verify that they are
+absent in child commands with default settings and no shell startup overrides.
+Check `MANPAGER=cat` and `BAT_PAGER=cat` even if Tau inherited other values.
+Then set values for the variables above and `TERM` in `shell.extra_env` and
+check that the child commands receive those values. With
+`non_interactive_pager: false` and no configured overrides, verify that child
+commands retain inherited `LESS`, `MANPAGER` and `BAT_PAGER` and that Tau
+still applies the terminal defaults and clears the size and color overrides.
 
 Run every focused internal regression:
 
 ```console
-cargo nextest run -p dpc-tau-ext-shell -E 'test(non_interactive_pager_overlay_has_final_precedence_and_narrow_scope) or test(shell_isolation_defaults_term_to_dumb) or test(model_and_user_shells_share) or test(protected_pager)'
+cargo nextest run -p dpc-tau-ext-shell -E 'test(non_interactive_pager) or test(shell_isolation_normalizes_inherited_terminal_preferences) or test(model_and_user_shells_share) or test(protected_pager)'
 ```
 
-Then verify the live surfaces. Configure every listed variable to a distinct
-hostile value under `extensions.core-shell.config.shell.extra_env`, configure
-`TERM: tau-verification-term`, restart Tau, and run this exact command once
-through an exposed model `shell` / `exec_command` and once as user
-`!instance <command>` (replace `instance` with the explicitly selected configured
-shell instance; no default executor is inferred):
+Use this probe through an exposed model `shell` / `exec_command`, and through
+both `!instance` and `!!instance` with an agent selected. Use the configured
+shell instance name; no default executor is inferred.
 
 ```sh
-printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
-  "$PAGER" "$GIT_PAGER" "$GH_PAGER" "$JJ_PAGER" "$SYSTEMD_PAGER" \
-  "$NEXTEST_PAGER" "$TERM" "$MANPAGER" "$BAT_PAGER"
+printf '%s\n' "PAGER=$PAGER" "GIT_PAGER=$GIT_PAGER" "GH_PAGER=$GH_PAGER" \
+  "JJ_PAGER=$JJ_PAGER" "SYSTEMD_PAGER=$SYSTEMD_PAGER" "NEXTEST_PAGER=$NEXTEST_PAGER" \
+  "MANPAGER=$MANPAGER" "BAT_PAGER=$BAT_PAGER" "TERM=$TERM" \
+  "LESS=${LESS-unset}" "COLUMNS=${COLUMNS-unset}" "LINES=${LINES-unset}" \
+  "COLORTERM=${COLORTERM-unset}" "CLICOLOR_FORCE=${CLICOLOR_FORCE-unset}" \
+  "FORCE_COLOR=${FORCE_COLOR-unset}" "CARGO_TERM_COLOR=${CARGO_TERM_COLOR-unset}"
 ```
 
-Both surfaces must print six `cat` values, the configured TERM, and the two
-ordinary tool-specific values in that order.
+With defaults and the exported variables above, expect eight `cat` values,
+`TERM=dumb`, and `unset` for the remaining variables. Then configure distinct
+values for each checked variable in `shell.extra_env` and re-run the probe.
+Only the six protected pager values should still be `cat`.
 
 With an agent selected, compare `!instance command` with `!!instance command`.
 Both show the invocation above plain output in observed read order, with status

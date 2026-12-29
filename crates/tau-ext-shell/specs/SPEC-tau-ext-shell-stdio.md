@@ -8,20 +8,26 @@ prompt implementation owns it.
 
 ## Contract
 
-Agent shell tools and user \`!\`/\`!!\` commands use the same standard streams.
+Agent shell tools and user `!`/`!!` commands use the same standard streams.
 On Linux, Android and macOS, direct stdout is a 120-column, 40-row PTY with
 output translation disabled when available. If PTY setup fails or the platform
 does not support it, use a stdout pipe. Stderr is
 always a separate pipe and stdin reads EOF from the null device. The PTY
 does not provide input or become a controlling terminal on Unix.
 
-Use \`TERM=dumb\` by default to suppress terminal capabilities without hiding
-the stdout TTY; \`shell.extra_env\` can override it. Apply the common pager
-defaults after ordinary environment overrides unless
-\`shell.non_interactive_pager\` is false. These are defaults for cooperating
-programs, not a guarantee that nothing pages. Use an application's no-pager
-flag when needed; older nextest versions can ignore pager environment
-variables.
+Set `TERM=dumb`, `NO_COLOR=1` and `CLICOLOR=0`, and clear inherited
+`COLUMNS`, `LINES`, `COLORTERM`, `CLICOLOR_FORCE`, `FORCE_COLOR` and
+`CARGO_TERM_COLOR` before applying `shell.extra_env`. Inherited size settings
+can hide the PTY geometry; inherited force-color settings can override
+no-color defaults.
+
+With the pager policy enabled, clear inherited `LESS` and default `MANPAGER`
+and `BAT_PAGER` to `cat` before `shell.extra_env`; set the common protected
+pager variables to `cat` afterward. Disabling that policy preserves inherited
+pager settings unless explicitly overridden. Shell startup files and
+command-local settings can still change the environment, and tools can ignore
+the pager variables. Use a tool's no-pager option when needed, including with
+older nextest.
 
 ## Why stdout alone is a terminal
 
@@ -32,10 +38,10 @@ instead of repeating the path on every line. Comparisons of real commands
 found that the wider terminal reduced diff-summary clipping and that common
 Jujutsu commands still behaved normally. Diagnostic tables can still clip,
 some commands can still emit escapes, and some tools refuse binary output to
-a terminal even with \`TERM=dumb\`.
+a terminal even with `TERM=dumb`.
 
 For machine-oriented use, redirect stdout or put the command upstream of a
-pipe. Piping to \`cat\` is enough to change what the upstream command sees;
+pipe. Piping to `cat` is enough to change what the upstream command sees;
 preserve its exit status separately if it matters. Tau does not rewrite
 commands or change pipeline semantics.
 

@@ -744,7 +744,7 @@ fn shell_agent_hint_subprocess() {
 }
 
 /// Ensures the protected overlay wins over both inherited and ordinary
-/// configured values while preserving TERM and unrelated pager variables.
+/// configured values while honoring explicit TERM, MANPAGER and BAT_PAGER.
 #[test]
 fn non_interactive_pager_overlay_has_final_precedence_and_narrow_scope() {
     let config: ShellConfig = serde_json::from_value(serde_json::json!({
@@ -761,36 +761,100 @@ fn non_interactive_pager_overlay_has_final_precedence_and_narrow_scope() {
         }
     }))
     .expect("parse shell config");
-    let mut command = config.command_for(
-        "printf '%s\\n' \"$PAGER\" \"$GIT_PAGER\" \"$GH_PAGER\" \
-         \"$SYSTEMD_PAGER\" \"$TERM\" \"$JJ_PAGER\" \"$MANPAGER\" \"$BAT_PAGER\" \"$NEXTEST_PAGER\"",
-    );
-    command
-        .env("PAGER", "inherited-pager")
-        .env("GIT_PAGER", "inherited-git-pager");
-    config.apply_environment(&mut command, ShellCommandOrigin::Agent);
+    for (explicit, manpager, bat_pager) in [
+        (false, "cat", "cat"),
+        (true, "configured-man-pager", "configured-bat-pager"),
+    ] {
+        let mut config = config.clone();
+        if !explicit {
+            config.extra_env.remove("MANPAGER");
+            config.extra_env.remove("BAT_PAGER");
+        }
+        let mut command = config.command_for(
+            "printf '%s\\n' \"$PAGER\" \"$GIT_PAGER\" \"$GH_PAGER\" \"$SYSTEMD_PAGER\" \
+             \"$TERM\" \"$JJ_PAGER\" \"$MANPAGER\" \"$BAT_PAGER\" \"$NEXTEST_PAGER\" \"${LESS-unset}\"",
+        );
+        command
+            .env("PAGER", "inherited-pager")
+            .env("GIT_PAGER", "inherited-git-pager")
+            .env("MANPAGER", "inherited-man-pager")
+            .env("BAT_PAGER", "inherited-bat-pager")
+            .env("LESS", "--quit-if-one-screen --RAW-CONTROL-CHARS --no-init");
+        config.apply_environment(&mut command, ShellCommandOrigin::Agent);
 
-    let output = command.output().expect("run environment probe");
-    assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "cat\ncat\ncat\ncat\ntau-term\ncat\nconfigured-man-pager\nconfigured-bat-pager\ncat\n"
-    );
+        let output = command.output().expect("run environment probe");
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("cat\ncat\ncat\ncat\ntau-term\ncat\n{manpager}\n{bat_pager}\ncat\nunset\n")
+        );
+    }
 }
 
-/// Ensures an inherited terminal type does not leak into a noninteractive
-/// shell.
+/// Shell defaults ignore inherited terminal presentation preferences while
+/// allowing an explicit config to set them.
 #[test]
-fn shell_isolation_defaults_term_to_dumb() {
-    let config = ShellConfig::default();
-    let mut command = config.command_for("printf '%s' \"$TERM\"");
-    command.env("TERM", "inherited-test-term");
-    apply_command_isolation(&mut command);
-    config.apply_environment(&mut command, ShellCommandOrigin::Agent);
+fn shell_isolation_normalizes_inherited_terminal_preferences() {
+    let cleared = [
+        "COLORTERM",
+        "COLUMNS",
+        "LINES",
+        "CLICOLOR_FORCE",
+        "FORCE_COLOR",
+        "CARGO_TERM_COLOR",
+    ];
+    let test_vars = ["TERM", "NO_COLOR", "CLICOLOR"]
+        .into_iter()
+        .chain(cleared)
+        .map(|name| format!("\"${{{name}-unset}}\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for (explicit, expected) in [
+        (
+            false,
+            [
+                "dumb", "1", "0", "unset", "unset", "unset", "unset", "unset", "unset",
+            ],
+        ),
+        (
+            true,
+            [
+                "xterm",
+                "custom",
+                "custom",
+                "truecolor",
+                "90",
+                "25",
+                "1",
+                "1",
+                "always",
+            ],
+        ),
+    ] {
+        let config = if explicit {
+            serde_json::from_value(serde_json::json!({
+                "extra_env": {
+                    "TERM": "xterm", "NO_COLOR": "custom", "CLICOLOR": "custom",
+                    "COLORTERM": "truecolor", "COLUMNS": "90", "LINES": "25",
+                    "CLICOLOR_FORCE": "1", "FORCE_COLOR": "1", "CARGO_TERM_COLOR": "always"
+                }
+            }))
+            .expect("parse explicit terminal preferences")
+        } else {
+            ShellConfig::default()
+        };
+        let mut command = config.command_for(&format!("printf '%s\\n' {test_vars}"));
+        for name in ["TERM", "NO_COLOR", "CLICOLOR"].into_iter().chain(cleared) {
+            command.env(name, "inherited");
+        }
+        apply_command_isolation(&mut command);
+        config.apply_environment(&mut command, ShellCommandOrigin::Agent);
 
-    let output = command.output().expect("run inherited TERM probe");
-    assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "dumb");
+        let output = command.output().expect("run terminal environment probe");
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).expect("UTF-8 probe output");
+        assert_eq!(stdout.lines().collect::<Vec<_>>(), expected);
+    }
 }
 
 /// Ensures the documented opt-out is explicit and leaves ordinary
@@ -807,15 +871,20 @@ fn non_interactive_pager_opt_out_preserves_configured_environment() {
         }
     }))
     .expect("parse shell config");
-    let mut command =
-        config.command_for("printf '%s\\n' \"$PAGER\" \"$GIT_PAGER\" \"$NEXTEST_PAGER\" \"$TERM\"");
+    let mut command = config.command_for(
+        "printf '%s\\n' \"$PAGER\" \"$GIT_PAGER\" \"$NEXTEST_PAGER\" \"$TERM\" \"${LESS-unset}\" \"$MANPAGER\" \"$BAT_PAGER\"",
+    );
+    command
+        .env("LESS", "--quit-if-one-screen")
+        .env("MANPAGER", "inherited-man-pager")
+        .env("BAT_PAGER", "inherited-bat-pager");
     config.apply_environment(&mut command, ShellCommandOrigin::Agent);
 
     let output = command.output().expect("run opt-out probe");
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "custom-pager\ncustom-git-pager\ncustom-nextest-pager\ncustom-term\n"
+        "custom-pager\ncustom-git-pager\ncustom-nextest-pager\ncustom-term\n--quit-if-one-screen\ninherited-man-pager\ninherited-bat-pager\n"
     );
 }
 
