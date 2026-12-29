@@ -1,6 +1,6 @@
 //! Indexed append storage for lifetime agent projections.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map};
 use std::ops::{Index, IndexMut};
 
 use crate::semantic_persistence::fold_memory::btree_growth;
@@ -147,7 +147,7 @@ impl<T> IndexMut<usize> for Paged<T> {
 /// Ordered traversal of the adopted prefix and appended pages.
 pub(crate) type Iter<'a, T> = std::iter::Chain<
     std::slice::Iter<'a, T>,
-    std::iter::Flatten<std::collections::btree_map::Values<'a, usize, Vec<T>>>,
+    std::iter::Flatten<btree_map::Values<'a, usize, Vec<T>>>,
 >;
 impl<'a, T> IntoIterator for &'a Paged<T> {
     type Item = &'a T;

@@ -3,6 +3,7 @@
 //! start.
 use super::interception::{ConversationHeadSync, PeerPublicationContext, PublicationOutcomeOwners};
 use super::*;
+use crate::extension::ExtensionState;
 
 /// At most one extra approved payload per harness under global queue pressure.
 pub(super) struct RetainedToolStart {
@@ -143,9 +144,10 @@ impl Harness {
                 .get(call)
                 != r.provider.as_ref()
             || r.provider.as_ref().is_some_and(|id| {
-                self.extensions.entries.get(id).is_none_or(|entry| {
-                    entry.state == crate::extension::ExtensionState::Disconnected
-                })
+                self.extensions
+                    .entries
+                    .get(id)
+                    .is_none_or(|entry| entry.state == ExtensionState::Disconnected)
             })
         {
             self.reject_invalid_start(&r.context);

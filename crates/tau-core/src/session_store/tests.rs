@@ -425,13 +425,14 @@ fn session_growth_and_resume_fit_a_small_admission_pool() {
     ] {
         let owner = Arc::new(
             SemanticPersistenceOwner::new(crate::PersistenceCapacity {
-                max_frames: 4096,
+                max_frames: 512,
                 max_streams: 4,
                 max_bytes: 2 * 1024 * 1024,
             })
             .expect("bounded owner"),
         );
-        let mut store = SessionStore::open_managed(tmp.path(), owner).expect("managed store");
+        let mut store =
+            SessionStore::open_managed(tmp.path(), owner.clone()).expect("managed store");
         store.prepare_session(session, mode).expect("prepare");
         if let Some((ordinary, restore)) = live.take() {
             assert_eq!(store.session_events(session).expect("ordinary"), ordinary);
@@ -440,19 +441,26 @@ fn session_growth_and_resume_fit_a_small_admission_pool() {
                 restore
             );
         }
-        for seq in range {
-            let at = UnixMicros::new(seq);
-            store
-                .append_session_event_at(session, None, delivered_message("small"), at)
-                .expect("normal append");
-            store
-                .append_session_restore_event_at(
-                    session,
-                    None,
-                    restore_request(&seq.to_string()),
-                    at,
-                )
-                .expect("restore append");
+        // Test projection growth, not whether the worker can keep pace.
+        // Keep a bounded batch outstanding even on the slowest writer.
+        for batch in range.clone().step_by(128) {
+            owner.pause_frame_writes_for_test(true);
+            for seq in batch..(batch + 128).min(range.end) {
+                let at = UnixMicros::new(seq);
+                store
+                    .append_session_event_at(session, None, delivered_message("small"), at)
+                    .expect("normal append");
+                store
+                    .append_session_restore_event_at(
+                        session,
+                        None,
+                        restore_request(&seq.to_string()),
+                        at,
+                    )
+                    .expect("restore append");
+            }
+            owner.pause_frame_writes_for_test(false);
+            owner.wait_for_fixture_durability().expect("drain batch");
         }
         live = Some((
             store.session_events(session).expect("ordinary"),

@@ -1,6 +1,7 @@
 //! Managed accepted-record residency; filesystem reads belong to the caller's
 //! worker.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use tau_proto::AgentId;
@@ -62,9 +63,9 @@ impl AgentStore {
                 Records::Managed(&projection.history.records),
             ));
         }
-        self.ephemeral_events.get(agent).map(|events| {
-            AgentEventHistory(Records::Contiguous(std::borrow::Cow::Borrowed(events)))
-        })
+        self.ephemeral_events
+            .get(agent)
+            .map(|events| AgentEventHistory(Records::Contiguous(Cow::Borrowed(events))))
     }
 
     /// Takes a blocking, non-mutating full accepted-history snapshot for test
