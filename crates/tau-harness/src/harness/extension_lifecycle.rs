@@ -1389,6 +1389,7 @@ impl Harness {
             .peer_internal_tool_agents
             .remove(call_id);
         self.tool_routing.tool_runtime.tool_agents.remove(call_id);
+        self.discard_retained_start(call_id);
         self.tool_routing.tool_runtime.pending_tools.remove(call_id);
         self.tool_routing
             .tool_runtime

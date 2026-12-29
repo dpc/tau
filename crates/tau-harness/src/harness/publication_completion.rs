@@ -353,6 +353,7 @@ impl Harness {
 
     /// Wake every publication owner retained by temporary admission pressure.
     pub(super) fn handle_publication_capacity_ready(&mut self) {
+        self.wake_retained_start();
         self.resume_capacity_blocked_provider_retries();
         if self.session_runtime.retry_timer_presets
             && let Some(main) = self.main_agent_id().cloned()
@@ -3976,6 +3977,7 @@ impl Harness {
         }
         if let Event::ToolCancelRequest(cancel) = event {
             use crate::codemode::CancelledWork;
+            self.cancel_retained_start(&cancel.target_call_id);
             match self.runtime_io.codemode.cancel(&cancel.target_call_id) {
                 Some(CancelledWork::Queued(owner)) => {
                     self.settle_exec(

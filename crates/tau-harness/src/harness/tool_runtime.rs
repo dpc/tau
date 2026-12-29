@@ -184,6 +184,8 @@ pub(super) struct ExecChildOwner {
 pub(crate) struct ToolRuntimeState {
     /// The live agent call whose successful terminal authorizes shutdown.
     pub(super) agent_shutdown_call: Option<ToolCallId>,
+    /// One approved tool start parked until capacity returns or its deadline.
+    pub(super) retained_start: Option<Box<super::retained_tool_start::RetainedToolStart>>,
     /// Live harness-owned cancellation schedules and publication custody.
     pub(super) cancellation: super::tool_cancellation::ToolCancellationRuntime,
     /// Monotonic reminder progress for live, agent-owned invocations only.

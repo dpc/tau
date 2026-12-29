@@ -12,6 +12,8 @@ use std::collections as path_std_collections;
 #[cfg(test)]
 mod tests;
 
+mod event_history;
+use event_history::EventHistory;
 mod peer_lane_store;
 #[cfg(test)]
 mod record_bound_tests;
@@ -612,11 +614,11 @@ struct ManagedSessionProjection {
     /// Full durable fold only when a fresh runtime hides a predecessor.
     cumulative_membership: Option<SessionMembership>,
     /// Same-daemon ordinary replay, including asynchronous suffix.
-    events: Vec<PersistedSessionEvent>,
+    events: EventHistory,
     /// Predecessor prefix hidden only from a fresh runtime's ordinary replay.
     hidden_predecessor_events: Vec<PersistedSessionEvent>,
     /// Same-daemon restore replay, including asynchronous suffix.
-    restore_events: Vec<PersistedSessionEvent>,
+    restore_events: EventHistory,
     /// Durable restore sequence cursor, independent of fresh-runtime
     /// visibility.
     restore_next_seq: PersistedSessionEventSeq,
@@ -877,12 +879,12 @@ impl SessionStore {
                 previous_timer_stop: prepared.previous_timer_stop,
                 membership,
                 cumulative_membership,
-                events,
+                events: events.into(),
                 hidden_predecessor_events,
                 restore_events: if fresh_runtime {
-                    Vec::new()
+                    EventHistory::default()
                 } else {
-                    prepared.restore_events
+                    prepared.restore_events.into()
                 },
                 restore_next_seq,
                 meta: prepared.meta,
@@ -1246,7 +1248,7 @@ impl SessionStore {
         }
         let session_id = validate_session_id(session_id)?;
         if let Some(projection) = self.managed.get(&session_id) {
-            return Ok(projection.events.clone());
+            return Ok(projection.events.snapshot());
         }
         let events = load_session_events(&self.session_dir(&session_id).join("events.cbor"))?;
         SessionMembership::try_from_events(session_id, &events)?;
@@ -1430,7 +1432,7 @@ impl SessionStore {
         }
         let session_id = validate_session_id(session_id)?;
         if let Some(projection) = self.managed.get(&session_id) {
-            return Ok(projection.restore_events.clone());
+            return Ok(projection.restore_events.snapshot());
         }
         let path = self.session_dir(&session_id).join("restore-events.cbor");
         if !path.exists() {
@@ -1454,19 +1456,13 @@ impl SessionStore {
     pub fn lock_and_recover_session_restore_events(
         &mut self,
         session_id: &str,
-    ) -> Result<&[PersistedSessionEvent], SessionStoreError> {
+    ) -> Result<(), SessionStoreError> {
         self.require_mutation_authority()?;
         let sid = validate_session_id(session_id)?;
-        if self.persistence_owner.is_some() {
-            if !self.managed.contains_key(&sid) {
-                self.prepare_session(session_id, SessionPreparationMode::Resume)?;
-            }
-            return Ok(self
-                .managed
-                .get(&sid)
-                .map_or(&[], |projection| projection.restore_events.as_slice()));
+        if self.persistence_owner.is_some() && !self.managed.contains_key(&sid) {
+            self.prepare_session(session_id, SessionPreparationMode::Resume)?;
         }
-        Ok(self.restore_events.get(&sid).map_or(&[], Vec::as_slice))
+        Ok(())
     }
 
     /// Returns the storage root for session event containers.
@@ -1548,17 +1544,20 @@ impl SessionStore {
     pub fn ephemeral_session_events(&self, id: &SessionId) -> Option<&[PersistedSessionEvent]> {
         self.mode
             .is_ephemeral()
-            .then(|| self.loaded_session_events(id))
+            .then(|| self.ephemeral_events.get(id).map_or(&[][..], Vec::as_slice))
     }
 
     /// Borrow the current runtime's ordinary replay window without disk I/O or
     /// copying the journal. Excludes any predecessor hidden by a fresh binding.
-    pub fn loaded_session_events(&self, id: &SessionId) -> &[PersistedSessionEvent] {
+    pub fn loaded_session_events(
+        &self,
+        id: &SessionId,
+    ) -> impl DoubleEndedIterator<Item = &PersistedSessionEvent> + Clone {
         self.managed
             .get(id)
-            .map(|p| p.events.as_slice())
-            .or_else(|| self.ephemeral_events.get(id).map(Vec::as_slice))
-            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|p| p.events.iter())
+            .chain(self.ephemeral_session_events(id).unwrap_or_default())
     }
 
     /// Returns the canonical binding even when same-ID New hides prior
@@ -2064,14 +2063,16 @@ fn managed_session_append_charge(
     record: &PersistedSessionEvent,
     restore: bool,
 ) -> usize {
-    use crate::semantic_persistence::fold_memory::vec_growth;
     if restore {
-        return vec_growth(&projection.restore_events, 1);
+        return projection.restore_events.append_charge();
     }
-    let charge = vec_growth(&projection.events, 1).saturating_add(membership_append_charge(
-        &projection.membership,
-        &record.event,
-    ));
+    let charge = projection
+        .events
+        .append_charge()
+        .saturating_add(membership_append_charge(
+            &projection.membership,
+            &record.event,
+        ));
     match &projection.cumulative_membership {
         Some(full) => charge.saturating_add(membership_append_charge(full, &record.event)),
         None => charge,

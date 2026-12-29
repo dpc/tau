@@ -148,6 +148,7 @@ pub(super) fn intercept_start(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
         TestProtocolItem::Message(TestMessage::Intercept(Intercept {
             selectors: vec![
                 EventSelector::Exact(tau_proto::EventName::TOOL_STARTED),
+                EventSelector::Exact(tau_proto::EventName::TOOL_CANCEL_REQUEST),
                 EventSelector::Exact(tau_proto::EventName::PROVIDER_TOOL_ERROR),
             ],
             priority: InterceptionPriority::new(0),
@@ -277,6 +278,146 @@ fn dropped_ordinary_start_settles_after_provider_error() {
                 .filter(|(_, e)| !matches!(e, Event::ToolRequest(_)))
                 .count(),
             2
+        );
+    }
+}
+
+/// Rejected restore admission has no executor. Exercise both real dispatch
+/// targets through interception and force the terminal itself to back up.
+#[test]
+fn refused_tool_start_retries_only_before_delivery() {
+    use super::tool_terminal::recover_terminal_capacity;
+    use crate::harness::tests::dispatch::{provider_tool_response, tool_error};
+
+    for (name, action) in [
+        ("slow", "recover"),
+        ("slow", "cancel"),
+        ("slow", "disconnect"),
+        ("slow", "full"),
+        ("wait", "timeout"),
+    ] {
+        let tmp = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        let owner = connect_ready_configured_extension(
+            &mut h,
+            "owner",
+            "configured-owner",
+            tau_proto::ClientKind::Tool,
+        );
+        register_tool(&mut h, "owner", "slow");
+        let sink = intercept_start(&mut h);
+        let call = "blocked-start";
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("call tool".to_owned()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        h.handle_provider_response_finished(provider_tool_response(
+            &prompt,
+            call,
+            name,
+            CborValue::Map(vec![]),
+        ))
+        .expect("model call");
+        assert!(matches!(
+            intercepted_payload(&sink).0,
+            Event::ToolStarted(_)
+        ));
+        sink.lock().expect("interceptor sink").clear();
+        reject_semantic_admissions(&h, 1000);
+        reply_start(&mut h, InterceptAction::Pass(None));
+        let end = h.retained_start_deadline().expect("waiting for capacity");
+        let starts = || {
+            owner
+                .lock()
+                .expect("owner sink")
+                .iter()
+                .filter(|f| {
+                    f.frame
+                        .as_delivery()
+                        .is_some_and(|d| d.executable_tool_start().is_some())
+                })
+                .count()
+        };
+        assert_eq!(starts(), 0);
+        match action {
+            "recover" | "cancel" => {
+                let target = if action == "cancel" {
+                    call
+                } else {
+                    "unrelated"
+                };
+                h.publish_event(
+                    None,
+                    Event::ToolCancelRequest(tau_proto::ToolCancelRequest {
+                        target_call_id: target.into(),
+                    }),
+                );
+                assert!(matches!(
+                    intercepted_payload(&sink).0,
+                    Event::ToolCancelRequest(_)
+                ));
+                recover_terminal_capacity(&mut h);
+                assert_eq!(starts(), 0, "must not overtake a parked cancellation");
+                reply_start(&mut h, InterceptAction::Pass(None));
+                if action == "recover" {
+                    assert_eq!(starts(), 1, "idle drain must consume the earlier wake");
+                    h.handle_publication_capacity_ready();
+                    assert_eq!(starts(), 1);
+                    assert!(h.retained_start_deadline().is_none());
+                    continue;
+                }
+            }
+            "disconnect" => {
+                h.handle_disconnect(&crate::test_connection_id("owner"));
+                h.handle_publication_capacity_ready();
+            }
+            "full" => h.handle_publication_capacity_ready(),
+            "timeout" => h.process_runtime_deadlines_at(end),
+            _ => unreachable!(),
+        }
+        if action != "cancel" {
+            assert!(matches!(
+                intercepted_payload(&sink).0,
+                Event::ProviderToolError(_)
+            ));
+            reply_start(&mut h, InterceptAction::Pass(None));
+            assert!(
+                h.tool_routing
+                    .tool_runtime
+                    .retained_terminals
+                    .contains_key(call)
+            );
+        }
+        recover_terminal_capacity(&mut h);
+        assert!(h.retained_start_deadline().is_none());
+        assert!(!h.tool_routing.tool_runtime.pending_tools.contains_key(call));
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .execution
+                .tools_in_flight,
+            0
+        );
+        if action != "disconnect" {
+            h.handle_extension_event(
+                "owner",
+                TestProtocolItem::Event(Event::ToolErrorReported(tool_error(call, name, "late"))),
+            )
+            .expect("late report");
+        }
+        let family = committed_request_family(&h, call);
+        assert_eq!(starts(), 0);
+        assert!(
+            family
+                .iter()
+                .all(|(_, e)| !matches!(e, Event::ToolStarted(_)))
+        );
+        assert_eq!(
+            family
+                .iter()
+                .filter(|(_, e)| matches!(e, Event::ProviderToolError(_) | Event::ToolCancelled(_)))
+                .count(),
+            1,
+            "{family:?}"
         );
     }
 }

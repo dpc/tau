@@ -102,7 +102,8 @@ impl Harness {
             .session_runtime
             .store
             .loaded_session_events(&self.session_runtime.current_session_id);
-        for (i, r) in events.iter().enumerate().rev() {
+        let mut prior_events = events.clone().rev();
+        while let Some(r) = prior_events.next() {
             let Some(Some(a)) = next_on_key(&r.event, &r.event) else {
                 continue;
             };
@@ -110,9 +111,7 @@ impl Harness {
                 continue;
             }
             if a.generation.to_string() == id {
-                let prior = events[..i]
-                    .iter()
-                    .rev()
+                let prior = prior_events
                     .find_map(|p| next_on_key(&r.event, &p.event))
                     .flatten();
                 let changed = prior.is_some_and(|p| p.target == a.target);
@@ -127,8 +126,8 @@ impl Harness {
                 });
             }
             if removal_id(a.generation).to_string() == id {
-                let next = events[i + 1..]
-                    .iter()
+                let next = events
+                    .skip_while(|p| p.seq.get() <= r.seq.get())
                     .find_map(|p| next_on_key(&r.event, &p.event))?;
                 if next.is_some_and(|n| n.target == a.target) {
                     return None;

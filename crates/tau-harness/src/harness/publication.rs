@@ -2965,6 +2965,22 @@ impl Harness {
         let append_outcome = match append_result {
             Ok(append_outcome) => append_outcome,
             Err(error) => {
+                if let Event::ToolStarted(start) = &event {
+                    if matches!(
+                        &error,
+                        HarnessError::SessionStore(tau_core::SessionStoreError::Persistence(
+                            tau_core::PersistenceAdmissionError::Full
+                        ))
+                    ) && self.retain_full_tool_start(
+                        source,
+                        peer_context,
+                        sync_head_for.as_ref(),
+                        start,
+                    ) {
+                        return;
+                    }
+                    self.reject_invalid_start(peer_context);
+                }
                 if let Event::AgentMetadataSet(set) = &event {
                     self.reject_metadata_set(
                         peer_context.metadata_requester.as_deref(),

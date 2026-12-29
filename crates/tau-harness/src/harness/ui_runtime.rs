@@ -2794,6 +2794,7 @@ impl Harness {
 
         self.claim_waits_for_teardown(cid, to_cancel.iter().map(|target| &target.call_id));
         for target in to_cancel {
+            self.discard_retained_start(&target.call_id);
             // Background skill cancellation normally activates inference.
             // Let teardown publish its typed cancellation with a passive
             // notice (or none on unload), even if the request commits inline.

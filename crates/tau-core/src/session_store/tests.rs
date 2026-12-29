@@ -362,12 +362,12 @@ fn long_session_history_keeps_incremental_normal_and_restore_admission() {
         let sid = SessionId::parse("session-1").expect("session");
         let first_payload = |store: &SessionStore| {
             let projection = &store.managed[&sid];
-            let records = if mode == SessionPreparationMode::New {
-                &projection.hidden_predecessor_events
+            let first = if mode == SessionPreparationMode::New {
+                &projection.hidden_predecessor_events[0]
             } else {
-                &projection.events
+                projection.events.iter().next().expect("seed history")
             };
-            match &records[0].event {
+            match &first.event {
                 Event::MessageDelivered(message) => message.text.as_ptr(),
                 _ => unreachable!("seeded message"),
             }
@@ -408,6 +408,71 @@ fn long_session_history_keeps_incremental_normal_and_restore_admission() {
             .expect("restore replay")
             .len(),
         2
+    );
+}
+
+/// Growing either inline record vector past 1024 events used to exceed this
+/// entire pool even when the worker was idle. Cross that boundary, resume
+/// with no spare capacity, then compare both live windows with cold replay.
+#[test]
+fn session_growth_and_resume_fit_a_small_admission_pool() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let session = "session-1";
+    let mut live = None;
+    for (mode, range) in [
+        (SessionPreparationMode::New, 0..1024),
+        (SessionPreparationMode::Resume, 1024..1090),
+    ] {
+        let owner = Arc::new(
+            SemanticPersistenceOwner::new(crate::PersistenceCapacity {
+                max_frames: 4096,
+                max_streams: 4,
+                max_bytes: 2 * 1024 * 1024,
+            })
+            .expect("bounded owner"),
+        );
+        let mut store = SessionStore::open_managed(tmp.path(), owner).expect("managed store");
+        store.prepare_session(session, mode).expect("prepare");
+        if let Some((ordinary, restore)) = live.take() {
+            assert_eq!(store.session_events(session).expect("ordinary"), ordinary);
+            assert_eq!(
+                store.session_restore_events(session).expect("restore"),
+                restore
+            );
+        }
+        for seq in range {
+            let at = UnixMicros::new(seq);
+            store
+                .append_session_event_at(session, None, delivered_message("small"), at)
+                .expect("normal append");
+            store
+                .append_session_restore_event_at(
+                    session,
+                    None,
+                    restore_request(&seq.to_string()),
+                    at,
+                )
+                .expect("restore append");
+        }
+        live = Some((
+            store.session_events(session).expect("ordinary"),
+            store.session_restore_events(session).expect("restore"),
+        ));
+        store
+            .release_session(session, Duration::from_secs(5))
+            .expect("release");
+    }
+    let cold = SessionStore::open(tmp.path()).expect("cold");
+    let (ordinary, restore) = live.expect("live windows");
+    assert_eq!(ordinary.len(), 1090);
+    assert_eq!(restore.len(), 1090);
+    assert_eq!(
+        cold.session_events(session).expect("cold ordinary"),
+        ordinary
+    );
+    assert_eq!(
+        cold.session_restore_events(session).expect("cold restore"),
+        restore
     );
 }
 

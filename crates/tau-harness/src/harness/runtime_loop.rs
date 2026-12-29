@@ -937,6 +937,7 @@ impl Harness {
             let discovery = self.next_discovery_refresh_deadline();
             let recall = self.next_compaction_recall_deadline();
             let turn_release = self.next_turn_release_deadline();
+            let start = self.retained_start_deadline();
             let provider_retry = self.next_provider_retry_deadline();
             let preview = self
                 .prompt_coordination
@@ -958,6 +959,7 @@ impl Harness {
                 discovery,
                 recall,
                 provider_retry,
+                start,
             ]
             .into_iter()
             .flatten()
@@ -1007,6 +1009,8 @@ impl Harness {
                 self.process_discovery_refresh_deadlines(deadline);
             } else if recall == Some(deadline) {
                 self.expire_compaction_recall(deadline);
+            } else if start == Some(deadline) {
+                self.resolve_retained_start(now);
             } else if provider_retry == Some(deadline) {
                 self.process_provider_retry_deadlines(deadline);
                 break;
@@ -1033,6 +1037,7 @@ impl Harness {
             self.next_cache_refresh_deadline(),
             self.next_discovery_refresh_deadline(),
             self.next_compaction_recall_deadline(),
+            self.retained_start_deadline(),
             self.next_provider_retry_deadline(),
             self.prompt_coordination
                 .context_discovery

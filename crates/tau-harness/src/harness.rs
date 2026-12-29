@@ -1823,6 +1823,7 @@ mod publication_state;
 mod reactive_context_recovery_reducer;
 mod response_continuation;
 mod response_trailer;
+mod retained_tool_start;
 mod retained_tool_terminal;
 mod retired_agent_storage;
 mod runtime_io_state;

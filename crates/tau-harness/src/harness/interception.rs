@@ -357,6 +357,8 @@ pub(crate) struct PeerPublicationContext {
     pub(super) report_route: Option<Arc<super::message_routing::ReportRoute>>,
     /// Preserve direct native intent across delayed interception.
     pub(super) start_guard: Option<StartGuard>,
+    /// A capacity retry cannot park the same approved start again.
+    pub(super) retrying_start: bool,
     /// Private nested-tool authority carried by only this original request.
     pub(super) exec: Option<Arc<super::codemode_routing::ExecPublication>>,
     /// Exact explicit membership handoff; absence conveys no writer authority.
@@ -4031,6 +4033,7 @@ impl Harness {
             metadata_requester,
             derived_agent_observation,
             report_route,
+            retrying_start: false,
             start_guard: match &event {
                 Event::ToolStarted(start)
                     if start
@@ -4848,6 +4851,7 @@ impl Harness {
     /// start commits and acknowledges every covered selected-branch watermark;
     /// a rejected successor therefore remains retryable.
     pub(crate) fn drain_publish_idle_dispatches(&mut self) {
+        self.resolve_retained_start(Instant::now());
         self.drain_retry_ready_discovery_installs();
         self.drain_publish_idle_dispatches_for(None);
     }
