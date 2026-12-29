@@ -2022,13 +2022,17 @@ tau message --wait-response 'SESSION/@AGENT' \
             <p>You don’t need a separate binary to try code mode. Enable it in
               a profile and grant <code>exec</code> to the roles that need it.
               This tool is separate from the <code>tau exec</code> command.</p>
+            <p>You can name the profile anything. Set <code>codemode: true</code>
+              for exclusive Python code mode. To try experimental Scheme for all
+              models, use one exclusive rule with <code>interpreter: scheme</code>
+              and no model filter.</p>
             <a href="https://github.com/dpc/tau/blob/master/docs/codemode.md">Set up code mode &rarr;</a></div>
-          <div class="feature-example"><p>harness.yaml &middot; Python code mode profile</p><pre><code class="language-yaml"><span class="yaml-key">profiles</span>:
-  <span class="yaml-key">python</span>:
+          <div class="feature-example"><p>harness.yaml &middot; Code mode profile</p><pre><code class="language-yaml"><span class="yaml-key">profiles</span>:
+  <span class="yaml-key">code</span>:
     <span class="yaml-key">codemode</span>: <span class="yaml-boolean">true</span>
 
 <span class="yaml-comment"># Grant exec to the roles that need it.</span>
-<span class="yaml-comment"># tau --profile python</span></code></pre></div>
+<span class="yaml-comment"># tau --profile code</span></code></pre></div>
         </div>
       </details>
       <details class="feature-detail">

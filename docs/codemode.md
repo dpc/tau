@@ -13,15 +13,16 @@ To enable code mode in selected sessions, add this harness profile:
 
 ```yaml
 profiles:
-  python:
+  code:
     codemode: true
 ```
 
-Start Tau with `tau --profile python`. Add `exec` to `enable_tools` for each
-role that needs it.
+Start Tau with `tau --profile code`. You can choose any profile name.
+Set `codemode: true` to select exclusive Python code mode. Add `exec`
+to `enable_tools` for each role that needs it.
 
 Set `codemode` at the top level or in a profile. For routine use, choose
-standard tools (`false`) or exclusive code mode (`true`). The scalar settings
+standard tools (`false`) or exclusive Python code mode (`true`). The scalar settings
 work as follows:
 
 - `false` (default): Use standard tools only. Extensions can register the name
@@ -64,6 +65,19 @@ after a tool call keeps its original model and code mode. After a restart, Tau
 keeps the recovered model and selects its code mode using the new startup policy.
 
 ## Experimental Scheme
+
+To use experimental Scheme in exclusive mode for every model in the example
+profile, replace the `codemode` value with a single rule and omit the `model`
+filter:
+
+```yaml
+profiles:
+  code:
+    codemode:
+      - {mode: exclusive, interpreter: scheme}
+```
+
+Start Tau with the same `tau --profile code` command.
 
 Each rule can specify `interpreter: python` (default) or `interpreter: scheme`.
 Scalar policies use Python. A live continuation keeps its interpreter.
