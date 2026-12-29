@@ -1409,7 +1409,7 @@ fn submitted_prompt_parsing_borrows_raw_text_without_changing_styled_output() {
                 let expected = crate::markdown_render::markdown_prompt_block_with_osc8(
                     &theme,
                     tau_themes::names::USER_PROMPT,
-                    format!("{} ", renderer.resources.submitted_prompt_symbol),
+                    renderer.resources.markers.submitted_prompt.clone(),
                     &previous_parser_input,
                     osc8_links,
                 );
@@ -5116,19 +5116,13 @@ fn selected_agent_messages_show_only_the_remote_endpoint() {
     let inbound = received_agent_message("worker", None, "manager", "inbound body");
     assert_eq!(
         block_text(&renderer.render_agent_message_block(&inbound)),
-        format!(
-            "{}Message from @worker (implementation):\ninbound body",
-            crate::transcript_markers::MESSAGE
-        )
+        "■ Message from @worker (implementation):\ninbound body"
     );
 
     let outbound = agent_message("manager", "worker", "outbound body");
     assert_eq!(
         block_text(&renderer.render_agent_message_block(&outbound)),
-        format!(
-            "{}Message to @worker (implementation):\noutbound body",
-            crate::transcript_markers::MESSAGE
-        )
+        "■ Message to @worker (implementation):\noutbound body"
     );
 }
 
@@ -5330,10 +5324,7 @@ fn selected_inbound_message_matches_endpoints_with_session_scope() {
 
     assert_eq!(
         block_text(&renderer.render_agent_message_block(&inbound)),
-        format!(
-            "{}Message from remote-session/@same:\nremote body",
-            crate::transcript_markers::MESSAGE
-        )
+        "■ Message from remote-session/@same:\nremote body"
     );
 }
 
@@ -5349,10 +5340,7 @@ fn overview_messages_show_both_endpoint_task_labels() {
 
     assert_eq!(
         block_text(&renderer.render_agent_message_block(&message)),
-        format!(
-            "{}Message from @worker (implementation) to @manager (coordination):\npreserved body",
-            crate::transcript_markers::MESSAGE
-        )
+        "■ Message from @worker (implementation) to @manager (coordination):\npreserved body"
     );
 }
 
@@ -5405,10 +5393,7 @@ fn watch_work_status_renders_all_reportable_states() {
 
         assert_eq!(
             block_text(&renderer.render_agent_message_block(&event)),
-            format!(
-                "{}Status update from @worker (implementation): {symbol} {label} task",
-                crate::transcript_markers::STATUS_UPDATE
-            )
+            format!("▤ Status update from @worker (implementation): {symbol} {label} task")
         );
     }
 }

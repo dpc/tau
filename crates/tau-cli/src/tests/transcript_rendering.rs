@@ -2932,6 +2932,7 @@ fn compaction_lifecycle_notice_uses_info_style() {
     let theme = cli_test_theme();
     let lifecycle = render_harness_notice(
         &theme,
+        &crate::transcript_markers::TranscriptMarkers::test_default().notice,
         &tau_proto::HarnessNotice::diagnostic(
             tau_proto::notice_kind::HARNESS_NOTICE,
             "Starting compaction request cr-35-0 for reviewer-sOqj (ct-35)",
@@ -2977,7 +2978,11 @@ fn harness_notice_severity_selects_distinct_styles() {
             level,
             purpose: tau_proto::NoticePurpose::Alert,
         };
-        let rendered = render_harness_notice(&theme, &notice);
+        let rendered = render_harness_notice(
+            &theme,
+            &crate::transcript_markers::TranscriptMarkers::test_default().notice,
+            &notice,
+        );
         let spans = rendered.content.spans();
         assert_eq!(spans[0].style.fg, Some(color), "{level:?}");
         assert_eq!(spans[0].style.bold, bold, "{level:?}");
@@ -4328,6 +4333,7 @@ fn render_action_output_block_highlights_approval_ids_and_labels() {
     let theme = cli_test_theme();
     let block = render_action_output_block(
         &theme,
+        &crate::transcript_markers::TranscriptMarkers::test_default().notice,
         "Incoming approval 7\nstatus: pending\n8 account=personal folder=INBOX\n",
     );
     let spans = block.content.spans();
@@ -4366,7 +4372,12 @@ fn render_action_output_block_highlights_approval_ids_and_labels() {
 #[test]
 fn render_action_error_block_uses_action_error_styles() {
     let theme = cli_test_theme();
-    let block = render_action_error_block(&theme, "7", "invalid input");
+    let block = render_action_error_block(
+        &theme,
+        &crate::transcript_markers::TranscriptMarkers::test_default().notice,
+        "7",
+        "invalid input",
+    );
     let spans = block.content.spans();
     let id_style = tau_cli_term::resolve::resolve(&theme, tau_themes::names::ACTION_ID);
     let error_style = tau_cli_term::resolve::resolve(&theme, tau_themes::names::ACTION_ERROR);
@@ -6240,8 +6251,9 @@ fn cold_attach_notices_follow_resolved_transcript() {
                 ..Default::default()
             },
             Default::default(),
-            "◯".to_owned(),
-            "⬤".to_owned(),
+            std::sync::Arc::new(crate::transcript_markers::TranscriptMarkers::from_settings(
+                &tau_config::settings::CliSettings::built_in(),
+            )),
         );
         renderer.toggle_verbose_mode();
         let existing = matches!(target, InitialAttachTarget::Agent(_));
@@ -6338,4 +6350,155 @@ fn cold_attach_disconnect_publishes_pending_alerts() {
     renderer.handle_disconnect(Some("attach interrupted".into()));
     vt.wait_for_frame_containing_after(generation, "attach interrupted");
     assert!(vt.screen_contains(100, "invalid frontmatter in /repo/AGENTS.md"));
+}
+
+#[test]
+fn configured_markers_apply_to_live_and_replayed_transcripts() {
+    use tau_config::settings::{CliSettings, CliState, TauDirs};
+
+    let settings = CliSettings {
+        prompt_symbol: "queue>".into(),
+        submitted_prompt_symbol: "sent>".into(),
+        streaming_response_symbol: "stream>".into(),
+        response_symbol: "done>".into(),
+        thinking_symbol: "think>".into(),
+        message_symbol: "msg>".into(),
+        status_update_symbol: "state>".into(),
+        notice_symbol: "info>".into(),
+        ..CliSettings::built_in()
+    };
+    let markers = std::sync::Arc::new(crate::transcript_markers::TranscriptMarkers::from_settings(
+        &settings,
+    ));
+    let renderer = |handle| {
+        let mut renderer = EventRenderer::new_with_state(
+            handle,
+            tau_cli_term::CompletionData::new(),
+            cli_test_theme(),
+            CliState::default(),
+            TauDirs {
+                state_dir: None,
+                config_dir: None,
+            },
+            markers.clone(),
+        );
+        renderer.switch_agent(agent_id("main"));
+        renderer
+    };
+    let queued = Event::AgentPromptQueued(AgentPromptQueued {
+        text: "example question".into(),
+        agent_id: agent_id("main"),
+        message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
+    });
+    let submitted = Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
+        delayed: false,
+        inference_activation: true,
+        agent_id: agent_id("main"),
+        text: "example question".into(),
+        trusted_internal_spans: Vec::new(),
+        message_class: tau_proto::PromptMessageClass::User,
+        internal_kind: None,
+        originator: tau_proto::PromptOriginator::User,
+        submission_source: tau_proto::PromptSubmissionSource::HumanUi,
+        display_name: None,
+        ctx_id: None,
+    });
+    let created = Event::AgentPromptCreated(agent_prompt_created("sp-config", "s1"));
+    let update = Event::ProviderResponseUpdated(provider_response_delta_update(
+        test_agent_prompt_id("sp-config"),
+        "example answer",
+        Some("example reasoning".into()),
+        tau_proto::PromptOriginator::User,
+    ));
+    let finished = Event::ProviderResponseFinished(finished_response(
+        "sp-config",
+        vec![
+            ContextItem::ReasoningText(tau_proto::ReasoningTextItem {
+                kind: tau_proto::ReasoningTextKind::Summary,
+                text: "example reasoning".into(),
+            }),
+            assistant_message_item("example answer"),
+        ],
+    ));
+    let message = Event::MessageDelivered(tau_proto::MessageDelivered::new(
+        "bridge".parse().expect("publisher"),
+        tau_proto::MessageAgentTarget::new("main"),
+        tau_proto::MessageFactId::new("marker-message"),
+        tau_proto::MessageParty {
+            stable_id: "sender".into(),
+            display_name: None,
+            sender_auth: None,
+            sender_trust: None,
+        },
+        None,
+        "example external message",
+    ));
+    let notice = Event::HarnessNotice(tau_proto::HarnessNotice::alert(
+        tau_proto::notice_kind::HARNESS_NOTICE,
+        "example notice",
+        tau_proto::NoticeLevel::Warning,
+    ));
+    let initialized =
+        Event::HarnessAgentContextInitialized(tau_proto::HarnessAgentContextInitialized {
+            discovery_revision: 0,
+            discovery_refreshes: Vec::new(),
+            discovery_diagnostics: Vec::new(),
+            effective_skills: Vec::new(),
+            session_id: test_session_id("s1"),
+            agent_id: agent_id("main"),
+            agent_initialization_id: "main-init".parse().expect("initialization id"),
+            listed_skills: Vec::new(),
+            agents_files: Vec::new(),
+        });
+    let (_term, handle, vt) = setup(100, 24);
+    let mut live = renderer(handle.clone());
+    live.handle(&queued);
+    sync(&handle);
+    assert!(vt.screen_contains(100, "queue> example question (queued)"));
+    for event in [&submitted, &created, &update] {
+        live.handle(event);
+    }
+    sync(&handle);
+    assert!(vt.screen_contains(100, "stream> example answer"));
+    assert!(vt.screen_contains(100, "think> example reasoning"));
+    for event in [&finished, &message, &notice, &initialized] {
+        live.handle(event);
+    }
+    sync(&handle);
+
+    let (_replay_term, replay_handle, replay_vt) = setup(100, 24);
+    let mut replay = renderer(replay_handle.clone());
+    for (index, event) in [
+        &submitted,
+        &created,
+        &finished,
+        &message,
+        &notice,
+        &initialized,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        replay.handle_recorded_at(event, tau_proto::UnixMicros::new(index as u64 + 1));
+    }
+    sync(&replay_handle);
+    for transcript in [&vt, &replay_vt] {
+        for text in [
+            "sent> example question",
+            "done> example answer",
+            "think> example reasoning",
+            "msg> External `bridge` message from \"sender\":",
+            "info> example notice",
+            "state> initialized main",
+        ] {
+            assert!(
+                transcript.screen_contains(100, text),
+                "missing {text:?}: {:?}",
+                visible_lines(transcript, 100)
+            );
+        }
+        assert!(!transcript.screen_contains(100, "stream> example answer"));
+    }
 }

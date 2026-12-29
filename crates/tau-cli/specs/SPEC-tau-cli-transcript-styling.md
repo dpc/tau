@@ -83,12 +83,17 @@ tool payloads/results, shell output, structured watch records, status/progress
 lines, external message facts and source-aware prompts, and internal
 notices/diagnostics stay on their existing renderers.
 
-Transcript state markers distinguish message lifecycle at a glance. By default,
-submitted user prompts use `⬤`, while queued prompts and the currently composed
-prompt use `◯`; configured submitted and prompt symbols replace those respective
-defaults. Agent responses use `◇` while streaming and `◆` when complete.
-Prefix each visible thinking block with one `◈` in both live streaming and
-history.
+Submitted human prompts use `submitted_prompt_symbol` (default `⬤`).
+Queued prompts and the live prompt in ordinary editing or Helix Insert use
+`prompt_symbol` (default `◯`). The live prompt in Helix Normal uses
+`normal_prompt_symbol` (default `◌`), and the live prompt in Helix Select uses
+`select_prompt_symbol` (default `◍`). Both settings apply only to the live
+prompt.
+Rendering and cursor layout use the same mode-specific marker and its display
+width. Agent responses use `streaming_response_symbol` (default `◇`) while
+streaming and `response_symbol` (default `◆`) when complete. Prefix each
+visible thinking block once with `thinking_symbol` (default `◈`) in both
+live streaming and history.
 
 Built-in themes use normal weight for submitted user prompt text so Markdown
 strong text remains distinguishable. The submitted prompt marker retains its own
@@ -98,20 +103,23 @@ text with ANSI palette index 15 (bright white), not ordinary-white index 7 or
 bold promotion. Custom themes retain control of the `user.prompt` style,
 including any explicit foreground override.
 
-Fixed semantic transcript rows use category markers without rewriting their
-content: agent-to-agent and external messages use `■`, harness-authored
-structured status updates use `▤`, and harness or local UI notices use `□`.
-These markers apply equally when the renderer folds live delivery, restored
-history, or a retained hidden transcript.
-`□` means textual Tau/UI output; it does not encode visibility, severity, or
-whether the text also enters model context.
+Category markers prefix transcript rows without changing their content.
+Agent-to-agent and external messages use `message_symbol` (default `■`),
+harness-authored structured status updates use `status_update_symbol`
+(default `▤`), and harness or local UI notices use `notice_symbol` (default
+`□`). The same configured markers apply to live delivery, restored history,
+and retained hidden transcripts. The notice marker means textual Tau/UI
+output; it does not encode visibility, severity, or whether the text also
+enters model context.
 
 Session/UI directory announcements and agent-context initialization are
 structured status updates. Extension lifecycle rows, disconnects, and
 command/completion feedback are notices. Tool rendering and provider content
 retain their own semantic renderers and do not acquire these markers.
 
-The generic source-aware projection uses `■` for extension and harness-internal prompts.
+The source-aware projection uses the message marker for extension and
+delegated-task prompts and the notice marker for visible harness-internal
+prompts.
 A queued human prompt uses the submitted-prompt marker when accepted. An
 inference start alone leaves queued rows pending. A human steer promotes
 the earliest visible row with matching text or an authenticated skill

@@ -33,8 +33,7 @@ pub(crate) use self::presentation_facts::PresentationFactClass;
 use self::presentation_facts::presentation_fact_name;
 use self::presentation_facts::{HandlerProgress, presentation_fact};
 use self::prompt_projection::{
-    AGENT_MESSAGE_NAME_MAX_BYTES, AGENT_MESSAGE_NAME_MAX_COLUMNS, COMPLETED_AGENT_RESPONSE_PREFIX,
-    STREAMING_AGENT_RESPONSE_PREFIX, THINKING_PREFIX, queued_prompt_projection,
+    AGENT_MESSAGE_NAME_MAX_BYTES, AGENT_MESSAGE_NAME_MAX_COLUMNS, queued_prompt_projection,
     render_thinking_block,
 };
 #[cfg(test)]
@@ -72,6 +71,7 @@ use crate::tool_render::{
     streaming_block, streaming_block_with_indicator_suffix, synthesize_fallback_display,
     tool_duration_suffix, ui_dir_block,
 };
+use crate::transcript_markers::TranscriptMarkers;
 use crate::turn_stats_projection::TurnStatsPresentationProjection;
 use crate::watch_activity::{VISIBLE_WATCH_EXPANSION_LIMIT, WatchGraphProjection};
 use crate::{
@@ -1096,8 +1096,7 @@ impl EventRenderer {
                 config_dir: None,
                 state_dir: None,
             },
-            ">".to_string(),
-            ">".to_string(),
+            Arc::new(TranscriptMarkers::test_default()),
         )
     }
 
@@ -1107,8 +1106,7 @@ impl EventRenderer {
         theme: tau_themes::Theme,
         state: tau_config::settings::CliState,
         state_dirs: tau_config::settings::TauDirs,
-        prompt_symbol: String,
-        submitted_prompt_symbol: String,
+        markers: Arc<TranscriptMarkers>,
     ) -> Self {
         let cli_state_mirror = path_std_sync::Arc::new(path_std_sync::Mutex::new(state.clone()));
         handle.set_redraw_history_size(state.redraw_history_size);
@@ -1119,8 +1117,7 @@ impl EventRenderer {
                 action_state: ActionCommandState::new(std::iter::empty::<&str>()),
                 skill_state: SkillCommandState::new(),
                 theme: theme.into(),
-                prompt_symbol,
-                submitted_prompt_symbol,
+                markers,
             },
             discovery: renderer_state::AgentDiscoveryState {
                 initialized_discovery_epochs: HashSet::new(),
@@ -2575,13 +2572,11 @@ impl EventRenderer {
         self.hide_interactive_shell_queue();
         self.show_interactive_shell_queue();
         self.show_attention();
-        self.resources
-            .handle
-            .set_left_prompt(crate::theme::active_prompt_marker(
-                &self.resources.theme,
-                &self.resources.prompt_symbol,
-                self.role.current_role.as_deref(),
-            ));
+        self.resources.handle.apply_prompt_markers(
+            &self.resources.markers,
+            &self.resources.theme,
+            self.role.current_role.as_deref(),
+        );
         self.refresh_prompt_placeholder();
         let effective_session_id = self
             .selection
@@ -2694,7 +2689,12 @@ impl EventRenderer {
             };
             self.resources.handle.set_block(
                 entry.block_id,
-                render_thinking_block(&self.resources.theme, display, self.presentation.osc8_links),
+                render_thinking_block(
+                    &self.resources.theme,
+                    &self.resources.markers.thinking,
+                    display,
+                    self.presentation.osc8_links,
+                ),
             );
         }
         for state in self.transcript.runtime.prompts.values_mut() {
@@ -2705,14 +2705,19 @@ impl EventRenderer {
                 markdown_prefixed_streaming_block_with_osc8(
                     &self.resources.theme,
                     names::AGENT_THINKING,
-                    THINKING_PREFIX,
+                    &self.resources.markers.thinking,
                     state.thinking_text.as_deref().unwrap_or_default(),
                     &mut state.thinking_markdown_cache,
                     MarkdownStreamUpdate::Append,
                     self.presentation.osc8_links,
                 )
             } else {
-                render_thinking_block(&self.resources.theme, "", self.presentation.osc8_links)
+                render_thinking_block(
+                    &self.resources.theme,
+                    &self.resources.markers.thinking,
+                    "",
+                    self.presentation.osc8_links,
+                )
             };
             self.resources.handle.set_block(bid, block);
         }
@@ -3005,7 +3010,12 @@ impl EventRenderer {
             };
             self.resources.handle.set_block(
                 entry.block_id,
-                render_thinking_block(&self.resources.theme, display, self.presentation.osc8_links),
+                render_thinking_block(
+                    &self.resources.theme,
+                    &self.resources.markers.thinking,
+                    display,
+                    self.presentation.osc8_links,
+                ),
             );
         }
         for entry in &self.transcript.history.turn_stats_history {
@@ -3080,14 +3090,19 @@ impl EventRenderer {
                     markdown_prefixed_streaming_block_with_osc8(
                         &self.resources.theme,
                         names::AGENT_THINKING,
-                        THINKING_PREFIX,
+                        &self.resources.markers.thinking,
                         state.thinking_text.as_deref().unwrap_or_default(),
                         &mut state.thinking_markdown_cache,
                         MarkdownStreamUpdate::Append,
                         self.presentation.osc8_links,
                     )
                 } else {
-                    render_thinking_block(&self.resources.theme, "", self.presentation.osc8_links)
+                    render_thinking_block(
+                        &self.resources.theme,
+                        &self.resources.markers.thinking,
+                        "",
+                        self.presentation.osc8_links,
+                    )
                 };
                 Some((block_id, block))
             })
@@ -3190,7 +3205,11 @@ impl EventRenderer {
         notice: &tau_proto::HarnessNotice,
     ) -> tau_cli_term::StyledBlock {
         if self.notice_visible(notice.purpose, notice.level) {
-            render_harness_notice(&self.resources.theme, notice)
+            render_harness_notice(
+                &self.resources.theme,
+                &self.resources.markers.notice,
+                notice,
+            )
         } else {
             Self::empty_block()
         }
@@ -3255,20 +3274,28 @@ impl EventRenderer {
                 status,
             } => extension_status_block(
                 &self.resources.theme,
+                &self.resources.markers.notice,
                 extension_name.as_str(),
                 status.as_str(),
             ),
-            DiagnosticProjection::UiDir { path } => ui_dir_block(&self.resources.theme, path),
+            DiagnosticProjection::UiDir { path } => ui_dir_block(
+                &self.resources.theme,
+                &self.resources.markers.status_update,
+                path,
+            ),
             DiagnosticProjection::SessionAnnouncement { event, started } => session_status_block(
                 &self.resources.theme,
+                &self.resources.markers.status_update,
                 *started,
                 &event.session_id,
                 &event.path,
                 "/",
             ),
-            DiagnosticProjection::ConfigProfile { selection } => {
-                config_profile_selection_block(&self.resources.theme, selection)
-            }
+            DiagnosticProjection::ConfigProfile { selection } => config_profile_selection_block(
+                &self.resources.theme,
+                &self.resources.markers.status_update,
+                selection,
+            ),
             DiagnosticProjection::AgentContextInitialized {
                 event,
                 unadvertised_count,
@@ -3286,13 +3313,18 @@ impl EventRenderer {
                 };
                 agent_context_initialized_block(
                     &self.resources.theme,
+                    &self.resources.markers.status_update,
                     event,
                     *unadvertised_count,
                     creator.as_deref(),
                 )
             }
             DiagnosticProjection::ExtensionContextReady { agent_id } => {
-                crate::tool_render::agent_context_ready_block(&self.resources.theme, agent_id)
+                crate::tool_render::agent_context_ready_block(
+                    &self.resources.theme,
+                    &self.resources.markers.status_update,
+                    agent_id,
+                )
             }
         }
     }
@@ -4022,7 +4054,7 @@ impl EventRenderer {
         let block = streaming_block(
             &self.resources.theme,
             tau_themes::names::AGENT_PENDING,
-            STREAMING_AGENT_RESPONSE_PREFIX.trim_end(),
+            &self.resources.markers.streaming_response,
         );
         let block_id = self
             .resources
@@ -4107,7 +4139,7 @@ impl EventRenderer {
         markdown_prompt_block_with_osc8(
             &self.resources.theme,
             body_name,
-            format!("{} ", self.resources.submitted_prompt_symbol),
+            self.resources.markers.submitted_prompt.clone(),
             body_text,
             self.presentation.osc8_links,
         )
@@ -4156,7 +4188,7 @@ impl EventRenderer {
             });
         let mut block = self.marked_plain_block(
             tau_themes::names::SYSTEM_INTERNAL_NOTICE,
-            crate::transcript_markers::NOTICE,
+            &self.resources.markers.notice,
             heading,
         );
         if let Some(payload) = payload {
@@ -4211,7 +4243,7 @@ impl EventRenderer {
             vec![
                 SpanTree::span(
                     marker_style,
-                    vec![SpanTree::text(crate::transcript_markers::MESSAGE)],
+                    vec![SpanTree::text(self.resources.markers.message.as_str())],
                 ),
                 SpanTree::span(body_style, body),
             ],
@@ -4279,7 +4311,7 @@ impl EventRenderer {
             themed_block(
                 &self.resources.theme,
                 names::SYSTEM_DISCONNECT,
-                format!("{}{}", crate::transcript_markers::NOTICE, reason),
+                format!("{}{reason}", self.resources.markers.notice),
             ),
         );
         drop(self.cold_attach_redraw.take());
@@ -6239,7 +6271,7 @@ impl EventRenderer {
         {
             return self.marked_plain_block(
                 tau_themes::names::SYSTEM_INFO,
-                crate::transcript_markers::STATUS_UPDATE,
+                &self.resources.markers.status_update,
                 summary,
             );
         }
@@ -6251,7 +6283,7 @@ impl EventRenderer {
             }
             return self.marked_plain_block(
                 tau_themes::names::SYSTEM_INFO,
-                crate::transcript_markers::STATUS_UPDATE,
+                &self.resources.markers.status_update,
                 summary,
             );
         }
@@ -6963,7 +6995,7 @@ impl EventRenderer {
         let mut block = markdown_prompt_block_with_osc8(
             &self.resources.theme,
             names::USER_PROMPT_QUEUED,
-            format!("{} ", self.resources.prompt_symbol),
+            format!("{} ", self.resources.markers.prompt),
             "",
             self.presentation.osc8_links,
         );
@@ -7074,7 +7106,11 @@ impl EventRenderer {
         self.update_agent_in_progress();
         self.resources.handle.print_output(
             "prompt-rejected",
-            render_action_output_block(&self.resources.theme, &rejected.message),
+            render_action_output_block(
+                &self.resources.theme,
+                &self.resources.markers.notice,
+                &rejected.message,
+            ),
         );
         if !removed_queued_block {
             self.resources.handle.redraw();
@@ -7718,7 +7754,7 @@ impl EventRenderer {
         let block = streaming_block_with_indicator_suffix(
             &self.resources.theme,
             names::AGENT_PENDING,
-            STREAMING_AGENT_RESPONSE_PREFIX.trim_end(),
+            &self.resources.markers.streaming_response,
             response_stats_indicator_for_prompt(state),
         );
         state.live_response_is_pending_indicator = true;
@@ -7840,7 +7876,7 @@ impl EventRenderer {
         let block = markdown_prefixed_streaming_block_with_osc8(
             &self.resources.theme,
             names::AGENT_THINKING,
-            THINKING_PREFIX,
+            &self.resources.markers.thinking,
             thinking,
             &mut state.thinking_markdown_cache,
             update,
@@ -8017,7 +8053,7 @@ impl EventRenderer {
                 streaming_block_with_indicator_suffix(
                     &self.resources.theme,
                     names::AGENT_PENDING,
-                    STREAMING_AGENT_RESPONSE_PREFIX.trim_end(),
+                    &self.resources.markers.streaming_response,
                     response_stats_indicator_for_prompt(state),
                 )
             } else {
@@ -8025,7 +8061,7 @@ impl EventRenderer {
                 markdown_prefixed_streaming_block_with_osc8(
                     &self.resources.theme,
                     names::AGENT_RESPONSE,
-                    STREAMING_AGENT_RESPONSE_PREFIX,
+                    &self.resources.markers.streaming_response,
                     text,
                     &mut state.response_markdown_cache,
                     update,
@@ -8590,6 +8626,7 @@ impl EventRenderer {
         {
             let block = Self::render_conversation_text(
                 &self.resources.theme,
+                &self.resources.markers.response,
                 text,
                 self.presentation.osc8_links,
             );
@@ -9054,7 +9091,11 @@ impl EventRenderer {
             Event::UiRetryPromptResult(result) => {
                 self.resources.handle.print_output(
                     "retry-result",
-                    render_action_output_block(&self.resources.theme, &result.message),
+                    render_action_output_block(
+                        &self.resources.theme,
+                        &self.resources.markers.notice,
+                        &result.message,
+                    ),
                 );
                 true
             }
@@ -9074,7 +9115,11 @@ impl EventRenderer {
                     };
                     self.resources.handle.print_output(
                         "agent-navigation-result",
-                        render_action_output_block(&self.resources.theme, &message),
+                        render_action_output_block(
+                            &self.resources.theme,
+                            &self.resources.markers.notice,
+                            &message,
+                        ),
                     );
                 }
                 true
@@ -9089,7 +9134,11 @@ impl EventRenderer {
                     self.update_agent_in_progress();
                     self.resources.handle.print_output(
                         "create-agent-result",
-                        render_action_output_block(&self.resources.theme, message),
+                        render_action_output_block(
+                            &self.resources.theme,
+                            &self.resources.markers.notice,
+                            message,
+                        ),
                     );
                 } else if matches!(effect, UiCreateResultEffect::None)
                     && let tau_proto::UiCreateAgentOutcome::Created { agent_id, .. } =
@@ -9099,6 +9148,7 @@ impl EventRenderer {
                         "create-agent-result",
                         render_action_output_block(
                             &self.resources.theme,
+                            &self.resources.markers.notice,
                             &format!("Created agent {agent_id}."),
                         ),
                     );
@@ -9133,7 +9183,11 @@ impl EventRenderer {
                 self.update_agent_in_progress();
                 self.resources.handle.print_output(
                     "initial-prompt-failed",
-                    render_action_output_block(&self.resources.theme, &failed.message),
+                    render_action_output_block(
+                        &self.resources.theme,
+                        &self.resources.markers.notice,
+                        &failed.message,
+                    ),
                 );
                 true
             }
@@ -9187,7 +9241,11 @@ impl EventRenderer {
         };
         self.resources.handle.print_output(
             "action-result",
-            render_action_output_block(&self.resources.theme, &text),
+            render_action_output_block(
+                &self.resources.theme,
+                &self.resources.markers.notice,
+                &text,
+            ),
         );
         if self.selection.displayed_agent_id.is_none() {
             self.transcript.ownership.preserve_on_fresh_agent_switch = true;
@@ -9199,7 +9257,12 @@ impl EventRenderer {
 
         self.resources.handle.print_output(
             "action-error",
-            render_action_error_block(&self.resources.theme, &error.action_id, &error.message),
+            render_action_error_block(
+                &self.resources.theme,
+                &self.resources.markers.notice,
+                &error.action_id,
+                &error.message,
+            ),
         );
         if self.selection.displayed_agent_id.is_none() {
             self.transcript.ownership.preserve_on_fresh_agent_switch = true;
@@ -9650,12 +9713,11 @@ impl EventRenderer {
         {
             memory.insert(group.name.clone(), selected.role.clone());
         }
-        let prompt = crate::theme::active_prompt_marker(
+        self.resources.handle.apply_prompt_markers(
+            &self.resources.markers,
             &self.resources.theme,
-            &self.resources.prompt_symbol,
             Some(&selected.role),
         );
-        self.resources.handle.set_left_prompt(prompt);
         self.refresh_prompt_placeholder();
         self.resources.handle.redraw();
         self.transcript.status.current_context_window = selected.context_window;

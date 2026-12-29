@@ -70,6 +70,7 @@ use crate::peer_exit::PeerExit;
 use crate::prompt_history::{PromptHistoryAdmission, PromptHistoryStore};
 use crate::shell_submission::{ShellAdmission, ShellSubmission};
 use crate::tool_render::ui_dir_block;
+use crate::transcript_markers::TranscriptMarkers;
 use crate::ui_client::subscription_handoff::SubscriptionHandoff;
 #[cfg(test)]
 use crate::ui_prompt::create_user_agent_prompt;
@@ -1440,7 +1441,8 @@ fn run_chat_session(
         .map(|(name, description)| CommandCompletion::new(*name, *description))
         .collect();
     let action_state = builtin_action_state();
-    let prompt = crate::theme::active_prompt_marker(&theme, &settings.prompt_symbol, None);
+    let markers = Arc::new(TranscriptMarkers::from_settings(&settings));
+    let prompt = crate::theme::active_prompt_marker(&theme, &markers.prompt, None);
     let project_root = match &daemon {
         DaemonHandle::Attached { project_root, .. } => project_root.clone(),
         DaemonHandle::Owned { .. } => std::env::current_dir()?,
@@ -1478,6 +1480,7 @@ fn run_chat_session(
         terminal_options,
         completion_data.clone(),
     )?;
+    markers.apply_prompt(&handle, &theme, None);
     handle.set_sensitive_prompt_policy(redact_sensitive_draft);
     handle.set_display_only_actions(DISPLAY_ONLY_ACTIONS);
     let cold_attach_redraw = attach.then(|| handle.suppress_redraws());
@@ -1496,7 +1499,10 @@ fn run_chat_session(
         );
     }
     if tau_proto::NoticeLevel::Info.visible_at(cli_state.notice_level) {
-        handle.print_output("ui-dir", ui_dir_block(&theme, ui_logging.dir()));
+        handle.print_output(
+            "ui-dir",
+            ui_dir_block(&theme, &markers.status_update, ui_logging.dir()),
+        );
     }
 
     handle.redraw();
@@ -1523,8 +1529,7 @@ fn run_chat_session(
         theme.clone(),
         cli_state,
         dirs.clone(),
-        settings.prompt_symbol.clone(),
-        settings.submitted_prompt_symbol,
+        markers.clone(),
     );
     renderer.set_cold_attach_redraw(cold_attach_redraw);
     renderer.set_started_session(!attach);
@@ -1646,7 +1651,7 @@ fn run_chat_session(
         shell_admission.clone(),
         shell_completion.clone(),
         writer.clone(),
-        LocalTerminalOutput::new(handle.clone(), theme.clone()),
+        LocalTerminalOutput::new(handle.clone(), theme.clone(), markers.clone()),
         remote_disconnected.clone(),
     );
     let initial_quit_disposition =
@@ -1708,7 +1713,7 @@ fn run_chat_session(
                 role_group_memory,
                 theme,
                 dirs: dirs.clone(),
-                prompt_symbol: settings.prompt_symbol,
+                markers,
                 agent_in_progress,
                 remote_disconnected: remote_disconnected.clone(),
                 subscription_handoff,
@@ -2893,7 +2898,8 @@ struct TerminalInputLoopCtx {
     role_group_memory: Arc<Mutex<HashMap<String, String>>>,
     theme: tau_themes::Theme,
     dirs: tau_config::settings::TauDirs,
-    prompt_symbol: String,
+    /// Immutable leading symbols shared with the event renderer.
+    markers: Arc<TranscriptMarkers>,
     agent_in_progress: Arc<path_std_sync::atomic::AtomicBool>,
     remote_disconnected: Arc<AtomicBool>,
     /// Exact-transport replay admission, separate from selected-agent intent.
@@ -3161,11 +3167,21 @@ fn handle_agent_resume_command(
 struct LocalTerminalOutput {
     handle: tau_cli_term::TermHandle,
     theme: tau_themes::Theme,
+    /// Leading symbols, shared with remote transcript output.
+    markers: Arc<TranscriptMarkers>,
 }
 
 impl LocalTerminalOutput {
-    fn new(handle: tau_cli_term::TermHandle, theme: tau_themes::Theme) -> Self {
-        Self { handle, theme }
+    fn new(
+        handle: tau_cli_term::TermHandle,
+        theme: tau_themes::Theme,
+        markers: Arc<TranscriptMarkers>,
+    ) -> Self {
+        Self {
+            handle,
+            theme,
+            markers,
+        }
     }
 
     fn set_theme(&mut self, theme: tau_themes::Theme) {
@@ -3181,7 +3197,7 @@ impl LocalTerminalOutput {
             themed_block(
                 &self.theme,
                 names::SYSTEM_INFO,
-                format!("{}{}", crate::transcript_markers::NOTICE, message),
+                format!("{}{message}", self.markers.notice),
             ),
         );
     }
@@ -4414,13 +4430,9 @@ impl<'a> TerminalInputSession<'a> {
             .lock()
             .ok()
             .and_then(|role| role.clone());
-        self.term
-            .handle()
-            .set_left_prompt(crate::theme::active_prompt_marker(
-                &theme,
-                &self.ctx.prompt_symbol,
-                current_role.as_deref(),
-            ));
+        self.ctx
+            .markers
+            .apply_prompt(self.term.handle(), &theme, current_role.as_deref());
         let _ = self.ctx.renderer_tx.send(RendererCmd::SetTheme {
             theme: theme.clone(),
         });
@@ -5559,7 +5571,11 @@ fn terminal_input_loop(
     // validation errors (`:role engineer effort foo`, `:tree blah`) from this
     // thread without borrowing `term` while the loop also holds
     // `&mut term` for `get_next_event`.
-    let output = LocalTerminalOutput::new(term.handle().clone(), ctx.theme.clone());
+    let output = LocalTerminalOutput::new(
+        term.handle().clone(),
+        ctx.theme.clone(),
+        ctx.markers.clone(),
+    );
     term.handle().enable_paste_uploads(8192);
     TerminalInputSession {
         term,

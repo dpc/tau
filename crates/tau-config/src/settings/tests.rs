@@ -8050,3 +8050,24 @@ fn sharing_validates_layered_public_roster_without_opening_secrets()
     assert!(load()?.is_none());
     Ok(())
 }
+
+#[test]
+fn cli_marker_overrides_preserve_unspecified_defaults() {
+    let config = TempDir::new().expect("tempdir");
+    std::fs::write(
+        config.path().join("cli.yaml"),
+        "response_symbol: 'done>'\nselect_prompt_symbol: '選'\n",
+    )
+    .expect("write partial CLI config");
+    let s = load_cli_settings_in(&dirs_with_config(config.path())).expect("load CLI config");
+    assert_eq!(s.response_symbol, "done>");
+    assert_eq!(s.select_prompt_symbol, "選");
+    assert_eq!(s.prompt_symbol, "◯");
+    assert_eq!(s.normal_prompt_symbol, "◌");
+    assert_eq!(s.submitted_prompt_symbol, "⬤");
+    assert_eq!(s.streaming_response_symbol, "◇");
+    assert_eq!(s.thinking_symbol, "◈");
+    assert_eq!(s.message_symbol, "■");
+    assert_eq!(s.status_update_symbol, "▤");
+    assert_eq!(s.notice_symbol, "□");
+}

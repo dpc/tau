@@ -12,7 +12,7 @@ use crate::{
     clamp_cursor_to_grapheme_boundary, move_cursor_vertical, next_grapheme_boundary,
 };
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Mode {
     #[default]
     Disabled,
@@ -46,25 +46,31 @@ impl PromptEditorState {
         matches!(self.modal.mode, Mode::Disabled | Mode::Insert)
     }
 
+    /// Selects the same prompt for layout and drawing.
+    fn active_left_prompt(&self) -> &StyledText {
+        match self.modal.mode {
+            Mode::Normal => self.normal_left_prompt.as_ref(),
+            Mode::Select => self.select_left_prompt.as_ref(),
+            Mode::Disabled | Mode::Insert => None,
+        }
+        .unwrap_or(&self.left_prompt)
+    }
+
     pub(super) fn prompt_width(&self, width: usize) -> usize {
+        let prompt = self.active_left_prompt();
         if !self.modal.enabled() {
-            return self.left_prompt.char_count();
+            return prompt.char_count();
         }
         // A wide grapheme may leave an unused cell before wrapping. Carry
         // that gap into the buffer origin, including an exact marker wrap.
-        let prefix: String = self
-            .left_prompt
-            .spans()
-            .iter()
-            .map(|s| s.text.as_str())
-            .collect();
+        let prefix: String = prompt.spans().iter().map(|s| s.text.as_str()).collect();
         let (row, col) = crate::buffer_end_position(&prefix, width, 0);
         row * width + col
     }
 
-    /// Apply mode to the role-styled marker without changing prompt geometry.
+    /// Apply mode styling to the active role-styled marker.
     pub(super) fn styled_prompt(&self) -> StyledText {
-        let mut prompt = self.left_prompt.clone();
+        let mut prompt = self.active_left_prompt().clone();
         if !self.modal.enabled() {
             return prompt;
         }
@@ -180,6 +186,7 @@ impl Term {
         if st.editor.completions_enabled() {
             return None;
         }
+        let mode = st.editor.modal.mode;
         let changed = match key {
             KeyCode::Char(ch) if !alt => st.modal_input(ch),
             KeyCode::Char(';') => {
@@ -194,6 +201,9 @@ impl Term {
                 false
             }
         };
+        if st.editor.modal.mode != mode {
+            st.refresh_modal_prompt_geometry();
+        }
         Some(changed.then_some(Event::BufferChanged))
     }
 
@@ -245,6 +255,13 @@ impl Modal {
 }
 
 impl SharedState {
+    /// Recomputes the cursor viewport when a mode change can move the buffer
+    /// origin.
+    pub(super) fn refresh_modal_prompt_geometry(&mut self) {
+        self.editor.sticky_col = None;
+        self.ensure_input_cursor_visible();
+    }
+
     fn destination(&mut self, pos: usize, relocate: bool) {
         if self.editor.modal.mode != Mode::Select {
             self.editor.modal.anchor = if relocate { pos } else { self.editor.cursor };

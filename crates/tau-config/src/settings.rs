@@ -485,6 +485,22 @@ pub struct CliSettings {
     pub prompt_symbol: String,
     /// Symbol shown before submitted prompts in the transcript.
     pub submitted_prompt_symbol: String,
+    /// Symbol shown before live prompt in Helix Normal mode.
+    pub normal_prompt_symbol: String,
+    /// Symbol shown before live prompt in Helix Select mode.
+    pub select_prompt_symbol: String,
+    /// Symbol shown before streaming agent responses.
+    pub streaming_response_symbol: String,
+    /// Symbol shown before completed agent responses.
+    pub response_symbol: String,
+    /// Symbol shown before visible thinking blocks.
+    pub thinking_symbol: String,
+    /// Symbol shown before agent and external messages.
+    pub message_symbol: String,
+    /// Symbol shown before structured status updates.
+    pub status_update_symbol: String,
+    /// Symbol shown before UI and harness notices.
+    pub notice_symbol: String,
     /// Whether to render file-mutation diffs in their full expanded
     /// form by default.
     pub show_diff: bool,

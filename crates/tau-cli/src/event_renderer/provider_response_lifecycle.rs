@@ -38,7 +38,7 @@ impl EventRenderer {
                     streaming_block_with_indicator_suffix(
                         &self.resources.theme,
                         names::AGENT_PENDING,
-                        STREAMING_AGENT_RESPONSE_PREFIX.trim_end(),
+                        &self.resources.markers.streaming_response,
                         response_stats_indicator_for_prompt(state),
                     ),
                 );

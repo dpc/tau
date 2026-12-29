@@ -56,7 +56,7 @@ impl EventRenderer {
             {
                 self.marked_plain_block(
                     tau_themes::names::SYSTEM_NOTIFICATION_PAYLOAD,
-                    crate::transcript_markers::NOTICE,
+                    &self.resources.markers.notice,
                     text,
                 )
             }
@@ -167,23 +167,17 @@ impl EventRenderer {
     }
 }
 
-/// Prefix for completed assistant response rows.
-pub(super) const COMPLETED_AGENT_RESPONSE_PREFIX: &str = "◆ ";
-/// Prefix for streaming assistant response rows.
-pub(super) const STREAMING_AGENT_RESPONSE_PREFIX: &str = "◇ ";
-/// Prefix for visible thinking blocks, whether streaming or settled.
-pub(super) const THINKING_PREFIX: &str = "◈ ";
-
 /// Renders settled thinking without leaving a marker when the text is hidden.
 pub(super) fn render_thinking_block(
     theme: &tau_themes::Theme,
+    prefix: &str,
     text: &str,
     osc8_links: bool,
 ) -> tau_cli_term::StyledBlock {
     crate::markdown_render::markdown_prefixed_block_with_osc8(
         theme,
         names::AGENT_THINKING,
-        if text.is_empty() { "" } else { THINKING_PREFIX },
+        if text.is_empty() { "" } else { prefix },
         text,
         osc8_links,
     )

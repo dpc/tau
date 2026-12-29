@@ -395,3 +395,52 @@ fn modal_newline_cue_is_independent_of_mode() {
         assert_eq!(marker(), normal);
     }
 }
+
+#[test]
+fn modal_prompt_markers_reflow_the_input_on_mode_changes() {
+    use crate::Color;
+    let (term, handle, _tx) = terminal(4);
+    let role = Style::default().fg(Color::Magenta);
+    handle.set_helix_dpc(false);
+    handle.set_modal_left_prompts(
+        Span::new("I ", role).into(),
+        Span::new("abc🐋 ", role).into(),
+        Span::new("画 ", role).into(),
+    );
+    handle.set_buffer("a".into(), 0);
+    let check = |(row, col), marker, style| {
+        let layout = layout_tail(&handle.lock(), 0);
+        assert_eq!((layout.cursor_row, layout.cursor_col), (row, col));
+        let first = &layout.lines[0].to_cells()[0];
+        assert_eq!(first.ch, marker);
+        assert_eq!(first.style, style);
+        let cells = layout.lines[row].to_cells();
+        assert_eq!(cells.last().expect("prompt input cell").ch, 'a');
+        assert_eq!(
+            cells[..cells.len() - 1]
+                .iter()
+                .map(crate::Cell::col_width)
+                .sum::<usize>(),
+            col
+        );
+    };
+
+    check((0, 2), 'I', role);
+    handle.set_helix_dpc(true);
+    check((0, 2), 'I', role.bold());
+    type_keys(&term, "\x1b");
+    check((1, 3), 'a', Style::default().fg(Color::Cyan));
+    assert_eq!(
+        layout_tail(&handle.lock(), 0).lines[1].to_cells()[0].ch,
+        '🐋'
+    );
+    type_keys(&term, "v");
+    check((0, 3), '画', role.underline());
+    type_keys(&term, "i");
+    check((0, 2), 'I', role.bold());
+    assert_eq!(handle.get_buffer(), "a");
+
+    handle.set_left_prompt("> ");
+    type_keys(&term, "\x1bv");
+    check((0, 2), '>', Style::default().underline());
+}

@@ -85,7 +85,7 @@ impl EventRenderer {
             vec![
                 SpanTree::span(
                     marker_style,
-                    vec![SpanTree::text(crate::transcript_markers::MESSAGE)],
+                    vec![SpanTree::text(self.resources.markers.message.as_str())],
                 ),
                 SpanTree::span(body_style, content),
             ],

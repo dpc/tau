@@ -2093,6 +2093,7 @@ fn agent_context_initialization_skill_stats_measure_prompt_description() {
 
     let text = crate::tool_render::agent_context_initialized_block(
         &cli_test_theme(),
+        &crate::transcript_markers::TranscriptMarkers::test_default().status_update,
         &initialized,
         0,
         None,

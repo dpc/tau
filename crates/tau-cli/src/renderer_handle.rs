@@ -358,9 +358,14 @@ impl RendererHandle {
         self.terminal.draft_snapshot()
     }
 
-    /// Replaces the visible terminal's left prompt.
-    pub(crate) fn set_left_prompt(&self, text: impl Into<tau_cli_term::StyledText>) {
-        self.terminal.set_left_prompt(text);
+    /// Updates the visible terminal's themed prompt markers in all modes.
+    pub(crate) fn apply_prompt_markers(
+        &self,
+        markers: &crate::transcript_markers::TranscriptMarkers,
+        theme: &tau_themes::Theme,
+        role: Option<&str>,
+    ) {
+        markers.apply_prompt(&self.terminal, theme, role);
     }
 
     /// Replaces the visible terminal's right prompt.

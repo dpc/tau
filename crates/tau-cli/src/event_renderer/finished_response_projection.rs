@@ -182,6 +182,7 @@ impl EventRenderer {
                 };
                 let block = render_thinking_block(
                     &self.resources.theme,
+                    &self.resources.markers.thinking,
                     display,
                     self.presentation.osc8_links,
                 );
@@ -458,22 +459,24 @@ impl EventRenderer {
     ) -> tau_cli_term::OutputBlock {
         let text = text.into();
         let theme = self.resources.theme.clone();
+        let markers = self.resources.markers.clone();
         let osc8_links = self.presentation.osc8_links;
         tau_cli_term::OutputBlock::deferred(move || {
-            Self::render_conversation_text(&theme, &text, osc8_links)
+            Self::render_conversation_text(&theme, &markers.response, &text, osc8_links)
         })
     }
 
     /// Use the same styling for assistant replies and eager user-tool prose.
     pub(super) fn render_conversation_text(
         theme: &tau_themes::Theme,
+        prefix: &str,
         text: &str,
         osc8_links: bool,
     ) -> tau_cli_term::StyledBlock {
         markdown_prefixed_block_with_osc8(
             theme,
             tau_themes::names::AGENT_RESPONSE,
-            COMPLETED_AGENT_RESPONSE_PREFIX,
+            prefix,
             text,
             osc8_links,
         )
@@ -713,7 +716,10 @@ impl EventRenderer {
         Some(markdown_prefixed_block_with_osc8(
             &self.resources.theme,
             names::AGENT_RESPONSE,
-            &format!("{COMPLETED_AGENT_RESPONSE_PREFIX}@{}: ", finished.agent_id),
+            &format!(
+                "{}@{}: ",
+                self.resources.markers.response, finished.agent_id
+            ),
             text,
             self.presentation.osc8_links,
         ))

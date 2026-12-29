@@ -37,8 +37,7 @@ fn editing_mode_command_switches_live_and_persists_valid_values() {
         crate::tests::cli_test_theme(),
         CliState::default(),
         dirs.clone(),
-        ">".to_owned(),
-        ">".to_owned(),
+        std::sync::Arc::new(crate::transcript_markers::TranscriptMarkers::test_default()),
     );
     let (_remote, local, mut scheduler) = renderer_scheduler_channels(
         1,

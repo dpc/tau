@@ -4,7 +4,7 @@ use tau_cli_term::BlockId;
 use tau_harness::ui_alert::{FOREIGN_ATTENTION_TTL, UiAlert, UiAlertKind, cache_miss_id};
 use tau_proto::{AgentAttentionRequested, AgentId, SessionId, visible_escape_metadata};
 
-use super::{COMPLETED_AGENT_RESPONSE_PREFIX, EventRenderer};
+use super::EventRenderer;
 
 /// An attachment-wide live row, never part of a saved transcript.
 pub(super) struct Attention {
@@ -35,7 +35,7 @@ impl EventRenderer {
         }
         let block = self.marked_plain_block(
             tau_themes::names::SYSTEM_ATTENTION,
-            COMPLETED_AGENT_RESPONSE_PREFIX,
+            &self.resources.markers.response,
             visible_escape_metadata(&request.reason),
         );
         self.resources
@@ -162,7 +162,7 @@ impl EventRenderer {
             }
             let block = self.marked_plain_block(
                 tau_themes::names::SYSTEM_ATTENTION,
-                crate::transcript_markers::NOTICE,
+                &self.resources.markers.notice,
                 format!(
                     "{}/{} requests your attention",
                     visible_escape_metadata(entry.session.as_str()),

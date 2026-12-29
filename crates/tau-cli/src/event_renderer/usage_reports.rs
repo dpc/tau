@@ -6,7 +6,6 @@ use tau_themes::names;
 
 use super::EventRenderer;
 use crate::tool_render::format_token_count;
-use crate::transcript_markers::NOTICE;
 
 impl EventRenderer {
     /// Returns the flat token total exposed by `:session-stats`.
@@ -37,7 +36,7 @@ impl EventRenderer {
             themed_block(
                 &self.resources.theme,
                 names::SYSTEM_INFO,
-                format!("{NOTICE}{report}"),
+                format!("{}{report}", self.resources.markers.notice),
             ),
         );
     }

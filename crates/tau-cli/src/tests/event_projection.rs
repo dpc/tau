@@ -271,15 +271,6 @@ fn authenticated_internal_notices_are_consistent_live_and_replayed() {
     assert!(!cold_text.contains("[tau-internal]: missing-typed provider body"));
 }
 
-/// Semantic row markers keep messages and notices visually distinct while
-/// preserving the structured-status marker between them.
-#[test]
-fn semantic_row_markers_match_their_categories() {
-    assert_eq!(transcript_markers::MESSAGE, "■ ");
-    assert_eq!(transcript_markers::STATUS_UPDATE, "▤ ");
-    assert_eq!(transcript_markers::NOTICE, "□ ");
-}
-
 /// Streaming response updates append text deltas rather than replacing a full
 /// accumulated snapshot, so two chunks should render as one growing response.
 #[test]

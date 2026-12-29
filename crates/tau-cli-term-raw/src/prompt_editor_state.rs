@@ -27,6 +27,10 @@ pub(super) struct PromptEditorState {
     pub(super) next_paste_id: u64,
     /// Prompt rendered to the left of the editable input.
     pub(super) left_prompt: StyledText,
+    /// Optional prompt rendered in Helix Normal mode.
+    pub(super) normal_left_prompt: Option<StyledText>,
+    /// Optional prompt rendered in Helix Select mode.
+    pub(super) select_left_prompt: Option<StyledText>,
     /// Prompt rendered at the right edge of the terminal.
     pub(super) right_prompt: StyledText,
     /// Placeholder rendered while the editable input is empty.
@@ -131,6 +135,8 @@ impl PromptEditorState {
             pending_paste: None,
             next_paste_id: 0,
             left_prompt,
+            normal_left_prompt: None,
+            select_left_prompt: None,
             right_prompt: StyledText::new(),
             input_placeholder: StyledText::new(),
             input_background: None,

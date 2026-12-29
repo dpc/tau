@@ -836,7 +836,7 @@ fn runtime_version_label_matches_cli_version_shape() {
         tau_cli_term::resolve::themed_block(
             &cli_test_theme(),
             tau_themes::names::SYSTEM_INFO,
-            format!("{}{}", transcript_markers::NOTICE, label),
+            format!("□ {label}"),
         ),
     );
     sync(&handle);

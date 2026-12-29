@@ -2386,7 +2386,24 @@ impl TermHandle {
     pub fn set_left_prompt(&self, text: impl Into<StyledText>) {
         let mut st = self.lock();
         st.editor.left_prompt = text.into();
+        st.editor.normal_left_prompt = None;
+        st.editor.select_left_prompt = None;
         st.ensure_input_cursor_visible();
+    }
+
+    /// Updates the ordinary/Insert, Helix Normal, and Helix Select prompt
+    /// prefixes.
+    pub fn set_modal_left_prompts(
+        &self,
+        insert: StyledText,
+        normal: StyledText,
+        select: StyledText,
+    ) {
+        let mut st = self.lock();
+        st.editor.left_prompt = insert;
+        st.editor.normal_left_prompt = Some(normal);
+        st.editor.select_left_prompt = Some(select);
+        st.refresh_modal_prompt_geometry();
     }
 
     /// Returns a clone of the current input buffer.
@@ -4584,6 +4601,7 @@ impl Term {
             return Some(Event::BufferChanged);
         }
         if st.editor.modal.escape() {
+            st.refresh_modal_prompt_geometry();
             drop(st);
             self.handle.redraw();
             return None;

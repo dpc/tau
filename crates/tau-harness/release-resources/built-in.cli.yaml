@@ -7,6 +7,14 @@ clipboard_export_max_bytes: 16777216
 send_prompt_draft_content: false
 prompt_symbol: "◯"
 submitted_prompt_symbol: "⬤"
+normal_prompt_symbol: "◌"
+select_prompt_symbol: "◍"
+streaming_response_symbol: "◇"
+response_symbol: "◆"
+thinking_symbol: "◈"
+message_symbol: "■"
+status_update_symbol: "▤"
+notice_symbol: "□"
 show_diff: false
 show_thinking: true
 show_turn_stats: false

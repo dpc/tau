@@ -37,6 +37,7 @@ impl EventRenderer {
                 "attach-roster",
                 render_action_output_block(
                     &self.resources.theme,
+                    &self.resources.markers.notice,
                     &format!(
                         "@{}  {lifecycle} — {reason}; non-interactive",
                         entry.agent_id
@@ -64,6 +65,7 @@ impl EventRenderer {
             "attach-roster-error",
             render_action_output_block(
                 &self.resources.theme,
+                &self.resources.markers.notice,
                 &format!("attach roster unavailable: {error}"),
             ),
         );

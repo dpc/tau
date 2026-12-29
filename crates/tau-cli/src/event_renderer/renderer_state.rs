@@ -77,10 +77,8 @@ pub(super) struct RendererResourcesState {
     pub(super) skill_state: SkillCommandState,
     /// Active terminal theme.
     pub(super) theme: std::sync::Arc<tau_themes::Theme>,
-    /// Symbol shown before active input.
-    pub(super) prompt_symbol: String,
-    /// Symbol shown before submitted prompts.
-    pub(super) submitted_prompt_symbol: String,
+    /// Session-local presentation markers.
+    pub(super) markers: Arc<crate::transcript_markers::TranscriptMarkers>,
 }
 
 /// Agent discovery projections and shared navigation data.

@@ -1839,6 +1839,7 @@ fn append_shell_output(text: &mut String, output: &str) {
 
 pub(crate) fn render_action_output_block(
     theme: &tau_themes::Theme,
+    marker: &str,
     text: &str,
 ) -> tau_cli_term::StyledBlock {
     use tau_cli_term::resolve::resolve;
@@ -1852,7 +1853,7 @@ pub(crate) fn render_action_output_block(
         id: resolve(theme, names::ACTION_ID),
     };
     let mut spans = vec![Span::new(
-        crate::transcript_markers::NOTICE,
+        marker,
         resolve(theme, names::PROMPT_MARKER_SUBMITTED),
     )];
     for line in text.split_inclusive('\n') {
@@ -1867,6 +1868,7 @@ pub(crate) fn render_action_output_block(
 
 pub(crate) fn render_action_error_block(
     theme: &tau_themes::Theme,
+    marker: &str,
     action_id: &str,
     message: &str,
 ) -> tau_cli_term::StyledBlock {
@@ -1875,10 +1877,7 @@ pub(crate) fn render_action_error_block(
     use tau_themes::names;
 
     StyledBlock::new(StyledText::from(vec![
-        Span::new(
-            crate::transcript_markers::NOTICE,
-            resolve(theme, names::PROMPT_MARKER_SUBMITTED),
-        ),
+        Span::new(marker, resolve(theme, names::PROMPT_MARKER_SUBMITTED)),
         Span::new(action_id.to_owned(), resolve(theme, names::ACTION_ID)),
         Span::new(": ", resolve(theme, names::ACTION_OUTPUT)),
         Span::new(message.to_owned(), resolve(theme, names::ACTION_ERROR)),
@@ -2013,6 +2012,7 @@ fn is_action_id_token(token: &str) -> bool {
 
 pub(crate) fn render_harness_notice(
     theme: &tau_themes::Theme,
+    marker: &str,
     info: &tau_proto::HarnessNotice,
 ) -> tau_cli_term::StyledBlock {
     use tau_cli_term::resolve::themed_block;
@@ -2025,21 +2025,22 @@ pub(crate) fn render_harness_notice(
         | tau_proto::NoticeLevel::Debug
         | tau_proto::NoticeLevel::Trace => names::SYSTEM_INFO,
     };
-    themed_block(
-        theme,
-        style_name,
-        format!("{}{}", crate::transcript_markers::NOTICE, info.message),
-    )
+    themed_block(theme, style_name, format!("{}{}", marker, info.message))
 }
 
-pub(crate) fn ui_dir_block(theme: &tau_themes::Theme, path: &Path) -> tau_cli_term::StyledBlock {
-    system_path_block(theme, "ui dir: ", path, "/")
+pub(crate) fn ui_dir_block(
+    theme: &tau_themes::Theme,
+    marker: &str,
+    path: &Path,
+) -> tau_cli_term::StyledBlock {
+    system_path_block(theme, marker, "ui dir: ", path, "/")
 }
 
 /// Renders the ordered configuration profile stack selected for this UI's
 /// daemon.
 pub(crate) fn config_profile_selection_block(
     theme: &tau_themes::Theme,
+    marker: &str,
     selection: &str,
 ) -> tau_cli_term::StyledBlock {
     use tau_cli_term::resolve::themed_block;
@@ -2048,15 +2049,13 @@ pub(crate) fn config_profile_selection_block(
     themed_block(
         theme,
         names::SYSTEM_INFO,
-        format!(
-            "{}config profile stack: {selection}",
-            crate::transcript_markers::STATUS_UPDATE
-        ),
+        format!("{}config profile stack: {selection}", marker),
     )
 }
 
 pub(crate) fn session_status_block(
     theme: &tau_themes::Theme,
+    marker: &str,
     started: bool,
     session_id: &tau_proto::SessionId,
     path: &Path,
@@ -2068,7 +2067,7 @@ pub(crate) fn session_status_block(
     let lifecycle = text.add_style(names::EXTENSION_LIFECYCLE);
     let status_style = text.add_style(names::SESSION_STATUS);
     let path_style = text.add_style(names::SYSTEM_PATH);
-    text.push(lifecycle, crate::transcript_markers::STATUS_UPDATE);
+    text.push(lifecycle, marker);
     text.push(
         lifecycle,
         if started {
@@ -2085,6 +2084,7 @@ pub(crate) fn session_status_block(
 
 fn system_path_block(
     theme: &tau_themes::Theme,
+    marker: &str,
     prefix: &str,
     path: &Path,
     suffix: &str,
@@ -2094,7 +2094,7 @@ fn system_path_block(
     let mut text = ThemedText::new();
     let info = text.add_style(names::SYSTEM_INFO);
     let path_style = text.add_style(names::SYSTEM_PATH);
-    text.push(info, crate::transcript_markers::STATUS_UPDATE);
+    text.push(info, marker);
     text.push(info, prefix);
     text.push(path_style, format!("{}{}", display_path(path), suffix));
     tau_cli_term::StyledBlock::new(tau_cli_term::resolve::themed_text(theme, &text))
@@ -2104,6 +2104,7 @@ fn system_path_block(
 /// skills.
 pub(crate) fn agent_context_initialized_block(
     theme: &tau_themes::Theme,
+    marker: &str,
     initialized: &tau_proto::HarnessAgentContextInitialized,
     unadvertised_skill_count: usize,
     creator: Option<&str>,
@@ -2114,7 +2115,7 @@ pub(crate) fn agent_context_initialized_block(
     let info = text.add_style(names::SYSTEM_INFO);
     let path_style = text.add_style(names::SYSTEM_PATH);
     let stats_style = text.add_style(names::TOOL_STATUS_INFO);
-    text.push(info, crate::transcript_markers::STATUS_UPDATE);
+    text.push(info, marker);
     text.push(info, format!("initialized {}", initialized.agent_id));
     if let Some(creator) = creator {
         text.push(info, format!(" by {creator}"));
@@ -2176,6 +2177,7 @@ pub(crate) fn agent_context_initialized_block(
 
 pub(crate) fn agent_context_ready_block(
     theme: &tau_themes::Theme,
+    marker: &str,
     agent_id: &tau_proto::AgentId,
 ) -> tau_cli_term::StyledBlock {
     use tau_themes::{ThemedText, names};
@@ -2184,7 +2186,7 @@ pub(crate) fn agent_context_ready_block(
     let info = text.add_style(names::SYSTEM_INFO);
     let agent_style = text.add_style(names::STATUS_ROLE);
     let status_style = text.add_style(names::SYSTEM_STATUS);
-    text.push(info, crate::transcript_markers::STATUS_UPDATE);
+    text.push(info, marker);
     text.push(info, "agent ");
     text.push(agent_style, format!("@{agent_id}"));
     text.push(info, " context ");
@@ -2194,6 +2196,7 @@ pub(crate) fn agent_context_ready_block(
 
 pub(crate) fn extension_status_block(
     theme: &tau_themes::Theme,
+    marker: &str,
     extension_name: &str,
     status: &str,
 ) -> tau_cli_term::StyledBlock {
@@ -2202,7 +2205,7 @@ pub(crate) fn extension_status_block(
     let mut text = ThemedText::new();
     let lifecycle = text.add_style(names::EXTENSION_LIFECYCLE);
     let status_style = text.add_style(names::EXTENSION_STATUS);
-    text.push(lifecycle, crate::transcript_markers::NOTICE);
+    text.push(lifecycle, marker);
     text.push(lifecycle, "extension ");
     text.push(lifecycle, extension_name);
     text.push(lifecycle, " ");
