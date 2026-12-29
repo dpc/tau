@@ -2925,6 +2925,7 @@ mod compaction_fresh_usage;
 mod compaction_generation_negative;
 mod compaction_idle;
 mod compaction_images;
+mod compaction_protocol;
 mod compaction_provider_watch;
 pub(super) mod compaction_reactive_rolling;
 mod compaction_runtime_state;

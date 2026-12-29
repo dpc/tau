@@ -263,7 +263,11 @@ fn automatic_reservation_started_restart_control() {
 }
 
 /// Start with genuine provider evidence and capture policy at materialization.
-fn reservation_fixture(state: &Path, canceled: bool, threshold: u64) -> (Harness, AgentId) {
+pub(super) fn reservation_fixture(
+    state: &Path,
+    canceled: bool,
+    threshold: u64,
+) -> (Harness, AgentId) {
     let mut h = quiet_provider_harness(state).expect("start");
     enable_remote_compaction_for_test_model(&mut h);
     let info = h
