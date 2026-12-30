@@ -110,8 +110,8 @@ pub fn run(
         let mut response = wait(request.send(), deadline, is_canceled)
             .await?
             .map_err(|error| request_failure(network, &url, &error))?;
-        if !response.status().is_success() {
-            let status = response.status().as_u16();
+        let status = response.status();
+        if !status.is_success() {
             let mut bytes = Vec::new();
             while bytes.len() < MAX_ERROR_BODY_BYTES {
                 let chunk = wait(response.chunk(), deadline, is_canceled)
@@ -124,7 +124,7 @@ pub fn run(
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            diagnostics.rejected(status, &bytes);
+            diagnostics.rejected(status.as_u16(), &bytes);
             response_observed = true;
             return Err(Failure::Terminal);
         }
@@ -144,7 +144,7 @@ pub fn run(
         // No fallible protocol work follows accepted output; cancellation below
         // may discard it but can never turn it into another paid dispatch.
         let parsed = parse(&bytes).map_err(Failure::Rejected);
-        diagnostics.response(&bytes, parsed.is_ok());
+        diagnostics.response(status.as_u16(), &bytes, parsed.is_ok());
         response_observed = true;
         parsed
     });

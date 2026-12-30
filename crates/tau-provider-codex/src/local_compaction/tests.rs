@@ -5,11 +5,13 @@ use crate::common::{MessageAccumulator, ToolCallAccumulator};
 /// smaller-prefix attempt. Native errors and malformed local items keep their
 /// existing terminal classification.
 #[test]
-fn empty_local_summary_has_narrow_typed_failure() {
+fn unusable_local_summary_has_narrow_typed_failure() {
     let mut reasoning = state(vec![]);
     reasoning.append_reasoning_summary_delta_at(0, "private");
-    for state in [state(vec![]), reasoning] {
-        let error = validate_narrative(state).expect_err("no narrative");
+    let mut whitespace = state(vec![]);
+    whitespace.append_message_delta_at(0, " \t\n");
+    for state in [state(vec![]), reasoning, whitespace] {
+        let error = validate_narrative(state).expect_err("no usable narrative");
         assert_eq!(
             error.failure_kind(),
             Some(tau_proto::ProviderFailureKind::LocalSummaryUnusable)
@@ -19,12 +21,6 @@ fn empty_local_summary_has_narrow_typed_failure() {
             "no adapter-side same-prefix retry"
         );
     }
-    let error = validate_narrative(state(vec![OutputItemAccumulator::Compaction(None)]))
-        .expect_err("wrong shape");
-    assert_ne!(
-        error.failure_kind(),
-        Some(tau_proto::ProviderFailureKind::LocalSummaryUnusable)
-    );
     assert_ne!(
         LlmError::InvalidResponse("native invalid output".to_owned()).failure_kind(),
         Some(tau_proto::ProviderFailureKind::LocalSummaryUnusable)
@@ -61,8 +57,8 @@ fn local_summary_bounds_and_discards_multiple_reasoning_summaries() {
     }
 }
 
-/// One bounded assistant narrative is accepted byte-for-byte. Empty,
-/// multiple, oversized, and tool-bearing output must never reach history,
+/// One bounded assistant narrative is accepted byte-for-byte. Multiple,
+/// oversized, and tool-bearing output must never reach history,
 /// including tool artifacts ordinary inference would otherwise drop.
 #[test]
 fn local_summary_validates_complete_private_output() {
@@ -78,8 +74,6 @@ fn local_summary_validates_complete_private_output() {
         Ok(item) if item.narrative == text
     ));
     for items in [
-        vec![],
-        vec![message(" ".to_owned())],
         vec![message("a".to_owned()), message("b".to_owned())],
         vec![message(
             "x".repeat(tau_proto::LOCAL_COMPACTION_NARRATIVE_MAX_BYTES + 1),
@@ -92,14 +86,20 @@ fn local_summary_validates_complete_private_output() {
         ],
         vec![OutputItemAccumulator::Compaction(None)],
     ] {
-        assert!(validate_narrative(state(items)).is_err());
+        assert!(matches!(
+            validate_narrative(state(items)),
+            Err(LlmError::InvalidResponse(_))
+        ));
     }
     let mut reasoning = state(vec![message("summary".to_owned())]);
     reasoning.append_reasoning_summary_delta_at(
         0,
         &"r".repeat(tau_proto::LOCAL_COMPACTION_NARRATIVE_MAX_BYTES + 1),
     );
-    assert!(validate_narrative(reasoning).is_err());
+    assert!(matches!(
+        validate_narrative(reasoning),
+        Err(LlmError::InvalidResponse(_))
+    ));
 }
 
 /// Original-event validation rejects attempted tools before projection, so

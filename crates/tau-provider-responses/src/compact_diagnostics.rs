@@ -88,9 +88,9 @@ impl<'a> CompactDiagnostics<'a> {
         }
     }
 
-    /// Capture a bounded raw successful or malformed unary response and extract
-    /// only scalar reported usage for independent cache diagnostics.
-    pub fn response(&self, body: &[u8], valid: bool) {
+    /// Capture a bounded successful or malformed unary response with its
+    /// actual HTTP status, and extract scalar usage for cache diagnostics.
+    pub fn response(&self, status: u16, body: &[u8], valid: bool) {
         if body.len() <= 512 * 1024
             && let Some(cache) = &self.capture.cache
             && let Ok(value) = serde_json::from_slice::<Value>(body)
@@ -101,7 +101,7 @@ impl<'a> CompactDiagnostics<'a> {
             self.prompt,
             &self.config,
             &self.model,
-            Some(200),
+            Some(status),
             if valid {
                 "complete"
             } else {

@@ -4925,6 +4925,7 @@ fn compact_diagnostics_preserve_private_policy_and_redact_provider_content() {
             diagnostics.request(&body);
             diagnostics.dispatch(&body);
             diagnostics.response(
+                200,
                 br#"{"object":"response.compaction","output":[{"encrypted_content":"secret-token"}],"usage":{"input_tokens":5,"output_tokens":2}}"#,
                 true,
             );
@@ -4964,6 +4965,41 @@ fn compact_diagnostics_preserve_private_policy_and_redact_provider_content() {
         diagnostics.finish(false, false);
     });
     assert!(rows.is_empty());
+}
+
+/// An empty successful HTTP exchange is still a malformed compact response;
+/// the private capture preserves both facts rather than assuming HTTP 200.
+#[test]
+fn compact_diagnostics_capture_empty_204_as_invalid_response() {
+    let mut prompt = minimal_prompt();
+    prompt.operation = tau_proto::PromptOperation::StandaloneCompaction;
+    let captures = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&captures);
+    debug_capture::DebugCapture::with_test_sink_scope(
+        Arc::new(move |capture| captured.lock().expect("sink").push(capture)),
+        || {
+            let diagnostics = CompactDiagnostics::new(
+                &prompt,
+                AttemptModel {
+                    id: tau_proto::ModelName::new("test-model"),
+                },
+                "http://127.0.0.1".into(),
+                "secret-token".into(),
+                true,
+                tau_provider::cache_diagnostic::CacheDiagnostics::Off,
+                tau_proto::ProviderAttempt::ONE,
+            );
+            diagnostics.response(204, b"", false);
+        },
+    );
+    let captures = captures.lock().expect("sink");
+    let [capture] = captures.as_slice() else {
+        panic!("expected one unary response capture");
+    };
+    let record: serde_json::Value = serde_json::from_slice(capture.json()).expect("capture JSON");
+    assert_eq!(record["http_status"], 204);
+    assert_eq!(record["kind"], "invalid_response");
+    assert_eq!(record["raw_response_json"], "");
 }
 
 fn cache_prefix_prompt() -> tau_proto::AgentPromptCreated {

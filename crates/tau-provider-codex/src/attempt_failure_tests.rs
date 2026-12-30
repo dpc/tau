@@ -199,8 +199,8 @@ fn sensitive_shape_key_collision_is_deterministic() {
     assert!(provider.shape_truncated);
 }
 
-/// A later standalone compact retry capture must retain its operation, exact
-/// logical/wire identity, cumulative bytes, and sticky semantic progress.
+/// A pre-progress standalone compact failure retains its logical attempt,
+/// attempted-enqueue index, and the same identity as its dispatch diagnostic.
 #[test]
 fn compact_capture_uses_exact_attempt_dispatch_and_observed_provider_projection() {
     let session_id = tau_proto::SessionId::parse("session-failure").expect("session");
@@ -232,9 +232,25 @@ fn compact_capture_uses_exact_attempt_dispatch_and_observed_provider_projection(
         }
     }));
     let mut correlation = AttemptCaptureCorrelation::new(LogicalAttempt::new(4));
-    let _first = correlation.next_dispatch();
-    let _second = correlation.next_dispatch();
+    correlation.diagnostic = Some(std::sync::Arc::new(
+        crate::cache_diagnostic::CacheAttempt::new("prompt-failure", &request, 4, true)
+            .expect("compact diagnostic")
+            .standalone_compaction(),
+    ));
+    // Preparing a request does not count as enqueueing it.
+    let _unsent = correlation.next_dispatch().undispatched();
     correlation.mark_repair_used();
+    let dispatch = correlation.next_dispatch();
+    assert_eq!(dispatch.wire_dispatch_index(), 2);
+    let diagnostic = dispatch.diagnostic.expect("shared compact diagnostic");
+    let ((), rows) = crate::cache_diagnostic::tests::capture(|| {
+        diagnostic.dispatch(json!({}), 100);
+    });
+    let [row] = rows.as_slice() else {
+        panic!("expected one dispatch diagnostic");
+    };
+    assert_eq!(row["wire_dispatch_index"], 1);
+    assert!(row["attempt_id"].is_string());
     let decision = RetryDecision::new(RetryClass::Unknown);
     let mut submitted = None;
     submit_capture_with(
@@ -243,7 +259,7 @@ fn compact_capture_uses_exact_attempt_dispatch_and_observed_provider_projection(
             agent_prompt_id: "prompt-failure",
             request: &request,
             decision: &decision,
-            progress: SemanticProgress::Parsed,
+            progress: SemanticProgress::None,
             correlation: correlation.snapshot(),
             response_bytes_received: 417,
             evidence: Some(&evidence),
@@ -266,8 +282,9 @@ fn compact_capture_uses_exact_attempt_dispatch_and_observed_provider_projection(
             "operation": "compact",
             "session_id": "session-failure",
             "agent_prompt_id": "prompt-failure",
+            "attempt_id": row["attempt_id"],
             "logical_attempt": 4,
-            "wire_dispatch_index": 2,
+            "wire_dispatch_index": 1,
             "backend": {
                 "kind": "responses",
                 "transport_intent": "websocket",
@@ -279,10 +296,10 @@ fn compact_capture_uses_exact_attempt_dispatch_and_observed_provider_projection(
                 "retry_after_secs": null,
             },
             "wire": {
-                "wire_dispatches": 2,
+                "wire_dispatches": 1,
                 "repair_used": true,
                 "response_bytes_received": 417,
-                "semantic_progress": "parsed",
+                "semantic_progress": "none",
             },
             "provider": {
                 "terminal_event_type": "response.failed",
@@ -600,15 +617,20 @@ fn key_and_identifier_boundaries_are_exact() {
 /// scalar and byte caps.
 #[test]
 fn multibyte_lengths_and_live_detail_caps_are_exact() {
-    let provider = AttemptFailureEvidence::provider(&json!({
-        "type": "error",
-        "message": "é🙂",
-    }));
-    let record = capture_record(&provider, true, 1, false).expect("provider capture");
-    assert_eq!(
-        record["provider"]["message"],
-        json!({"present":true,"utf8_bytes":6,"unicode_scalars":2})
-    );
+    // The longer message extends past both the live retained prefix and the
+    // first overflowing scalar inspected by the live projection.
+    for (message, bytes, scalars) in [("é🙂".to_owned(), 6, 2), ("🦀".repeat(258), 1_032, 258)]
+    {
+        let provider = AttemptFailureEvidence::provider(&json!({
+            "type": "error",
+            "message": message,
+        }));
+        let record = capture_record(&provider, true, 1, false).expect("provider capture");
+        assert_eq!(
+            record["provider"]["message"],
+            json!({"present": true, "utf8_bytes": bytes, "unicode_scalars": scalars})
+        );
+    }
 
     let close = AttemptFailureEvidence::transport(
         TransportPhase::ResponseStream,
