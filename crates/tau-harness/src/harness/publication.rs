@@ -1836,13 +1836,21 @@ impl Harness {
         );
         match outcome {
             RecordCreatorOutcome::Recorded => {
-                self.agent_runtime
-                    .agent_registry
+                let registry = &mut self.agent_runtime.agent_registry;
+                let changed = registry
                     .cost_ledger
-                    .attach_existing_subtree(
-                        &started.agent_id,
-                        &self.agent_runtime.agent_registry.creator_topology,
-                    );
+                    .attach_existing_subtree(&started.agent_id, &registry.creator_topology);
+                for ancestor in changed {
+                    if let Some(cid) = self
+                        .agent_runtime
+                        .agent_registry
+                        .agent_routes
+                        .get(&ancestor)
+                        .cloned()
+                    {
+                        self.emit_agent_stats_updated(&cid);
+                    }
+                }
             }
             RecordCreatorOutcome::AlreadyRecorded
             | RecordCreatorOutcome::NoCreatorEdge

@@ -980,6 +980,7 @@ impl Agent {
                 peer_entrypoint_endpoint: false,
                 bridge_receiver_endpoint: false,
                 preserve_runtime: false,
+                reloaded_delegate: false,
             },
             dispatch: AgentDispatchState {
                 provider_switch_warning: Default::default(),

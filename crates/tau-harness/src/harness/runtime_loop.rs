@@ -746,11 +746,7 @@ impl Harness {
             || !self.ui_runtime.pending_retry_prompts.is_empty()
             || !self.ui_runtime.pending_bootstrap_creates.is_empty()
             || self.ui_runtime.pending_main_bootstrap.is_some()
-            || self
-                .extensions
-                .activity_leases
-                .values()
-                .any(|leases| leases.is_busy());
+            || self.activity_lease_held();
         self.runtime_io.idle_session.checkpoint(now, busy, activity);
     }
 

@@ -83,6 +83,8 @@ pub(crate) struct AgentIdentityState {
     /// Durable ordinary receiving purpose assigned by configured-bridge
     /// creation.
     pub(crate) bridge_receiver_endpoint: bool,
+    /// Explicit load validated this detached delegate; auto mode may retire it.
+    pub(crate) reloaded_delegate: bool,
     /// Human adoption or receiver selection can predate worker detachment.
     pub(crate) preserve_runtime: bool,
 }

@@ -2873,8 +2873,84 @@ fn idle_delegate_warm_and_restored_retire_only_after_fresh_grace() {
         assert_eq!(load_result(&frames, "after-auto"), Some(Loaded::Loaded));
         assert!(h.runtime_io.delegates.next().is_none());
         assert!(!h.agent_has_accepted_work(&id, &id));
+        let observed = now + grace * 3;
+        h.maintain_idle_delegates(observed);
+        assert_eq!(
+            h.agent_runtime.agent_registry.navigation_modes[&id],
+            tau_proto::AgentNavigationMode::Active
+        );
+        h.write_loaded_agent_navigation_mode(&id, tau_proto::AgentNavigationMode::ActiveAuto)
+            .expect("return to automatic retirement");
+        h.maintain_idle_delegates(observed);
+        let expiry = observed + grace;
+        h.maintain_idle_delegates(expiry - path_std_time::Duration::from_millis(1));
+        assert_eq!(h.runtime_io.delegates.next(), Some(expiry));
+        assert!(
+            h.agent_runtime
+                .agent_registry
+                .agent_routes
+                .contains_key(&id)
+        );
+        h.maintain_idle_delegates(expiry);
+        drive_harness_until_history_complete(&mut h);
+        h.maintain_idle_delegates(expiry + path_std_time::Duration::from_secs(1));
+        assert!(
+            !h.agent_runtime
+                .agent_registry
+                .agent_routes
+                .contains_key(&id)
+        );
+        assert!(!h.agent_runtime.agent_registry.roster_loaded.contains(&id));
         h.shutdown().expect("shutdown");
     }
+}
+
+/// A whole lease can settle between proof completion and reservation.
+#[test]
+fn idle_delegate_lease_interrupts_grace_and_invalidates_proof() {
+    use tau_proto::ActivityLeaseAction::{Acquire, Release};
+    use tau_proto::ExtActivityLeaseRequest;
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let id = completed_delegate(&mut h);
+    connect_ready_configured_extension(&mut h, "owner", "owner", tau_proto::ClientKind::Tool);
+    let lease = |h: &mut Harness, action| {
+        h.handle_extension_event_inner(
+            &crate::test_connection_id("owner"),
+            Event::ExtActivityLeaseRequest(ExtActivityLeaseRequest {
+                session_id: h.session_runtime.current_session_id.clone(),
+                operation_id: "job".to_owned(),
+                action,
+            }),
+        )
+        .expect("lease");
+    };
+    let now = path_std_time::Instant::now();
+    let grace = h
+        .config
+        .accepted_harness_settings
+        .agent_idle_unload()
+        .expect("enabled");
+    let tick = path_std_time::Duration::from_secs(1);
+    h.maintain_idle_delegates(now);
+    h.maintain_idle_delegates(now + grace);
+    drive_harness_until_history_complete(&mut h);
+    lease(&mut h, Acquire);
+    assert!(h.activity_lease_held());
+    lease(&mut h, Release);
+    let observed = now + grace + tick;
+    h.maintain_idle_delegates(observed);
+    let expiry = observed + grace;
+    h.maintain_idle_delegates(expiry - tick);
+    assert_eq!(h.runtime_io.delegates.next(), Some(expiry));
+    h.maintain_idle_delegates(expiry);
+    assert!(h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+    drive_harness_until_history_complete(&mut h);
+    lease(&mut h, Acquire); // retired ID: rejection cannot restart grace
+    assert!(!h.activity_lease_held());
+    h.maintain_idle_delegates(expiry + tick);
+    assert!(!h.agent_runtime.agent_registry.roster_loaded.contains(&id));
+    h.shutdown().expect("shutdown");
 }
 
 #[test]

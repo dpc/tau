@@ -80,6 +80,17 @@ fn sparse_cold_restore_attaches_pending_creator_subtree_once() {
         echo_harness_with_start_reason("s1", &state_dir, tau_proto::SessionStartReason::Resume)
             .expect("cold restore");
     load_durable_agent(&mut restored, &a);
+    let live = connect_test_tool(&mut restored, "cost-observer");
+    restored
+        .complete_subscription(
+            &crate::test_connection_id("cost-observer"),
+            Vec::new(),
+            vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_STATS_UPDATED,
+            )],
+        )
+        .expect("subscribe to stats");
+    live.lock().expect("frames").clear();
     load_durable_agent(&mut restored, &c);
     restored
         .agent_runtime
@@ -126,6 +137,19 @@ fn sparse_cold_restore_attaches_pending_creator_subtree_once() {
     }
     load_durable_agent(&mut restored, &b);
     load_durable_agent(&mut restored, &c);
+    let updates = live
+        .lock()
+        .expect("frames")
+        .iter()
+        .filter_map(|routed| match peel_inner_event(&routed.frame) {
+            Some(Event::AgentStatsUpdated(stats)) if stats.agent_id == a => Some((
+                stats.estimated_api_cost.as_picodollars(),
+                stats.creator_subtree_estimated_api_cost.as_picodollars(),
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(updates, [(0, 4)]);
     for agent_id in [&a, &b, &c] {
         assert_eq!(
             restored

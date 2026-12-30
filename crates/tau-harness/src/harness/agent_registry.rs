@@ -1535,7 +1535,20 @@ impl Harness {
             .get(agent_id.as_str())
             .cloned()
         {
-            self.runtime_io.delegates.reset(&cid);
+            if mode == tau_proto::AgentNavigationMode::ActiveAuto
+                && self
+                    .agent_runtime
+                    .agent_registry
+                    .agents
+                    .get(&cid)
+                    .is_some_and(|agent| agent.identity.reloaded_delegate)
+            {
+                // Explicit load starts pinned in Active. Its validated normal
+                // finish is already installed, so use live completion checks.
+                self.track_delegate(&cid, false);
+            } else {
+                self.runtime_io.delegates.reset(&cid);
+            }
             self.emit_agent_stats_updated(&cid);
         }
         Ok(())

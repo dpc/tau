@@ -57,6 +57,14 @@ impl ActivityLeases {
 }
 
 impl Harness {
+    /// Any committed hold keeps both session and delegate runtimes busy.
+    pub(super) fn activity_lease_held(&self) -> bool {
+        self.extensions
+            .activity_leases
+            .values()
+            .any(ActivityLeases::is_busy)
+    }
+
     /// Mutate ownership only after ordinary request publication commits, using
     /// the authenticated pre-interception extension incarnation.
     pub(super) fn process_committed_activity_lease_request(
@@ -82,6 +90,8 @@ impl Harness {
         if !current {
             return;
         }
+        let first_hold =
+            matches!(request.action, ActivityLeaseAction::Acquire) && !self.activity_lease_held();
         let outcome = if request.session_id != self.session_runtime.current_session_id
             || request.operation_id.is_empty()
             || request.operation_id.len() > 256
@@ -99,6 +109,9 @@ impl Harness {
         if matches!(outcome, ActivityLeaseOutcome::Acquired) {
             // A deferred release can settle this hold before the runtime loop
             // checkpoints again. Observe the busy state while it is visible.
+            if first_hold {
+                self.runtime_io.delegates.interrupt_all();
+            }
             self.checkpoint_idle_session(Instant::now(), false);
         }
         self.publish_event(

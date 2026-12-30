@@ -36,16 +36,23 @@ impl AgentCostLedger {
     }
 
     /// Propagates a pre-existing child subtree once after a newly recorded
-    /// edge.
+    /// edge, returning only ancestors whose totals changed.
     pub(crate) fn attach_existing_subtree(
         &mut self,
         child: &AgentId,
         topology: &AgentCreatorTopology,
-    ) {
+    ) -> Vec<AgentId> {
         let subtree = self.creator_subtree_cost(child);
-        for creator in topology.inclusive_creator_chain(child).into_iter().skip(1) {
-            Self::saturating_add(&mut self.creator_subtree_costs, &creator, subtree);
+        if subtree.as_picodollars() == 0 {
+            return Vec::new();
         }
+        let mut changed = Vec::new();
+        for creator in topology.inclusive_creator_chain(child).into_iter().skip(1) {
+            if Self::saturating_add(&mut self.creator_subtree_costs, &creator, subtree) {
+                changed.push(creator);
+            }
+        }
+        changed
     }
 
     /// Returns the self-only runtime cost for an agent.
@@ -66,11 +73,13 @@ impl AgentCostLedger {
         costs: &mut HashMap<AgentId, EstimatedApiCost>,
         agent_id: &AgentId,
         increment: EstimatedApiCost,
-    ) {
+    ) -> bool {
         let cost = costs.entry(agent_id.clone()).or_default();
+        let previous = *cost;
         *cost = EstimatedApiCost::from_picodollars(
             cost.as_picodollars()
                 .saturating_add(increment.as_picodollars()),
         );
+        *cost != previous
     }
 }

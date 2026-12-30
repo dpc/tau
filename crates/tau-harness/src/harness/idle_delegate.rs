@@ -80,6 +80,19 @@ impl Schedule {
         }
     }
 
+    /// A session-wide hold interrupts every tracked grace period, even
+    /// when the owner releases it before the next sweep.
+    pub(super) fn interrupt_all(&mut self) {
+        let now = Instant::now();
+        for (cid, clock) in &mut self.clocks {
+            self.due.remove(&(clock.due, cid.clone()));
+            clock.quiet = None;
+            clock.reloadable = None;
+            clock.due = now;
+            self.due.insert((now, cid.clone()));
+        }
+    }
+
     /// In particular a short-lived timer can start and stop between sweeps.
     pub(super) fn reset(&mut self, cid: &AgentId) {
         if let Some(mut clock) = self.remove(cid) {
@@ -349,11 +362,7 @@ impl Harness {
                 .pending_retry_prompts
                 .values()
                 .any(|r| &r.target_agent_id == id)
-            || self
-                .extensions
-                .activity_leases
-                .values()
-                .any(|l| l.is_busy())
+            || self.activity_lease_held()
             || self.owns_channel_route(id)
             || self.has_peer_lane_obligation(id)
             || self

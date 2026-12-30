@@ -20,17 +20,19 @@ fn activity_lease_capacity_preserves_release_and_tombstones() {
         ActivityLeaseOutcome::Rejected { .. }
     ));
     request.action = ActivityLeaseAction::Release;
-    for id in 0..4096 {
+    for id in 1..4096 {
         request.operation_id = id.to_string();
         assert_eq!(leases.apply(&request), ActivityLeaseOutcome::Released);
     }
-    assert!(!leases.is_busy());
+    assert!(leases.is_busy());
     request.operation_id = "overflow".to_owned();
     assert!(matches!(
         leases.apply(&request),
         ActivityLeaseOutcome::Rejected { .. }
     ));
     request.operation_id = "0".to_owned();
+    assert_eq!(leases.apply(&request), ActivityLeaseOutcome::Released);
+    assert!(!leases.is_busy());
     assert_eq!(leases.apply(&request), ActivityLeaseOutcome::Released);
     request.action = ActivityLeaseAction::Acquire;
     assert!(matches!(

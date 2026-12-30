@@ -129,6 +129,7 @@ impl Harness {
         agent.identity.agent_id = Some(id.clone());
         agent.identity.role = Some(role);
         agent.identity.display_name = display_name;
+        agent.identity.reloaded_delegate = true;
         agent.turn.finished_normally = true;
         Ok(agent)
     }
