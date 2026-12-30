@@ -570,3 +570,20 @@ fn registered_frames_preserve_payload_whitespace_and_own_their_lines() {
         }
     }
 }
+
+/// The empty skills catalog is recognized both with and without a timestamp.
+#[test]
+fn empty_skills_envelope_round_trips() {
+    let family = super::SKILLS_PAYLOAD_ENVELOPE;
+    let empty = family.render("");
+    assert_eq!(empty, "<skills/>");
+    assert!(family.matches_whole(&empty));
+
+    let timed = family.with_time(empty.clone(), crate::UnixMicros::new(1_000_000));
+    assert_eq!(timed, "<skills time=\"1970-01-01T00:00:01Z\"/>");
+    assert!(family.matches_whole(&timed));
+    assert_eq!(family.without_time(&timed), empty);
+
+    assert!(!family.matches_whole("<skills/><skills/>"));
+    assert!(!family.matches_whole("<skills_extra/>"));
+}

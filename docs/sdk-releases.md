@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Exact event subscriptions now use the canonical built-in category when you
+construct an `EventName` with that category's spelling in `EventCategory::Other`.
+Custom categories and wire spellings stay the same, so you don't need to migrate.
+
 Encoding outbound `InternalPromptContent` now fails if an audio attachment is
 invalid. The existing `with_audio` helper checks that the audio blob is 1 byte to
 8 MiB and that ordinary Data has a nonempty rendered transcript. The wire format

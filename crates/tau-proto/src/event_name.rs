@@ -67,7 +67,12 @@ impl EventCategory {
     /// become [`EventCategory::Other`].
     #[must_use]
     pub fn from_wire(s: &str) -> Self {
-        match s {
+        Self::known_from_wire(s).unwrap_or_else(|| Self::Other(s.to_owned()))
+    }
+
+    /// Recognize a well-known spelling without allocating for unknown names.
+    fn known_from_wire(s: &str) -> Option<Self> {
+        Some(match s {
             "tool" => Self::Tool,
             "action" => Self::Action,
             "agent" => Self::Agent,
@@ -79,8 +84,8 @@ impl EventCategory {
             "shell" => Self::Shell,
             "session" => Self::Session,
             "term" => Self::Term,
-            other => Self::Other(other.to_owned()),
-        }
+            _ => return None,
+        })
     }
 }
 
@@ -171,11 +176,18 @@ impl EventName {
 
     /// Try to create an event name from validated category and call segments.
     ///
+    /// Known category spellings are normalized to their named variants.
     /// Returns `None` when either segment is empty or contains `.`.
     pub fn try_new(category: EventCategory, call: impl Into<EventCall>) -> Option<Self> {
         let call = call.into();
         validate_event_segment(category.as_str())?;
         validate_event_segment(call.as_str())?;
+        let category = match category {
+            EventCategory::Other(name) => {
+                EventCategory::known_from_wire(&name).unwrap_or(EventCategory::Other(name))
+            }
+            known => known,
+        };
         Some(Self { category, call })
     }
 

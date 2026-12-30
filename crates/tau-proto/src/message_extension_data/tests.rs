@@ -24,6 +24,17 @@ fn decode_counts_map_keys_and_values() {
     assert!(decode(&rejected).is_err());
 }
 
+/// Wire map entry order participates in message acceptance identity.
+#[test]
+fn decode_preserves_map_entry_order() {
+    let value = CborValue::Map(vec![
+        (CborValue::Integer(2.into()), CborValue::Bool(true)),
+        (CborValue::Integer(1.into()), CborValue::Null),
+    ]);
+    let decoded = decode(&value).expect("decode ordered map");
+    assert_eq!(decoded.value(), &value);
+}
+
 /// Tags and tagged values each consume one node, and nested tags obey the same
 /// root-inclusive depth boundary as containers.
 #[test]

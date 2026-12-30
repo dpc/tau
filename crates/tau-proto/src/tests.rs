@@ -3902,6 +3902,30 @@ fn event_name_rejects_empty_segments() {
     assert!("demo.progress".parse::<EventName>().is_ok());
 }
 
+/// Constructor and wire names are interchangeable as exact subscription keys.
+#[test]
+fn event_name_constructor_matches_wire_identity() {
+    let notice = EventName::new(EventCategory::Other("harness".into()), "notice");
+    assert_eq!(notice, EventName::HARNESS_NOTICE);
+
+    let category = EventCategory::Other("example".into());
+    let custom = EventName::new(category.clone(), "notice");
+    assert_eq!(custom.category(), &category);
+
+    for (name, wire) in [
+        (notice, "\"harness.notice\""),
+        (custom, "\"example.notice\""),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&name).expect("serialize event name"),
+            wire
+        );
+        let decoded: EventName = serde_json::from_str(wire).expect("deserialize event name");
+        assert_eq!(name, decoded);
+        assert!(path_std_collections::HashSet::from([name]).contains(&decoded));
+    }
+}
+
 /// Ensures agent-message event variants report stable event names and
 /// persistence defaults.
 #[test]
@@ -4611,6 +4635,40 @@ fn directional_message_codec_reports_actual_item_sizes() {
             .expect("clean EOF should succeed")
             .is_none()
     );
+}
+
+/// An interrupted boundary peek cannot discard a message or end the stream.
+#[test]
+fn streaming_reader_retries_interrupted_boundary_peek() {
+    struct InterruptOnce<R> {
+        /// Reader to delegate to after the first call.
+        inner: R,
+        /// Whether to interrupt the next call.
+        interrupt: bool,
+    }
+
+    impl<R: path_std_io::Read> path_std_io::Read for InterruptOnce<R> {
+        fn read(&mut self, buf: &mut [u8]) -> path_std_io::Result<usize> {
+            if std::mem::take(&mut self.interrupt) {
+                return Err(path_std_io::ErrorKind::Interrupted.into());
+            }
+            self.inner.read(buf)
+        }
+    }
+
+    let message = HarnessInputMessage::Ready(Ready { message: None });
+    let encoded = encode_harness_input_to_vec(&message).expect("encode message");
+    let mut reader = HarnessInputReader::new(InterruptOnce {
+        inner: encoded.as_slice(),
+        interrupt: true,
+    });
+    let decoded = reader
+        .read_message_with_size()
+        .expect("read should recover after interruption")
+        .expect("message should arrive");
+    assert_eq!(decoded.message, message);
+    assert_eq!(decoded.encoded_bytes.get(), encoded.len() as u64);
+    assert!(reader.read_message().expect("clean EOF").is_none());
 }
 
 /// Ensures a streaming reader accepts EOF only between complete items and

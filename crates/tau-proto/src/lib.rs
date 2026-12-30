@@ -1815,10 +1815,13 @@ where
     pub fn read_message_with_size(&mut self) -> Result<Option<DecodedMessage<M>>, DecodeError> {
         // Peek one byte to distinguish clean EOF from a real read; if none is
         // available, the stream is at a message boundary.
-        match path_std_io::BufRead::fill_buf(&mut self.inner) {
-            Ok([]) => return Ok(None),
-            Ok(_) => {}
-            Err(e) => return Err(DecodeError::Io(e)),
+        loop {
+            match path_std_io::BufRead::fill_buf(&mut self.inner) {
+                Ok([]) => return Ok(None),
+                Ok(_) => break,
+                Err(e) if e.kind() == path_std_io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(DecodeError::Io(e)),
+            }
         }
         let limit = MAX_PROTOCOL_MESSAGE_BYTES + 1;
         let mut limited = (&mut self.inner).take(limit);

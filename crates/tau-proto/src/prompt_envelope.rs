@@ -403,6 +403,9 @@ impl RegisteredPayloadEnvelope {
     pub fn matches_whole(self, text: &str) -> bool {
         let untimed = self.without_time(text);
         let text = untimed.as_ref();
+        if self == SKILLS_PAYLOAD_ENVELOPE && text == "<skills/>" {
+            return true;
+        }
         if let PayloadEnvelopeOpening::Attributed(prefix) = self.opening
             && let Some(attributes) = text
                 .strip_prefix(prefix)
