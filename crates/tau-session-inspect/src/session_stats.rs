@@ -41,15 +41,14 @@ pub struct SessionStats {
     pub agents: Vec<AgentActivityStats>,
 }
 
-/// Captured dispatch authority joined to a later canonical response.
-#[derive(Clone)]
-struct PromptAccounting {
-    /// Captured provider-qualified model.
-    model: ModelId,
-    /// Captured native effort when the effective result is known and native.
-    /// Modern provider-default or unsupported selections remain absent without
-    /// implying missing prompt parameters.
-    effort: Option<NativeReasoningEffort>,
+type ModelEffort<'a> = (&'a ModelId, NativeReasoningEffort);
+
+/// One in-scope call and its declaring dispatch's optional model bucket.
+struct AccountedCall<'a> {
+    /// The tool named by the declaring response, not the terminal.
+    name: &'a tau_proto::ToolName,
+    /// The declaring model and native effort, when available.
+    bucket: Option<ModelEffort<'a>>,
 }
 
 /// Traverse one session membership journal and only its members' agent
@@ -134,8 +133,9 @@ fn aggregate_agent(
     missing: &mut BTreeSet<MissingAccountingData>,
 ) -> AgentActivityStats {
     let mut result = empty_agent(agent_id.clone());
-    let mut prompts = HashMap::new();
-    let mut models: BTreeMap<(ModelId, NativeReasoningEffort), ActivityCounts> = BTreeMap::new();
+    // Retain in-scope prompts even when their native effort is unavailable.
+    let mut prompts = HashMap::<_, Option<ModelEffort<'_>>>::new();
+    let mut models: BTreeMap<ModelEffort<'_>, ActivityCounts> = BTreeMap::new();
     let mut tools: HashMap<tau_proto::ToolName, ToolActivityStats> = HashMap::new();
     let mut open_turns = HashSet::<AgentOuterTurnId>::new();
     let mut calls = HashMap::new();
@@ -179,26 +179,17 @@ fn aggregate_agent(
                     },
                     |params| params.effort.effective.native(),
                 );
-                prompts.insert(
-                    prompt.agent_prompt_id.clone(),
-                    PromptAccounting {
-                        model: prompt.model.clone(),
-                        effort,
-                    },
-                );
+                let key = effort.map(|effort| (&prompt.model, effort));
+                prompts.insert(prompt.agent_prompt_id.clone(), key);
                 if prompt.operation.is_inference()
-                    && let Some(effort) = effort
+                    && let Some(key) = key
                 {
-                    models
-                        .entry((prompt.model.clone(), effort))
-                        .or_default()
-                        .inner_turns = models
-                        .get(&(prompt.model.clone(), effort))
-                        .map_or(1, |counts| counts.inner_turns.saturating_add(1));
+                    let bucket = models.entry(key).or_default();
+                    bucket.inner_turns = bucket.inner_turns.saturating_add(1);
                 }
             }
             Event::ProviderResponseFinished(response) => {
-                let prompt = prompts.get(&response.agent_prompt_id);
+                let prompt = prompts.get(&response.agent_prompt_id).copied();
                 for (index, item) in response.output_items.iter().enumerate() {
                     if let tau_proto::ContextItem::ToolCall(call) = item {
                         calls.insert(
@@ -206,16 +197,17 @@ fn aggregate_agent(
                                 declaration: record.observation_id,
                                 item_index: index as u32,
                             },
-                            prompt.is_some().then_some(&call.name),
+                            prompt.map(|bucket| AccountedCall {
+                                name: &call.name,
+                                bucket,
+                            }),
                         );
                     }
                 }
-                let Some(prompt) = prompt else {
+                let Some(key) = prompt else {
                     continue;
                 };
-                let bucket = prompt
-                    .effort
-                    .map(|effort| models.entry((prompt.model.clone(), effort)).or_default());
+                let bucket = key.map(|key| models.entry(key).or_default());
                 account_response(response, &mut result.totals, bucket, &mut tools);
                 if response.estimated_api_cost_rates.is_none()
                     || response.estimated_api_cost_increment.is_none()
@@ -228,12 +220,10 @@ fn aggregate_agent(
                 }
             }
             Event::ProviderAttemptFailed(response) => {
-                let Some(prompt) = prompts.get(&response.agent_prompt_id) else {
+                let Some(&key) = prompts.get(&response.agent_prompt_id) else {
                     continue;
                 };
-                let bucket = prompt
-                    .effort
-                    .map(|effort| models.entry((prompt.model.clone(), effort)).or_default());
+                let bucket = key.map(|key| models.entry(key).or_default());
                 let delta = response_accounting(
                     response.usage.as_ref(),
                     response.estimated_api_cost_increment,
@@ -256,7 +246,7 @@ fn aggregate_agent(
             _ => {}
         }
     }
-    if !account_tool_outcomes(events, calls, &mut tools, &mut result.totals) {
+    if !account_tool_outcomes(events, calls, &mut tools, &mut result.totals, &mut models) {
         note_missing(missing, agent_id, MissingAccountingFact::ToolTerminalLink);
     }
     result.totals.outer_turns_unterminated = u64::try_from(open_turns.len()).unwrap_or(u64::MAX);
@@ -264,7 +254,7 @@ fn aggregate_agent(
         .into_iter()
         .map(
             |((model, effort), totals)| ModelNativeReasoningEffortStats {
-                model,
+                model: model.clone(),
                 effort,
                 totals,
             },
@@ -280,17 +270,28 @@ fn aggregate_agent(
 /// Join actual outcomes to declarations across the whole agent journal. A
 /// known foreign declaration is out of scope; a missing link leaves ownership
 /// unknown. Classifications without a published terminal are not outcomes.
-fn account_tool_outcomes(
+fn account_tool_outcomes<'a>(
     events: &[tau_core::PersistedAgentEvent],
-    mut calls: HashMap<tau_proto::ToolCallRef, Option<&tau_proto::ToolName>>,
+    mut calls: HashMap<tau_proto::ToolCallRef, Option<AccountedCall<'a>>>,
     tools: &mut HashMap<tau_proto::ToolName, ToolActivityStats>,
     totals: &mut ActivityCounts,
+    models: &mut BTreeMap<ModelEffort<'a>, ActivityCounts>,
 ) -> bool {
     use tau_proto::{ToolBackgroundErrorOutcome, ToolResultKind};
+    #[derive(Clone, Copy)]
     enum Outcome {
         Success,
         Failure,
         Cancelled,
+    }
+    impl Outcome {
+        fn counter(self, counts: &mut ActivityCounts) -> &mut u64 {
+            match self {
+                Self::Success => &mut counts.tool_results,
+                Self::Failure => &mut counts.tool_errors,
+                Self::Cancelled => &mut counts.tool_cancellations,
+            }
+        }
     }
     let mut links = HashMap::new();
     for record in events {
@@ -329,16 +330,26 @@ fn account_tool_outcomes(
             complete = false;
             continue;
         };
-        let Some(name) = selected else { continue };
+        let Some(AccountedCall { name, bucket }) = selected else {
+            continue;
+        };
         let tool = tools
             .get_mut(name)
             .expect("selected call accounted with response");
-        let (count, total) = match outcome {
-            Outcome::Success => (&mut tool.results, &mut totals.tool_results),
-            Outcome::Failure => (&mut tool.errors, &mut totals.tool_errors),
-            Outcome::Cancelled => (&mut tool.cancellations, &mut totals.tool_cancellations),
+        let count = match outcome {
+            Outcome::Success => &mut tool.results,
+            Outcome::Failure => &mut tool.errors,
+            Outcome::Cancelled => &mut tool.cancellations,
         };
         *count = count.saturating_add(1);
+        if let Some(key) = bucket {
+            let bucket = models
+                .get_mut(&key)
+                .expect("selected call's dispatch bucket accounted with response");
+            let count = outcome.counter(bucket);
+            *count = count.saturating_add(1);
+        }
+        let total = outcome.counter(totals);
         *total = total.saturating_add(1);
     }
     complete

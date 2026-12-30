@@ -301,14 +301,48 @@ fn aggregation_uses_response_local_usage_and_captured_dispatch_fields() {
     assert_eq!(bucket.totals.output_tokens, 20);
     assert_eq!(bucket.totals.estimated_api_cost.as_picodollars(), 123);
     assert_eq!(bucket.totals.tool_calls, 1);
+    assert_eq!(bucket.totals.tool_results, 1);
     assert_eq!(stats.tools[0].calls, 1);
     assert_eq!(stats.totals.tool_results, 1);
 }
 
 #[test]
+fn terminal_without_prompt_model_params_counts_only_in_unbucketed_totals() {
+    let mut events = mixed_session_events(tau_proto::ToolResultKind::Final);
+    let Event::AgentPromptStarted(prompt) = &mut events[2].event else {
+        panic!("expected the declaring prompt");
+    };
+    prompt.model_params = None;
+    let mut missing = BTreeSet::new();
+    let stats = aggregate_agent(
+        &"s1".parse().expect("session"),
+        &"engineer_0".parse().expect("agent"),
+        &events,
+        &mut missing,
+    );
+    assert!(stats.models.is_empty());
+    assert_eq!(stats.totals.tool_results, 1);
+    assert_eq!(stats.tools[0].results, 1);
+    assert_eq!(
+        missing.iter().map(|gap| gap.fact).collect::<Vec<_>>(),
+        [super::MissingAccountingFact::PromptModelParams]
+    );
+}
+
+#[test]
 fn background_handoff_waits_for_an_exact_terminal_even_after_foreign_id_reuse() {
     use tau_proto::ToolBackgroundErrorOutcome::{Cancelled, Error};
-    let events = mixed_session_events(tau_proto::ToolResultKind::BackgroundPlaceholder);
+    let mut events = mixed_session_events(tau_proto::ToolResultKind::BackgroundPlaceholder);
+    let Event::AgentPromptStarted(mut later) = events[2].event.clone() else {
+        panic!("expected the declaring prompt");
+    };
+    later.agent_prompt_id = "ap-engineer_0-later".parse().expect("prompt");
+    later.model = "openai/gpt-5-mini".parse().expect("model");
+    later.model_params = Some(ModelParams {
+        effort: tau_proto::ReasoningSelection::native(NativeReasoningEffort::Low),
+        ..Default::default()
+    });
+    events.push(record(11, Event::AgentPromptStarted(later)));
     let check = |events: &[PersistedAgentEvent], expected, gap: bool| {
         let mut missing = BTreeSet::new();
         let stats = aggregate_agent(
@@ -329,6 +363,24 @@ fn background_handoff_waits_for_an_exact_terminal_even_after_foreign_id_reuse() 
             ),
             expected
         );
+        let model_outcomes = |counts: &super::ActivityCounts| {
+            (
+                counts.tool_results,
+                counts.tool_errors,
+                counts.tool_cancellations,
+            )
+        };
+        let [declaring, later] = stats.models.as_slice() else {
+            panic!("expected two dispatch buckets");
+        };
+        assert_eq!(declaring.model.to_string(), "openai/gpt-5");
+        assert_eq!(declaring.effort, NativeReasoningEffort::High);
+        assert_eq!(declaring.totals.tool_calls, 1);
+        assert_eq!(model_outcomes(&declaring.totals), expected);
+        assert_eq!(later.model.to_string(), "openai/gpt-5-mini");
+        assert_eq!(later.effort, NativeReasoningEffort::Low);
+        assert_eq!(later.totals.tool_calls, 0);
+        assert_eq!(model_outcomes(&later.totals), (0, 0, 0));
         assert_eq!(
             missing.iter().map(|m| m.fact).collect::<Vec<_>>(),
             if gap {
@@ -370,10 +422,13 @@ fn background_handoff_waits_for_an_exact_terminal_even_after_foreign_id_reuse() 
             })
         };
         let mut completed = events.clone();
-        completed.push(record(12, terminal));
+        completed.push(record(13, terminal.clone()));
         check(&completed, (0, 0, 0), true);
-        completed.insert(events.len(), classified(11, 3, 0, 12));
+        completed.insert(events.len(), classified(12, 3, 0, 13));
         check(&completed, expected, false);
+        completed.push(classified(14, 3, 0, 15));
+        completed.push(record(15, terminal));
+        check(&completed, expected, true);
     }
 }
 

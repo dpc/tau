@@ -1,13 +1,16 @@
 //! Only harness-accepted omitted trailer bytes are report evidence. Do not
 //! scrape assistant prose, restore provider history, or use another agent's
 //! watch.
-use tau_proto::response_trailer::STATUS_PREFIX;
-use tau_proto::{ContentPart, ContextItem, ProviderResponseFinished};
+use tau_proto::response_trailer::{OmittedText, STATUS_PREFIX, normalize_status_title};
+use tau_proto::{ContentPart, ContextItem};
 
-pub(super) fn last_report(v: &ProviderResponseFinished) -> Option<String> {
+pub(super) fn last_report(
+    output: &[ContextItem],
+    accepted_omissions: &[OmittedText],
+) -> Option<String> {
     let mut last = None;
-    for cuts in v.accepted_trailer_text.chunk_by(|a, b| a.item == b.item) {
-        let ContextItem::Message(msg) = v.output_items.get(cuts[0].item)? else {
+    for cuts in accepted_omissions.chunk_by(|a, b| a.item == b.item) {
+        let ContextItem::Message(msg) = output.get(cuts[0].item)? else {
             continue;
         };
         let mut iter = cuts.iter().peekable();
@@ -50,11 +53,11 @@ fn inspect(run: &str, last: &mut Option<String>) {
         if let Some(value) = line.strip_prefix(STATUS_PREFIX)
             && let Some((phase, title)) = value.split_once(" - ")
             && matches!(phase, "working" | "waiting" | "blocked" | "done")
-            && title.trim().len() <= 160
+            && let Ok(title) = normalize_status_title(title)
         {
             *last = Some(format!(
                 "{phase} - {}",
-                tau_proto::visible_escape_metadata(title.trim())
+                tau_proto::visible_escape_metadata(title)
             ));
         }
     }

@@ -128,7 +128,9 @@ impl<'a> Journal<'a> {
                     if turn.first_prompt.as_ref() == Some(&v.agent_prompt_id) {
                         turn.first_input = turn.last_input;
                     }
-                    if let Some(report) = reported::last_report(v) {
+                    if let Some(report) =
+                        reported::last_report(&v.output_items, &v.accepted_trailer_text)
+                    {
                         turn.report = Some(report);
                     }
                 }

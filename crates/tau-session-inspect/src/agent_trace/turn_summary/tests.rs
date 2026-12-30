@@ -3,6 +3,53 @@ use tau_config::settings::AgentTraceExportPolicy;
 use super::*;
 
 #[test]
+fn reported_status_normalizes_only_accepted_trailers() {
+    use tau_proto::response_trailer::{OmittedText, provider_output};
+    use tau_proto::{ContentPart, ContextItem, ContextRole, MessageItem};
+
+    let retained = "tau-status: blocked - Quoted example\nordinary prose";
+    let output = [ContextItem::Message(MessageItem {
+        provider_content: vec![],
+        role: ContextRole::Assistant,
+        content: vec![ContentPart::Text {
+            text: retained.into(),
+        }],
+        phase: None,
+        responses_raw_json: None,
+    })];
+    assert_eq!(reported::last_report(&output, &[]), None);
+
+    let at_limit = "é".repeat(80);
+    for (title, padding) in [
+        (at_limit.as_str(), "\u{2063}"),
+        ("Finished", "\u{2063}\u{2063}\u{1}"),
+    ] {
+        let removed =
+            format!("\n\ntau-status: working - Previous\ntau-status: done - {title}{padding}\n");
+        let accepted = [OmittedText {
+            item: 0,
+            part: 0,
+            offset: retained.len(),
+            text: removed.clone(),
+        }];
+        assert_eq!(
+            reported::last_report(&output, &accepted),
+            Some(format!("done - {title}"))
+        );
+        let history = provider_output(&output, &accepted);
+        let ContextItem::Message(message) = &history[0] else {
+            panic!("expected an assistant message");
+        };
+        assert_eq!(
+            message.content,
+            [ContentPart::Text {
+                text: format!("{retained}{removed}")
+            }]
+        );
+    }
+}
+
+#[test]
 fn merge_preserves_local_order_and_bounds_complete_rows() {
     let lines = (0..300).map(|i| (i, format!("event {i}"))).collect();
     let log = merge(vec![

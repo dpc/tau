@@ -547,6 +547,68 @@ fn shell_outcome_preserves_lifecycle_and_encoding_parity() {
     }
 }
 
+#[test]
+fn completed_shell_calls_omit_canceled_process_outcomes() {
+    use tau_proto::{ShellProcessFacts, ShellProcessOutcome, ShellTerminationReason, ToolOutput};
+    for result in [
+        ToolOutput::new()
+            .shell_process_facts(ShellProcessFacts::canceled(None, Some(9)).expect("cancellation"))
+            .into_cbor()
+            .expect("tool output"),
+        CborValue::Map(vec![(
+            CborValue::Text("termination_reason".into()),
+            CborValue::Text("canceled".into()),
+        )]),
+    ] {
+        let mut declared = declaration("agent-a", 1, 0, "shell-call");
+        let Event::ProviderResponseFinished(response) = &mut declared.event else {
+            panic!("expected the declaring response");
+        };
+        let ContextItem::ToolCall(call_item) = &mut response.output_items[0] else {
+            panic!("expected the declaring call");
+        };
+        call_item.name = tau_proto::ToolName::new("shell");
+        let terminal = Event::ProviderToolResult(tau_proto::ToolResult {
+            captured_output: None,
+            presentation: Default::default(),
+            call_id: "shell-call".into(),
+            tool_name: tau_proto::ToolName::new("shell"),
+            tool_type: tau_proto::ToolType::Function,
+            result,
+            provider_content: Vec::new(),
+            kind: tau_proto::ToolResultKind::Final,
+            display: None,
+            originator: tau_proto::PromptOriginator::User,
+        });
+        assert_eq!(
+            ShellProcessOutcome::from_terminal_event(&terminal)
+                .expect("cancellation accepted by the shared parser")
+                .termination_reason(),
+            ShellTerminationReason::Canceled
+        );
+        let facts = vec![
+            declared,
+            fact(
+                "agent-a",
+                2,
+                1,
+                2,
+                Event::AgentToolTerminalClassified(tau_proto::AgentToolTerminalClassified {
+                    call: call(1),
+                    terminal: id(3),
+                    cause: tau_proto::ToolTerminalCause::Completed,
+                }),
+            ),
+            fact("agent-a", 3, 2, 3, terminal),
+        ];
+        let records = project_facts(facts, path_super_super::AgentTraceMode::Lite)
+            .expect("completed shell projection");
+        let json = serde_json::to_value(&records[0]).expect("JSON");
+        assert_eq!(json["status"], "ok");
+        assert!(json.get("shell_outcome").is_none(), "{json}");
+    }
+}
+
 /// Cancellation classification must suppress structured result details even
 /// when a same-call canonical terminal carries a coherent shell map.
 #[test]

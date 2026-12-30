@@ -977,7 +977,7 @@ fn project_keyed_facts(
                                 | tau_proto::ToolTerminalCause::ToolError
                         )
                     {
-                        value.shell_outcome = ShellOutcome::from_terminal_event(&owner.event);
+                        value.shell_outcome = shell_outcome::project(&owner.event);
                     }
                 }
                 None => value.terminal_resolution = Some(Resolution::SourceNotSelected),

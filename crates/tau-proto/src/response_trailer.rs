@@ -86,6 +86,39 @@ pub const STATUS_PREFIX: &str = "tau-status: ";
 /// Attention requests use the same assistant-message boundary as status.
 pub const ATTENTION_PREFIX: &str = "tau-request-attention: ";
 
+/// Normalize and validate a model-authored work-status title without changing
+/// its source text.
+///
+/// # Errors
+///
+/// Returns an error if the normalized title is empty, longer than 160 UTF-8
+/// bytes, or contains a control character or line separator.
+pub fn normalize_status_title(title: &str) -> Result<&str, &'static str> {
+    let title = title.trim();
+    // Some provider completions pad trailers with invisible separators,
+    // sometimes ending the run with SOH. Recover just that suffix; a
+    // bare or interior control still fails validation.
+    let without_soh = title.strip_suffix("\u{2063}\u{1}").unwrap_or(title);
+    let canonical = without_soh.trim_end_matches(|c: char| {
+        c == '\u{2063}' || (c.is_whitespace() && !is_forbidden_title_char(c))
+    });
+    if canonical.is_empty() {
+        return Err("status description must not be empty");
+    }
+    if 160 < canonical.len() {
+        return Err("status description must be at most 160 UTF-8 bytes");
+    }
+    if canonical.chars().any(is_forbidden_title_char) {
+        return Err("status description must be one line without control characters");
+    }
+    Ok(canonical)
+}
+
+/// Whether a character cannot appear inside a one-line title.
+fn is_forbidden_title_char(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 const PREFIXES: [&str; 2] = [STATUS_PREFIX, ATTENTION_PREFIX];
 
 /// Quickly exclude completed prose without registered directives.
