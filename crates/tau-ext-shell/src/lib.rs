@@ -506,6 +506,7 @@ pub fn run_stdio() -> Result<(), Box<dyn Error>> {
         std::io::stdout(),
         DiscoverySourcePolicy::Environment,
         RuntimeCwdSource::Process,
+        true,
     )
 }
 
@@ -523,6 +524,7 @@ where
         writer,
         DiscoverySourcePolicy::Environment,
         RuntimeCwdSource::Process,
+        !cfg!(test),
     )
 }
 
@@ -548,6 +550,7 @@ where
         writer,
         DiscoverySourcePolicy::EmptyFixture,
         RuntimeCwdSource::Fixture(fixture_cwd),
+        false,
     )
 }
 
@@ -1231,6 +1234,7 @@ fn run_impl<R, W>(
     writer: W,
     discovery_policy: DiscoverySourcePolicy,
     runtime_cwd_source: RuntimeCwdSource,
+    owns_process_spool: bool,
 ) -> Result<(), Box<dyn Error>>
 where
     R: Read + Send + 'static,
@@ -1269,6 +1273,10 @@ where
     // indefinitely for socket activation. Interrupt them before joining.
     runtime.shutdown_sockets();
     runtime.state_mut().final_shutdown();
+    // In-process test runtimes share this tracker with unrelated workers.
+    if owns_process_spool {
+        shell_output_spool::shutdown();
+    }
     let finish_result = runtime.finish().map(|_| ());
     match (loop_result, finish_result) {
         (Ok(()), Ok(())) => Ok(()),

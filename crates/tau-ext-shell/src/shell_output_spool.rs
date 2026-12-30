@@ -153,9 +153,7 @@ pub(crate) fn save_parts(parts: &[&str], incomplete: bool) -> io::Result<SavedOu
         ));
     }
     if let Err(error) = write_private_parts(&path, parts) {
-        let _ = fs::remove_file(&path);
-        let _ = fs::remove_file(directory.join(LOCK_FILE_NAME));
-        let _ = fs::remove_dir(&directory);
+        let _ = remove_saved(&path);
         return Err(error);
     }
     tracker().track(path.clone(), owner_lock);
@@ -272,16 +270,23 @@ fn cleanup_crash_leftovers_in(temporary_directory: &Path, now: SystemTime) {
             .ok()
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| MAX_AGE <= age);
+        if !old {
+            continue;
+        }
         let lock_result = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(entry.path().join(LOCK_FILE_NAME));
-        let owner_dead = match lock_result {
-            Ok(file) => fs2::FileExt::try_lock_exclusive(&file).is_ok(),
-            Err(error) => error.kind() == io::ErrorKind::NotFound,
-        };
-        if old && owner_dead {
-            let _ = remove_saved(&entry.path().join(FILE_NAME));
+        match lock_result {
+            Ok(file) if fs2::FileExt::try_lock_exclusive(&file).is_ok() => {
+                let _ = remove_saved(&entry.path().join(FILE_NAME));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // Creation can stop before the marker exists. The prefix
+                // alone never authorizes removing directory contents.
+                let _ = fs::remove_dir(entry.path());
+            }
+            _ => {}
         }
     }
 }
@@ -318,13 +323,14 @@ fn remove_saved(path: &Path) -> bool {
     let Some(directory) = path.parent() else {
         return false;
     };
-    let output_removed = remove_if_present(path);
-    let lock_removed = remove_if_present(&directory.join(LOCK_FILE_NAME));
-    let directory_removed = match fs::remove_dir(directory) {
+    // Leave the ownership marker in place for retry if unlink fails.
+    if !remove_if_present(path) || !remove_if_present(&directory.join(LOCK_FILE_NAME)) {
+        return false;
+    }
+    match fs::remove_dir(directory) {
         Ok(()) => true,
         Err(error) => error.kind() == io::ErrorKind::NotFound,
-    };
-    output_removed && lock_removed && directory_removed
+    }
 }
 
 fn remove_if_present(path: &Path) -> bool {

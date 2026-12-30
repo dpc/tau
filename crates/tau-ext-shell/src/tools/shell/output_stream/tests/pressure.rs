@@ -194,10 +194,12 @@ fn saturated_publisher_drains_and_cancels_child_before_ordered_final_flush() {
             .expect("FIFO")
             .success()
     );
+    // Stderr is always piped. Exceed even 16 pages of 64 KiB before
+    // signalling readiness, and keep the diagnostic behind those bytes.
     let arguments = tau_proto::CborValue::Map(vec![(
         tau_proto::CborValue::Text("command".into()),
         tau_proto::CborValue::Text(format!(
-            "head -c 262144 /dev/zero; printf RECENT_CANCEL_DIAGNOSTIC; printf '%s' $$ > '{}'; sleep 60",
+            "head -c 2097152 /dev/zero >&2 && printf RECENT_CANCEL_DIAGNOSTIC >&2 && printf '%s' $$ > '{}' && sleep 60",
             fifo.display()
         )),
     )]);
@@ -359,8 +361,7 @@ fn capacity_wake_flushes_sealed_head_and_overdue_pending_batch() {
     handle
         .send_after_detached(filler())
         .expect("flush resumed batches");
-    assert!(capture.finish().is_empty());
-    runtime.finish().expect("finish");
+    // finish() can flush a sealed report itself, masking a missed wake.
     let bytes = bytes.lock().expect("bytes").clone();
     let mut reader = tau_proto::HarnessInputReader::new(Cursor::new(bytes));
     let reports: Vec<_> = std::iter::from_fn(|| reader.read_message().transpose())
@@ -378,4 +379,6 @@ fn capacity_wake_flushes_sealed_head_and_overdue_pending_batch() {
     assert!(reports[0].text.contains("IMMUTABLE_HEAD"));
     assert!(!reports[0].text.contains("PENDING_AFTER_HEAD"));
     assert!(reports[1].text.contains("PENDING_AFTER_HEAD"));
+    assert!(capture.finish().is_empty());
+    runtime.finish().expect("finish");
 }

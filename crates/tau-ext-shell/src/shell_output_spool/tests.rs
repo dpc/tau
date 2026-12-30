@@ -93,7 +93,7 @@ fn saved_output_requires_both_age_and_call_thresholds() {
 }
 
 /// Ensures first-call crash cleanup removes only an old Tau-owned artifact
-/// whose owner lock is absent, not a live or unrelated temporary directory.
+/// whose owner lock is released, not a live or unrelated temporary directory.
 #[test]
 fn crash_leftover_cleanup_removes_only_old_owned_dead_artifact() {
     let temporary_directory = tempfile::tempdir().expect("temporary directory");
@@ -104,11 +104,20 @@ fn crash_leftover_cleanup_removes_only_old_owned_dead_artifact() {
         .path()
         .join(format!("{DIRECTORY_PREFIX}live"));
     let unrelated_directory = temporary_directory.path().join("unrelated");
-    for directory in [&dead_directory, &live_directory, &unrelated_directory] {
+    let unmarked = temporary_directory
+        .path()
+        .join(format!("{DIRECTORY_PREFIX}unmarked"));
+    for directory in [
+        &dead_directory,
+        &live_directory,
+        &unrelated_directory,
+        &unmarked,
+    ] {
         fs::create_dir(directory).expect("artifact directory");
         write_private_file(&directory.join(FILE_NAME), b"ordered output").expect("write output");
     }
 
+    write_private_file(&dead_directory.join(LOCK_FILE_NAME), b"").expect("dead owner marker");
     let live_lock_path = live_directory.join(LOCK_FILE_NAME);
     write_private_file(&live_lock_path, b"").expect("write live owner lock");
     let live_lock = fs::OpenOptions::new()
@@ -129,9 +138,28 @@ fn crash_leftover_cleanup_removes_only_old_owned_dead_artifact() {
         !dead_directory.exists(),
         "dead owned artifact must be removed"
     );
+    assert_eq!(
+        fs::read(unmarked.join(FILE_NAME)).expect("unmarked output"),
+        b"ordered output"
+    );
     assert!(live_directory.exists(), "live owned artifact must remain");
     assert!(
         unrelated_directory.exists(),
         "unrelated temporary directory must remain"
     );
+}
+
+#[test]
+fn crash_cleanup_preserves_marker_when_output_unlink_fails() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let directory = temp.path().join(format!("{DIRECTORY_PREFIX}retry"));
+    let path = directory.join(FILE_NAME);
+    fs::create_dir_all(&path).expect("directory prevents unlink");
+    let marker = directory.join(LOCK_FILE_NAME);
+    write_private_file(&marker, b"").expect("marker");
+    cleanup_crash_leftovers_in(temp.path(), SystemTime::now() + MAX_AGE);
+    assert!(marker.exists());
+    fs::remove_dir(&path).expect("unblock cleanup");
+    cleanup_crash_leftovers_in(temp.path(), SystemTime::now() + MAX_AGE);
+    assert!(!directory.exists());
 }

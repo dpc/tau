@@ -2140,6 +2140,7 @@ fn mandatory_discovery_write_failure_exits_production_manual_loop() {
             runtime_stream,
             DiscoverySourcePolicy::EmptyFixture,
             RuntimeCwdSource::Fixture(PathBuf::from("/tmp")),
+            false,
         )
         .map_err(|error| error.to_string());
         let _ = done_tx.send(result);
@@ -2226,6 +2227,7 @@ fn mandatory_terminal_preparation_failure_exits_production_manual_loop() {
             runtime_stream,
             DiscoverySourcePolicy::EmptyFixture,
             RuntimeCwdSource::Fixture(PathBuf::from("/tmp")),
+            false,
         )
         .map_err(|error| error.to_string());
         let _ = done_tx.send(result);

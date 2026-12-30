@@ -116,10 +116,10 @@ fn config_disable_reports_waiting_automatic_call_cancelled_once() {
 
     configure_runtime_dir_lock(&mut runtime, false);
     assert_cancelled_report(&rx, &call_id);
-    assert_no_second_terminal_for(&rx, &call_id);
-    assert_eq!(std::fs::read_to_string(path).expect("fixture"), "old\n");
     drop(blocker);
     runtime.final_shutdown();
+    assert_no_terminal_for(&rx, &call_id);
+    assert_eq!(std::fs::read_to_string(path).expect("fixture"), "old\n");
 }
 
 /// Ensures cancellation of a direct `dir_lock(update)` waiter still removes the
@@ -171,9 +171,9 @@ fn tool_cancel_request_cancels_waiting_direct_dir_lock_once() {
         target_call_id: call_id.clone(),
     });
     assert_cancelled_report(&rx, &call_id);
-    assert_no_second_terminal_for(&rx, &call_id);
     runtime.lock_manager.release_agent(&blocker_id);
     runtime.final_shutdown();
+    assert_no_terminal_for(&rx, &call_id);
 }
 
 /// Ensures cancellation before a direct `dir_lock(update)` waiter registers is
@@ -246,11 +246,10 @@ fn tool_cancel_request_bridges_direct_dir_lock_waiter_registration() {
                 Event::ToolProgressReported(_) | Event::ToolOutputReported(_) => {
                     panic!("already cancelled before registration")
                 }
-                _ => {}
+                event => assert!(!is_terminal_for(&event, &call_id), "{event:?}"),
             }
         }
     }
-    assert_no_second_terminal_for(&rx, &call_id);
     runtime.lock_manager.release_agent(&blocker_id);
     runtime
         .lock_manager
@@ -262,6 +261,7 @@ fn tool_cancel_request_bridges_direct_dir_lock_waiter_registration() {
         )
         .expect("cancelled waiter did not acquire lock");
     runtime.final_shutdown();
+    assert_no_terminal_for(&rx, &call_id);
 }
 
 /// Ensures production cancellation routing preserves a request that arrives
@@ -478,6 +478,11 @@ fn wait_for_tool_progress(
         else {
             continue;
         };
+        assert!(
+            !is_terminal_for(&emit.event, call_id),
+            "terminal before progress: {:?}",
+            emit.event
+        );
         if let Event::ToolProgressReported(progress) = *emit.event
             && &progress.call_id == call_id
         {
@@ -498,32 +503,39 @@ fn assert_cancelled_report(
         else {
             continue;
         };
-        if let Event::ToolCancelledReported(cancelled) = *emit.event {
-            assert_eq!(&cancelled.call_id, call_id);
+        if is_terminal_for(&emit.event, call_id) {
+            assert!(
+                matches!(*emit.event, Event::ToolCancelledReported(_)),
+                "unexpected terminal: {:?}",
+                emit.event
+            );
             return;
         }
     }
 }
 
-/// Assert that no later terminal report exists for one call.
-fn assert_no_second_terminal_for(
+fn is_terminal_for(event: &Event, call_id: &tau_proto::ToolCallId) -> bool {
+    match event {
+        Event::ToolResultReported(event) => &event.call_id == call_id,
+        Event::ToolErrorReported(event) => &event.call_id == call_id,
+        Event::ToolCancelledReported(event) => &event.call_id == call_id,
+        _ => false,
+    }
+}
+
+/// Drain after synchronous publication or worker join, not a quiet interval.
+fn assert_no_terminal_for(
     rx: &mpsc::Receiver<HarnessInputMessage>,
     call_id: &tau_proto::ToolCallId,
 ) {
-    while let Ok(message) = rx.recv_timeout(path_std_time::Duration::from_millis(50)) {
+    for message in rx.try_iter() {
         let HarnessInputMessage::Emit(emit) = message else {
             continue;
         };
-        let terminal_call_id = match emit.event.as_ref() {
-            Event::ToolResultReported(event) => Some(&event.call_id),
-            Event::ToolErrorReported(event) => Some(&event.call_id),
-            Event::ToolCancelledReported(event) => Some(&event.call_id),
-            _ => None,
-        };
-        assert_ne!(
-            terminal_call_id,
-            Some(call_id),
-            "call emitted more than one terminal"
+        assert!(
+            !is_terminal_for(&emit.event, call_id),
+            "unexpected terminal: {:?}",
+            emit.event
         );
     }
 }
@@ -812,11 +824,13 @@ fn invalid_workdir_user_shell_failure_is_command_local() {
 /// replay is still establishing whether the instance key is present.
 #[test]
 fn user_shell_before_workdir_replay_fails_without_spawning() {
+    let temp = tempfile::tempdir().expect("fixture cwd");
     let (tx, rx) = mpsc::channel();
-    let runtime = ShellRuntime::new(
+    let mut runtime = ShellRuntime::new_for_test_harness(
         Output::channel(tx),
         ExtConfig::default(),
-        DiscoverySourcePolicy::Environment,
+        DiscoverySourcePolicy::EmptyFixture,
+        temp.path().to_owned(),
     );
     let agent_id = tau_proto::AgentId::parse("agent-replay-pending-shell").expect("agent id");
     runtime.cwd_state.set_pending_ready(
@@ -845,6 +859,57 @@ fn user_shell_before_workdir_replay_fails_without_spawning() {
             if matches!(emit.event.as_ref(), Event::ShellCommandFinishedReported(finished)
                 if finished.output.contains("replay is not complete"))
     ));
+    drop(runtime.scheduler.take());
+    assert!(!temp.path().join("must-not-exist").exists());
+}
+
+/// Model a dequeued UI job that missed both the queue purge and the
+/// running-sender sweep. Only its admission generation can stop execution.
+#[test]
+fn shutdown_cancels_ui_job_registering_after_sweep() {
+    let temp = tempfile::tempdir().expect("fixture cwd");
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = ShellRuntime::new_for_test_harness(
+        Output::channel(tx),
+        ExtConfig::default(),
+        DiscoverySourcePolicy::EmptyFixture,
+        temp.path().to_owned(),
+    );
+    let scheduled_generation = runtime.shutdown_generation_counter.current();
+    runtime.shutdown();
+    let command_id = tau_proto::ShellCommandId::parse("late-registration").expect("id");
+    schedule_ui_shell_command(
+        tau_proto::UiShellCommand {
+            session_id: "session-1".parse().expect("session id"),
+            command_id: command_id.clone(),
+            command: "touch must-not-exist".to_owned(),
+            include_in_context: false,
+            target_agent_id: None,
+        },
+        UiShellScheduleContext {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            scheduler: runtime.scheduler().expect("scheduler"),
+            tx: &runtime.tx,
+            shell_config: runtime.config.shell.clone(),
+            running_ui_commands: Arc::clone(&runtime.running_ui_commands),
+            shutdown_generation_counter: Arc::clone(&runtime.shutdown_generation_counter),
+            scheduled_generation,
+            cwd: temp.path().to_owned(),
+        },
+    )
+    .expect("schedule");
+    let event = rx
+        .recv_timeout(path_std_time::Duration::from_secs(2))
+        .expect("terminal");
+    assert!(matches!(
+        event,
+        HarnessInputMessage::Emit(emit)
+            if matches!(emit.event.as_ref(), Event::ShellCommandFinishedReported(finished)
+                if finished.command_id == command_id && finished.cancelled)
+    ));
+    drop(runtime.scheduler.take());
+    assert!(rx.try_recv().is_err(), "unexpected additional UI event");
+    assert!(!temp.path().join("must-not-exist").exists());
 }
 
 /// Runtime shutdown clears setters awaiting lifecycle completion; the
@@ -1004,10 +1069,17 @@ fn awaiting_workdir_cancel_terminalizes_at_correlated_commit() {
     runtime.handle_tool_cancel_request(tau_proto::ToolCancelRequest {
         target_call_id: invoke.call_id.clone(),
     });
+    assert_no_terminal_for(&rx, &invoke.call_id);
+    assert_eq!(
+        runtime
+            .cwd_state
+            .pending_workdir_mutation_id(&agent_id, &invoke.call_id),
+        Some(mutation_id.clone())
+    );
     runtime
         .handle_agent_metadata_set(
             tau_proto::AgentMetadataSet {
-                agent_id,
+                agent_id: agent_id.clone(),
                 key: runtime.cwd_state.key(),
                 value: CborValue::Text("/tmp".to_owned()),
                 mutation_id: Some(mutation_id),
@@ -1016,20 +1088,21 @@ fn awaiting_workdir_cancel_terminalizes_at_correlated_commit() {
             false,
         )
         .expect("metadata commit");
-    let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
-    assert_eq!(
-        events
-            .iter()
-            .filter(|message| matches!(
-                message,
-                HarnessInputMessage::Emit(emit)
-                    if !emit.persist
-                        && matches!(emit.event.as_ref(), Event::ToolCancelledReported(cancelled)
-                        if cancelled.call_id.as_str() == "cancel-setter")
-            ))
-            .count(),
-        1
+    assert!(
+        runtime
+            .cwd_state
+            .pending_workdir_mutation_id(&agent_id, &invoke.call_id)
+            .is_none()
     );
+    let mut terminals = rx.try_iter().filter_map(|message| match message {
+        HarnessInputMessage::Emit(emit) if is_terminal_for(&emit.event, &invoke.call_id) => {
+            Some(emit)
+        }
+        _ => None,
+    });
+    let terminal = terminals.next().expect("setter terminal");
+    assert!(!terminal.persist && matches!(*terminal.event, Event::ToolCancelledReported(_)));
+    assert!(terminals.next().is_none(), "duplicate setter terminal");
 }
 
 /// Ensures final session shutdown cleans shell-owned state without dropping the
@@ -1245,5 +1318,5 @@ fn config_disable_cancels_queued_filesystem_shell_before_dispatch() {
     drop(active);
     runtime.final_shutdown();
     assert!(dispatch_rx.try_recv().is_err(), "shell reached dispatch");
-    assert_no_second_terminal_for(&rx, &call_id);
+    assert_no_terminal_for(&rx, &call_id);
 }

@@ -559,6 +559,7 @@ fn spawn_configured(
             runtime_stream,
             DiscoverySourcePolicy::Environment,
             RuntimeCwdSource::Process,
+            false,
         )
         .map_err(|error| format!("extension should run: {error}"));
         let _ = done_tx.send(result);
@@ -1026,6 +1027,7 @@ fn run_after_production_fifo_saturation(
             writer,
             DiscoverySourcePolicy::EmptyFixture,
             RuntimeCwdSource::Fixture(PathBuf::from("/tmp")),
+            false,
         )
         .map_err(|error| error.to_string())
     });
@@ -1182,6 +1184,7 @@ fn assert_mandatory_frame_failure_exits(event: Event, needle: &'static [u8], lab
             writer,
             DiscoverySourcePolicy::EmptyFixture,
             RuntimeCwdSource::Fixture(PathBuf::from("/tmp")),
+            false,
         )
         .map_err(|error| error.to_string());
         let _ = done_tx.send(result);

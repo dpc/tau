@@ -1787,6 +1787,7 @@ fn check_initial_lock_override(version: Option<tau_proto::ProtocolVersion>) {
         output,
         DiscoverySourcePolicy::Environment,
         RuntimeCwdSource::Process,
+        false,
     )
     .expect("run shell");
 
