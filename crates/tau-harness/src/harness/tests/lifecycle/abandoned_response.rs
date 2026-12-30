@@ -686,7 +686,69 @@ fn check_checkpoint_attempt(tool: bool) {
             usize::from(rejected)
         );
         if !rejected {
-            let _successor = read_nth_prompt_created(&h, 1);
+            let successor = read_nth_prompt_created(&h, 1);
+            h.submit_prompt_to_agent(
+                test_session_id("s1"),
+                agent.as_str(),
+                PendingPrompt::user("independent".into()),
+            )
+            .expect("queue");
+            h.handle_provider_response_finished(response_continuation::partial_response(
+                &successor,
+            ))
+            .expect("off-branch continuation");
+            pass(&mut h);
+            let fresh = read_nth_prompt_created(&h, 2);
+            assert!(prompt_context_contains(&fresh, "independent"));
+            for old in ["literal CLI", "Stable partial answer"] {
+                assert!(!prompt_context_contains(&fresh, old), "{old}");
+            }
+            assert!(
+                !fresh.context.flatten().iter().any(|item| matches!(
+                    item,
+                    ContextItem::ToolCall(_) | ContextItem::ToolResult(_)
+                ))
+            );
+            let records = h
+                .session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(agent.as_str())
+                .expect("events");
+            let turns: Vec<_> = records
+                .iter()
+                .filter_map(|r| match &r.event {
+                    Event::AgentPromptStarted(started) => started.outer_turn_id.as_ref(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(turns.len(), 3);
+            assert_eq!(turns[0], turns[1]);
+            assert_ne!(turns[1], turns[2]);
+            let handoff: Vec<_> = records
+                .iter()
+                .map(|record| &record.event)
+                .filter(|event| {
+                    matches!(
+                        event,
+                        Event::ProviderResponseFinished(_)
+                            | Event::AgentOuterTurnFinished(_)
+                            | Event::AgentInferenceDispatchStarted(_)
+                    )
+                })
+                .collect();
+            assert!(matches!(
+                handoff.as_slice(),
+                [
+                    Event::AgentInferenceDispatchStarted(_),
+                    Event::ProviderResponseFinished(_),
+                    Event::AgentInferenceDispatchStarted(_),
+                    Event::ProviderResponseFinished(response),
+                    Event::AgentOuterTurnFinished(finish),
+                    Event::AgentInferenceDispatchStarted(start),
+                ] if response.agent_prompt_id == successor.agent_prompt_id
+                    && &finish.outer_turn_id == turns[0]
+                    && start.agent_prompt_id == fresh.agent_prompt_id
+            ));
             continue;
         }
         h.drain_capacity_rejected_idle_dispatches(&HashSet::from([cid]));
@@ -873,6 +935,81 @@ fn restart_at(
     dispatch::rewrite_agent_records(temp.path(), agent, records);
     quiet_provider_harness_with_start_reason(temp.path(), tau_proto::SessionStartReason::Resume)
         .expect("resume")
+}
+
+/// The head move is durable but the live idle queue and its finish are lost.
+#[test]
+fn restart_after_abandoning_unclaimed_continue() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("start");
+    let agent = start_with_continues(&mut h, 0);
+    let first = read_nth_prompt_created(&h, 0);
+    hold_events(
+        &mut h,
+        vec![EventSelector::Exact(
+            tau_proto::EventName::AGENT_INFERENCE_DISPATCH_STARTED,
+        )],
+    );
+    h.handle_provider_response_finished(response_continuation::partial_response(&first))
+        .expect("partial");
+    reject_next_semantic_admission(&h);
+    pass(&mut h);
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(agent.as_str())
+        .expect("tree");
+    let node = tree.head().expect("partial");
+    let turn = tree.response_continuation_outer_turn().expect("open turn");
+    assert!(tree.pending_response_continuation().is_some());
+    navigate(&mut h, &agent, UiTreeNavigationTarget::Root);
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("events");
+    let moved = records
+        .iter()
+        .position(|r| matches!(r.event, Event::AgentHeadMoved(_)))
+        .expect("move");
+    assert!(
+        !records[..=moved]
+            .iter()
+            .any(|r| matches!(r.event, Event::AgentOuterTurnFinished(_)))
+    );
+    h = restart_at(h, &temp, &agent, &records[..=moved]);
+    assert_eq!(
+        dispatch::event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentOuterTurnFinished(f) if f.outer_turn_id == turn)
+        ),
+        1
+    );
+    navigate(&mut h, &agent, UiTreeNavigationTarget::Node(node));
+    assert_eq!(
+        dispatch::event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("events");
+    h = restart_at(h, &temp, &agent, &records);
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(agent.as_str())
+        .expect("tree");
+    assert_eq!(tree.head(), Some(node));
+    assert!(tree.pending_response_continuation().is_none());
+    assert_eq!(
+        dispatch::event_log_count(&h, |e| matches!(
+            e,
+            Event::AgentPromptCreated(_) | Event::AgentOuterTurnFinished(_)
+        )),
+        0
+    );
 }
 
 fn start_with_continues(h: &mut Harness, count: usize) -> AgentId {

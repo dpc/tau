@@ -61,15 +61,17 @@ fn cross_model_replacement_allows_only_explicit_boundary_recovery_live_and_cold(
         &mut records,
         Event::AgentStandaloneCompactionStarted(b.clone()),
     );
-    let replacement = vec![ContextItem::Message(MessageItem {
-        provider_content: Vec::new(),
-        role: ContextRole::Assistant,
-        content: vec![ContentPart::Text {
-            text: "summary".to_owned(),
-        }],
-        phase: None,
-        responses_raw_json: None,
-    })];
+    let summary = |text: &str| {
+        vec![ContextItem::Message(MessageItem {
+            provider_content: Vec::new(),
+            role: ContextRole::Assistant,
+            content: vec![ContentPart::Text {
+                text: text.to_owned(),
+            }],
+            phase: None,
+            responses_raw_json: None,
+        })]
+    };
     append(
         &mut live,
         &mut records,
@@ -85,7 +87,7 @@ fn cross_model_replacement_allows_only_explicit_boundary_recovery_live_and_cold(
             compact_prompt_id: b.compact_prompt_id,
             model: b.model,
             operation: b.operation,
-            replacement_window: replacement.clone(),
+            replacement_window: summary("model B summary"),
         }),
     );
     let boundary = AgentHead::Node(live.head().expect("replacement"));
@@ -150,6 +152,7 @@ fn cross_model_replacement_allows_only_explicit_boundary_recovery_live_and_cold(
                     .validate_event(&Event::AgentStandaloneCompactionStarted(recovery.clone()))
                     .is_err()
             );
+            let replacement = summary("model A recovery");
             let compacted = Event::AgentCompacted(tau_proto::AgentCompacted {
                 effectiveness: None,
                 compaction_input_bytes: None,
@@ -176,10 +179,9 @@ fn cross_model_replacement_allows_only_explicit_boundary_recovery_live_and_cold(
                         .unresolved_standalone_compaction_failure(&a.model, head)
                         .is_none()
                 );
-                assert_eq!(
-                    result.active_provider_window(head.as_option()).transcript,
-                    suffix
-                );
+                let window = result.active_provider_window(head.as_option());
+                assert_eq!(window.replacement, Some(replacement.as_slice()));
+                assert_eq!(window.transcript, suffix);
             }
         }
     }

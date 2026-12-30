@@ -375,8 +375,8 @@ impl AgentTree {
         self.compaction_source_turn(source, &failed.transaction_id)
     }
 
-    /// Repair the narrow crash cut after a continuation's final response
-    /// or failed preflight commits but before its ordinary outer-turn finish.
+    /// Repair a crash after navigation, a final response or failed preflight
+    /// commits but before the continuation's ordinary outer-turn finish.
     #[must_use]
     pub fn response_continuation_finish_repair(&self) -> Option<tau_proto::AgentOuterTurnId> {
         if !self.pending_tool_rounds.is_empty() || self.pending_inference_boundary().is_some() {
@@ -393,8 +393,33 @@ impl AgentTree {
             None => {}
             Some(_) => return None,
         }
+        if self.abandoned_response_continuation() {
+            return self.outer_turns.active.clone();
+        }
         self.settled_continuation_successor()?;
         self.response_continuation_outer_turn()
+    }
+
+    /// Navigation lost the live queue that would have retired this response.
+    /// Only the last checkpoint can prove there is no successor. Canonical
+    /// Continue excludes tool calls; a closed aggregate has its own recovery.
+    fn abandoned_response_continuation(&self) -> bool {
+        let Some(source) = self
+            .inference_dispatch_order
+            .last()
+            .and_then(|id| self.inference_dispatches.get(id))
+        else {
+            return false;
+        };
+        source.finished
+            && source.provider_stop_reason == Some(tau_proto::ProviderStopReason::Continue)
+            && source.response_node.is_some()
+            && self.dispatch_belongs_to_open_turn(source)
+            && !self.dispatch_is_on_selected_branch(source)
+            && self.inference_checkpoint_allows_interrupted_retry(&source.checkpoint)
+            && source.recovery_disposition == tau_proto::ContextRecoveryDisposition::None
+            && source.output_length_disposition == tau_proto::OutputLengthDisposition::None
+            && self.standalone_allows_continuation(source)
     }
 
     fn settled_continuation_successor(&self) -> Option<&InferenceDispatchFold> {
