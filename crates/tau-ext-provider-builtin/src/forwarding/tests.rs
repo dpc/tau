@@ -380,7 +380,20 @@ fn cancellation(responses: bool) {
     assert_eq!(offer.op, Op::Accept { offer: 9 });
     peer.deliver(offer.endpoint, Notice::Closed(Failure::Limit));
     let baseline = peer.api("POST", "usage/snapshot");
-    let (mut upstream, _) = listener.accept().expect("upstream request");
+    // Dispatch is counted before connect. Bound the accept as well as the read.
+    listener.set_nonblocking(true).expect("nonblocking");
+    let mut upstream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "upstream never connected");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => panic!("upstream accept: {e}"),
+        }
+    };
+    listener.set_nonblocking(false).expect("blocking listener");
+    upstream.set_nonblocking(false).expect("blocking stream");
     upstream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .expect("deadline");
@@ -400,14 +413,7 @@ fn cancellation(responses: bool) {
             "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://localhost/hidden\r\nContent-Length: 6\r\n\r\nsecret",
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
         ] {
-            let mut conn = listener.accept().expect("accept").0;
-            let mut data = vec![];
-            while !data.ends_with(b"}") {
-                let mut buf = [0; 4096];
-                let n = conn.read(&mut buf).expect("request");
-                assert_ne!(n, 0);
-                data.extend_from_slice(&buf[..n]);
-            }
+            let (mut conn, _) = receive(&listener, "chat/completions");
             conn.write_all(response.as_bytes()).expect("reply");
         }
     });
@@ -482,14 +488,7 @@ fn malformed_known_sse_fields_do_not_smuggle_diagnostics_or_synthesize_done() {
             json!({"choices":[{"delta":{"content":{"private":"account"}},"finish_reason":"stop"}]}),
             json!({"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":["private"]}}),
         ] {
-            let mut conn = listener.accept().expect("accept").0;
-            let mut data = vec![];
-            while !data.ends_with(b"}") {
-                let mut buf = [0; 4096];
-                let n = conn.read(&mut buf).expect("request");
-                assert_ne!(n, 0);
-                data.extend_from_slice(&buf[..n]);
-            }
+            let (mut conn, _) = receive(&listener, "chat/completions");
             write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\ndata: [DONE]\n\n").expect("reply");
         }
     });
@@ -1106,7 +1105,109 @@ fn renference_stream_brackets_reasoning_and_answer_before_settlement() {
             .iter()
             .any(|e| e["type"] == "response.content_part.done" && e["part"]["text"] == "thought")
     );
+    for part in [
+        &events[14]["part"],
+        &events[22]["part"],
+        &events[23]["item"]["content"][0],
+        &events[24]["response"]["output"][1]["content"][0],
+    ] {
+        assert_eq!(part["annotations"], json!([]));
+    }
     assert_eq!(events[23]["item"]["content"][0]["text"], "answer");
     assert_eq!(events[24]["type"], "response.completed");
     assert_eq!(peer.api("GET", "usage")["totals"]["reasoning_tokens"], 15);
+}
+
+#[test]
+fn responses_refusals_round_trip_and_only_valid_completed_usage_releases_budget() {
+    let dir = tempfile::tempdir().expect("dir");
+    let socket = dir.path().join("upstream");
+    let listener = UnixListener::bind(&socket).expect("bind");
+    let mut peer = Peer::configured(&socket, true);
+    let scope = peer.api("POST", "scopes");
+    let path = format!("scopes/{}/v1/responses", scope["id"].as_str().expect("id"));
+    let mut body = json!({"model":"public","stream":true,"input":"hello"});
+    for item in [
+        json!({"role":"user","content":[{"type":"refusal","refusal":"no"}]}),
+        json!({"role":"assistant","content":[{"type":"refusal","refusal":{}}]}),
+        json!({"role":"assistant","content":[{"type":"refusal","refusal":"no","extra":true}]}),
+    ] {
+        let mut bad = body.clone();
+        bad["input"] = json!([item]);
+        assert!(
+            peer.request("POST", &path, &bad.to_string())
+                .starts_with("HTTP/1.1 400")
+        );
+    }
+
+    let worker = std::thread::spawn(move || {
+        let part =
+            json!({"type":"refusal","refusal":"no","annotations":["private"],"text":"private"});
+        let item = json!({"type":"message","id":"m","role":"assistant","status":"completed","content":[part]});
+        let mut replay = Value::Null;
+        for (status, usage) in [
+            ("completed", json!({"input_tokens":10,"output_tokens":2})),
+            ("completed", json!({"input_tokens":10})),
+            ("incomplete", json!({"input_tokens":10,"output_tokens":2})),
+        ] {
+            let (mut conn, request) = receive(&listener, "responses");
+            if request["input"].is_array() {
+                replay = request["input"].clone();
+            }
+            let mut stream = String::new();
+            for event in [
+                json!({"type":"response.content_part.added","part":{"type":"refusal","refusal":""}}),
+                json!({"type":"response.refusal.delta","delta":"no","item_id":"m","content_index":0,"extra":"private"}),
+                json!({"type":"response.refusal.done","refusal":"no","text":"private"}),
+                json!({"type":"response.content_part.done","part":part}),
+                json!({"type":"response.output_item.done","item":item}),
+                json!({"type":"response.completed","response":{"id":"r","status":status,"output":[item],"usage":usage}}),
+            ] {
+                use std::fmt::Write as _;
+                write!(stream, "data: {event}\n\n").expect("event");
+            }
+            write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{stream}",stream.len()).expect("reply");
+        }
+        replay
+    });
+    let reply = peer.request("POST", &path, &body.to_string());
+    assert!(!reply.contains("private"));
+    let events: Vec<Value> = reply
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|s| serde_json::from_str(s).expect("event"))
+        .collect();
+    assert_eq!(events[0]["part"], json!({"type":"refusal","refusal":""}));
+    assert_eq!(
+        events[1],
+        json!({"type":"response.refusal.delta","delta":"no","item_id":"m","content_index":0})
+    );
+    assert_eq!(
+        events[2],
+        json!({"type":"response.refusal.done","refusal":"no"})
+    );
+    assert_eq!(events[3]["part"], json!({"type":"refusal","refusal":"no"}));
+    assert_eq!(events[4]["item"]["content"][0], events[3]["part"]);
+    assert_eq!(events[5]["type"], "response.completed");
+    assert_eq!(events[5]["response"]["output"][0], events[4]["item"]);
+    body["input"] = events[5]["response"]["output"].clone();
+    assert!(
+        peer.request("POST", &path, &body.to_string())
+            .contains("response.completed")
+    );
+    body["input"] = json!("hello");
+    assert!(
+        !peer
+            .request("POST", &path, &body.to_string())
+            .contains("response.completed")
+    );
+    assert_eq!(
+        worker.join().expect("worker"),
+        events[5]["response"]["output"]
+    );
+    assert_eq!(peer.api("GET", "usage")["totals"]["output_tokens"], 2);
+    assert_eq!(
+        peer.api("GET", "limits")["windows"][1]["remaining_output_tokens"],
+        198
+    );
 }

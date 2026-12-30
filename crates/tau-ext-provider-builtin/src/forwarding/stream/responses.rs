@@ -12,13 +12,29 @@ fn part(value: &mut Value, kind: &str) -> Option<()> {
     (value["type"] == kind).then_some(())
 }
 
+fn assistant_part(value: &mut Value) -> Option<()> {
+    match value["type"].as_str()? {
+        "output_text" => {
+            part(value, "output_text")?;
+            // Clients require the array, but never relay upstream annotations.
+            value["annotations"] = json!([]);
+        }
+        "refusal" => {
+            project(value, &["type", "refusal"], &[], &[])?;
+            value["refusal"].as_str()?;
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
 fn item(value: &mut Value, model: &Model) -> Option<()> {
     value["id"].as_str()?;
     match value["type"].as_str()? {
         "message" if value["role"] == "assistant" => {
             project(value, &["type", "id", "role", "status"], &[], &["content"])?;
             for p in value["content"].as_array_mut()? {
-                part(p, "output_text")?;
+                assistant_part(p)?;
             }
         }
         "reasoning" => {
@@ -118,14 +134,19 @@ pub(super) fn event(frame: Frame, ticket: &mut Ticket, model: &Model) -> Option<
         }
         "response.content_part.added" | "response.content_part.done" => {
             project(&mut event, &["type", "item_id"], indexes, &["part"])?;
-            let kind = match event["part"]["type"].as_str()? {
-                "reasoning_text" => "reasoning_text",
-                "output_text" => "output_text",
-                _ => return None,
-            };
-            part(&mut event["part"], kind)?;
+            let part_value = &mut event["part"];
+            if part_value["type"] == "reasoning_text" {
+                part(part_value, "reasoning_text")?;
+            } else {
+                assistant_part(part_value)?;
+            }
         }
-        "response.output_text.delta"
+        "response.refusal.done" => {
+            project(&mut event, &["type", "item_id", "refusal"], indexes, &[])?;
+            event["refusal"].as_str()?;
+        }
+        "response.refusal.delta"
+        | "response.output_text.delta"
         | "response.reasoning_text.delta"
         | "response.function_call_arguments.delta" => {
             project(&mut event, &["type", "item_id", "delta"], indexes, &[])?;

@@ -5,10 +5,13 @@ use serde_json::Value;
 use super::Model;
 use super::request::{self, only};
 
-fn text(value: &Value, kind: &str) -> bool {
+fn content(value: &Value, kind: &str) -> bool {
     value.as_array().is_some_and(|parts| {
         !parts.is_empty()
             && parts.iter().all(|p| {
+                if kind == "output_text" && p["type"] == "refusal" {
+                    return only(p, &["type", "refusal"]) && p["refusal"].is_string();
+                }
                 (only(p, &["type", "text"])
                     || (kind == "output_text"
                         && only(p, &["type", "text", "annotations"])
@@ -43,7 +46,7 @@ fn input(item: &Value, initial: bool, model: &Model) -> bool {
                 _ => return false,
             };
             only(item, &["type", "id", "role", "status", "content"])
-                && (item["content"].is_string() || text(&item["content"], kind))
+                && (item["content"].is_string() || content(&item["content"], kind))
         }
         Some("reasoning") => {
             only(
@@ -57,10 +60,10 @@ fn input(item: &Value, initial: bool, model: &Model) -> bool {
                     "encrypted_content",
                 ],
             ) && item["encrypted_content"].is_null()
-                && item["summary"]
-                    .as_array()
-                    .is_some_and(|parts| parts.is_empty() || text(&item["summary"], "summary_text"))
-                && (item["content"].is_null() || text(&item["content"], "reasoning_text"))
+                && item["summary"].as_array().is_some_and(|parts| {
+                    parts.is_empty() || content(&item["summary"], "summary_text")
+                })
+                && (item["content"].is_null() || content(&item["content"], "reasoning_text"))
         }
         Some("function_call") if functions => {
             only(
