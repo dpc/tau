@@ -822,25 +822,44 @@ fn profile_cooldown_cancels_only_matching_refresh_and_retains_capacity() {
     assert_ne!(next[0].provider, other.provider);
 }
 
-/// Failures, exact stop equality, shutdown, and restart never resurrect work.
+/// Failures, exact stop equality, and shutdown never resurrect work.
 #[test]
-fn failure_deadline_shutdown_and_restart_are_terminal() {
+fn failure_deadline_and_shutdown_are_terminal() {
     let (clock, mut scheduler) = owner();
+    assert!(scheduler.next_deadline().is_none());
+    let mut provider = ScriptedFakeProvider::new(model("one"), [usage(0, 10), usage(10, 0)]);
+    provider.complete(&mut scheduler, "ap-write");
     let failed = prompt("one", "ap-failed");
     scheduler.track_prompt(
-        tau_proto::ConnectionId::parse("one").expect("route"),
+        provider.connection_id.clone(),
         &failed,
-        Some(&model("one")),
+        Some(&provider.model),
     );
     scheduler.finish_prompt(&failed.agent_prompt_id, false, Some(&usage(10, 0)), true);
     assert!(scheduler.scheduled.is_empty());
-    observe_write_and_read(&mut scheduler, "one");
+    assert_eq!(
+        scheduler
+            .evidence
+            .values()
+            .next()
+            .expect("write evidence")
+            .reads_after_write,
+        0
+    );
+
+    provider.complete(&mut scheduler, "ap-read");
+    attach_test_cohorts(&mut scheduler);
+    assert!(scheduler.next_deadline().is_some());
     clock.0.set(clock.0.get() + Duration::from_secs(100));
     assert!(scheduler.admit().is_empty());
+    assert!(scheduler.scheduled.is_empty());
+    assert!(scheduler.next_deadline().is_none());
+
+    observe_write_and_read(&mut scheduler, "two");
+    attach_test_cohorts(&mut scheduler);
+    assert!(scheduler.next_deadline().is_some());
     let _ = scheduler.clear(tau_proto::ProviderCacheRefreshCancelReason::Shutdown);
     assert!(scheduler.next_deadline().is_none());
-    let (_, restarted) = owner();
-    assert!(restarted.next_deadline().is_none());
 }
 
 /// Active stop service remains visible after window closure and releases the

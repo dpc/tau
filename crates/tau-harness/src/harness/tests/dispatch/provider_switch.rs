@@ -12,12 +12,15 @@ use super::*;
 fn install_private_aliases(h: &mut Harness) -> (ModelId, ModelId) {
     let original: ModelId = "test/model".into();
     let connection = h.provider_runtime.model_routes[&original].clone();
-    install_aliases_on(h, connection)
+    install_aliases_on(h, connection, "test/gpt-5.6-luna".into())
 }
 
-fn install_aliases_on(h: &mut Harness, connection: tau_proto::ConnectionId) -> (ModelId, ModelId) {
+fn install_aliases_on(
+    h: &mut Harness,
+    connection: tau_proto::ConnectionId,
+    source: ModelId,
+) -> (ModelId, ModelId) {
     let original: ModelId = "test/model".into();
-    let source: ModelId = "test/gpt-5.6-luna".into();
     let destination: ModelId = "foreign/gpt-5.6-luna".into();
     let mut info = h.provider_runtime.model_info[&original].clone();
     info.supports_compaction = false;
@@ -54,8 +57,12 @@ fn install_aliases_on(h: &mut Harness, connection: tau_proto::ConnectionId) -> (
                     .to_vec(),
             ),
             (
+                "base.json".to_owned(),
+                br#"{"kind":"chatgpt","credential":{"identity":"base","slot":"oauth"}}"#.to_vec(),
+            ),
+            (
                 "foreign.json".to_owned(),
-                br#"{"kind":"chatgpt","credential":{"identity":"account-b","slot":"oauth"}}"#
+                br#"{"inherits":"base","credential":{"identity":"account-b","slot":"oauth"}}"#
                     .to_vec(),
             ),
         ]),
@@ -74,6 +81,7 @@ fn provider_switch_private_alias_compatibility_requires_frozen_route_authority()
         "ambiguous-source",
         "ambiguous-destination",
         "missing-source",
+        "missing-parent",
         "removed-source",
         "public-source",
         "public-destination",
@@ -82,7 +90,12 @@ fn provider_switch_private_alias_compatibility_requires_frozen_route_authority()
     ] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
-        let (source, destination) = install_private_aliases(&mut h);
+        let (source, destination) = if invalid == "other-model" {
+            let owner = h.provider_runtime.model_routes[&ModelId::from("test/model")].clone();
+            install_aliases_on(&mut h, owner, "test/gpt-5.6-sol".into())
+        } else {
+            install_private_aliases(&mut h)
+        };
         let connection = h.provider_runtime.model_routes[&destination].clone();
         let extension = h.extensions.entries.get_mut(&connection).expect("provider");
         let settings = h
@@ -114,6 +127,9 @@ fn provider_switch_private_alias_compatibility_requires_frozen_route_authority()
                     vec![h.provider_runtime.model_info[model].clone()],
                 );
             }
+            "missing-parent" => {
+                settings.remove("base.json");
+            }
             "missing-source" => {
                 settings.remove("test.json");
             }
@@ -140,17 +156,7 @@ fn provider_switch_private_alias_compatibility_requires_frozen_route_authority()
                     .expect("source metadata");
                 info.supports_parallel_tool_calls = !info.supports_parallel_tool_calls;
             }
-            "other-model" => {
-                let owner = h
-                    .provider_runtime
-                    .model_routes
-                    .remove(&source)
-                    .expect("source");
-                h.provider_runtime
-                    .model_routes
-                    .insert("test/gpt-5.6-sol".into(), owner);
-            }
-            "none" => {}
+            "other-model" | "none" => {}
             _ => unreachable!(),
         }
         assert_eq!(
@@ -172,6 +178,10 @@ fn provider_switch_private_alias_dispatch_and_rejection_preserve_opaque_history(
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
     let (source, destination) = install_private_aliases(&mut h);
+    assert!(
+        h.compatible_provider_replay_sources(&source)
+            .contains(&destination)
+    );
     let cid = ensure_test_user_agent(&mut h);
     h.agent_runtime
         .agent_registry
@@ -610,7 +620,7 @@ fn check_alias_removed(private: bool) {
         tau_proto::ClientKind::Provider,
     );
     let owner = crate::test_connection_id("accounts");
-    let (a, b) = install_aliases_on(&mut h, owner.clone());
+    let (a, b) = install_aliases_on(&mut h, owner.clone(), "test/gpt-5.6-luna".into());
     let cid = ensure_test_user_agent(&mut h);
     h.agent_runtime
         .agent_registry
@@ -761,13 +771,21 @@ fn provider_switch_warnings_follow_delivered_requests() {
     let gate = park_switch(&mut h, &[tau_proto::EventName::AGENT_PROMPT_CREATED]);
     let a: ModelId = "test/model".into();
     let b: ModelId = "foreign/model".into();
-    for (model, deliver, warnings) in [
-        (&a, true, 0),
-        (&b, false, 0),
-        (&b, true, 1),
-        (&a, true, 2),
-        (&b, false, 2),
-        (&a, true, 2),
+    enum Delivery {
+        Success,
+        StaleRoute,
+        MissingSink,
+    }
+    use Delivery::*;
+    for (model, delivery, warnings) in [
+        (&a, Success, 0),
+        (&b, StaleRoute, 0),
+        (&b, MissingSink, 0),
+        (&b, Success, 1),
+        (&a, Success, 2),
+        (&b, StaleRoute, 2),
+        (&b, MissingSink, 2),
+        (&a, Success, 2),
     ] {
         h.agent_runtime
             .agent_registry
@@ -776,6 +794,12 @@ fn provider_switch_warnings_follow_delivered_requests() {
             .expect("agent")
             .identity
             .model_override = Some(model.clone());
+        let route = h.provider_runtime.model_routes[model].clone();
+        if matches!(delivery, MissingSink) {
+            h.provider_runtime
+                .model_routes
+                .insert(model.clone(), crate::test_connection_id("missing-provider"));
+        }
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("continue".into()))
             .expect("dispatch");
         let Event::AgentPromptCreated(prompt) = intercepted_payload(&gate).0 else {
@@ -784,7 +808,7 @@ fn provider_switch_warnings_follow_delivered_requests() {
         assert_eq!(&prompt.model, model);
         let id = &prompt.agent_prompt_id;
         assert!(!h.provider_runtime.pending_prompts.contains_key(id));
-        if deliver {
+        if matches!(delivery, Success) {
             pass_switch(&mut h, &gate);
             assert!(h.provider_runtime.pending_prompts.contains_key(id));
             if model == &a && 0 < warnings {
@@ -799,11 +823,12 @@ fn provider_switch_warnings_follow_delivered_requests() {
             h.handle_provider_response_finished(response)
                 .expect("finish");
         } else {
-            let route = h
-                .provider_runtime
-                .model_routes
-                .remove(model)
-                .expect("route");
+            if matches!(delivery, StaleRoute) {
+                h.provider_runtime
+                    .model_routes
+                    .remove(model)
+                    .expect("route");
+            }
             pass_switch(&mut h, &gate);
             assert!(!h.provider_runtime.pending_prompts.contains_key(id));
             assert_eq!(

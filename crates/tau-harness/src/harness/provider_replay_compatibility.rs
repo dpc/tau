@@ -1,5 +1,6 @@
 //! Account-alias admission under `REQ-best-effort-provider-switching`.
 
+use tau_config::provider_profile_inheritance::{ProfileInheritanceError, resolve_provider_profile};
 use tau_config::settings::BuiltinComponentIdentity;
 
 use super::*;
@@ -58,7 +59,16 @@ impl Harness {
         let private = |model: &ModelId| {
             settings
                 .get(&format!("{}.json", model.provider))
-                .is_some_and(|bytes| serde_json::from_slice::<PrivateProfile>(bytes).is_ok())
+                .and_then(|bytes| {
+                    resolve_provider_profile(&model.provider, bytes, |parent| {
+                        settings
+                            .get(&format!("{parent}.json"))
+                            .map(|bytes| std::borrow::Cow::Borrowed(bytes.as_slice()))
+                            .ok_or(ProfileInheritanceError::MissingParent)
+                    })
+                    .ok()
+                })
+                .is_some_and(|bytes| serde_json::from_slice::<PrivateProfile>(&bytes).is_ok())
         };
         if !private(destination) {
             return HashSet::new();

@@ -1193,7 +1193,7 @@ fn split_namespace_ownership_fails_closed() {
 }
 
 /// Harness-local model metadata invalidation does not consume provider sequence
-/// space, so the provider's immediately following patch remains acceptable.
+/// space. Newer account reports may still carry invalidated route evidence.
 #[test]
 fn model_change_preserves_provider_sequence_space() {
     let temp = TempDir::new().expect("temp dir");
@@ -1221,22 +1221,66 @@ fn model_change_preserves_provider_sequence_space() {
             .sequence,
         tau_proto::ProviderQuotaSequence::new(1)
     );
-    harness.handle_provider_quota_patch(
-        &crate::test_connection_id("owner"),
-        tau_proto::ProviderQuotaPatch {
-            provider: tau_proto::ProviderName::new("chatgpt"),
-            profile_epoch: epoch,
-            sequence: tau_proto::ProviderQuotaSequence::new(2),
-            windows: vec![quota_window(2_000)],
-            removed_window_keys: Vec::new(),
-            route_bindings: Vec::new(),
-        },
-    );
-    assert_eq!(
-        harness.provider_runtime.quota[&tau_proto::ProviderName::new("chatgpt")]
+    let provider = tau_proto::ProviderName::new("chatgpt");
+    let owner = crate::test_connection_id("owner");
+    assert!(
+        harness.provider_runtime.quota[&provider]
             .snapshot
-            .sequence,
-        tau_proto::ProviderQuotaSequence::new(2)
+            .route_bindings
+            .is_empty()
+    );
+    let mut replacement = tau_proto::ProviderQuotaReplace {
+        provider: provider.clone(),
+        profile_epoch: epoch.clone(),
+        sequence: tau_proto::ProviderQuotaSequence::new(2),
+        establishes_new_epoch: false,
+        windows: vec![quota_window(2_000)],
+        route_bindings: vec![quota_binding()],
+    };
+    harness.handle_provider_quota_replace(&owner, replacement.clone());
+    let snapshot = &harness.provider_runtime.quota[&provider].snapshot;
+    assert_eq!(snapshot.sequence, replacement.sequence);
+    assert_eq!(snapshot.windows, replacement.windows);
+    assert!(snapshot.route_bindings.is_empty());
+
+    let mut expected = Vec::new();
+    for (sequence, observed) in [(3, 122_999), (4, 123_001), (5, 123_000)] {
+        let binding = tau_proto::ProviderQuotaRouteBinding {
+            observed_at_unix_ms: tau_proto::UnixMillis::new(observed),
+            ..quota_binding()
+        };
+        if sequence == 4 {
+            expected.push(binding.clone());
+        }
+        let window = quota_window(u16::try_from(sequence).expect("small test sequence") * 1_000);
+        harness.handle_provider_quota_patch(
+            &owner,
+            tau_proto::ProviderQuotaPatch {
+                provider: provider.clone(),
+                profile_epoch: epoch.clone(),
+                sequence: tau_proto::ProviderQuotaSequence::new(sequence),
+                windows: vec![window.clone()],
+                removed_window_keys: Vec::new(),
+                route_bindings: vec![binding],
+            },
+        );
+        let snapshot = &harness.provider_runtime.quota[&provider].snapshot;
+        assert_eq!(
+            snapshot.sequence,
+            tau_proto::ProviderQuotaSequence::new(sequence)
+        );
+        assert_eq!(snapshot.windows, vec![window]);
+        assert_eq!(snapshot.route_bindings, expected);
+    }
+    harness.apply_provider_models_snapshot(&owner, vec![quota_model()]);
+    replacement.profile_epoch = tau_proto::ProviderQuotaEpoch::parse("epoch-2").expect("epoch");
+    replacement.establishes_new_epoch = true;
+    harness.handle_provider_quota_replace(&owner, replacement);
+    assert_eq!(
+        harness.provider_runtime.quota[&provider]
+            .snapshot
+            .route_bindings,
+        vec![quota_binding()]
     );
 }
 
@@ -1358,7 +1402,10 @@ fn withdrawn_route_binding_patch_is_observable_but_rejected() {
         .expect("canonical quota catch-up");
     assert_eq!(late_snapshot, withdrawn_snapshot);
 
-    harness.handle_provider_quota_patch(&owner, invalid_patch);
+    let mut fresh_patch = invalid_patch;
+    fresh_patch.route_bindings[0].observed_at_unix_ms = tau_proto::UnixMillis::new(123_001);
+    let fresh = fresh_patch.route_bindings[0].clone();
+    harness.handle_provider_quota_patch(&owner, fresh_patch);
     let accepted = &harness.provider_runtime.quota[&provider].snapshot;
     assert_eq!(
         accepted.sequence,
@@ -1366,7 +1413,7 @@ fn withdrawn_route_binding_patch_is_observable_but_rejected() {
         "the rejected sequence remains reusable once its exact route exists"
     );
     assert_eq!(accepted.route_bindings.len(), 2);
-    assert!(accepted.route_bindings.contains(&quota_binding()));
+    assert!(accepted.route_bindings.contains(&fresh));
     assert!(
         accepted
             .route_bindings
@@ -1523,6 +1570,12 @@ fn quota_catch_up_preserves_clocks_and_model_withdrawal_clears() {
             .snapshot
             .sequence,
         tau_proto::ProviderQuotaSequence::new(2)
+    );
+    assert!(
+        harness.provider_runtime.quota[&provider]
+            .snapshot
+            .route_bindings
+            .is_empty()
     );
     assert!(
         harness.provider_runtime.quota_capabilities.is_empty(),

@@ -11,6 +11,8 @@ use super::*;
 pub(crate) struct CurrentProviderQuota {
     /// Extension connection that established this state.
     pub(super) source_id: tau_proto::ConnectionId,
+    /// Invalidated route evidence for this source and profile epoch.
+    invalidated: BindingFloors,
     /// Latest full provider-neutral snapshot.
     pub(crate) snapshot: tau_proto::HarnessProviderQuotaChanged,
     /// First empty epoch announcement, before any live observation or
@@ -23,6 +25,29 @@ pub(super) struct ProviderQuotaTombstone {
     source_id: tau_proto::ConnectionId,
     profile_epoch: tau_proto::ProviderQuotaEpoch,
     sequence: tau_proto::ProviderQuotaSequence,
+    /// Same-epoch recovery must not reset invalidation.
+    invalidated: BindingFloors,
+}
+
+/// Account refreshes may copy an earlier turn's bindings into a newer report.
+/// Only a strictly newer route observation can replace invalidated evidence.
+#[derive(Clone, Default)]
+struct BindingFloors(HashMap<ModelId, tau_proto::UnixMillis>);
+
+impl BindingFloors {
+    fn invalidate(&mut self, binding: &tau_proto::ProviderQuotaRouteBinding) {
+        let observed = binding.observed_at_unix_ms;
+        self.0
+            .entry(binding.model.clone())
+            .and_modify(|floor| *floor = (*floor).max(observed))
+            .or_insert(observed);
+    }
+
+    fn accepts(&self, binding: &tau_proto::ProviderQuotaRouteBinding) -> bool {
+        self.0
+            .get(&binding.model)
+            .is_none_or(|floor| *floor < binding.observed_at_unix_ms)
+    }
 }
 
 impl Harness {
@@ -222,10 +247,14 @@ impl Harness {
             let Some(current) = self.provider_runtime.quota.get_mut(&provider) else {
                 continue;
             };
-            current
-                .snapshot
-                .route_bindings
-                .retain(|binding| !changed_models.contains(&binding.model));
+            current.snapshot.route_bindings.retain(|binding| {
+                if changed_models.contains(&binding.model) {
+                    current.invalidated.invalidate(binding);
+                    false
+                } else {
+                    true
+                }
+            });
             let changed = current.snapshot.clone();
             self.publish_event(
                 Some(crate::harness::harness_connection_id()),
@@ -800,21 +829,41 @@ impl Harness {
                 .provider_runtime
                 .quota_retired_epochs
                 .contains_key(&replace.provider);
-        if let Some(previous) = current.cloned()
-            && previous.snapshot.profile_epoch != replace.profile_epoch
-        {
-            self.retire_provider_quota_epoch(&replace.provider, previous.snapshot.profile_epoch);
-        }
-        let changed = tau_proto::HarnessProviderQuotaChanged {
+        let previous = self.provider_runtime.quota.remove(&replace.provider);
+        let tombstone = self
+            .provider_runtime
+            .quota_tombstones
+            .remove(&replace.provider);
+        let invalidated = if let Some(previous) = previous {
+            if previous.snapshot.profile_epoch != replace.profile_epoch {
+                self.retire_provider_quota_epoch(
+                    &replace.provider,
+                    previous.snapshot.profile_epoch,
+                );
+                BindingFloors::default()
+            } else if previous.source_id == *source_id {
+                previous.invalidated
+            } else {
+                BindingFloors::default()
+            }
+        } else {
+            tombstone
+                .filter(|old| {
+                    old.source_id == *source_id && old.profile_epoch == replace.profile_epoch
+                })
+                .map(|old| old.invalidated)
+                .unwrap_or_default()
+        };
+        let mut changed = tau_proto::HarnessProviderQuotaChanged {
             provider: replace.provider.clone(),
             profile_epoch: replace.profile_epoch,
             sequence: replace.sequence,
             windows: replace.windows,
             route_bindings: replace.route_bindings,
         };
-        self.provider_runtime
-            .quota_tombstones
-            .remove(&replace.provider);
+        changed
+            .route_bindings
+            .retain(|binding| invalidated.accepts(binding));
         self.provider_runtime
             .quota_capabilities
             .remove(&replace.provider);
@@ -824,6 +873,7 @@ impl Harness {
                 source_id: source_id.clone(),
                 snapshot: changed.clone(),
                 startup_hint_eligible,
+                invalidated,
             },
         );
         if let Some(writer) = &self.provider_runtime.usage_writer {
@@ -895,7 +945,7 @@ impl Harness {
         for binding in patch.route_bindings {
             bindings.insert(binding.model.clone(), binding);
         }
-        let changed = tau_proto::HarnessProviderQuotaChanged {
+        let mut changed = tau_proto::HarnessProviderQuotaChanged {
             provider: patch.provider.clone(),
             profile_epoch: patch.profile_epoch,
             sequence: patch.sequence,
@@ -910,14 +960,30 @@ impl Harness {
         ) {
             return;
         }
-        self.provider_runtime.quota.insert(
-            patch.provider,
-            CurrentProviderQuota {
-                source_id: source_id.clone(),
-                snapshot: changed.clone(),
-                startup_hint_eligible: false,
-            },
-        );
+        // Validate even stale upserts above. Ignoring a sparse upsert is not
+        // a deletion: keep any newer evidence already accepted for its model.
+        changed.route_bindings.retain_mut(|binding| {
+            if current.invalidated.accepts(binding) {
+                return true;
+            }
+            let Some(previous) = current
+                .snapshot
+                .route_bindings
+                .iter()
+                .find(|previous| previous.model == binding.model)
+            else {
+                return false;
+            };
+            binding.clone_from(previous);
+            true
+        });
+        let current = self
+            .provider_runtime
+            .quota
+            .get_mut(&patch.provider)
+            .expect("validated current quota");
+        current.snapshot = changed.clone();
+        current.startup_hint_eligible = false;
         if let Some(writer) = &self.provider_runtime.usage_writer {
             writer.offer(&changed);
         }
@@ -981,9 +1047,14 @@ impl Harness {
         };
         self.retire_provider_quota_epoch(provider, current.snapshot.profile_epoch.clone());
         if allow_recovery {
+            let mut invalidated = current.invalidated;
+            for binding in &current.snapshot.route_bindings {
+                invalidated.invalidate(binding);
+            }
             self.provider_runtime.quota_tombstones.insert(
                 provider.clone(),
                 ProviderQuotaTombstone {
+                    invalidated,
                     source_id: current.source_id,
                     profile_epoch: current.snapshot.profile_epoch.clone(),
                     sequence,
