@@ -252,6 +252,91 @@ fn read_sampled_updates(bytes: &[u8]) -> Vec<tau_proto::ProviderResponseUpdated>
     updates
 }
 
+#[test]
+fn oversized_response_sample_freezes_only_channels_with_missing_text() {
+    struct Waker;
+    impl crate::WorkerReportWaker for Waker {
+        fn wake_provider_loop(&self) {}
+    }
+
+    let prompt = crate::openai_tests::prompt();
+    let start = path_std_time::Instant::now();
+    let mut sampler = ResponsesResponseSampler::new_at(start);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut sink = crate::WorkerReportSink {
+        dispatch_to_first_semantic_us: None,
+        tx,
+        waker: Waker,
+        worker_output_depth: None,
+        cancel_generation: 0,
+        agent_prompt_id: prompt.agent_prompt_id.clone(),
+        attempt: tau_proto::ProviderAttempt::ONE,
+    };
+    let initial = "prefix";
+    let mut oversized = format!(
+        "{initial}{}",
+        "x".repeat(tau_client::MAX_OUTBOUND_FRAME_BYTES as usize)
+    );
+    let mut sample = |tick, message: &str, reasoning: &str, terminal| {
+        sampler.emit_from_at(
+            &prompt.agent_prompt_id,
+            &prompt,
+            &FakeSamplingProgress {
+                bytes: (message.len() + reasoning.len()) as u64,
+                message,
+                reasoning,
+                ..Default::default()
+            },
+            &mut sink,
+            start + sampling::RESPONSE_UPDATE_INTERVAL * tick,
+            terminal,
+        );
+        let crate::WorkerMessage::Output { output, .. } = rx.try_recv().expect("due worker sample")
+        else {
+            panic!("expected worker report");
+        };
+        let output = crate::worker_report_sink::bound_provider_report(
+            output,
+            tau_client::MAX_OUTBOUND_FRAME_BYTES,
+        )
+        .expect("final admission");
+        let tau_proto::HarnessInputMessage::Emit(emit) = output.into_message() else {
+            panic!("expected transient event");
+        };
+        let tau_proto::Event::ProviderResponseUpdatedReported(update) = *emit.event else {
+            panic!("expected response update");
+        };
+        update
+    };
+    let first = sample(0, initial, "r", false);
+    assert_eq!(first.deltas.len(), 2);
+
+    let suppressed = sample(1, &oversized, "r", false);
+    assert_eq!(
+        suppressed.deltas,
+        [tau_proto::ProviderResponseTextDelta::Suppressed]
+    );
+    oversized.push('y');
+    let resumed = sample(2, &oversized, "rλ", false);
+    assert_eq!(
+        resumed.deltas,
+        [tau_proto::ProviderResponseTextDelta::ReasoningText {
+            output_index: 1,
+            kind: tau_proto::ReasoningTextKind::Full,
+            text: "λ".to_owned(),
+        }]
+    );
+    assert_eq!(
+        resumed.response_stats.expect("later stats").previous,
+        suppressed.response_stats.expect("suppressed stats").current,
+    );
+    oversized.push('z');
+    assert!(
+        sample(2, &oversized, "rλ", true).deltas.is_empty(),
+        "terminal sampling must not append across the gap either"
+    );
+}
+
 /// The production due-sample seam publishes borrowed message/reasoning
 /// projections and slices multibyte suffixes from byte cursors.
 #[test]

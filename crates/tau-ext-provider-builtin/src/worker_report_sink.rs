@@ -1,6 +1,7 @@
 //! Provider worker report measurement and queue admission.
 
 use super::*;
+use crate::report_sink::SampledReportText;
 
 /// Direct typed report destination for one finite prompt attempt.
 pub(super) struct WorkerReportSink<W = ManualRuntimeWaker> {
@@ -40,15 +41,18 @@ impl<W: WorkerReportWaker> ProviderReportSink for WorkerReportSink<W> {
     }
 
     fn send_report(&mut self, message: HarnessInputMessage) -> ClientResult<()> {
-        self.send_report_inner(message, None)
+        self.send_report_inner(message, None, tau_proto::MAX_SEMANTIC_MESSAGE_BYTES)
+            .map(|_| ())
     }
 
     fn send_sampled_report(
         &mut self,
         message: HarnessInputMessage,
         observation: Option<SamplerObservation>,
-    ) -> ClientResult<()> {
-        self.send_report_inner(message, observation)
+    ) -> ClientResult<SampledReportText> {
+        // Samplers need to know if text was suppressed before sampling again.
+        // Use the final frame limit here so the main loop cannot trim it later.
+        self.send_report_inner(message, observation, tau_client::MAX_OUTBOUND_FRAME_BYTES)
     }
 }
 
@@ -59,7 +63,8 @@ impl<W: WorkerReportWaker> WorkerReportSink<W> {
         &mut self,
         mut message: HarnessInputMessage,
         sampler: Option<SamplerObservation>,
-    ) -> ClientResult<()> {
+        limit: u64,
+    ) -> ClientResult<SampledReportText> {
         if let HarnessInputMessage::Emit(emit) = &mut message
             && let Event::ProviderResponseFinishedReported(finished) = emit.event.as_mut()
             && finished.agent_prompt_id == self.agent_prompt_id
@@ -69,7 +74,9 @@ impl<W: WorkerReportWaker> WorkerReportSink<W> {
         }
         let observation_started =
             output_cost_observation::worker_measurement_start(self.worker_output_depth.as_ref());
-        let output = match prepare_worker_report(message) {
+        let output = match tau_client::PeerOutput::prepare(message)
+            .and_then(|output| bound_provider_report(output, limit))
+        {
             Ok(output) => output,
             Err(error) => {
                 if let Some(sampler) = sampler {
@@ -77,6 +84,18 @@ impl<W: WorkerReportWaker> WorkerReportSink<W> {
                 }
                 return Err(error);
             }
+        };
+        let text = match output.message() {
+            HarnessInputMessage::Emit(emit)
+                if matches!(
+                    emit.event.as_ref(),
+                    Event::ProviderResponseUpdatedReported(update)
+                        if update.deltas == [tau_proto::ProviderResponseTextDelta::Suppressed]
+                ) =>
+            {
+                SampledReportText::Suppressed
+            }
+            _ => SampledReportText::Retained,
         };
         let provider_correlation = sampler.map(|sampler| sampler.finish("worker_measure_started"));
         let frame_bytes = output.encoded_bytes();
@@ -112,7 +131,7 @@ impl<W: WorkerReportWaker> WorkerReportSink<W> {
             return Err(path_std_io::Error::from(path_std_io::ErrorKind::BrokenPipe).into());
         }
         self.waker.wake_provider_loop();
-        Ok(())
+        Ok(text)
     }
 }
 
@@ -147,6 +166,7 @@ fn send_observed_worker_output(
 
 /// Check the old worker encoder's validity boundary without moving the final
 /// frame-size admission ahead of main-loop cancellation arbitration.
+#[cfg(test)]
 pub(super) fn prepare_worker_report(
     message: HarnessInputMessage,
 ) -> ClientResult<tau_client::PeerOutput> {

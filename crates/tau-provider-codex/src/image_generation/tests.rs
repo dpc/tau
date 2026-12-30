@@ -30,6 +30,40 @@ fn response_body(bytes: &[u8]) -> Vec<u8> {
     .expect("fake response")
 }
 
+#[test]
+fn generated_png_requires_complete_iend() {
+    let png = original();
+    assert_eq!(
+        decode_original(&response_body(&png)).expect("complete PNG"),
+        png
+    );
+    let truncated = &png[..png.len() - 1];
+    assert_eq!(
+        decode_original(&response_body(truncated)),
+        Err(GenerationError::InvalidImage)
+    );
+    let iend = png[png.len() - 12..].to_vec();
+    let mut with_metadata = png.clone();
+    let iend_offset = with_metadata.len() - iend.len();
+    with_metadata.splice(iend_offset..iend_offset, png_chunk(b"taUa", &iend));
+    assert_eq!(
+        decode_original(&response_body(&with_metadata)).expect("IEND bytes in ancillary data"),
+        with_metadata
+    );
+    let mut corrupt = png;
+    *corrupt.last_mut().expect("IEND CRC byte") ^= 1;
+    assert_eq!(
+        decode_original(&response_body(&corrupt)),
+        Err(GenerationError::InvalidImage)
+    );
+    corrupt.extend_from_slice(&iend);
+    assert_eq!(
+        decode_original(&response_body(&corrupt)),
+        Err(GenerationError::InvalidImage),
+        "a second IEND must not hide a corrupt first IEND"
+    );
+}
+
 /// Creates synthetic account material and deterministic no-proxy routing.
 fn credentials() -> ResolvedCredentials {
     ResolvedCredentials::new(

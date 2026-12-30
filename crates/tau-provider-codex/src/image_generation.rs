@@ -372,6 +372,9 @@ fn decode_original(body: &[u8]) -> Result<Vec<u8>, GenerationError> {
     if original.len() > MAX_IMAGE_BYTES {
         return Err(GenerationError::TooLarge);
     }
+    if !has_complete_iend(&original) {
+        return Err(GenerationError::InvalidImage);
+    }
     let mut reader =
         image::ImageReader::with_format(Cursor::new(&original), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
@@ -381,6 +384,29 @@ fn decode_original(body: &[u8]) -> Result<Vec<u8>, GenerationError> {
     reader.limits(limits);
     reader.decode().map_err(|_| GenerationError::InvalidImage)?;
     Ok(original)
+}
+
+/// Checks the first IEND at a chunk boundary; pixel decoding can stop before
+/// it.
+fn has_complete_iend(png: &[u8]) -> bool {
+    let Some(mut chunks) = png.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
+        return false;
+    };
+    while let Some((header, body)) = chunks.split_first_chunk::<8>() {
+        if &header[4..] == b"IEND" {
+            // IEND has a fixed length and CRC, and nothing may follow it.
+            return chunks == b"\0\0\0\0IEND\xae\x42\x60\x82";
+        }
+        let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let Some(rest) = (length as usize)
+            .checked_add(4) // Skip the chunk's payload and CRC.
+            .and_then(|end| body.get(end..))
+        else {
+            return false;
+        };
+        chunks = rest;
+    }
+    false
 }
 
 #[cfg(test)]

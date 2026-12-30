@@ -1,5 +1,14 @@
 use std::io::Write;
 
+/// Whether a successfully submitted sample retained its text deltas.
+#[derive(Clone, Copy)]
+pub(crate) enum SampledReportText {
+    /// All deltas were submitted unchanged.
+    Retained,
+    /// The report kept its other evidence but replaced the deltas.
+    Suppressed,
+}
+
 /// Typed destination for one provider-to-harness protocol report.
 ///
 /// The ordinary wire implementation preserves the existing encode-and-flush
@@ -23,12 +32,12 @@ pub(crate) trait ProviderReportSink {
         message: tau_proto::HarnessInputMessage,
     ) -> tau_client::ClientResult<()>;
 
-    /// Submit one report carrying enabled-only sampler phase state.
+    /// Submit one sample and return whether its text deltas survived admission.
     fn send_sampled_report(
         &mut self,
         message: tau_proto::HarnessInputMessage,
         observation: Option<crate::output_cost_observation::SamplerObservation>,
-    ) -> tau_client::ClientResult<()> {
+    ) -> tau_client::ClientResult<SampledReportText> {
         let result = self.send_report(message);
         if let Some(observation) = observation {
             observation.finish(if result.is_ok() {
@@ -37,7 +46,7 @@ pub(crate) trait ProviderReportSink {
                 "direct_rejected"
             });
         }
-        result
+        result.map(|()| SampledReportText::Retained)
     }
 }
 

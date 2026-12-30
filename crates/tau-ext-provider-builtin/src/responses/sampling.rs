@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time as path_std_time;
 
 use crate::output_cost_observation::SamplerObservation;
-use crate::report_sink::ProviderReportSink;
+use crate::report_sink::{ProviderReportSink, SampledReportText};
 
 /// Borrowed cadence and display inputs consumed by the sampler.
 pub(super) trait SamplingProgress {
@@ -86,11 +86,23 @@ impl SamplingProgress for tau_provider_responses::AttemptSuccess {
 struct DisplayCursor {
     /// Accepted replacement generation.
     generation: tau_provider_responses::DisplayGeneration,
-    /// UTF-8 byte offset already emitted.
-    bytes: usize,
     /// Exact emitted prefix retained because public Responses permits
     /// cumulative replacements that can later recover this prefix.
     emitted_prefix: String,
+    /// Stop emitting live text after an oversized batch loses this channel.
+    frozen: bool,
+}
+
+/// Cursor state before an uncommitted delta was materialized.
+struct CursorCheckpoint {
+    /// Which channel the delta belongs to.
+    kind: tau_provider_responses::DisplayOutputKind,
+    /// Stable output index of that channel.
+    output_index: u32,
+    /// Previous accepted replacement generation.
+    generation: tau_provider_responses::DisplayGeneration,
+    /// Previous length of the emitted prefix.
+    bytes: usize,
 }
 
 pub(super) const RESPONSE_UPDATE_INTERVAL: std::time::Duration =
@@ -222,15 +234,18 @@ impl ResponsesResponseSampler {
 
         let mut output_cost = SamplerObservation::enabled(terminal);
         let mut deltas = Vec::new();
+        let mut checkpoints = Vec::new();
         if prompt.operation != tau_proto::PromptOperation::StandaloneCompaction {
             progress.visit_display_output(&mut |output_index, kind, text, generation| {
-                let map = match kind {
-                    tau_provider_responses::DisplayOutputKind::Message => &mut self.emitted_text,
-                    tau_provider_responses::DisplayOutputKind::Reasoning => {
-                        &mut self.emitted_reasoning
-                    }
-                };
-                append_delta(&mut deltas, map, output_index, text, generation, kind);
+                append_delta(
+                    &mut deltas,
+                    &mut checkpoints,
+                    self.cursors(kind),
+                    output_index,
+                    text,
+                    generation,
+                    kind,
+                );
             });
         }
         let current = tau_proto::ProviderResponseStatsSample {
@@ -264,18 +279,44 @@ impl ResponsesResponseSampler {
         if let Some(observation) = &mut output_cost {
             observation.count_deltas(&event.deltas);
         }
-        let written = writer
-            .send_sampled_report(
-                tau_proto::HarnessInputMessage::emit_transient(
-                    tau_proto::Event::ProviderResponseUpdatedReported(event),
-                ),
-                output_cost,
-            )
-            .is_ok();
-        if written {
+        let result = writer.send_sampled_report(
+            tau_proto::HarnessInputMessage::emit_transient(
+                tau_proto::Event::ProviderResponseUpdatedReported(event),
+            ),
+            output_cost,
+        );
+        if !matches!(result, Ok(SampledReportText::Retained)) {
+            let suppressed = matches!(result, Ok(SampledReportText::Suppressed));
+            for checkpoint in checkpoints.into_iter().rev() {
+                let cursor = self
+                    .cursors(checkpoint.kind)
+                    .get_mut(&(checkpoint.output_index as usize))
+                    .expect("staged cursor");
+                if suppressed {
+                    // The harness strips Suppressed. Keep the live text a
+                    // prefix until the authoritative terminal replaces it.
+                    cursor.frozen = true;
+                    cursor.emitted_prefix = String::new();
+                } else {
+                    cursor.generation = checkpoint.generation;
+                    cursor.emitted_prefix.truncate(checkpoint.bytes);
+                }
+            }
+        }
+        if result.is_ok() {
             self.last_sample = current;
             self.last_emitted_at = Some(now);
             self.emitted_non_empty |= current.response_bytes_received > 0;
+        }
+    }
+
+    fn cursors(
+        &mut self,
+        kind: tau_provider_responses::DisplayOutputKind,
+    ) -> &mut BTreeMap<usize, DisplayCursor> {
+        match kind {
+            tau_provider_responses::DisplayOutputKind::Message => &mut self.emitted_text,
+            tau_provider_responses::DisplayOutputKind::Reasoning => &mut self.emitted_reasoning,
         }
     }
 
@@ -291,6 +332,7 @@ impl ResponsesResponseSampler {
 
 fn append_delta(
     out: &mut Vec<tau_proto::ProviderResponseTextDelta>,
+    checkpoints: &mut Vec<CursorCheckpoint>,
     cursors: &mut BTreeMap<usize, DisplayCursor>,
     output_index: u32,
     text: &str,
@@ -301,23 +343,25 @@ fn append_delta(
         .entry(output_index as usize)
         .or_insert_with(|| DisplayCursor {
             generation,
-            bytes: 0,
             emitted_prefix: String::new(),
+            frozen: false,
         });
-    if cursor.generation != generation {
-        if !text.starts_with(&cursor.emitted_prefix) {
-            return;
-        }
-        cursor.generation = generation;
-        cursor.bytes = cursor.emitted_prefix.len();
-    }
-    if cursor.bytes > text.len() {
+    if cursor.frozen
+        || (cursor.generation != generation && !text.starts_with(&cursor.emitted_prefix))
+    {
         return;
     }
-    let Some(suffix) = text.get(cursor.bytes..).filter(|suffix| !suffix.is_empty()) else {
+    let bytes = cursor.emitted_prefix.len();
+    let Some(suffix) = text.get(bytes..).filter(|suffix| !suffix.is_empty()) else {
         return;
     };
-    cursor.bytes = text.len();
+    checkpoints.push(CursorCheckpoint {
+        kind,
+        output_index,
+        generation: cursor.generation,
+        bytes,
+    });
+    cursor.generation = generation;
     cursor.emitted_prefix.push_str(suffix);
     out.push(match kind {
         tau_provider_responses::DisplayOutputKind::Reasoning => {

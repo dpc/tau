@@ -156,7 +156,9 @@ use tau_provider_codex::{
 pub use tau_provider_responses::Transport as ResponsesTransport;
 use worker_report_sink::WorkerReportSink;
 #[cfg(test)]
-use worker_report_sink::{WorkerReportWaker, prepare_worker_report};
+use worker_report_sink::WorkerReportWaker;
+#[cfg(test)]
+use worker_report_sink::prepare_worker_report;
 
 /// `tracing` target for events emitted from this extension.
 pub const LOG_TARGET: &str = "provider-builtin";
