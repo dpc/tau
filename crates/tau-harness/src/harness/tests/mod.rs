@@ -402,6 +402,7 @@ fn set_test_agent_context_wait(
                 retained_install: None,
                 pre_binding_mutations: Default::default(),
                 superseded_refreshes: Vec::new(),
+                agent_sources: Default::default(),
                 catalog_ids: Default::default(),
                 workdir_sources: Default::default(),
                 initialization_id: tau_proto::AgentInitializationId::parse("test-init")

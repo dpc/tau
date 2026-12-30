@@ -37,6 +37,9 @@ pub(crate) struct AgentDiscovery {
     /// Setters superseded before installation, acknowledged as errors with the
     /// next installed view rather than abandoned with a held reservation.
     pub(crate) superseded_refreshes: Vec<tau_proto::DiscoveryRefreshOutcome>,
+    /// Source slots replaced by agent declarations rather than inherited
+    /// from the session. Unlike catalog authority this survives reconnects.
+    pub(crate) agent_sources: std::collections::HashSet<tau_proto::ConnectionId>,
     /// Producer registries this exact agent snapshot will acknowledge on
     /// install.
     pub(crate) catalog_ids:
@@ -75,6 +78,9 @@ impl AgentDiscovery {
         if let Some(mut source) = self.workdir_sources.remove(previous) {
             source.next_scan = Instant::now();
             self.workdir_sources.insert(replacement.clone(), source);
+        }
+        if self.agent_sources.remove(previous) {
+            self.agent_sources.insert(replacement.clone());
         }
         self.catalog_ids.remove(previous);
         // Only the stable source slot moves. Each entry's SkillAddress still

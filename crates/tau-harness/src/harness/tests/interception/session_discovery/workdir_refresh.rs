@@ -104,6 +104,112 @@ fn discovery_due_scan_replaces_only_project_inputs_without_a_wake() {
     h.shutdown().expect("shutdown");
 }
 
+#[test]
+fn soft_failures_preserve_scoped_instruction_eligibility_after_overdue_setter()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let root = tmp.path().join(".config/agents");
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(
+        root.join("AGENTS.team.md"),
+        "---\napplies_to: /committed\n---\nTeam guidance.",
+    )?;
+    let mut h = quiet_provider_harness(tmp.path())?;
+    h.capture_user_instructions(tmp.path());
+    connect_ready_configured_extension(&mut h, "one", "one", tau_proto::ClientKind::Tool);
+    register_discovery_test_provider(&mut h, "one");
+    let role = h.config.selected_role.clone();
+    let cid = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let source = crate::test_connection_id("one");
+    initialize_source(
+        &mut h,
+        &id,
+        "one",
+        skill(&tmp.path().join("user.md"), "user", None),
+        skill(&tmp.path().join("project.md"), "project", None),
+    );
+    let due = |h: &mut Harness| {
+        h.prompt_coordination
+            .context_discovery
+            .frozen_agents
+            .get_mut(&id)
+            .expect("loaded agent")
+            .workdir_sources
+            .get_mut(&source)
+            .expect("workdir binding")
+            .next_scan = Instant::now();
+    };
+    let user_deadline = h.prompt_coordination.context_discovery.user.next_scan;
+    for (mutation, valid) in [("installed", true), ("failed", false)] {
+        due(&mut h);
+        let rev = commit_cwd(&mut h, &id, "one", mutation);
+        if valid {
+            refresh_reply(&mut h, &id, "one", rev, vec![]);
+            assert!(!h.refresh_discovery_if_due(&cid));
+            due(&mut h);
+        } else {
+            h.process_discovery_refresh_deadlines(
+                h.next_discovery_refresh_deadline()
+                    .expect("setter deadline"),
+            );
+        }
+        assert_eq!(
+            h.prompt_coordination.context_discovery.user.next_scan,
+            user_deadline
+        );
+        for timeout in [false, true] {
+            assert!(h.refresh_discovery_if_due(&cid));
+            if timeout {
+                h.process_discovery_refresh_deadlines(
+                    h.next_discovery_refresh_deadline().expect("soft deadline"),
+                );
+            } else {
+                let pending = &h.prompt_coordination.context_discovery.pending_agents[&id];
+                h.apply_fixture_agent(
+                    &source,
+                    tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+                        catalog: None,
+                        session_id: h.session_runtime.current_session_id.clone(),
+                        agent_id: id.clone(),
+                        agent_initialization_id: pending.initialization_id.clone(),
+                        refresh_id: Some(pending.revision),
+                        workdir_binding: None,
+                        discovery_error: Some("scan failed".into()),
+                        frontmatter_diagnostics: vec![],
+                        skills: vec![],
+                        agents_files: vec![],
+                    },
+                );
+            }
+            assert!(h.agent_context_ready_for(&cid));
+            assert!(!h.refresh_discovery_if_due(&cid));
+            let context = h
+                .session_runtime
+                .agent_store
+                .agent(&id)
+                .expect("loaded agent")
+                .initialization_context()
+                .expect("installed context");
+            assert!(
+                context
+                    .discovery_diagnostics
+                    .iter()
+                    .any(|d| d.contains(if timeout { "timed out" } else { "scan failed" }))
+            );
+            assert_eq!(
+                h.discovery_context_delta(&cid)
+                    .expect("user discovery")
+                    .render()
+                    .contains("Team guidance."),
+                valid
+            );
+            due(&mut h);
+        }
+    }
+    Ok(())
+}
+
 /// Clearing an ordinary canceled FIFO invalidates its deferred fold, while
 /// teardown removes the retained callback so a later installation cannot revive
 /// discarded work.
@@ -810,7 +916,7 @@ fn bind_source(
     );
 }
 
-fn ready_source(h: &mut Harness, agent: &tau_proto::AgentId, source: &str) {
+pub(super) fn ready_source(h: &mut Harness, agent: &tau_proto::AgentId, source: &str) {
     let initialization_id = h.prompt_coordination.context_discovery.pending_agents[agent]
         .initialization_id
         .clone();

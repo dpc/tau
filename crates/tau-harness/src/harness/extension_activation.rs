@@ -613,22 +613,6 @@ impl Harness {
                         .map(|b| b.metadata_key.clone())
                 }),
         };
-        let binding = if snapshot.refresh_id.is_none() || full_refresh {
-            if let Some(binding) = snapshot.workdir_binding {
-                Some(crate::discovery_workdir_source::DiscoveryWorkdirSource {
-                    next_scan: Instant::now() + super::discovery_refresh::DISCOVERY_FRESHNESS,
-                    full_refresh,
-                    metadata_key: binding.metadata_key,
-                    refresh: None,
-                    deadline: None,
-                    error: snapshot.discovery_error.clone(),
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
         let catalog_id = snapshot.catalog.as_ref().map(|catalog| catalog.id);
         if !self.valid_peer_catalog(source_id, target, snapshot.catalog.as_deref()) {
             return;
@@ -641,15 +625,24 @@ impl Harness {
         else {
             return;
         };
-        if let Some(mut binding) = binding {
-            if let Some(old) = pending.workdir_sources.get_mut(source_id) {
-                binding.refresh = old.refresh.take();
-            }
-            let key = binding.metadata_key.clone();
-            pending.workdir_sources.insert(source_id.clone(), binding);
-            if snapshot.refresh_id.is_none()
-                && let Some(dirty) = pending.pre_binding_mutations.remove(&key)
-            {
+        pending.agent_sources.insert(source_id.clone());
+        if snapshot.refresh_id.is_none()
+            && let Some(binding) = snapshot.workdir_binding
+        {
+            let key = binding.metadata_key;
+            pending.workdir_sources.insert(
+                source_id.clone(),
+                crate::discovery_workdir_source::DiscoveryWorkdirSource {
+                    next_scan: Instant::now() + super::discovery_refresh::DISCOVERY_FRESHNESS,
+                    full_refresh: false,
+                    metadata_key: key.clone(),
+                    refresh: None,
+                    deadline: None,
+                    binding_valid: snapshot.discovery_error.is_none(),
+                    error: snapshot.discovery_error.clone(),
+                },
+            );
+            if let Some(dirty) = pending.pre_binding_mutations.remove(&key) {
                 // The initial snapshot may describe the previous cwd. Accept
                 // only its binding and scan the latest committed value.
                 for mutation_id in dirty.superseded {
@@ -712,6 +705,10 @@ impl Harness {
             && let Some(source) = pending.workdir_sources.get_mut(source_id)
         {
             source.deadline = None;
+            source.binding_valid = snapshot.discovery_error.is_none();
+            if source.binding_valid {
+                source.next_scan = Instant::now() + super::discovery_refresh::DISCOVERY_FRESHNESS;
+            }
             source.error = snapshot.discovery_error.clone();
             if let Some(refresh) = &mut source.refresh {
                 refresh.error = snapshot.discovery_error;

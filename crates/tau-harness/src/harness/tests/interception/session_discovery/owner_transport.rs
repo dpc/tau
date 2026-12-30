@@ -135,6 +135,37 @@ fn replacement_packaged_skill_requires_new_owner_bytes_and_install()
     let before = h
         .user_skill_address(&agent, ":skill guide")
         .expect("old address");
+    register_discovery_test_provider(&mut h, original.as_str());
+    let second = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
+    let custom = durable_agent_id_for_conversation(&h, &second);
+    let file = |content: &str| tau_proto::DiscoveryAgentsFile {
+        scope: tau_proto::DiscoveryScope::Other,
+        display_path: None,
+        file_path: tmp.path().join("AGENTS.md"),
+        content: content.to_string(),
+    };
+    h.apply_fixture_agent(
+        &original,
+        tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+            catalog: None,
+            session_id: h.session_runtime.current_session_id.clone(),
+            agent_id: custom.clone(),
+            agent_initialization_id: h.prompt_coordination.context_discovery.pending_agents
+                [&custom]
+                .initialization_id
+                .clone(),
+            workdir_binding: None,
+            refresh_id: None,
+            discovery_error: None,
+            frontmatter_diagnostics: vec![],
+            skills: vec![skill(&tmp.path().join("custom.md"), "custom", None)],
+            agents_files: vec![file("Agent override")],
+        },
+    );
+    workdir_refresh::ready_source(&mut h, &custom, original.as_str());
+    let custom_address = h
+        .user_skill_address(&custom, ":skill custom")
+        .expect("agent guide");
     h.handle_disconnect(&original);
     h.rebind_workdir_discovery_source(&original, &replacement);
     assert_eq!(
@@ -150,7 +181,27 @@ fn replacement_packaged_skill_requires_new_owner_bytes_and_install()
     );
     std::fs::write(&candidate.file_path, "replacement guide body")?;
     candidate.description = "replacement metadata".into();
-    h.apply_fixture_session(&replacement, snapshot(vec![candidate], vec![]));
+    h.apply_fixture_session(
+        &replacement,
+        snapshot(vec![candidate], vec![file("Session replacement")]),
+    );
+    assert_eq!(
+        h.user_skill_address(&custom, ":skill custom"),
+        Some(custom_address)
+    );
+    assert!(h.user_skill_address(&custom, ":skill guide").is_none());
+    let custom_delta = h
+        .discovery_context_delta(&second)
+        .expect("custom discovery")
+        .render();
+    assert!(custom_delta.contains("Agent override"));
+    assert!(!custom_delta.contains("Session replacement"));
+    assert!(
+        h.discovery_context_delta(&cid)
+            .expect("inherited discovery")
+            .render()
+            .contains("Session replacement")
+    );
     let after = h
         .user_skill_address(&agent, ":skill guide")
         .expect("fresh address");

@@ -1753,7 +1753,7 @@ impl Harness {
         let workdirs = pending
             .workdir_sources
             .values()
-            .filter(|s| s.error.is_none())
+            .filter(|s| s.binding_valid)
             .filter_map(|s| match &metadata?.get(&s.metadata_key)?.value {
                 tau_proto::CborValue::Text(path)
                     if !Path::new(path)

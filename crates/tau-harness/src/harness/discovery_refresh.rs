@@ -26,7 +26,7 @@ impl Harness {
     }
 
     /// Only a configured replacement can rebind an already-frozen package.
-    /// Its session declaration must not replace an agent-specific cwd scan.
+    /// Its session declaration must not replace an agent-specific snapshot.
     pub(super) fn recover_packaged_guides(
         &mut self,
         owner: &tau_proto::ConnectionId,
@@ -38,7 +38,7 @@ impl Harness {
             return;
         }
         let needs_rebind = |inputs: &AgentDiscovery| {
-            !inputs.workdir_sources.contains_key(owner) && !inputs.catalog_ids.contains_key(owner)
+            !inputs.workdir_sources.contains_key(owner) && !inputs.agent_sources.contains(owner)
                 && inputs.skill_candidates.values().flatten().any(|skill| &skill.source_id == owner &&
                     matches!(&skill.source, DiscoveredSkillSource::Catalog {address: Some(address), ..} if &address.owner != owner))
         };
@@ -294,6 +294,7 @@ impl Harness {
         if source.full_refresh {
             source.next_scan = Instant::now() + DISCOVERY_REFRESH_TIMEOUT;
         } else {
+            source.binding_valid = false;
             pending.catalog_ids.remove(source_id);
             replace_discovery_source(
                 &mut pending.skill_candidates,

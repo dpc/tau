@@ -2971,6 +2971,7 @@ impl Harness {
                     retained_install: None,
                     pre_binding_mutations: Default::default(),
                     superseded_refreshes: Vec::new(),
+                    agent_sources: Default::default(),
                     catalog_ids: HashMap::new(),
                     workdir_sources: HashMap::new(),
                     initialization_id: agent_initialization_id.clone(),

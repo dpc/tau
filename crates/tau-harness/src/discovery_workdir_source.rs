@@ -15,6 +15,9 @@ pub(crate) struct DiscoveryWorkdirSource {
     pub(crate) refresh: Option<tau_proto::DiscoveryRefreshOutcome>,
     /// Scan deadline, cleared on accepted reply or degraded fallback.
     pub(crate) deadline: Option<Instant>,
+    /// A successful scan covers the committed cwd, even if a later soft
+    /// reconciliation failed and left a diagnostic.
+    pub(crate) binding_valid: bool,
     /// Current source degradation, retained until a successful replacement.
     pub(crate) error: Option<String>,
 }

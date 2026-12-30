@@ -1948,6 +1948,7 @@ fn cold_history_idle_unload_releases_final_discovery_protection() {
                 retained_install: None,
                 pre_binding_mutations: Default::default(),
                 superseded_refreshes: Vec::new(),
+                agent_sources: Default::default(),
                 catalog_ids: HashMap::new(),
                 workdir_sources: HashMap::new(),
                 initialization_id: "idle-unload".parse().expect("initialization"),
