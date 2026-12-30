@@ -965,15 +965,20 @@ impl SessionStore {
         if self.sessions.contains_key(&sid) {
             return Ok(());
         }
-        let path = self.session_dir(&sid).join("events.cbor");
-        if !path.exists() {
+        let dir = self.session_dir(&sid);
+        let Some(events) = load_optional_session_events(&dir.join("events.cbor"))? else {
             return Ok(());
+        };
+        // Diagnose incompatible journals even when creation stopped before
+        // manifest publication, but never cache an uncommitted session.
+        let membership = SessionMembership::try_from_events(sid.clone(), &events)?;
+        let path = dir.join("meta.json");
+        match read_meta(&path) {
+            Ok(_) => {}
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(source) => return Err(SessionStoreError::Read { path, source }),
         }
-        let events = load_session_events(&path)?;
-        self.sessions.insert(
-            sid.clone(),
-            SessionMembership::try_from_events(sid, &events)?,
-        );
+        self.sessions.insert(sid, membership);
         Ok(())
     }
 
@@ -1435,9 +1440,6 @@ impl SessionStore {
             return Ok(projection.restore_events.snapshot());
         }
         let path = self.session_dir(&session_id).join("restore-events.cbor");
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
         let events = load_session_events(&path)?;
         for record in &events {
             validate_restore_event(&record.event)?;
@@ -2026,14 +2028,20 @@ fn validate_record_length(path: &Path, record_length: u64) -> Result<(), Session
 }
 
 fn load_session_events(path: &Path) -> Result<Vec<PersistedSessionEvent>, SessionStoreError> {
-    if !path.exists() {
-        return Ok(Vec::new());
+    Ok(load_optional_session_events(path)?.unwrap_or_default())
+}
+
+fn load_optional_session_events(
+    path: &Path,
+) -> Result<Option<Vec<PersistedSessionEvent>>, SessionStoreError> {
+    match File::open(path) {
+        Ok(mut file) => load_session_events_from_file(path, &mut file).map(Some),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(SessionStoreError::Open {
+            path: path.to_path_buf(),
+            source,
+        }),
     }
-    let mut file = File::open(path).map_err(|source| SessionStoreError::Open {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    load_session_events_from_file(path, &mut file)
 }
 
 fn load_session_events_from_file(

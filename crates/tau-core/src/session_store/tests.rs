@@ -613,6 +613,86 @@ fn missing_manifest_is_not_listed_or_resumable() {
     ));
 }
 
+/// Inspection validates both artifacts and caches only committed membership.
+#[test]
+fn inspection_requires_journal_and_valid_manifest() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("session-1");
+    fs::create_dir(&dir)?;
+    let journal = dir.join("events.cbor");
+    let manifest = dir.join("meta.json");
+    fs::write(&journal, [])?;
+    let mut store = SessionStore::open(temp.path())?;
+    assert!(store.load_session("session-1")?.is_none());
+
+    fs::write(&manifest, b"{}")?;
+    assert!(matches!(
+        store.load_session("session-1"),
+        Err(SessionStoreError::Read { path, source })
+            if path == manifest && source.kind() == io::ErrorKind::InvalidData
+    ));
+    fs::remove_file(&journal)?;
+    write_meta(
+        &manifest,
+        &SessionMeta {
+            created_at: 11,
+            last_touched: 12,
+        },
+    )?;
+    assert!(store.load_session("session-1")?.is_none());
+    fs::write(&journal, [])?;
+    assert!(store.load_session("session-1")?.is_some());
+    Ok(())
+}
+
+/// Optional reads tolerate missing journals, not failed path traversal.
+#[test]
+fn optional_journal_reads_propagate_open_errors() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let mut store = SessionStore::open_lazy(temp.path())?;
+    let id = "session-1";
+    assert!(store.load_session(id)?.is_none());
+    assert!(store.session_events(id)?.is_empty());
+    assert!(store.durable_session_history(id)?.is_empty());
+    assert!(store.session_restore_events(id)?.is_empty());
+
+    let dir = temp.path().join(id);
+    fs::write(&dir, [])?;
+    for (error, name) in [
+        (
+            store
+                .load_session(id)
+                .expect_err("session path is not a directory"),
+            "events.cbor",
+        ),
+        (
+            store
+                .session_events(id)
+                .expect_err("session path is not a directory"),
+            "events.cbor",
+        ),
+        (
+            store
+                .durable_session_history(id)
+                .expect_err("session path is not a directory"),
+            "events.cbor",
+        ),
+        (
+            store
+                .session_restore_events(id)
+                .expect_err("session path is not a directory"),
+            "restore-events.cbor",
+        ),
+    ] {
+        assert!(matches!(
+            error,
+            SessionStoreError::Open { path, source }
+                if path == dir.join(name) && source.kind() == io::ErrorKind::NotADirectory
+        ));
+    }
+    Ok(())
+}
+
 /// Strict restore replay rejects a partial frame before a valid suffix.
 #[test]
 fn strict_restore_replay_rejects_partial_frame_before_valid_suffix() {
