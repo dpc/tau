@@ -120,15 +120,15 @@ Normal and Select, unsupported printable keys do nothing.
 | `Esc` | `escape` | Dismiss the completion menu if open, otherwise surface Escape. |
 | `C-b` | `agent-pick` | Pick a currently active agent with optional `fzf`. |
 | `C-f` | `shell-prompt-insert` | Pick a file with `fzf`, preview the highlighted file, and insert it at the cursor. |
-| `C-h` | `agent-previous` | Cycle to the previous active agent or overview. |
-| `C-l` | `agent-next` | Cycle to the next active agent or overview. |
+| `C-h` | `agent-previous` | Cycle backward through active existing agents. |
+| `C-l` | `agent-next` | Cycle forward through active existing agents. |
 | `C-k` | `prompt-previous` | Move to the previous prompt/history entry. |
 | `C-j` | `prompt-next` | Move to the next prompt/history entry. |
 | `C-r` | `prompt-history-search` | Search past prompts with `fzf`, preview the highlighted prompt, and replace the current prompt with the selected prompt. |
 | `C-t` | `shell-prompt-insert` | Search files with ripgrep through `fzf` and insert the selected path. |
 | `C-v` | `verbose-mode-toggle` | Toggle between the compact conversation view and the verbose activity and performance transcript. |
 | `Tab` | `cycle-role` | Cycle roles within the current role group. |
-| `BackTab` / `Shift-Tab` | `cycle-role-group` | Cycle to the first role in the next role group. |
+| `BackTab` / `Shift-Tab` | `cycle-role-group` | Restore the last selected role in the next group if it’s still available; otherwise select the group’s first role. |
 | `C-p`, `C-Up` | `prompt-previous` | Move to the previous prompt/history entry. |
 | `C-n`, `C-Down` | `prompt-next` | Move to the next prompt/history entry. |
 | `C-z` | `prompt-undo` | Undo the last edit in the current prompt/history entry. |
@@ -240,9 +240,9 @@ users may override `C-v` like any other built-in binding.
   codemode `exec` only in verbose mode with `show-tools=full`.
   Also available as `:action verbose-mode-toggle`.
 - `cycle-role` — cycle roles within the current role group.
-- `cycle-role-group` — cycle to the first role in the next role group.
-- `agent-previous` — cycle to the previous active agent or all-agent overview.
-- `agent-next` — cycle to the next active agent or all-agent overview.
+- `cycle-role-group` — restore the last selected role in the next group if it’s still available; otherwise select the group’s first role.
+- `agent-previous` — cycle backward through active existing agents.
+- `agent-next` — cycle forward through active existing agents.
 - `agent-pick` / `agent-pick-all` — invoke `fzf` directly over a bounded
   current-session agent snapshot. The active picker admits unconditional
   `active` agents and running `active_auto` agents; the all picker also admits

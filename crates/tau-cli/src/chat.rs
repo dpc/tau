@@ -1547,9 +1547,10 @@ fn run_chat_session(
     renderer.set_draft_retargeter(draft_handle.clone(), active_session_state.clone());
     renderer.set_right_prompt_paths(project_root, home_dir);
     renderer.set_action_state(action_state.clone());
+    let pending_new_agent_options = PendingNewAgentOptions::default();
     completion_data.set_arg_completer(
         tau_cli_term::CommandName::new(":skill"),
-        renderer.skill_arg_completer(),
+        renderer.skill_arg_completer(pending_new_agent_options.role.clone()),
     );
     let tool_timer = ToolTimerNotifier::new();
     renderer.set_tool_timer(tool_timer.clone());
@@ -1734,6 +1735,7 @@ fn run_chat_session(
                 agent_estimated_api_costs,
                 harness_protocol_version,
             },
+            pending_new_agent_options,
         )
     });
     shell_admission.set_paused(true);
@@ -3050,6 +3052,7 @@ impl InputRoutingState {
             .unwrap_or(false)
     }
 
+    #[cfg(test)]
     fn agent_is_active(&self, agent_id: &tau_proto::AgentId) -> bool {
         self.agent_navigation
             .lock()
@@ -3137,28 +3140,6 @@ fn handle_agent_suspend_command(
     };
     let Some(agent_id) = target else {
         print_local(":agent suspend <agent_id>");
-        return None;
-    };
-    Some(agent_id)
-}
-
-fn handle_agent_resume_command(
-    routing: &InputRoutingState,
-    target: Option<&str>,
-    print_local: &impl Fn(&str),
-) -> Option<tau_proto::AgentId> {
-    let fallback = routing
-        .selected_agent_id()
-        .filter(|agent_id| !routing.agent_is_active(agent_id));
-    let target = match routing.resolve_agent_command_target(target, fallback) {
-        Ok(target) => target,
-        Err(message) => {
-            print_local(&message);
-            return None;
-        }
-    };
-    let Some(agent_id) = target else {
-        print_local(":agent resume <agent_id>");
         return None;
     };
     Some(agent_id)
@@ -3325,9 +3306,9 @@ struct TerminalInputSession<'a> {
 struct PendingNewAgentOptions {
     /// Optional role override for the next created agent.
     ///
-    /// This is a latency bridge between `:new <role>` and the asynchronous
-    /// `harness.role_selected` echo, not a second durable role authority.
-    role: Option<String>,
+    /// Shared with prospective skill completion so both use this local
+    /// override even when a harness role selection arrives out of band.
+    role: Arc<Mutex<Option<String>>>,
     /// Optional model override for the next created agent.
     model: Option<tau_proto::ModelId>,
     /// Optional reasoning effort override for the next created agent.
@@ -3338,15 +3319,15 @@ struct PendingNewAgentOptions {
 
 impl PendingNewAgentOptions {
     fn stage_role(&mut self, role: impl Into<String>) {
-        self.role = Some(role.into());
+        *crate::locked(&self.role) = Some(role.into());
     }
 
     fn take_role(&mut self) -> Option<String> {
-        self.role.take()
+        crate::locked(&self.role).take()
     }
 
     fn clear_role(&mut self) {
-        self.role = None;
+        self.take_role();
     }
 
     fn apply_model_selection(
@@ -3396,7 +3377,7 @@ impl PendingNewAgentOptions {
     }
 
     fn clear(&mut self) {
-        self.role = None;
+        self.clear_role();
         self.model = None;
         self.effort = None;
         self.ephemeral = false;
@@ -4390,7 +4371,7 @@ impl<'a> TerminalInputSession<'a> {
             return true;
         }
         if text == ":resume" || text.starts_with(":resume ") {
-            self.handle_resume_alias(text);
+            self.handle_agent_command(text);
             return true;
         }
         if text == ":set" || text.starts_with(":set ") {
@@ -4522,14 +4503,6 @@ impl<'a> TerminalInputSession<'a> {
         self.handle_agent_suspend(None);
     }
 
-    fn handle_resume_alias(&self, text: &str) {
-        if text.trim() != ":resume" {
-            self.output.command_feedback(":resume");
-            return;
-        }
-        self.handle_agent_resume(None);
-    }
-
     fn selected_agent_id(&self) -> Option<tau_proto::AgentId> {
         self.ctx.routing.selected_agent_id()
     }
@@ -4653,17 +4626,6 @@ impl<'a> TerminalInputSession<'a> {
             self.send_agent_navigation_mode_request(
                 agent_id,
                 tau_proto::UiAgentNavigationModeAction::SetSuspended,
-            );
-        }
-    }
-
-    fn handle_agent_resume(&self, target: Option<&str>) {
-        if let Some(agent_id) = handle_agent_resume_command(&self.ctx.routing, target, &|message| {
-            self.output.command_feedback(message);
-        }) {
-            self.send_agent_navigation_mode_request(
-                agent_id,
-                tau_proto::UiAgentNavigationModeAction::SetActive,
             );
         }
     }
@@ -5235,7 +5197,14 @@ fn agent_command_effect(
     text: &str,
     routing: &InputRoutingState,
 ) -> Result<AgentCommandEffect, String> {
-    let rest = text.strip_prefix(":agent").unwrap_or("").trim();
+    let rest = if let Some(suffix) = text.strip_prefix(":resume") {
+        if !suffix.trim().is_empty() {
+            return Err(":resume".to_owned());
+        }
+        "resume"
+    } else {
+        text.strip_prefix(":agent").unwrap_or("").trim()
+    };
     if rest.is_empty() {
         return Ok(AgentCommandEffect::ShowStatus);
     }
@@ -5280,9 +5249,7 @@ fn agent_command_effect(
         "resume" => agent_navigation_command_effect(
             routing,
             target,
-            routing
-                .selected_agent_id()
-                .filter(|agent_id| !routing.agent_is_active(agent_id)),
+            routing.selected_agent_id(),
             tau_proto::UiAgentNavigationModeAction::SetActive,
             ":agent resume <agent_id>",
         ),
@@ -5571,6 +5538,7 @@ fn terminal_input_loop(
     writer: &WriterHandle,
     session_id: &mut tau_proto::SessionId,
     ctx: TerminalInputLoopCtx,
+    pending_new_agent_options: PendingNewAgentOptions,
 ) -> Result<InputLoopExit, CliError> {
     // Cloned `TermHandle` so we can `print_output` for client-side
     // validation errors (`:role engineer effort foo`, `:tree blah`) from this
@@ -5588,7 +5556,7 @@ fn terminal_input_loop(
         session_id,
         ctx,
         output,
-        pending_new_agent_options: PendingNewAgentOptions::default(),
+        pending_new_agent_options,
         prompt_diagnostic_seq: None,
     }
     .run()

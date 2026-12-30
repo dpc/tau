@@ -2244,10 +2244,6 @@ impl EventRenderer {
             .insert(invocation_id, owner);
     }
 
-    pub(crate) fn skill_arg_completer(&self) -> tau_cli_term::ArgCompleter {
-        self.resources.skill_state.arg_completer()
-    }
-
     fn take_visible_agent_state(&mut self) -> AgentUiState {
         self.hide_attention();
         self.hide_interactive_shell_queue();
@@ -9761,7 +9757,6 @@ impl EventRenderer {
     fn handle_harness_role_selected(&mut self, selected: &tau_proto::HarnessRoleSelected) {
         self.role.current_model = selected.model.clone();
         self.role.current_role = Some(selected.role.clone());
-        self.refresh_skill_prospective_role();
         self.role.baseline_params = selected.baseline_params;
         self.role.model_params = selected.model_params;
         self.role.verbosity_state.store(

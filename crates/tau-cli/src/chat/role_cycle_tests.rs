@@ -126,17 +126,13 @@ fn selected_agent_resume_alias_dispatches_existing_resume_flow() {
     ])));
     let routing = routing_state(known, live.clone(), suspended.clone());
     routing.set_selected_agent(Some(agent_id("worker")));
-    let messages = Arc::new(Mutex::new(Vec::new()));
-
-    let target = handle_agent_resume_command(&routing, None, &|message| {
-        messages
-            .lock()
-            .expect("messages lock poisoned")
-            .push(message.to_owned());
-    });
-
-    assert!(messages.lock().expect("messages lock poisoned").is_empty());
-    assert_eq!(target.as_deref(), Some("worker"));
+    assert_eq!(
+        agent_command_effect(":resume", &routing),
+        Ok(AgentCommandEffect::SetNavigation {
+            agent_id: agent_id("worker"),
+            action: tau_proto::UiAgentNavigationModeAction::SetActive,
+        })
+    );
     assert!(!routing.agent_is_active(&agent_id("worker")));
 }
 
@@ -208,6 +204,53 @@ fn active_auto_completion_follows_runtime_state() {
     );
     assert!(mentions(&[""]).is_empty());
     assert_eq!(agents(&["resume", ""])[0].value, "helper");
+}
+
+/// Effective eligibility is not the pinned mode: either resume spelling
+/// can pin a running auto agent without changing local stats.
+#[test]
+fn resume_commands_pin_running_auto_only_after_authoritative_stats() {
+    use tau_proto::{AgentNavigationMode, AgentRuntimeState, UiAgentNavigationModeAction};
+
+    let worker = agent_id("worker");
+    let mut navigation = AgentNavigation::default();
+    navigation.mark_live(worker.clone());
+    navigation.apply_stats(
+        &worker,
+        AgentNavigationMode::ActiveAuto,
+        AgentRuntimeState::Running,
+    );
+    let navigation = Arc::new(Mutex::new(navigation));
+    let routing = InputRoutingState::new(
+        Arc::new(Mutex::new(SelectionIntent::default())),
+        Arc::new(Mutex::new(vec!["worker".to_owned()])),
+        navigation.clone(),
+        Arc::new(Mutex::new(Default::default())),
+    );
+    for command in [":resume", ":agent resume"] {
+        assert_eq!(
+            agent_command_effect(command, &routing),
+            Err(":agent resume <agent_id>".to_owned()),
+        );
+    }
+    routing.set_selected_agent(Some(worker.clone()));
+    assert!(
+        routing.agent_is_active(&worker),
+        "running auto is already eligible"
+    );
+    for command in [":resume", ":agent resume"] {
+        assert_eq!(
+            agent_command_effect(command, &routing),
+            Ok(AgentCommandEffect::SetNavigation {
+                agent_id: worker.clone(),
+                action: UiAgentNavigationModeAction::SetActive,
+            }),
+        );
+        assert_eq!(
+            navigation.lock().expect("navigation").mode(&worker),
+            AgentNavigationMode::ActiveAuto
+        );
+    }
 }
 
 #[test]

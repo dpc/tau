@@ -619,7 +619,7 @@ fn extension_context_ready_routes_to_agent_ui_state() {
 fn context_skill_completion_follows_selected_agent_projection() {
     let (_term, handle, _vt) = setup(100, 24);
     let mut renderer = marker_test_renderer(handle);
-    let completer = renderer.skill_arg_completer();
+    let completer = renderer.skill_arg_completer(Default::default());
     for (agent, name) in [("first-agent", "first"), ("second-agent", "second")] {
         renderer.handle(&Event::HarnessAgentContextInitialized(
             tau_proto::HarnessAgentContextInitialized {

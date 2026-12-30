@@ -32,7 +32,7 @@ fn completes_only_user_invocable_skills() {
         ],
     });
 
-    let completions = (state.arg_completer())(&[""]);
+    let completions = (state.arg_completer(Default::default))(&[""]);
     assert_eq!(completions.len(), 2);
     assert_eq!(completions[0].value, "manual");
     assert!(completions[0].description.contains("<task>"));
@@ -96,17 +96,15 @@ fn context_completion_switches_frozen_agents_and_prospective_roles() {
         skills: vec![first.clone(), second.clone()],
     };
     state.apply_session_snapshot(&baseline);
-    let names = || {
+    let names = |role: &str, group: &str| {
         state
-            .complete_args(&[""])
+            .complete_args(&[""], || (role.to_owned(), group.to_owned()))
             .into_iter()
             .map(|item| item.value)
             .collect::<Vec<_>>()
     };
-    state.set_prospective_role("senior".to_owned(), "engineering".to_owned());
-    assert_eq!(names(), ["first"]);
-    state.set_prospective_role("custom".to_owned(), "custom".to_owned());
-    assert_eq!(names(), ["second"]);
+    assert_eq!(names("senior", "engineering"), ["first"]);
+    assert_eq!(names("custom", "custom"), ["second"]);
     for (agent, skills) in [
         ("first-agent", vec![first]),
         ("second-agent", vec![second]),
@@ -125,22 +123,22 @@ fn context_completion_switches_frozen_agents_and_prospective_roles() {
         });
     }
     state.select_agent(Some("first-agent".parse().expect("agent")));
-    assert_eq!(names(), ["first"]);
+    assert_eq!(names("custom", "custom"), ["first"]);
     state.apply_session_snapshot(&tau_proto::HarnessSessionSkillsAvailable {
         session_id,
         skills: Vec::new(),
     });
     assert_eq!(
-        names(),
+        names("custom", "custom"),
         ["first"],
         "session refresh must not change frozen completion"
     );
     state.select_agent(Some("second-agent".parse().expect("agent")));
-    assert_eq!(names(), ["second"]);
+    assert_eq!(names("custom", "custom"), ["second"]);
     for agent in ["old-peer-agent", "uninitialized-agent"] {
         state.select_agent(Some(agent.parse().expect("agent")));
         assert!(
-            names().is_empty(),
+            names("custom", "custom").is_empty(),
             "missing projection must not fall back to session inventory"
         );
     }

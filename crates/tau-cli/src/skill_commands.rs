@@ -25,8 +25,6 @@ struct SkillSnapshot {
     last_agent: Option<tau_proto::AgentId>,
     /// Selected existing agent; absence selects prospective-role completion.
     selected_agent: Option<tau_proto::AgentId>,
-    /// Effective role and configured group for the next new agent.
-    prospective_role: (String, String),
     /// Every canonical skill name available in the session.
     available_names: BTreeSet<tau_proto::SkillName>,
 }
@@ -98,11 +96,6 @@ impl SkillCommandState {
         locked(&self.inner).selected_agent = agent;
     }
 
-    /// Set the effective role/group used only when composing for a new agent.
-    pub(crate) fn set_prospective_role(&self, role: String, group: String) {
-        locked(&self.inner).prospective_role = (role, group);
-    }
-
     /// Count available session skills not advertised in one agent's prompt.
     pub(crate) fn unadvertised_count(
         &self,
@@ -119,12 +112,19 @@ impl SkillCommandState {
     }
 
     /// Build the `:skill` argument completer for the current snapshot.
-    pub(crate) fn arg_completer(&self) -> tau_cli_term::ArgCompleter {
+    pub(crate) fn arg_completer(
+        &self,
+        prospective_role: impl Fn() -> (String, String) + Send + Sync + 'static,
+    ) -> tau_cli_term::ArgCompleter {
         let state = self.clone();
-        Arc::new(move |args| state.complete_args(args))
+        Arc::new(move |args| state.complete_args(args, &prospective_role))
     }
 
-    fn complete_args(&self, args: &[&str]) -> Vec<tau_cli_term::CompletionItem> {
+    fn complete_args(
+        &self,
+        args: &[&str],
+        prospective_role: impl FnOnce() -> (String, String),
+    ) -> Vec<tau_cli_term::CompletionItem> {
         if args.len() != 1 {
             return Vec::new();
         }
@@ -140,14 +140,14 @@ impl SkillCommandState {
                 .unwrap_or_default(),
             None => &inner.session_skills,
         };
+        let prospective_scope = inner.selected_agent.is_none().then(prospective_role);
         let mut eligible = skills
             .iter()
             .filter(|skill| {
                 skill.user_invocable
-                    && (inner.selected_agent.is_some()
-                        || skill
-                            .visibility
-                            .allows(&inner.prospective_role.0, &inner.prospective_role.1))
+                    && prospective_scope
+                        .as_ref()
+                        .is_none_or(|(role, group)| skill.visibility.allows(role, group))
             })
             .collect::<Vec<_>>();
         eligible.sort_by(|a, b| a.name.cmp(&b.name));

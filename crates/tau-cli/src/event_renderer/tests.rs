@@ -4173,7 +4173,7 @@ fn cold_attach_suppresses_routine_snapshots_and_announces_session_once() {
     handle.redraw_sync();
     assert!(vt.screen_contains(100, "replay warning"));
     renderer.switch_agent(agent_id("agent-a"));
-    let completion = renderer.skill_arg_completer()(&[""]);
+    let completion = renderer.skill_arg_completer(Default::default())(&[""]);
     assert_eq!(completion.len(), 1);
     assert_eq!(completion[0].value, "restored-skill");
 }

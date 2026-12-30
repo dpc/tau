@@ -40,12 +40,21 @@ fn picker_orchestration_revalidates_with_initiating_category() {
     let mut other = running.clone();
     other.agent_id = tau_proto::AgentId::parse("other").expect("valid other agent id");
     let pick_auto = |rows: &str| {
-        assert!(rows.contains("auto\tlive\trunning\tidle\tactive_auto\t"));
+        let mut ids: Vec<_> = rows
+            .lines()
+            .map(|row| row.split_once('\t').expect("picker row with columns").0)
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["auto", "other"]);
+        let auto = rows
+            .lines()
+            .find(|row| row.starts_with("auto\tlive\trunning\tidle\tactive_auto\t"))
+            .expect("auto picker row");
         assert!(
             rows.lines()
                 .all(|row| row.ends_with("\t$.00/$2.1\t🚀\tshipping picker status\t💤"))
         );
-        Ok(Some("auto\tlive\trunning\tactive_auto".to_owned()))
+        Ok(Some(auto.to_owned()))
     };
     let creator_cost = AgentCostSnapshot::new(
         tau_proto::EstimatedApiCost::default(),

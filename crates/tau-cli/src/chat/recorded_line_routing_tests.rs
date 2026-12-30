@@ -1029,6 +1029,109 @@ fn route_ephemeral_lines(
     handlers.outputs
 }
 
+/// The completion menu and create request follow the same one-shot role,
+/// even when harness echoes are delayed or another attachment changes the
+/// default. Group names come from the configured catalog, not role prefixes.
+#[test]
+fn prospective_skill_completion_tracks_local_creation_role() {
+    let (_term, handle, _vt) = mini_term(80, 24);
+    let mut renderer = EventRenderer::new(
+        handle,
+        tau_cli_term::CompletionData::new(),
+        tau_themes::Theme::new(),
+    );
+    let mut pending = PendingNewAgentOptions::default();
+    let complete = renderer.skill_arg_completer(pending.role.clone());
+    let names = || {
+        complete(&[""])
+            .into_iter()
+            .map(|item| item.value)
+            .collect::<Vec<_>>()
+    };
+    let skill = |name: &str, only_group: &str| tau_proto::DiscoveryEffectiveSkill {
+        visibility: tau_proto::ContextVisibility {
+            only_role_groups: Some(vec![only_group.to_owned()]),
+            ..Default::default()
+        },
+        name: name.into(),
+        description: name.to_owned(),
+        source: tau_proto::DiscoveryEffectiveSkillSource::BuiltIn,
+        add_to_prompt: false,
+        user_invocable: true,
+        disable_model_invocation: false,
+        argument_hint: None,
+    };
+    let role_selected = |role: &str| {
+        Event::HarnessRoleSelected(tau_proto::HarnessRoleSelected {
+            role: role.to_owned(),
+            model: None,
+            context_window: None,
+            baseline_params: None,
+            model_params: Default::default(),
+        })
+    };
+    renderer.handle(&Event::HarnessSessionSkillsAvailable(
+        tau_proto::HarnessSessionSkillsAvailable {
+            session_id: "session-1".parse().expect("session"),
+            skills: vec![
+                skill("implementation", "engineering"),
+                skill("audit", "quality"),
+                skill("unrelated-prefix", "review"),
+            ],
+        },
+    ));
+    renderer.handle(&Event::HarnessRolesAvailable(
+        tau_proto::HarnessRolesAvailable {
+            roles: Vec::new(),
+            groups: vec![
+                tau_proto::HarnessRoleGroup {
+                    name: "engineering".to_owned(),
+                    roles: vec![DEFAULT_AGENT_ROLE.to_owned()],
+                },
+                tau_proto::HarnessRoleGroup {
+                    name: "quality".to_owned(),
+                    roles: vec!["review-senior".to_owned()],
+                },
+            ],
+            custom_prompts: Vec::new(),
+        },
+    ));
+    assert_eq!(names(), ["implementation"], "startup creation default");
+
+    pending.stage_role("review-senior");
+    assert_eq!(names(), ["audit"], "local stage before the echo");
+    renderer.handle(&role_selected(DEFAULT_AGENT_ROLE));
+    assert_eq!(names(), ["audit"], "another client's default does not win");
+    pending.stage_role(DEFAULT_AGENT_ROLE);
+    renderer.handle(&role_selected("review-senior"));
+    assert_eq!(names(), ["implementation"], "late echo of superseded stage");
+
+    let default_role = || {
+        renderer
+            .current_role_state()
+            .lock()
+            .expect("current role")
+            .clone()
+            .expect("role echo")
+    };
+    assert_eq!(
+        take_new_agent_role(&mut pending, default_role()),
+        DEFAULT_AGENT_ROLE
+    );
+    assert_eq!(names(), ["audit"], "consumed stage exposes current default");
+
+    pending.stage_role(DEFAULT_AGENT_ROLE);
+    pending.clear_role();
+    assert_eq!(names(), ["audit"], "bare :new discards the stage");
+    pending.stage_role(DEFAULT_AGENT_ROLE);
+    pending.clear();
+    assert_eq!(
+        names(),
+        ["audit"],
+        "switching to an existing agent discards the stage"
+    );
+}
+
 struct TestNewRoleCommandHandlers {
     pending: PendingNewAgentOptions,
     selected_agent: Option<String>,

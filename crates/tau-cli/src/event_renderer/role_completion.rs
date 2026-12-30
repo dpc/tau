@@ -383,7 +383,6 @@ impl EventRenderer {
         if let Ok(mut available) = self.role.role_groups_available.lock() {
             *available = roles.groups.clone();
         }
-        self.refresh_skill_prospective_role();
         if let Ok(mut prompts) = self.role.custom_prompts.lock() {
             *prompts = roles.custom_prompts.clone();
         }

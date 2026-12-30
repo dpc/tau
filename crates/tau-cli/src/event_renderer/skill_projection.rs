@@ -21,22 +21,25 @@ impl EventRenderer {
         );
     }
 
-    /// Prospective completion uses the configured group, never name-prefix
-    /// inference; selected-agent completion remains its frozen projection.
-    pub(super) fn refresh_skill_prospective_role(&self) {
-        let role = self.role.current_role.clone().unwrap_or_default();
-        let group = self
-            .role
-            .role_groups_available
-            .lock()
-            .ok()
-            .and_then(|groups| {
-                groups
-                    .iter()
-                    .find(|group| group.roles.contains(&role))
-                    .map(|group| group.name.clone())
-            })
-            .unwrap_or_else(|| role.clone());
-        self.resources.skill_state.set_prospective_role(role, group);
+    /// Complete prospective skills using the same local role override and
+    /// harness default as creation, and the exact configured group.
+    pub(crate) fn skill_arg_completer(
+        &self,
+        staged_role: Arc<Mutex<Option<String>>>,
+    ) -> tau_cli_term::ArgCompleter {
+        let default_role = self.current_role_state();
+        let groups = self.role_groups_available();
+        self.resources.skill_state.arg_completer(move || {
+            let staged_role = crate::locked(&staged_role).clone();
+            let role = staged_role
+                .or_else(|| default_role.lock().ok().and_then(|role| role.clone()))
+                .unwrap_or_else(|| crate::ui_prompt::DEFAULT_AGENT_ROLE.to_owned());
+            let group = crate::locked(&groups)
+                .iter()
+                .find(|group| group.roles.contains(&role))
+                .map(|group| group.name.clone())
+                .unwrap_or_else(|| role.clone());
+            (role, group)
+        })
     }
 }
