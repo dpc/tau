@@ -2,13 +2,13 @@
 
 mod support;
 
-use support::isolated_tau_command;
+use support::IsolatedTau;
 
 /// Provider maintenance must resolve its instance against the same standalone
 /// harness configuration as startup, without consulting broken discovery.
 #[test]
 fn provider_list_selects_instance_from_explicit_harness_file() {
-    let root = tempfile::tempdir().expect("isolated provider setup root");
+    let root = IsolatedTau::new();
     let work = root.path().join("work");
     let config = work.join("portable");
     std::fs::create_dir_all(&config).expect("create discovered config directory");
@@ -26,7 +26,8 @@ fn provider_list_selects_instance_from_explicit_harness_file() {
             &["--harness-config-file", "standalone.yaml"][..],
         ),
     ] {
-        let output = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), root.path())
+        let output = root
+            .command(env!("CARGO_BIN_EXE_tau"))
             .env("TAU_HARNESS_CONFIG_DIR", "portable")
             .env("TAU_HARNESS_CONFIG_FILE", ambient)
             .args(cli)
@@ -40,7 +41,8 @@ fn provider_list_selects_instance_from_explicit_harness_file() {
         );
     }
 
-    let output = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), root.path())
+    let output = root
+        .command(env!("CARGO_BIN_EXE_tau"))
         .env("TAU_HARNESS_CONFIG_FILE", "missing.yaml")
         .args(["provider", "help"])
         .output()
@@ -53,8 +55,9 @@ fn provider_list_selects_instance_from_explicit_harness_file() {
 /// needs persistent storage even when later model selection is canceled.
 #[test]
 fn chatgpt_plan_add_rejects_stdout_without_creating_registration() {
-    let root = tempfile::tempdir().expect("isolated provider setup root");
-    let output = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), root.path())
+    let root = IsolatedTau::new();
+    let output = root
+        .command(env!("CARGO_BIN_EXE_tau"))
         .args([
             "provider",
             "add",

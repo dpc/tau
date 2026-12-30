@@ -1,19 +1,17 @@
 mod support;
 
-use support::isolated_tau_command;
+use support::IsolatedTau;
 
 /// Ensures a renamed bundled extension starts through omitted-command
 /// piggybacking and registers its tool under the configured instance prefix.
 #[test]
 fn renamed_bundled_extension_starts_and_registers_prefixed_tool() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = IsolatedTau::new();
     let config_home = temp.path().join(".config");
     let state_home = temp.path().join(".state");
-    let runtime_dir = temp.path().join(".runtime");
     let tau_config_dir = config_home.join("tau");
     std::fs::create_dir_all(&tau_config_dir).expect("mkdir config");
     std::fs::create_dir_all(&state_home).expect("mkdir state");
-    std::fs::create_dir_all(&runtime_dir).expect("mkdir runtime");
     std::fs::write(
         tau_config_dir.join("harness.yaml"),
         r#"
@@ -34,7 +32,8 @@ extensions:
     .expect("write harness config");
 
     let tau_bin = std::env::var("CARGO_BIN_EXE_tau").expect("CARGO_BIN_EXE_tau");
-    let output = isolated_tau_command(tau_bin, temp.path())
+    let output = temp
+        .command(tau_bin)
         .args(["--role", "engineer", "dev", "print-tools"])
         .output()
         .expect("run tau print-tools");

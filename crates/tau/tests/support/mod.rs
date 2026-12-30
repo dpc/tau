@@ -4,8 +4,8 @@
 
 use std::ffi::OsStr;
 use std::fs::Permissions;
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 use std::process::Command;
 
 const UNIX_SOCKET_PATH_BYTES: usize = 107;
@@ -20,7 +20,10 @@ pub fn bounded_runtime_tempdir() -> tempfile::TempDir {
         Path::new("/dev/shm"),
         configured.parent().unwrap_or(configured.as_path()),
     ] {
-        if let Ok(tempdir) = tempfile::Builder::new().prefix("t").tempdir_in(parent)
+        if let Ok(tempdir) = tempfile::Builder::new()
+            .prefix("")
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir_in(parent)
             && tempdir.path().as_os_str().as_encoded_bytes().len() + SESSION_SOCKET_SUFFIX_BYTES
                 <= UNIX_SOCKET_PATH_BYTES
         {
@@ -30,16 +33,49 @@ pub fn bounded_runtime_tempdir() -> tempfile::TempDir {
     panic!("no writable temporary parent yields a bounded Tau runtime socket path");
 }
 
-/// Creates a Tau command with only private home, XDG, runtime, and cwd inputs.
-///
-/// Callers add the one environment variable their assertion needs after this
-/// function returns. Starting from an empty environment keeps unrelated Tau
-/// profile, CLI-transport, and secret inputs out of subprocess startup.
-pub fn isolated_tau_command(program: impl AsRef<OsStr>, root: &Path) -> Command {
-    isolated_tau_command_with_runtime(program, root, &isolated_runtime_dir(root))
+/// Owns the home and short runtime root shared by a test's Tau commands.
+pub struct IsolatedTau {
+    /// Home, working directory and persistent XDG roots.
+    home: tempfile::TempDir,
+    /// Private runtime root, kept alive until the fixture is dropped.
+    runtime: tempfile::TempDir,
+}
+
+impl IsolatedTau {
+    /// Creates a fixture with a home in the configured temporary directory.
+    pub fn new() -> Self {
+        Self::with_home(tempfile::tempdir().expect("create isolated Tau home"))
+    }
+
+    /// Takes ownership of a home allocated by the test.
+    pub fn with_home(home: tempfile::TempDir) -> Self {
+        Self {
+            home,
+            runtime: bounded_runtime_tempdir(),
+        }
+    }
+
+    /// Returns the test's home directory.
+    pub fn path(&self) -> &Path {
+        self.home.path()
+    }
+
+    /// Returns the XDG runtime directory shared by this fixture's commands.
+    pub fn runtime_path(&self) -> &Path {
+        self.runtime.path()
+    }
+
+    /// Creates a command using this fixture's home, runtime and working
+    /// directory.
+    pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        isolated_tau_command_with_runtime(program, self.path(), self.runtime_path())
+    }
 }
 
 /// Creates an isolated Tau command with a caller-owned private runtime root.
+///
+/// Starting from an empty environment keeps unrelated Tau profile,
+/// CLI-transport, and secret inputs out of subprocess startup.
 pub fn isolated_tau_command_with_runtime(
     program: impl AsRef<OsStr>,
     root: &Path,
@@ -68,20 +104,4 @@ pub fn isolated_tau_command_with_runtime(
         .env("LANG", "C.UTF-8")
         .env("TERM", "xterm-256color");
     command
-}
-
-/// Returns a deterministic short runtime root for one isolated test root.
-///
-/// Nix builds place test roots below `/build`, where appending Tau's fixed
-/// 64-byte session key would exceed Linux's Unix-socket path limit.
-pub fn isolated_runtime_dir(root: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let mut hasher = DefaultHasher::new();
-    root.hash(&mut hasher);
-    let runtime = PathBuf::from(format!("/tmp/t{:08x}", hasher.finish() as u32));
-    std::fs::create_dir_all(&runtime).expect("create short isolated runtime root");
-    std::fs::set_permissions(&runtime, Permissions::from_mode(0o700))
-        .expect("set short isolated runtime permissions");
-    runtime
 }

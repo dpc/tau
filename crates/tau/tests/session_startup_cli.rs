@@ -3,20 +3,17 @@ mod support;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use support::isolated_tau_command;
+use support::IsolatedTau;
 
 /// Runs the exact public Tau binary with isolated state roots.
-fn tau_command(temp: &tempfile::TempDir) -> Command {
-    isolated_tau_command(
-        std::env::var("CARGO_BIN_EXE_tau").expect("tau binary"),
-        temp.path(),
-    )
+fn tau_command(temp: &IsolatedTau) -> Command {
+    temp.command(std::env::var("CARGO_BIN_EXE_tau").expect("tau binary"))
 }
 
 /// Unsupported launch options must fail before config selection, IPC or output.
 #[test]
 fn explicit_launch_flags_require_a_consumer() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = IsolatedTau::new();
     let dump = temp.path().join("dump");
     for args in [
         &["--version"][..],
@@ -70,7 +67,7 @@ fn explicit_launch_flags_require_a_consumer() {
 /// These values must reach the real command or its configuration loader.
 #[test]
 fn launch_flags_preserve_payloads_and_supported_options() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = IsolatedTau::new();
     for (args, expected) in [
         (
             &["provider", "list", "--disable-extensions-all"][..],
@@ -117,7 +114,7 @@ fn launch_flags_preserve_payloads_and_supported_options() {
 /// Inheritance restores normal ambient startup even inside a forwarded shell.
 #[test]
 fn nested_inherit_uses_the_ambient_config_file() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = IsolatedTau::new();
     let output = tau_command(&temp)
         .env("TAU_FORWARDED_CONFIG_DIR", "forwarded")
         .env("TAU_HARNESS_CONFIG_FILE", "missing-ambient.yaml")
@@ -142,7 +139,7 @@ fn isolated_exec_owns_only_its_temporary_roots() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = IsolatedTau::new();
     let config = temp.path().join("task.yaml");
     let record = r#"set -eu
 test -z "${TAU_EXPLICIT_AGENTS_DIRS_ONLY+x}"
@@ -221,7 +218,7 @@ exec sleep 30"#;
 /// an incompatible ephemeral request fails instead of minting a fresh session.
 #[test]
 fn public_cli_preserves_omitted_resume_mode_with_ephemeral() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = IsolatedTau::new();
     let output = tau_command(&temp)
         .args(["--ephemeral", "resume"])
         .output()
@@ -251,7 +248,7 @@ fn public_attach_ignores_all_ambient_launch_override_environments() {
     ];
 
     for (variable, value) in AMBIENT_LAUNCH_OVERRIDES {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = IsolatedTau::new();
         let output = tau_command(&temp)
             .env(variable, value)
             .arg("attach")
@@ -279,7 +276,7 @@ fn public_attach_ignores_all_ambient_launch_override_environments() {
 /// intentionally broken discovered harness tree.
 #[test]
 fn public_print_tools_uses_explicit_file_from_environment_or_cli() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = IsolatedTau::new();
     let work = temp.path().join("work");
     let config = work.join("portable");
     std::fs::create_dir_all(&config).expect("create discovered config root");
@@ -341,7 +338,7 @@ fn public_attach_rejects_explicit_launch_override_flags() {
             "--model-alias can only be used",
         ),
     ] {
-        let temp = tempfile::tempdir().expect("tempdir");
+        let temp = IsolatedTau::new();
         let output = tau_command(&temp)
             .env(variable, value)
             .args(arguments)
@@ -361,7 +358,7 @@ fn public_attach_rejects_explicit_launch_override_flags() {
 /// incompatible flags before doing work.
 #[test]
 fn public_offline_commands_distinguish_alias_flags_from_environment() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = IsolatedTau::new();
     let invoke = || {
         let mut cmd = tau_command(&temp);
         cmd.env("TAU_PROVIDER_ALIASES", "{")
@@ -396,7 +393,7 @@ fn public_offline_commands_distinguish_alias_flags_from_environment() {
 /// should reach target lookup even with poisoned startup configuration.
 #[test]
 fn public_dev_tmux_checks_startup_environment_only_when_starting() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = IsolatedTau::new();
     let cases = [
         (
             "TAU_PROFILE",
@@ -444,7 +441,7 @@ fn public_dev_tmux_checks_startup_environment_only_when_starting() {
 /// CLI before lowering them, and direct harness dispatch in its own loader.
 #[test]
 fn public_harness_startup_still_validates_ambient_aliases() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = IsolatedTau::new();
     for args in [
         &["--prompt-stdin"][..],
         &["component", "harness"],
@@ -468,7 +465,7 @@ fn public_harness_startup_still_validates_ambient_aliases() {
 /// configuration.
 #[test]
 fn public_dump_initial_prompt_ignores_ambient_launch_settings() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = IsolatedTau::new();
     let dump = temp.path().join("dump");
     let invoke = || {
         let mut command = tau_command(&temp);

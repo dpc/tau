@@ -12,7 +12,7 @@ use super::*;
 
 struct Node {
     /// Isolated config, state, runtime and working directory.
-    home: tempfile::TempDir,
+    home: IsolatedTau,
     /// The projection published by this node's own shell.
     path: PathBuf,
     /// Running Tau exec.
@@ -25,7 +25,7 @@ struct Node {
 
 impl Node {
     fn start(upstream: Option<&Path>) -> Self {
-        let home = bounded_runtime_tempdir();
+        let home = IsolatedTau::with_home(bounded_runtime_tempdir());
         let dir = home.path();
         let socket = dir.join("scripted.sock");
         let listener = UnixListener::bind(&socket).expect("upstream");
@@ -39,7 +39,8 @@ impl Node {
             "extensions":{"core-shell":{"config":{"forward_blobs":true,"shell":{"command":"/bin/sh","extra_env":{(ENV):"stale"}}}}}
         });
         fs::write(dir.join("harness.yaml"), config.to_string()).expect("config");
-        let child = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), dir)
+        let child = home
+            .command(env!("CARGO_BIN_EXE_tau"))
             .env("PATH", std::env::var_os("PATH").expect("path"))
             .env("TMPDIR", dir)
             .env(ENV, upstream.unwrap_or(Path::new("/stale")))

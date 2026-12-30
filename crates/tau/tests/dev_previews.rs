@@ -7,10 +7,9 @@ use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::{Arc, Barrier};
+use std::sync::Barrier;
 
-use support::{isolated_runtime_dir, isolated_tau_command};
-use tempfile::TempDir;
+use support::IsolatedTau;
 
 /// A portable-on-Unix configured extension command and its external launch
 /// marker.
@@ -27,7 +26,7 @@ impl PreviewSpawnCanary {
     /// Configures an enabled external extension whose first action writes a
     /// marker outside Tau's cleanup roots. Unix gating is explicit because its
     /// script uses an absolute `/bin/sh` shebang.
-    fn configure(home: &TempDir) -> Self {
+    fn configure(home: &IsolatedTau) -> Self {
         let config_dir = home.path().join(".config/tau");
         let marker = home.path().join("preview-extension-spawned");
         let command_path = home.path().join("preview-spawn-canary");
@@ -76,14 +75,9 @@ impl PreviewSpawnCanary {
     }
 }
 
-fn preview(home: &TempDir, environment: Option<&str>, args: &[&str]) -> Output {
-    preview_at(home.path(), environment, args)
-}
-
-fn preview_at(home: &Path, environment: Option<&str>, args: &[&str]) -> Output {
-    let work = home.join("work");
-    let mut command = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home);
-    command.current_dir(work).args(args);
+fn preview(home: &IsolatedTau, environment: Option<&str>, args: &[&str]) -> Output {
+    let mut command = home.command(env!("CARGO_BIN_EXE_tau"));
+    command.args(args);
     if let Some(environment) = environment {
         command.env("TAU_ENABLE_EXTENSIONS", environment);
     }
@@ -94,9 +88,9 @@ fn preview_at(home: &Path, environment: Option<&str>, args: &[&str]) -> Output {
 /// possible socket before launching the child.
 #[test]
 fn preview_socket_uses_short_names_and_reports_overlong_runtime_root() {
-    let home = tempfile::tempdir_in("/tmp").expect("preview home");
+    let home = IsolatedTau::with_home(tempfile::tempdir_in("/tmp").expect("preview home"));
     let run = |len| {
-        isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path())
+        home.command(env!("CARGO_BIN_EXE_tau"))
             .env("TAU_HARNESS_RUNTIME_DIR", home.path().join("r".repeat(len)))
             .args(["--role", "engineer", "dev", "print-prompt"])
             .output()
@@ -117,7 +111,7 @@ fn preview_socket_uses_short_names_and_reports_overlong_runtime_root() {
 /// selection, rather than falling back to navigation ordering.
 #[test]
 fn print_prompt_applies_main_priority_profile_stack_in_spawned_harness() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let config_dir = home.path().join(".config/tau");
     std::fs::create_dir_all(&config_dir).expect("config directory");
     std::fs::write(
@@ -177,7 +171,7 @@ agents:
 /// one profile rather than becoming absent or a differently parsed selection.
 #[test]
 fn print_prompt_forwards_normalized_default_profile_to_spawned_harness() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let config_dir = home.path().join(".config/tau");
     std::fs::create_dir_all(&config_dir).expect("config directory");
     std::fs::write(
@@ -208,7 +202,7 @@ profiles:
 /// overlay tree from the original invocation directory.
 #[test]
 fn print_agents_md_forwards_relative_config_tree_to_spawned_harness() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let work = home.path().join("work");
     let tree = work.join("selected");
     let overlays = tree.join("harness.d");
@@ -222,7 +216,7 @@ fn print_agents_md_forwards_relative_config_tree_to_spawned_harness() {
     .expect("write invalid overlay");
 
     let invoke = || {
-        let mut command = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path());
+        let mut command = home.command(env!("CARGO_BIN_EXE_tau"));
         command.args([
             "--disable-extensions-all",
             "--role",
@@ -268,8 +262,8 @@ fn print_agents_md_forwards_relative_config_tree_to_spawned_harness() {
     );
 }
 
-fn assert_no_runtime_pairs(home: &Path) {
-    let harnesses = isolated_runtime_dir(home).join("tau/harnesses");
+fn assert_no_runtime_pairs(home: &IsolatedTau) {
+    let harnesses = home.runtime_path().join("tau/harnesses");
     if !harnesses.exists() {
         return;
     }
@@ -286,17 +280,17 @@ fn assert_no_runtime_pairs(home: &Path) {
     }
 }
 
-fn assert_no_durable_preview_artifacts(home: &Path) {
+fn assert_no_durable_preview_artifacts(home: &IsolatedTau) {
     assert_eq!(
-        std::fs::read(home.join(".state/tau/agents/seed/events.cbor"))
+        std::fs::read(home.path().join(".state/tau/agents/seed/events.cbor"))
             .expect("read agent sentinel"),
         b"durable sentinel"
     );
     assert_eq!(
-        std::fs::read(home.join(".cache/tau/ext/seed/value")).expect("read cache sentinel"),
+        std::fs::read(home.path().join(".cache/tau/ext/seed/value")).expect("read cache sentinel"),
         b"cache sentinel"
     );
-    let mut agent_entries = std::fs::read_dir(home.join(".state/tau/agents"))
+    let mut agent_entries = std::fs::read_dir(home.path().join(".state/tau/agents"))
         .expect("read agent root")
         .map(|entry| entry.expect("read agent entry").file_name())
         .collect::<Vec<_>>();
@@ -306,7 +300,7 @@ fn assert_no_durable_preview_artifacts(home: &Path) {
         [std::ffi::OsString::from("seed")],
         "preview must not create another durable agent tree"
     );
-    let sessions = home.join(".state/tau/sessions");
+    let sessions = home.path().join(".state/tau/sessions");
     assert!(
         !sessions.exists()
             || std::fs::read_dir(sessions)
@@ -320,9 +314,9 @@ fn assert_no_durable_preview_artifacts(home: &Path) {
 
 /// Confirms rejected preview input leaves no daemon-discovery or persistent
 /// session and agent artifacts.
-fn assert_rejected_preview_has_no_state(home: &Path) {
+fn assert_rejected_preview_has_no_state(home: &IsolatedTau) {
     for directory in [".state/tau/agents", ".state/tau/sessions"] {
-        let path = home.join(directory);
+        let path = home.path().join(directory);
         assert!(
             !path.exists()
                 || std::fs::read_dir(&path)
@@ -385,7 +379,7 @@ fn make_tree_read_only(path: &Path) {
 /// output when durable Tau state is recursively read-only.
 #[cfg(unix)]
 fn assert_preview_runs_unflagged_without_writable_agent_store(command: &str) {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let state = home.path().join(".state");
     for directory in [
         ".config",
@@ -445,7 +439,7 @@ fn assert_preview_runs_unflagged_without_writable_agent_store(command: &str) {
         explicit.stdout, baseline.stdout,
         "{command} --ephemeral changed output"
     );
-    assert_no_runtime_pairs(home.path());
+    assert_no_runtime_pairs(&home);
     assert_eq!(
         state_tree_contents(&state),
         state_before,
@@ -486,7 +480,7 @@ fn print_system_prompt_runs_unflagged_without_writable_agent_store() {
 /// their roots.
 #[test]
 fn previews_omit_durable_session_artifacts_across_success_failure_and_concurrency() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     std::fs::create_dir_all(home.path().join(".state/tau/agents/seed")).expect("seed state");
     std::fs::write(
         home.path().join(".state/tau/agents/seed/events.cbor"),
@@ -510,7 +504,7 @@ fn previews_omit_durable_session_artifacts_across_success_failure_and_concurrenc
     ] {
         let output = preview(&home, None, &["--role", "engineer", "dev", command]);
         assert!(output.status.success(), "{:?}", output.stderr);
-        assert_no_durable_preview_artifacts(home.path());
+        assert_no_durable_preview_artifacts(&home);
     }
 
     let failure = preview(
@@ -519,31 +513,32 @@ fn previews_omit_durable_session_artifacts_across_success_failure_and_concurrenc
         &["--role", "missing-role", "dev", "print-tools"],
     );
     assert!(!failure.status.success());
-    assert_no_durable_preview_artifacts(home.path());
+    assert_no_durable_preview_artifacts(&home);
 
-    let barrier = Arc::new(Barrier::new(3));
-    let mut threads = Vec::new();
-    for command in ["print-prompt", "print-tools"] {
-        let home = home.path().to_path_buf();
-        let barrier = Arc::clone(&barrier);
-        threads.push(std::thread::spawn(move || {
-            barrier.wait();
-            preview_at(&home, None, &["--role", "engineer", "dev", command])
-        }));
-    }
-    barrier.wait();
-    for thread in threads {
-        let output = thread.join().expect("preview thread");
-        assert!(output.status.success(), "{:?}", output.stderr);
-    }
-    assert_no_durable_preview_artifacts(home.path());
+    let barrier = Barrier::new(3);
+    std::thread::scope(|scope| {
+        let mut threads = Vec::new();
+        for command in ["print-prompt", "print-tools"] {
+            let (home, barrier) = (&home, &barrier);
+            threads.push(scope.spawn(move || {
+                barrier.wait();
+                preview(home, None, &["--role", "engineer", "dev", command])
+            }));
+        }
+        barrier.wait();
+        for thread in threads {
+            let output = thread.join().expect("preview thread");
+            assert!(output.status.success(), "{:?}", output.stderr);
+        }
+    });
+    assert_no_durable_preview_artifacts(&home);
 }
 
 /// A required fixture extension may synchronously write User-scope data during
 /// Configure without making an ephemeral tool preview resumable.
 #[test]
 fn print_tools_allows_configure_time_user_data_without_durable_session() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let config_dir = home.path().join(".config/tau");
     std::fs::create_dir_all(home.path().join("work")).expect("work directory");
     std::fs::create_dir_all(&config_dir).expect("config directory");
@@ -577,14 +572,14 @@ fn print_tools_allows_configure_time_user_data_without_durable_session() {
                 .is_none(),
         "ephemeral diagnostics must not create resumable sessions"
     );
-    assert_no_runtime_pairs(home.path());
+    assert_no_runtime_pairs(&home);
 }
 
 /// Configure-time writes routed through the spawned harness reach the selected
 /// cache, not the XDG cache or durable state.
 #[test]
 fn print_tools_routes_extension_data_to_selected_cache_root() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).expect("create workdir");
     std::fs::write(
@@ -601,7 +596,8 @@ fn print_tools_routes_extension_data_to_selected_cache_root() {
             "cli-cache",
         ),
     ] {
-        let output = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path())
+        let output = home
+            .command(env!("CARGO_BIN_EXE_tau"))
             .env("TAU_HARNESS_CONFIG_FILE", "standalone.yaml")
             .env("TAU_HARNESS_CACHE_DIR", ambient)
             .args(cli)
@@ -635,7 +631,7 @@ fn print_tools_routes_extension_data_to_selected_cache_root() {
 /// configured text.
 #[test]
 fn print_system_prompt_places_harness_guidance_before_configured_fragments() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let config_dir = home.path().join(".config/tau");
     std::fs::create_dir_all(&config_dir).expect("config directory");
     std::fs::write(
@@ -722,7 +718,7 @@ agents:
 /// built-in identity omission.
 #[test]
 fn print_prompt_omits_conditionally_empty_extension_fragment() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let config_dir = home.path().join(".config/tau");
     std::fs::create_dir_all(&config_dir).expect("create config directory");
     std::fs::write(
@@ -780,7 +776,7 @@ fn print_prompt_omits_conditionally_empty_extension_fragment() {
 /// context readiness before strict role templates read its shell workdir.
 #[test]
 fn print_prompt_supplies_workdir_context_to_strict_role_template() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let config_dir = home.path().join(".config/tau");
     std::fs::create_dir_all(config_dir.join("prompts")).expect("create prompts directory");
     std::fs::write(
@@ -815,7 +811,7 @@ fn print_prompt_supplies_workdir_context_to_strict_role_template() {
 /// `--role` continues to select an explicit prompt and tool policy.
 #[test]
 fn previews_use_main_unless_explicitly_overridden() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let config_dir = home.path().join(".config/tau");
     std::fs::create_dir_all(&config_dir).expect("create config directory");
     std::fs::write(
@@ -880,7 +876,8 @@ fn previews_use_main_unless_explicitly_overridden() {
             "DEFAULT PREVIEW ROLE",
         ),
     ] {
-        let output = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path())
+        let output = home
+            .command(env!("CARGO_BIN_EXE_tau"))
             .env("TAU_STARTUP_ROLE", "preview-explicit")
             .args(args)
             .output()
@@ -909,7 +906,7 @@ fn previews_use_main_unless_explicitly_overridden() {
 /// and provide both the human and machine-readable projections.
 #[test]
 fn print_skills_lists_only_effective_role_skills_in_markdown_and_json() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let config_dir = home.path().join(".config/tau");
     let skills_dir = home.path().join(".config/agents/skills");
     std::fs::create_dir_all(&config_dir).expect("create config directory");
@@ -989,7 +986,7 @@ fn print_skills_lists_only_effective_role_skills_in_markdown_and_json() {
 /// the shell extension.
 #[test]
 fn extra_harness_user_roots_supply_skills_and_instructions_without_shell_discovery() {
-    let home = TempDir::new().expect("home");
+    let home = IsolatedTau::new();
     let roots = [
         (home.path().join(".config/agents"), "home-guide"),
         (home.path().join("environment-first"), "env-guide-a"),
@@ -1022,7 +1019,8 @@ fn extra_harness_user_roots_supply_skills_and_instructions_without_shell_discove
         ("print-agents-md", "instruction"),
         ("print-skills", "description"),
     ] {
-        let output = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path())
+        let output = home
+            .command(env!("CARGO_BIN_EXE_tau"))
             .current_dir(&work)
             .env("TAU_AGENTS_DIRS", &environment)
             .arg("--disable-extensions-all")
@@ -1054,14 +1052,14 @@ fn extra_harness_user_roots_supply_skills_and_instructions_without_shell_discove
 fn extra_harness_user_roots_reject_non_utf8_paths_on_both_transports() {
     use std::os::unix::ffi::OsStrExt as _;
 
-    let home = TempDir::new().expect("home");
+    let home = IsolatedTau::new();
     let root = home
         .path()
         .join(path_std_ffi::OsStr::from_bytes(b"agents-\xff"));
     std::fs::create_dir_all(&root).expect("non-UTF-8 root");
     std::fs::write(root.join("AGENTS.md"), "unencodable instruction\n").expect("root instructions");
     for use_flag in [false, true] {
-        let mut command = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path());
+        let mut command = home.command(env!("CARGO_BIN_EXE_tau"));
         if use_flag {
             command.arg("--agents-dir").arg(&root);
         } else {
@@ -1085,7 +1083,7 @@ fn extra_harness_user_roots_reject_non_utf8_paths_on_both_transports() {
 /// template used only to trigger that lifecycle.
 #[test]
 fn print_skills_survives_prompt_materialization_failure_after_discovery() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let config_dir = home.path().join(".config/tau");
     let skill_dir = home.path().join(".config/agents/skills/available");
     std::fs::create_dir_all(config_dir.join("prompts")).expect("create prompts directory");
@@ -1161,7 +1159,7 @@ fn print_skills_survives_prompt_materialization_failure_after_discovery() {
 /// loaded skill bodies.
 #[test]
 fn discovery_previews_match_launching_in_selected_workdir() {
-    let home = TempDir::new().expect("home");
+    let home = IsolatedTau::new();
     let source = home.path().join("work");
     let target = home.path().join("target");
     let config = home.path().join(".config/tau");
@@ -1191,7 +1189,8 @@ fn discovery_previews_match_launching_in_selected_workdir() {
             None,
             &[args[0], args[1], args[2], args[3], "--workdir", target_text],
         );
-        let direct = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path())
+        let direct = home
+            .command(env!("CARGO_BIN_EXE_tau"))
             .current_dir(&target)
             .args(args)
             .output()
@@ -1227,7 +1226,7 @@ fn discovery_previews_match_launching_in_selected_workdir() {
 /// Codex search without a provider call.
 #[test]
 fn print_prompt_renders_python_tool_contracts() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let config = home.path().join(".config/tau");
     let state = home.path().join(".state/tau");
     let settings = state.join("provider-state/provider-builtin");
@@ -1340,7 +1339,7 @@ agents:
 /// provider-visible surface when configured Codex metadata is unavailable.
 #[test]
 fn print_tools_requires_usable_exact_route_metadata() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let config_dir = home.path().join(".config/tau");
     let settings_dir = home
         .path()
@@ -1448,7 +1447,7 @@ fn preview_has_test_dummy(output: &Output) -> bool {
 /// enables.
 #[test]
 fn print_tools_applies_launch_flags_before_child_validation() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let config = home.path().join(".config/tau");
     std::fs::create_dir_all(&config).expect("config directory");
     let file = config.join("harness.yaml");
@@ -1503,7 +1502,7 @@ fn print_tools_applies_launch_flags_before_child_validation() {
 /// the same extension name appears more than once.
 #[test]
 fn print_tools_extension_environment_is_idempotent() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let env_only = preview(
         &home,
         Some("test-dummy"),
@@ -1525,7 +1524,7 @@ fn print_tools_extension_environment_is_idempotent() {
 /// extension environment.
 #[test]
 fn print_tools_cli_disable_overrides_extension_environment() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let disabled = preview(
         &home,
         Some("test-dummy"),
@@ -1546,7 +1545,7 @@ fn print_tools_cli_disable_overrides_extension_environment() {
 /// A later CLI enable must override an earlier CLI disable in argv order.
 #[test]
 fn print_tools_cli_reenable_follows_ordered_disable() {
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let reenabled = preview(
         &home,
         Some("test-dummy"),
@@ -1575,7 +1574,7 @@ fn previews_reject_invalid_extension_environment_before_startup() {
         ("test-dummy,,core-shell", "item 2 is empty"),
         ("not-configured", "unknown extension"),
     ] {
-        let home = TempDir::new().expect("temporary home");
+        let home = IsolatedTau::new();
         let spawn_canary = PreviewSpawnCanary::configure(&home);
         spawn_canary.run_positive_control();
         let output = preview(
@@ -1591,7 +1590,7 @@ fn previews_reject_invalid_extension_environment_before_startup() {
             "expected {diagnostic:?} extension-environment rejection: {stderr}"
         );
         spawn_canary.assert_not_launched();
-        assert_rejected_preview_has_no_state(home.path());
+        assert_rejected_preview_has_no_state(&home);
     }
 }
 
@@ -1602,10 +1601,11 @@ fn previews_reject_invalid_extension_environment_before_startup() {
 fn previews_reject_non_utf8_extension_environment() {
     use std::os::unix::ffi::OsStringExt as _;
 
-    let home = TempDir::new().expect("temporary home");
+    let home = IsolatedTau::new();
     let spawn_canary = PreviewSpawnCanary::configure(&home);
     spawn_canary.run_positive_control();
-    let output = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path())
+    let output = home
+        .command(env!("CARGO_BIN_EXE_tau"))
         .env(
             "TAU_ENABLE_EXTENSIONS",
             path_std_ffi::OsString::from_vec(vec![0xff]),
@@ -1621,5 +1621,5 @@ fn previews_reject_non_utf8_extension_environment() {
         "expected UTF-8 extension-environment rejection: {stderr}"
     );
     spawn_canary.assert_not_launched();
-    assert_rejected_preview_has_no_state(home.path());
+    assert_rejected_preview_has_no_state(&home);
 }

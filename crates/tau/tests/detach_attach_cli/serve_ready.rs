@@ -30,14 +30,16 @@ impl ReadyServer {
     }
 
     /// Wait for a flushed, complete bounded line, never a partial JSON prefix.
-    fn identity(&mut self) -> serde_json::Value {
+    fn identity(&mut self) -> (Vec<u8>, serde_json::Value) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let bytes = std::fs::read(&self.stdout_path).expect("read readiness capture");
             assert!(bytes.len() <= 64 * 1024);
-            if bytes.last() == Some(&b'\n') {
-                assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 1);
-                return serde_json::from_slice(&bytes).expect("one complete identity object");
+            if let Some(end) = bytes.iter().position(|byte| *byte == b'\n') {
+                assert_eq!(bytes.len(), end + 1, "output after the readiness line");
+                let identity =
+                    serde_json::from_slice(&bytes).expect("one complete identity object");
+                return (bytes, identity);
             }
             assert!(self.child.try_wait().expect("check server").is_none());
             assert!(Instant::now() < deadline, "ready record was not flushed");
@@ -46,7 +48,7 @@ impl ReadyServer {
     }
 
     /// Terminate normally and ensure no output followed the readiness record.
-    fn stop(&mut self, identity: &serde_json::Value) {
+    fn stop(&mut self, readiness: &[u8]) {
         assert!(
             Command::new("kill")
                 .args(["-TERM", &self.child.id().to_string()])
@@ -56,11 +58,7 @@ impl ReadyServer {
         );
         assert!(self.child.wait().expect("wait ready server").success());
         let bytes = std::fs::read(&self.stdout_path).expect("read final stdout");
-        assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 1);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&bytes).expect("final identity"),
-            *identity
-        );
+        assert_eq!(bytes, readiness, "output after the readiness line");
     }
 }
 
@@ -79,18 +77,19 @@ fn native_serve_ready_identity_matches_catalog_and_exclusive_session() {
     let environment = TestEnvironment::new();
     let project = environment.temp.path().join("serve project\n");
     std::fs::create_dir(&project).expect("create project");
+    let canonical_project = project.canonicalize().expect("canonical project");
     let alias = environment.temp.path().join("alias");
     symlink(&project, &alias).expect("symlink project");
     let mut first = ReadyServer::start(&environment, &alias, 1);
-    let identity = first.identity();
+    let (first_readiness, identity) = first.identity();
     let mut second = ReadyServer::start(&environment, &project, 2);
-    let second_identity = second.identity();
+    let (second_readiness, second_identity) = second.identity();
     assert_ne!(identity["session_id"], second_identity["session_id"]);
     for ready in [&identity, &second_identity] {
         assert_eq!(ready.as_object().expect("identity object").len(), 2);
         assert_eq!(
             ready["project_root"],
-            project.to_str().expect("UTF-8 project")
+            canonical_project.to_str().expect("UTF-8 project")
         );
         let id = ready["session_id"].as_str().expect("session id");
         let suffix = id.strip_prefix("serve_project_-").expect("native basename");
@@ -118,8 +117,8 @@ fn native_serve_ready_identity_matches_catalog_and_exclusive_session() {
     assert_eq!(listed.len(), 2);
     assert!(listed.contains(&identity));
     assert!(listed.contains(&second_identity));
-    second.stop(&second_identity);
-    first.stop(&identity);
+    second.stop(&second_readiness);
+    first.stop(&first_readiness);
     environment.assert_runtime_discovery_empty();
 }
 

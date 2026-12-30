@@ -29,14 +29,9 @@ fn tau_bin() -> PathBuf {
         .expect("CARGO_BIN_EXE_tau")
 }
 
-/// Builds one isolated Tau command. Only launches take extension flags.
-fn command(root: &Path) -> Command {
-    support::isolated_tau_command(tau_bin(), root)
-}
-
 /// Starts one durable headless session under the isolated test root.
-fn spawn_session(root: &Path, session_id: &str) -> Child {
-    command(root)
+fn spawn_session(root: &support::IsolatedTau, session_id: &str) -> Child {
+    root.command(tau_bin())
         .arg("--disable-extensions-all")
         .args(["serve", "--session", session_id, "--create"])
         .stdin(Stdio::null())
@@ -48,8 +43,8 @@ fn spawn_session(root: &Path, session_id: &str) -> Child {
 
 /// Waits until session discovery reports one exact identifier while proving
 /// that its foreground server remains alive during startup.
-fn wait_for_session(root: &Path, expected: &str, child: &mut Child) {
-    wait_for_session_using(|| command(root), expected, child);
+fn wait_for_session(root: &support::IsolatedTau, expected: &str, child: &mut Child) {
+    wait_for_session_using(|| root.command(tau_bin()), expected, child);
 }
 
 /// Waits for discovery through the same runtime selection as the server.
@@ -82,18 +77,18 @@ fn wait_for_session_using(command: impl Fn() -> Command, expected: &str, child: 
 /// strict restart, without changing HOME or XDG bases.
 #[test]
 fn custom_state_and_runtime_roots_survive_strict_restart() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = support::IsolatedTau::new();
     let runtime_parent = support::bounded_runtime_tempdir();
     let runtime = runtime_parent.path().join("r");
     let work = root.path().join("work");
     let session = "custom-roots";
     let selected = || {
-        let mut cmd = command(root.path());
+        let mut cmd = root.command(tau_bin());
         cmd.env("TAU_HARNESS_RUNTIME_DIR", &runtime)
             .env("TAU_HARNESS_STATE_DIR", "durable");
         cmd
     };
-    let mut initial = command(root.path());
+    let mut initial = root.command(tau_bin());
     initial
         .env("TAU_HARNESS_RUNTIME_DIR", "wrong-runtime")
         .env("TAU_HARNESS_STATE_DIR", "wrong-state")
@@ -130,11 +125,12 @@ fn custom_state_and_runtime_roots_survive_strict_restart() {
 /// An explicitly selected root may be an unrelated directory. Never chmod it.
 #[test]
 fn explicit_runtime_root_rejects_public_directory_without_modifying_it() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = support::IsolatedTau::new();
     let runtime = support::bounded_runtime_tempdir();
     std::fs::set_permissions(runtime.path(), Permissions::from_mode(0o755))
         .expect("fixture permissions");
-    let output = command(root.path())
+    let output = root
+        .command(tau_bin())
         .arg("--disable-extensions-all")
         .arg("--harness-runtime-dir")
         .arg(runtime.path())
@@ -330,13 +326,14 @@ fn reap_owned_child(child: &mut Child, name: &str, deadline: Instant) -> Result<
 /// rejects absence, retires runtime discovery, and preserves durable history.
 #[test]
 fn exact_session_kill_preserves_history_and_other_sessions() {
-    let root = support::bounded_runtime_tempdir();
-    let mut target = spawn_session(root.path(), "kill-target");
-    wait_for_session(root.path(), "kill-target", &mut target);
-    let mut other = spawn_session(root.path(), "kill-other");
-    wait_for_session(root.path(), "kill-other", &mut other);
+    let root = support::IsolatedTau::with_home(support::bounded_runtime_tempdir());
+    let mut target = spawn_session(&root, "kill-target");
+    wait_for_session(&root, "kill-target", &mut target);
+    let mut other = spawn_session(&root, "kill-other");
+    wait_for_session(&root, "kill-other", &mut other);
 
-    let missing = command(root.path())
+    let missing = root
+        .command(tau_bin())
         .args(["session", "kill", "does-not-exist"])
         .output()
         .expect("kill missing session");
@@ -347,7 +344,8 @@ fn exact_session_kill_preserves_history_and_other_sessions() {
         String::from_utf8_lossy(&missing.stderr)
     );
 
-    let killed = command(root.path())
+    let killed = root
+        .command(tau_bin())
         .args(["session", "kill", "kill-target"])
         .output()
         .expect("kill exact session");
@@ -362,7 +360,8 @@ fn exact_session_kill_preserves_history_and_other_sessions() {
     );
     wait_for_success(&mut target);
 
-    let listed = command(root.path())
+    let listed = root
+        .command(tau_bin())
         .args(["session", "list"])
         .output()
         .expect("list remaining session");
@@ -372,7 +371,8 @@ fn exact_session_kill_preserves_history_and_other_sessions() {
     assert!(listed.lines().any(|line| line == "kill-other"));
     assert_eq!(other.try_wait().expect("query other server"), None);
 
-    let shown = command(root.path())
+    let shown = root
+        .command(tau_bin())
         .args(["session", "show", "--session-id", "kill-target"])
         .output()
         .expect("show killed session history");
@@ -386,7 +386,8 @@ fn exact_session_kill_preserves_history_and_other_sessions() {
         "killed session storage was removed"
     );
 
-    let cleanup = command(root.path())
+    let cleanup = root
+        .command(tau_bin())
         .args(["session", "kill", "kill-other"])
         .output()
         .expect("kill remaining session");
@@ -402,13 +403,14 @@ fn exact_session_kill_preserves_history_and_other_sessions() {
 /// preserving successful command status and each session's durable history.
 #[test]
 fn multiple_session_kill_reports_each_confirmed_exit() {
-    let root = support::bounded_runtime_tempdir();
-    let mut first = spawn_session(root.path(), "kill-first");
-    wait_for_session(root.path(), "kill-first", &mut first);
-    let mut second = spawn_session(root.path(), "kill-second");
-    wait_for_session(root.path(), "kill-second", &mut second);
+    let root = support::IsolatedTau::with_home(support::bounded_runtime_tempdir());
+    let mut first = spawn_session(&root, "kill-first");
+    wait_for_session(&root, "kill-first", &mut first);
+    let mut second = spawn_session(&root, "kill-second");
+    wait_for_session(&root, "kill-second", &mut second);
 
-    let killed = command(root.path())
+    let killed = root
+        .command(tau_bin())
         .args(["session", "kill", "kill-second", "kill-first"])
         .output()
         .expect("kill multiple sessions");
@@ -438,11 +440,12 @@ fn multiple_session_kill_reports_each_confirmed_exit() {
 /// 0.
 #[test]
 fn multiple_session_kill_attempts_every_id_despite_failures() {
-    let root = support::bounded_runtime_tempdir();
-    let mut target = spawn_session(root.path(), "kill-target");
-    wait_for_session(root.path(), "kill-target", &mut target);
+    let root = support::IsolatedTau::with_home(support::bounded_runtime_tempdir());
+    let mut target = spawn_session(&root, "kill-target");
+    wait_for_session(&root, "kill-target", &mut target);
 
-    let killed = command(root.path())
+    let killed = root
+        .command(tau_bin())
         .args([
             "session",
             "kill",
@@ -474,10 +477,10 @@ fn inaccessible_session_socket_is_not_bypassed() {
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt as _;
 
-    let root = support::bounded_runtime_tempdir();
-    let mut server = spawn_session(root.path(), "kill-inaccessible");
-    wait_for_session(root.path(), "kill-inaccessible", &mut server);
-    let sockets_dir = support::isolated_runtime_dir(root.path()).join("tau/harnesses/sockets");
+    let root = support::IsolatedTau::with_home(support::bounded_runtime_tempdir());
+    let mut server = spawn_session(&root, "kill-inaccessible");
+    wait_for_session(&root, "kill-inaccessible", &mut server);
+    let sockets_dir = root.runtime_path().join("tau/harnesses/sockets");
     let socket = std::fs::read_dir(&sockets_dir)
         .expect("read sockets directory")
         .map(|entry| entry.expect("socket entry").path())
@@ -492,7 +495,8 @@ fn inaccessible_session_socket_is_not_bypassed() {
     std::fs::set_permissions(&socket, Permissions::from_mode(0o000))
         .expect("make socket inaccessible");
 
-    let denied = command(root.path())
+    let denied = root
+        .command(tau_bin())
         .args(["session", "kill", "kill-inaccessible"])
         .output()
         .expect("attempt inaccessible session kill");
@@ -509,7 +513,8 @@ fn inaccessible_session_socket_is_not_bypassed() {
             .is_none(),
         "failed kill stopped the server"
     );
-    let cleanup = command(root.path())
+    let cleanup = root
+        .command(tau_bin())
         .args(["session", "kill", "kill-inaccessible"])
         .output()
         .expect("clean up inaccessible session");
@@ -528,8 +533,8 @@ fn session_kill_waits_for_the_exact_daemon_process_exit() {
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt as _;
 
-    let root = support::bounded_runtime_tempdir();
-    let _ = command(root.path());
+    let root = support::IsolatedTau::with_home(support::bounded_runtime_tempdir());
+    let _ = root.command(tau_bin());
     let script = root.path().join("shutdown-canary");
     let stopped = root.path().join("extension-stopped");
     let release = root.path().join("release-extension-wrapper");
@@ -561,7 +566,8 @@ fn session_kill_waits_for_the_exact_daemon_process_exit() {
     )
     .expect("write shutdown canary config");
 
-    let mut server = command(root.path())
+    let mut server = root
+        .command(tau_bin())
         .args(["serve", "--session", "kill-waits", "--create"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -570,8 +576,9 @@ fn session_kill_waits_for_the_exact_daemon_process_exit() {
         .spawn()
         .expect("spawn delayed-shutdown server");
     let server_pgid = server.id();
-    wait_for_session(root.path(), "kill-waits", &mut server);
-    let mut kill = command(root.path())
+    wait_for_session(&root, "kill-waits", &mut server);
+    let mut kill = root
+        .command(tau_bin())
         .args(["session", "kill", "kill-waits"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 mod support;
-use support::isolated_runtime_dir;
+use support::bounded_runtime_tempdir;
 
 const FAKE_HARNESS_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -18,11 +18,6 @@ fn tau_bin() -> PathBuf {
     std::env::var_os("CARGO_BIN_EXE_tau")
         .map(PathBuf::from)
         .expect("CARGO_BIN_EXE_tau")
-}
-
-/// Creates a private runtime root suitable for Tau's same-user socket policy.
-fn runtime_root(temp: &TempDir) -> PathBuf {
-    isolated_runtime_dir(temp.path())
 }
 
 /// Runs one isolated `tau session list` command.
@@ -113,10 +108,11 @@ fn serve_current_session(
 #[test]
 fn empty_runtime_is_successful_and_inspection_only() {
     let temp = TempDir::new().expect("tempdir");
-    let runtime = runtime_root(&temp);
+    let runtime = bounded_runtime_tempdir();
+    let runtime = runtime.path();
 
-    let bare = run_list(&runtime, temp.path(), &[]);
-    let json = run_list(&runtime, temp.path(), &["--json"]);
+    let bare = run_list(runtime, temp.path(), &[]);
+    let json = run_list(runtime, temp.path(), &["--json"]);
 
     assert!(bare.status.success());
     assert!(bare.stdout.is_empty());
@@ -138,8 +134,9 @@ fn empty_runtime_is_successful_and_inspection_only() {
 #[test]
 fn invalid_directory_exits_two_without_stdout() {
     let temp = TempDir::new().expect("tempdir");
-    let runtime = runtime_root(&temp);
-    let output = run_list(&runtime, temp.path(), &["--dir", "missing", "--json"]);
+    let runtime = bounded_runtime_tempdir();
+    let runtime = runtime.path();
+    let output = run_list(runtime, temp.path(), &["--dir", "missing", "--json"]);
 
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
@@ -152,7 +149,8 @@ fn invalid_directory_exits_two_without_stdout() {
 #[test]
 fn relative_directory_filter_returns_live_json_record() {
     let temp = TempDir::new().expect("tempdir");
-    let runtime = runtime_root(&temp);
+    let runtime = bounded_runtime_tempdir();
+    let runtime = runtime.path();
     let project = temp.path().join("project");
     let alias = temp.path().join("alias");
     std::fs::create_dir(&project).expect("project directory");
@@ -161,7 +159,7 @@ fn relative_directory_filter_returns_live_json_record() {
     let session_id = "live-session"
         .parse::<tau_proto::SessionId>()
         .expect("known-safe SessionId must be valid");
-    let mut claim = tau_harness::runtime_dir::claim_session_in(&runtime, &project, &session_id)
+    let mut claim = tau_harness::runtime_dir::claim_session_in(runtime, &project, &session_id)
         .expect("claim fake harness runtime");
     claim
         .reclaim_stale_socket()
@@ -180,7 +178,7 @@ fn relative_directory_filter_returns_live_json_record() {
         ));
     });
 
-    let output = run_list(&runtime, temp.path(), &["--dir", "alias", "--json"]);
+    let output = run_list(runtime, temp.path(), &["--dir", "alias", "--json"]);
 
     let server_result = server_rx
         .recv_timeout(FAKE_HARNESS_TIMEOUT + Duration::from_secs(1))
@@ -205,12 +203,13 @@ fn relative_directory_filter_returns_live_json_record() {
 #[test]
 fn runtime_scan_failure_has_no_partial_stdout_or_cleanup() {
     let temp = TempDir::new().expect("tempdir");
-    let runtime = runtime_root(&temp);
+    let runtime = bounded_runtime_tempdir();
+    let runtime = runtime.path();
     let claims = runtime.join("tau/harnesses/claims");
     std::fs::create_dir_all(claims.parent().expect("Tau runtime root")).expect("Tau runtime root");
     std::fs::write(&claims, b"sentinel").expect("non-directory claims path");
 
-    let output = run_list(&runtime, temp.path(), &["--json"]);
+    let output = run_list(runtime, temp.path(), &["--json"]);
 
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());

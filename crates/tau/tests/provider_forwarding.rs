@@ -11,14 +11,14 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use serde_json::{Value, json};
-use support::{bounded_runtime_tempdir, isolated_tau_command};
+use support::{IsolatedTau, bounded_runtime_tempdir};
 use tungstenite::handshake::server::Request;
 
 /// Drive the real publisher, broker, shell and a second Tau with independent
 /// settings and state. Only the upstream Chat Completions service is scripted.
 #[test]
 fn forwarded_provider_serves_nested_exec_with_the_generated_profile() {
-    let root = bounded_runtime_tempdir();
+    let root = IsolatedTau::with_home(bounded_runtime_tempdir());
     let child = bounded_runtime_tempdir();
     let socket = root.path().join("upstream.sock");
     let listener = UnixListener::bind(&socket).expect("fake upstream");
@@ -122,7 +122,8 @@ fn forwarded_provider_serves_nested_exec_with_the_generated_profile() {
         }
         (cap, received)
     });
-    let output = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), root.path())
+    let output = root
+        .command(env!("CARGO_BIN_EXE_tau"))
         .env("PATH", std::env::var_os("PATH").expect("path"))
         .arg("--harness-config-dir")
         .arg(root.path())
@@ -197,9 +198,9 @@ fn chatgpt_reexports_lite_independently_of_publisher_code_mode() {
 const LITE_MARKER: &str = "ws_request_header_x_openai_internal_codex_responses_lite";
 
 fn chatgpt_chain(lite_grant: bool) {
-    let root = bounded_runtime_tempdir();
-    let middle = bounded_runtime_tempdir();
-    let leaf = bounded_runtime_tempdir();
+    let root = IsolatedTau::with_home(bounded_runtime_tempdir());
+    let middle = IsolatedTau::with_home(bounded_runtime_tempdir());
+    let leaf = IsolatedTau::with_home(bounded_runtime_tempdir());
     let socket = root.path().join("scripted.sock");
     let listener = UnixListener::bind(&socket).expect("scripted upstream");
     listener
@@ -216,9 +217,9 @@ fn chatgpt_chain(lite_grant: bool) {
     let mut parents = Vec::new();
     let mut endpoints = vec![];
     for (home, source, export) in [
-        (root.path(), "private", "bench"),
-        (middle.path(), "bench", "inner"),
-        (leaf.path(), "inner", ""),
+        (&root, "private", "bench"),
+        (&middle, "bench", "inner"),
+        (&leaf, "inner", ""),
     ] {
         let model = format!("{source}/gpt-5.6-sol");
         let mut config = json!({"agents":{"model":model}});
@@ -235,9 +236,10 @@ fn chatgpt_chain(lite_grant: bool) {
                 }}}}
             });
         }
-        let file = home.join("client.yaml");
+        let file = home.path().join("client.yaml");
         fs::write(&file, config.to_string()).expect("Tau config");
-        let child = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home)
+        let child = home
+            .command(env!("CARGO_BIN_EXE_tau"))
             .env("PATH", std::env::var_os("PATH").expect("PATH"))
             .arg("--harness-config-dir")
             .arg(&directory)
@@ -296,7 +298,7 @@ fn chatgpt_chain(lite_grant: bool) {
             } else {
                 format!(
                     r#"while ! test -f "$TAU_FORWARDED_CONFIG_DIR/providers/provider-builtin/{export}.json"; do sleep 0.05; done; printf %s "$TAU_FORWARDED_CONFIG_DIR" > '{}/projection'; printf projected"#,
-                    home.display()
+                    home.path().display()
                 )
             };
             json!({"type":"function_call","name":"exec_command","call_id":"call_test","arguments":json!({"cmd":command}).to_string()})
@@ -345,7 +347,7 @@ fn chatgpt_chain(lite_grant: bool) {
             break;
         }
         assert!(result.contains("projected"), "{result}");
-        directory = fs::read_to_string(home.join("projection"))
+        directory = fs::read_to_string(home.path().join("projection"))
             .expect("projected root")
             .into();
         let profile: Value = serde_json::from_slice(

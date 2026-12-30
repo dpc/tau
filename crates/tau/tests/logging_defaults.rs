@@ -9,8 +9,8 @@ use tau_proto::{HarnessOutputMessage, HarnessOutputWriter};
 
 /// Run one configured dummy component with an exact TAU_LOG environment state.
 fn dummy_stderr(filter: Option<&str>) -> String {
-    let root = tempfile::tempdir().expect("create isolated Tau root");
-    let mut command = support::isolated_tau_command(env!("CARGO_BIN_EXE_tau"), root.path());
+    let root = support::IsolatedTau::new();
+    let mut command = root.command(env!("CARGO_BIN_EXE_tau"));
     command
         .arg("component")
         .arg("ext-test-dummy")

@@ -40,8 +40,9 @@ fn start_agent(
 }
 
 /// Runs the real CLI trace command against an externally held writer lock.
-fn trace(root: &std::path::Path, agents_dir: &std::path::Path, agent_id: &AgentId) -> Vec<u8> {
-    let output = support::isolated_tau_command(tau_bin(), root)
+fn trace(root: &support::IsolatedTau, agents_dir: &std::path::Path, agent_id: &AgentId) -> Vec<u8> {
+    let output = root
+        .command(tau_bin())
         .env("TAU_PROVIDER_ALIASES", "{")
         .env("TAU_MODEL_ALIASES", "{")
         .args([
@@ -68,13 +69,13 @@ fn trace(root: &std::path::Path, agents_dir: &std::path::Path, agent_id: &AgentI
 /// work.
 #[test]
 fn cli_traces_running_agent_without_invalidating_writer() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = support::IsolatedTau::new();
     let agents_dir = temp.path().join("agents");
     let agent_id = AgentId::parse("agent-running").expect("agent id");
     let mut store = AgentStore::open_fixture(&agents_dir).expect("store");
     start_agent(&mut store, &agent_id, AgentCreator::User, None);
 
-    let output = trace(temp.path(), &agents_dir, &agent_id);
+    let output = trace(&temp, &agents_dir, &agent_id);
     let rows = String::from_utf8(output).expect("JSONL");
     assert_eq!(rows.lines().count(), 2, "finite header and summary");
 
@@ -94,7 +95,7 @@ fn cli_traces_running_agent_without_invalidating_writer() {
 /// descendant routing continue to work.
 #[test]
 fn cli_traces_completed_loaded_descendant_without_disrupting_parent() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = support::IsolatedTau::new();
     let agents_dir = temp.path().join("agents");
     let parent = AgentId::parse("agent-parent").expect("parent id");
     let child = AgentId::parse("agent-completed-child").expect("child id");
@@ -121,7 +122,7 @@ fn cli_traces_completed_loaded_descendant_without_disrupting_parent() {
         )
         .expect("completed worker's final durable fact");
 
-    let performance = String::from_utf8(trace(temp.path(), &agents_dir, &parent)).expect("JSONL");
+    let performance = String::from_utf8(trace(&temp, &agents_dir, &parent)).expect("JSONL");
     assert!(!performance.contains("completed delegated worker"));
     let summaries = performance
         .lines()
