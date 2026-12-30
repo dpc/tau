@@ -422,6 +422,7 @@ fn stored_transcripts_link_each_previous_context_and_stop_at_first_archive() {
         },
         third,
         Default::default(),
+        tempfile::tempdir,
         &|| false,
     )
     .expect("store chain");
@@ -522,68 +523,101 @@ fn archive_limits_and_cancellation_preserve_semantic_history() {
     );
 }
 
-/// An oversized old ancestor creates an honest gap while the complete current
+/// An unavailable old ancestor creates an honest gap while the complete current
 /// replaced window remains importable. No older payload is embedded.
 #[test]
-fn oversized_ancestor_does_not_disable_current_archive() {
-    let mut fixture = Fixture::new();
-    let cut = fixture.text(&"old large detail ".repeat(1000));
-    let first = fixture.compact(cut, summary("small earlier summary"));
-    let second = fixture.compact(first, summary("latest summary"));
-    let root = tempfile::tempdir().expect("blob root");
-    let mut store = BlobStore::new(root.path());
-    let descriptor = store_windows(
-        &mut store,
-        &fixture.tree,
-        transcript::Origin {
-            agent: &fixture.agent,
-            started_at: None,
-        },
-        second,
-        tau_blob::Limits {
+fn unavailable_ancestor_does_not_disable_current_archive() {
+    for fail_staging in [false, true] {
+        let mut fixture = Fixture::new();
+        let repeats = if fail_staging { 1 } else { 1000 };
+        let cut = fixture.text(&"old large detail ".repeat(repeats));
+        let first = fixture.compact(cut, summary("small earlier summary"));
+        let second = fixture.compact(first, summary("latest summary"));
+        let root = tempfile::tempdir().expect("blob root");
+        let mut store = BlobStore::new(root.path());
+        let limits = tau_blob::Limits {
             stored_bytes: 4096,
             expanded_bytes: 4096,
-        },
-        &|| false,
-    )
-    .expect("current archive survives old overflow");
-    assert_eq!(descriptor.identity.filename(), Some("compaction"));
-    assert_eq!(
-        descriptor.identity.mime_type(),
-        Some(tau_blob::DIRECTORY_MIME)
-    );
-    let mut download = tau_client::BlobDownload::new(descriptor.key);
-    while let Some(op) = download.next_op() {
-        download
-            .accept(
-                store
-                    .execute("test", "test", op, crate::blob_worker::unix_now())
-                    .expect("blob download operation"),
-            )
-            .expect("download response");
-    }
-    let directory = tau_blob::unpack(
-        &download.into_bytes().expect("downloaded original"),
-        Default::default(),
-        || false,
-    )
-    .expect("import archive");
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(directory.path().join("manifest.json")).expect("manifest file"),
-    )
-    .expect("manifest JSON");
-    assert!(manifest["prior_archive"].is_null());
-    assert!(
-        manifest["prior_archive_status"]
-            .as_str()
-            .expect("ancestry status")
-            .contains("gap")
-    );
-    let text = std::fs::read_to_string(directory.path().join("events.jsonl")).expect("transcript");
-    assert!(text.contains("small earlier summary"));
+        };
+        let mut staging_attempts = 0;
+        let staging_error = || std::io::Error::other("fixture staging failure");
+        if fail_staging {
+            assert_eq!(
+                store_windows(
+                    &mut store,
+                    &fixture.tree,
+                    transcript::Origin {
+                        agent: &fixture.agent,
+                        started_at: None
+                    },
+                    second,
+                    limits,
+                    || Err(staging_error()),
+                    &|| false,
+                ),
+                Err(BlobError::Io),
+            );
+        }
+        let descriptor = store_windows(
+            &mut store,
+            &fixture.tree,
+            transcript::Origin {
+                agent: &fixture.agent,
+                started_at: None,
+            },
+            second,
+            limits,
+            || {
+                staging_attempts += 1;
+                if fail_staging && staging_attempts == 2 {
+                    Err(staging_error())
+                } else {
+                    tempfile::tempdir()
+                }
+            },
+            &|| false,
+        )
+        .expect("current archive survives ancestor failure");
+        assert_eq!(staging_attempts, 2);
+        assert_eq!(descriptor.identity.filename(), Some("compaction"));
+        assert_eq!(
+            descriptor.identity.mime_type(),
+            Some(tau_blob::DIRECTORY_MIME)
+        );
+        let mut download = tau_client::BlobDownload::new(descriptor.key);
+        while let Some(op) = download.next_op() {
+            download
+                .accept(
+                    store
+                        .execute("test", "test", op, crate::blob_worker::unix_now())
+                        .expect("blob download operation"),
+                )
+                .expect("download response");
+        }
+        let directory = tau_blob::unpack(
+            &download.into_bytes().expect("downloaded original"),
+            Default::default(),
+            || false,
+        )
+        .expect("import archive");
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(directory.path().join("manifest.json")).expect("manifest file"),
+        )
+        .expect("manifest JSON");
+        assert!(manifest["prior_archive"].is_null());
+        assert!(
+            manifest["prior_archive_status"]
+                .as_str()
+                .expect("ancestry status")
+                .contains("gap")
+        );
+        let text =
+            std::fs::read_to_string(directory.path().join("events.jsonl")).expect("transcript");
+        assert!(text.contains("small earlier summary"));
 
-    assert!(!text.contains("old large detail"));
-    assert!(!text.contains("latest summary"));
+        assert!(!text.contains("old large detail"));
+        assert!(!text.contains("latest summary"));
+    }
 }
 
 /// Supplies a canonical inbound delivery whose optional typed fields can be
@@ -925,23 +959,36 @@ fn peer_message_bodies_keep_routes_and_metadata() {
 
 #[test]
 fn delivery_hints_bound_utf8_without_losing_evidence() {
-    for (kind, cli, label) in [
-        (tau_proto::AgentMessageKind::Message, false, "message"),
-        (tau_proto::AgentMessageKind::Message, true, "cli-message"),
+    for (kind, cli, label, prefix_chars) in [
+        (tau_proto::AgentMessageKind::Message, false, "message", 35),
+        (
+            tau_proto::AgentMessageKind::Message,
+            true,
+            "cli-message",
+            35,
+        ),
         (
             tau_proto::AgentMessageKind::WatchResponse,
             false,
             "watch-response",
+            23,
         ),
         (
             tau_proto::AgentMessageKind::WatchPrompt,
             false,
             "watch-prompt",
+            23,
         ),
     ] {
         for bytes in [255, 256, 257] {
             let mut fixture = Fixture::new();
-            let body = format!("{}{}", "é".repeat(bytes / 2), "!".repeat(bytes % 2));
+            // Both preview limits are even, so they cut through an é
+            // only when the two-byte run starts at an odd byte offset.
+            let body = format!(
+                "a{}{}",
+                "é".repeat((bytes - 1) / 2),
+                "!".repeat((bytes - 1) % 2)
+            );
             let mut event = delivery(&fixture.agent, "boundary");
             event.kind = kind;
             event.message = body.clone().into();
@@ -957,8 +1004,7 @@ fn delivery_hints_bound_utf8_without_losing_evidence() {
                 std::fs::read_to_string(directory.path().join("transcript.toon")).expect("index");
             let index: serde_json::Value = serde_toon::from_str(&toon).expect("strict TOON");
             let preview = index["events"][0]["preview"].as_str().expect("preview");
-            assert!(preview.ends_with('…'));
-            assert!(preview.len() <= 75);
+            assert_eq!(preview, format!("a{}…", "é".repeat(prefix_chars)));
         }
     }
 }
@@ -1006,6 +1052,7 @@ fn tight_storage_preserves_exact_windows_before_previews() {
             stored_bytes: bytes.len() as u64,
             ..Default::default()
         },
+        tempfile::tempdir,
         &|| false,
     )
     .expect("retry without index");
@@ -1018,6 +1065,7 @@ fn tight_storage_preserves_exact_windows_before_previews() {
             expanded_bytes: exact_budget,
             ..Default::default()
         },
+        tempfile::tempdir,
         &|| false,
     )
     .expect("exact chain fits");

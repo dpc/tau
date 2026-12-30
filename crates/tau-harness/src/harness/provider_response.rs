@@ -1232,10 +1232,15 @@ impl Harness {
         let transcript_delta_bytes = self.agent_runtime.agent_registry.agents.get(cid).map_or(
             Some(tau_proto::ByteCount::ZERO),
             |agent| {
+                // An ineligible usage observation leaves no cutoff; keep
+                // counting the whole selected branch as on cold restore.
+                let usage_head = self
+                    .automatic_compaction_reported_input_tokens(cid, model)
+                    .and(agent.execution.context_usage_head);
                 self.transcript_growth_since(
                     agent.identity.agent_id.as_deref(),
                     agent.identity.head,
-                    agent.execution.context_usage_head,
+                    usage_head,
                 )
                 .serialized_bytes
             },

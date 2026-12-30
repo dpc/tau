@@ -65,11 +65,9 @@ fn transcript_growth_preserves_exact_json_utf8_and_escape_bytes() {
         .expect("sum");
     assert_eq!(
         growth.get(),
-        serialized_transcript_entry_bytes(&first)
-            .expect("first")
-            .get()
-            + serialized_transcript_entry_bytes(&second)
-                .expect("second")
-                .get()
+        [&first, &second]
+            .into_iter()
+            .map(|entry| serde_json::to_vec(entry).expect("serialize entry").len() as u64)
+            .sum::<u64>()
     );
 }

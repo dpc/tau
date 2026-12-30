@@ -94,6 +94,7 @@ impl RecallRequest {
                     },
                     self.boundary,
                     self.limits,
+                    tempfile::tempdir,
                     &cancelled,
                 )
                 .map_err(|_| RecallFailure::Unavailable)
@@ -110,6 +111,7 @@ fn store_windows(
     origin: transcript::Origin<'_>,
     boundary: NodeId,
     limits: tau_blob::Limits,
+    mut stage: impl FnMut() -> std::io::Result<tempfile::TempDir>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<BlobDescriptor, BlobError> {
     let mut prepared = Vec::new();
@@ -122,19 +124,22 @@ fn store_windows(
         if prepared.len() == MAX_ANCESTORS {
             break;
         }
-        let directory = tempfile::tempdir().map_err(|_| BlobError::Io)?;
-        // Prepare the newest complete window first. An oversized/missing
-        // ancestor must not consume its budget or disable useful recall.
-        let render = transcript::render(
-            tree,
-            origin,
-            boundary,
-            directory.path(),
-            remaining,
-            cancelled,
-        );
-        let window = match render {
-            Ok(window) => window,
+        // Prepare the newest complete window first. An ancestor that
+        // cannot be staged or rendered must not disable useful recall.
+        let staged = (|| {
+            let directory = stage().map_err(|_| BlobError::Io)?;
+            let window = transcript::render(
+                tree,
+                origin,
+                boundary,
+                directory.path(),
+                remaining,
+                cancelled,
+            )?;
+            Ok((directory, window))
+        })();
+        let (directory, window) = match staged {
+            Ok(prepared) => prepared,
             Err(error) if prepared.is_empty() => return Err(error),
             Err(_) => break,
         };

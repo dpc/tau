@@ -79,6 +79,7 @@ fn blob_rpc_reads_historical_metadata_and_publishes_streamed_identity() {
 #[test]
 fn blob_rpc_audio_upload_matches_producer_hash() {
     let temp = TempDir::new().expect("private root");
+    crate::retention_cleanup::finish_next_cleanup_during_startup();
     let mut h = quiet_provider_harness_ephemeral(temp.path()).expect("harness");
     let sink = connect_activated_blob_extension(&mut h);
     let (name, mime) = ("utterance-001.ogg", "audio/ogg");
@@ -125,8 +126,19 @@ pub(super) fn download(
 ) -> Result<(BlobDescriptor, Vec<u8>), BlobError> {
     let mut download = tau_client::BlobDownload::new(key.clone());
     while let Some(op) = download.next_op() {
-        if let Err(error) = download.accept(rpc(h, sink, op)?) {
-            if let Some(close) = download.close_op() {
+        let is_read = matches!(op, BlobOp::Read { .. });
+        let is_close = matches!(op, BlobOp::Close { .. });
+        let value = match rpc(h, sink, op) {
+            Ok(value) => value,
+            Err(error) => {
+                if is_read && let Some(close) = download.close_op() {
+                    let _ = rpc(h, sink, close);
+                }
+                return Err(error);
+            }
+        };
+        if let Err(error) = download.accept(value) {
+            if !is_close && let Some(close) = download.close_op() {
                 assert_eq!(rpc(h, sink, close), Ok(BlobValue::Done));
             }
             return Err(error);

@@ -2,6 +2,76 @@
 
 use super::*;
 
+/// A newer response without usage invalidates the prior measurement. The next
+/// rejection counts the full selected branch both live and after cold replay.
+#[test]
+fn rejection_after_response_without_usage_counts_full_branch_live_and_after_restart() {
+    fn prompt_count(h: &Harness) -> usize {
+        event_log_count(h, |event| matches!(event, Event::AgentPromptCreated(_)))
+    }
+
+    for restart in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let state = td.path().join("state");
+        let mut h = quiet_provider_harness(&state).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        establish_exact_provider_usage(&mut h, &cid, 900);
+        let prompt_index = prompt_count(&h);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("unmeasured turn".to_owned()))
+            .expect("dispatch unmeasured turn");
+        let prompt = read_nth_prompt_created(&h, prompt_index);
+        h.handle_provider_response_finished(provider_text_response(
+            &prompt.agent_prompt_id,
+            prompt.agent_id,
+            "accepted without usage",
+        ))
+        .expect("complete without usage");
+
+        if restart {
+            h.shutdown().expect("flush and shut down");
+            wait_for_session_unlock(&state, "s1");
+            h = quiet_provider_harness_with_start_reason(
+                &state,
+                tau_proto::SessionStartReason::Resume,
+            )
+            .expect("resume");
+        }
+        let cid = ensure_test_user_agent(&mut h);
+        let prompt_index = prompt_count(&h);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("overflow activation".to_owned()))
+            .expect("dispatch rejected turn");
+        let prompt = read_nth_prompt_created(&h, prompt_index);
+        // Rehydration can append fresh initialization context. Compare each
+        // dispatch against the exact branch it selected, not the other run.
+        let full_branch_bytes = agent_branch_for_conversation(&h, &cid)
+            .into_iter()
+            .map(|entry| serde_json::to_vec(entry).expect("serialize entry").len() as u64)
+            .sum();
+
+        h.handle_provider_response_finished(context_overflow_response(&prompt))
+            .expect("accept context rejection");
+        let delta = loaded_agent_events(&h, "s1")
+            .into_iter()
+            .find_map(|event| match event {
+                Event::ProviderResponseFinished(response)
+                    if response.agent_prompt_id == prompt.agent_prompt_id =>
+                {
+                    response
+                        .context_limit_telemetry
+                        .expect("canonical telemetry")
+                        .transcript_delta_bytes
+                }
+                _ => None,
+            });
+        assert_eq!(
+            delta,
+            Some(tau_proto::ByteCount::new(full_branch_bytes)),
+            "restart={restart}"
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// A canonical no-output inference rejection commits the harness-authored plan
 /// before one durable claim, dispatches one compact request, and continues the
 /// owed activation exactly once after the accepted replacement boundary.
