@@ -353,20 +353,22 @@ fn assert_source_usage(h: &mut Harness, id: &AgentId, prompt: &AgentPromptId) {
 fn exec_finish_skips_regeneration_of_checked_shell_output() {
     let payload = "🦀".repeat(2048);
     let td = TempDir::new().expect("directory");
-    let file = td.path().join("payload");
-    std::fs::write(&file, &payload).expect("fixture");
+    let fixture_dir = td.path().join("shell's fixture");
+    std::fs::create_dir(&fixture_dir).expect("fixture directory");
+    std::fs::write(fixture_dir.join("payload"), &payload).expect("fixture");
+    let workdir = serde_json::to_string(fixture_dir.to_str().expect("UTF-8 fixture directory"))
+        .expect("Python string literal");
     for direct in [true, false] {
         let state = TempDir::new().expect("state");
         let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
         let prompt = user_prompt(&mut h);
         let code = format!(
             r#"
-r = await tools.exec_command(cmd='cat {}', stream=False)
+r = await tools.exec_command(cmd='cat payload', workdir={workdir}, stream=False)
 assert not isinstance(r, ToolError)
 assert r['shell_process_facts']['exit_code'] == 0 and not r['truncated'] and r['valid_utf8']
 {}(r['stdout'])
 "#,
-            file.display(),
             if direct { "finish" } else { "" }
         );
         batch(&mut h, &prompt, &[("outer", "main", &code)]);
@@ -638,6 +640,7 @@ fn print_user_commits_with_its_result_and_stays_out_of_context() {
 
 #[test]
 fn print_user_rejects_background_and_legacy_ui_without_claiming_success() {
+    let rejection = "print_user requires a foreground user turn and compatible UI";
     for background in [true, false] {
         let td = TempDir::new().expect("directory");
         let (mut h, prompt) = fixture(&td);
@@ -657,10 +660,17 @@ fn print_user_rejects_background_and_legacy_ui_without_claiming_success() {
             h.process_background_deadlines_at(Instant::now() + Duration::from_secs(30));
         }
         drive(&mut h, 1);
-        assert!(event_log_contains_any_source(&h, |e| matches!(
-            e,
-            Event::ProviderToolError(_) | Event::ToolBackgroundError(_)
-        )));
+        assert!(
+            event_log_contains_any_source(&h, |e| {
+                let (call_id, message) = match (background, e) {
+                    (true, Event::ToolBackgroundError(error)) => (&error.call_id, &error.message),
+                    (false, Event::ProviderToolError(error)) => (&error.call_id, &error.message),
+                    _ => return false,
+                };
+                call_id.as_str() == "outer" && message.contains(rejection)
+            }),
+            "missing print_user delivery rejection for outer (background={background})"
+        );
         assert!(!event_log_contains_any_source(
             &h,
             |e| matches!(e,Event::ToolResultDisplay(r) if r.display.as_ref().is_some_and(|d| d.conversation_text.is_some()))
