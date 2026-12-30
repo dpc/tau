@@ -23,7 +23,6 @@ redraw-test-counter = []
 
 [dependencies]
 base64.workspace = true
-bon.workspace = true
 crossterm.workspace = true
 tau-blocking-notify-channel.workspace = true
 tau-term-screen.workspace = true

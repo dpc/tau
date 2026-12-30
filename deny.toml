@@ -1,0 +1,9 @@
+# The workspace uses crates.io and local paths only. Version duplication
+# isn't a policy violation; RustSec advisories are reported separately.
+[sources]
+unknown-git = "deny"
+unknown-registry = "deny"
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"

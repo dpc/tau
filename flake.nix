@@ -2,6 +2,10 @@
   description = "tau";
 
   inputs = {
+    advisory-db = {
+      url = "github:rustsec/advisory-db";
+      flake = false;
+    };
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
     flake-utils.url = "github:numtide/flake-utils";
@@ -384,6 +388,37 @@
             workspaceDocsCommand = "cargo doc --profile $CARGO_PROFILE --workspace --locked --no-deps";
           in
           rec {
+            # Independent lockfiles aren't covered by a workspace audit. Keep
+            # both the DB and the tool out of the workspace artifact chain.
+            cargoAudit =
+              let
+                locks = [
+                  "Cargo.lock"
+                  "nix/diagnostics/agent-performance/Cargo.lock"
+                  "nix/diagnostics/quota-extractor/Cargo.lock"
+                  "utils/install-linked-specs-skills/Cargo.lock"
+                  "utils/invalid-tool-calls/Cargo.lock"
+                ];
+              in
+              pkgs.runCommand "tau-cargo-audit" { } ''
+                failed=0
+                ${pkgs.lib.concatMapStringsSep "\n" (lock: ''
+                  echo "Auditing ${lock}"
+                  # Keep warnings visible even when Nix caches successful checks.
+                  ${pkgs.cargo-audit}/bin/cargo-audit audit --deny warnings --no-yanked -n \
+                    -d ${inputs.advisory-db} -f ${./. + "/${lock}"} || failed=1
+                '') locks}
+                test "$failed" = 0
+                touch "$out"
+              '';
+
+            cargoDeny = craneLib.cargoDeny {
+              # Reuse buildSrc and its vendor tree; only policy needs this file.
+              preBuild = "cp ${./deny.toml} deny.toml";
+              cargoDenyExtraArgs = "--frozen";
+              cargoDenyChecks = "bans sources";
+            };
+
             # Docs compute ordinary dependencies in check mode, so retain both
             # normal-build and check-mode dependency artifacts.
             workspaceDeps = craneLib.buildDepsOnly {
@@ -733,6 +768,8 @@
 
         ci = {
           inherit (multiBuild.ci)
+            cargoAudit
+            cargoDeny
             workspace
             workspaceDocs
             clippy
@@ -770,6 +807,11 @@
             cargoCrap
             installLinkedSpecsSkills
             invalidToolCalls
+            pkgs.actionlint
+            pkgs.shellcheck
+            pkgs.jq
+            pkgs.coreutils
+            pkgs.cargo-machete
             pkgs.cargo-nextest
             pkgs.taplo
             pkgs.python3

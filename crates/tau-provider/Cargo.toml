@@ -18,7 +18,6 @@ name = "tau_provider"
 workspace = true
 
 [dependencies]
-blake3.workspace = true
 ciborium.workspace = true
 httpdate.workspace = true
 ipnet.workspace = true

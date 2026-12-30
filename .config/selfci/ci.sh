@@ -42,6 +42,17 @@ function job_lint() {
     selfci step fail
   fi
 
+  selfci step start "GitHub Actions workflows"
+  if ! actionlint; then
+    selfci step fail
+  fi
+
+  # Project-owned maintenance scripts, not generated hooks or test data.
+  selfci step start "ShellCheck"
+  if ! shellcheck .config/ast-grep/*.sh .config/selfci/*.sh; then
+    selfci step fail
+  fi
+
   selfci step start "treefmt" --deadline-warn 30s --deadline-fail 1m
   if ! treefmt --ci ; then
     selfci step fail
@@ -72,6 +83,29 @@ function job_lint() {
   fi
   if ! python3 packaging/test_publish.py; then
     selfci step fail
+  fi
+}
+
+function job_deps() {
+  selfci step start "unused dependencies"
+  if ! cargo machete; then
+    selfci step fail
+  fi
+
+  selfci step start "workspace dependency policy"
+  if ! nix build -L --no-link .#ci.cargoDeny; then
+    selfci step fail
+  fi
+
+  # Leave room for the timeout, kill grace and reporting under the 5m30s
+  # job deadline, even after slow dev-shell setup or a cold policy check.
+  selfci step start "fresh RustSec audit"
+  if (( EPOCHSECONDS - deps_started >= 240 )); then
+    echo "Fresh RustSec audit unavailable: insufficient job time remaining" >&2
+    selfci step fail --ignore
+  elif ! timeout -k 5s 60s just audit-latest; then
+    echo "RustSec audit reported findings or could not complete; see log above" >&2
+    selfci step fail --ignore
   fi
 }
 
@@ -142,7 +176,13 @@ case "$SELFCI_JOB_NAME" in
   main)
     selfci job start "lint" --deadline-warn 90s --deadline-fail 3m
     selfci job start "cargo" --deadline-warn 2m
+    selfci job start "deps"
     selfci job start "site" --deadline-warn 2m --deadline-fail 2m30s
+    ;;
+  deps)
+    export deps_started=$EPOCHSECONDS
+    export -f job_deps
+    nix develop -c bash -c "job_deps"
     ;;
   cargo)
     job_cargo

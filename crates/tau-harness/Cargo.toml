@@ -11,6 +11,10 @@ categories.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[package.metadata.cargo-machete]
+# The library target is named serde_toon.
+ignored = ["serde_toon_format"]
+
 [lib]
 name = "tau_harness"
 

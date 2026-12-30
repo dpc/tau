@@ -1338,7 +1338,6 @@ name = "dpc-tau-cli-term-raw"
 version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
- "bon",
  "dpc-tau-blocking-notify-channel",
  "dpc-tau-crossterm",
  "dpc-tau-term-screen",
@@ -1671,7 +1670,6 @@ dependencies = [
  "blake3",
  "ciborium",
  "dpc-tau-actions",
- "indexmap",
  "jiff 0.2.28",
  "rand 0.8.6",
  "serde",
@@ -1686,7 +1684,6 @@ dependencies = [
 name = "dpc-tau-provider"
 version = "0.4.0"
 dependencies = [
- "blake3",
  "ciborium",
  "dpc-tau-client",
  "dpc-tau-proto",
@@ -1715,7 +1712,6 @@ dependencies = [
  "base64 0.22.1",
  "dpc-tau-proto",
  "dpc-tau-provider",
- "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tokio",

@@ -19,6 +19,8 @@ LINT_CHECKS = (
     ("ast-grep", "scan", "--error", "--config", "sgconfig.yml"),
     ("flakebox-enforce-rust-struct-field-limit", "--max-fields", "30"),
     ("flakebox-enforce-rust-physical-line-limit", "--max-lines", "10000"),
+    ("actionlint",),
+    ("shellcheck", ".config/ast-grep/test-path-filters.sh", ".config/selfci/ci.sh"),
     ("treefmt", "--ci"),
     ("python3", "packaging/test_native.py"),
     ("python3", "packaging/test_build.py"),
@@ -40,10 +42,16 @@ NIX_TARGETS = {
         ".#context-distribution-fixtures",
     ),
     "cargo": (*PRE_BUILD_TARGETS, ".#ci.tests"),
+    "deps": (".#ci.cargoDeny",),
     "site": (".#site",),
 }
 FULL_CARGO_TARGETS = (".#ci.crapDuplicates", ".#ci.crapReport", ".#ci.crap")
 CARGO_CHECKS = (("cargo", "update", "--workspace", "--locked", "-q"),)
+DEPS_CHECKS = (
+    ("nix", "develop", "-c", "bash", "-c", "job_deps"),
+    ("cargo", "machete"),
+    ("just", "audit-latest"),
+)
 
 STUB = r"""
 import json, os, pathlib, subprocess, sys, time
@@ -59,6 +67,10 @@ if os.environ.get("FAIL_COMMAND") in (
     "pre-build" if ".#ci.workspace" in args else "",
     "tests" if ".#ci.tests" in args else "",
     "duplicates" if ".#ci.crapDuplicates" in args else "",
+    "policy" if ".#ci.cargoDeny" in args else "",
+    "unused" if args == ["machete"] else "",
+    "audit" if args == ["audit-latest"] else "",
+    name if name in ("actionlint", "shellcheck") else "",
     "diagnostics" if ".#quota-extractor-fixtures" in args else "",
     "infra" if args[:1] == ["test"] and name == "ast-grep" else "",
     name if name.startswith("flakebox-enforce-") else "",
@@ -67,6 +79,8 @@ if os.environ.get("FAIL_COMMAND") in (
 if name == "nix" and ".#ci.workspace" in args:
     time.sleep(float(os.environ.get("PRE_BUILD_DELAY", "0")))
 if name == "nix" and args[:1] == ["develop"]:
+    if os.environ.get("FAIL_COMMAND") == "slow-shell":
+        os.environ["deps_started"] = str(int(time.time()) - 240)
     sys.exit(subprocess.call(args[2:]))
 if sdk_metadata := os.environ.get("SDK_METADATA"):
     if name == "cargo" and args[:1] == ["metadata"]:
@@ -96,12 +110,15 @@ def run_job(job, full=False, failure="", infra=False, pre_build_delay=0):
         directory = pathlib.Path(temporary)
         script = (ROOT / "ci.sh").read_text()
         (directory / "ci.sh").write_text(script)
+        (directory / ".config/selfci").mkdir(parents=True)
+        (directory / ".config/selfci/ci.sh").touch()
         stub = directory / "stub"
         stub.write_text(f"#!{sys.executable}\n" + STUB)
         stub.chmod(0o755)
         # Direct repository helpers must be inert too, not just PATH commands.
         commands = set(re.findall(r"if ! (\.[^\s;]+)", script))
         commands.update(("selfci", "python3", "cargo", "treefmt", "ast-grep", "nix"))
+        commands.update(("actionlint", "shellcheck", "just"))
         commands.update(re.findall(r"if ! (flakebox-enforce-[^\s;]+)", script))
         for command in commands:
             target = directory / command
@@ -139,7 +156,7 @@ class Orchestration(unittest.TestCase):
                     children = [
                         cmd[3] for cmd in trace if cmd[:3] == ["selfci", "job", "start"]
                     ]
-                    expected_children = ("lint", "cargo", "site") if job == "main" else ()
+                    expected_children = ("lint", "cargo", "deps", "site") if job == "main" else ()
                     self.assertCountEqual(children, expected_children)
                     self.check_timing_warnings(trace, job, full)
 
@@ -159,10 +176,29 @@ class Orchestration(unittest.TestCase):
 
                     # Required checks stay in their owning job. Release helpers
                     # and direct product Cargo builds are not development checks.
-                    expected = {"lint": LINT_CHECKS, "cargo": CARGO_CHECKS}.get(job, ())
+                    expected = {"lint": LINT_CHECKS, "cargo": CARGO_CHECKS, "deps": DEPS_CHECKS}.get(job, ())
                     if job == "lint" and infra:
                         expected += INFRA_CHECKS
                     self.assertCountEqual(checks, expected)
+
+    def test_only_audit_failure_is_ignored(self):
+        for failure in ("actionlint", "shellcheck", "unused", "policy", "audit"):
+            with self.subTest(failure=failure):
+                job = "lint" if failure in ("actionlint", "shellcheck") else "deps"
+                result, trace = run_job(job, failure=failure)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                failures = [cmd[3:] for cmd in trace if cmd[:3] == ["selfci", "step", "fail"]]
+                self.assertEqual(failures, [["--ignore"]] if failure == "audit" else [[]])
+                if job == "deps":
+                    self.assertIn(["just", "audit-latest"], trace)
+
+    def test_slow_setup_leaves_required_checks_but_skips_audit(self):
+        result, trace = run_job("deps", failure="slow-shell")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["cargo", "machete"], trace)
+        self.assertIn(["nix", "build", "-L", "--no-link", ".#ci.cargoDeny"], trace)
+        self.assertNotIn(["just", "audit-latest"], trace)
+        self.assertIn(["selfci", "step", "fail", "--ignore"], trace)
 
     def check_timing_warnings(self, trace, job, full):
         # Preserve the specific warnings called out by docs/ci-timing-budgets.md
