@@ -382,6 +382,7 @@ impl Harness {
             self.apply_pending_cancel_for_agent(&cid);
         }
         self.retry_retained_agent_publications();
+        self.retry_archive_locators();
     }
 
     fn retry_retained_agent_publications(&mut self) {

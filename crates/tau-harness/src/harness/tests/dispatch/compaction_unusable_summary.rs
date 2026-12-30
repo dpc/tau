@@ -364,22 +364,64 @@ fn unusable_summary_canonical_rejection_restart_claims_one_retreat() {
         )
         .expect("canonical crash cut");
     drop(store);
-    let mut h =
-        quiet_provider_harness_with_start_reason(&state, tau_proto::SessionStartReason::Resume)
-            .expect("resume");
-    assert_eq!(
-        starts(&h)
-            .iter()
-            .filter(|s| s.supersedes.as_ref() == Some(&transaction))
-            .count(),
-        1
-    );
-    let count = starts(&h).len();
+    // Install the recording provider before recovery. Its unsubscribed sink
+    // sees directed execution, not the observer copy in the EventLog.
+    let resume = || {
+        let (tx, rx) = mpsc::channel();
+        let h = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
+            "s1",
+            &state,
+            tau_proto::SessionStartReason::Resume,
+            crate::HarnessStorageMode::Durable,
+            Some(Box::new(move |h| {
+                let sink = connect_ready_configured_extension(
+                    h,
+                    "recorder",
+                    "recorder",
+                    tau_proto::ClientKind::Provider,
+                );
+                h.provider_runtime
+                    .model_routes
+                    .insert("test/model".into(), crate::test_connection_id("recorder"));
+                tx.send(sink).expect("record dispatches");
+            })),
+        )
+        .expect("resume");
+        (h, rx.recv().expect("recording provider"))
+    };
+    let (mut h, provider) = resume();
+    let claims = starts(&h);
+    let [successor] = claims.as_slice() else {
+        panic!("expected exactly one retreat: {claims:?}");
+    };
+    assert_eq!(successor.supersedes.as_ref(), Some(&transaction));
+    let dispatches = |provider: &Arc<Mutex<Vec<RoutedFrame>>>| {
+        provider.lock().expect("provider frames").iter()
+            .filter(|f| matches!(f.frame.delivered_event(), Some(Event::AgentPromptCreated(p)) if p.agent_prompt_id == successor.compact_prompt_id))
+            .count()
+    };
+    assert_eq!(dispatches(&provider), 1);
+    for _ in 0..3 {
+        h.reconcile_pending_context_recoveries(true);
+        h.drain_publish_idle_dispatches();
+        assert_eq!(dispatches(&provider), 1);
+    }
+    assert_eq!(starts(&h).len(), claims.len());
+    h.shutdown().expect("shutdown");
+    wait_for_session_unlock(&state, "s1");
+    let (mut h, provider) = resume();
     for _ in 0..3 {
         h.reconcile_pending_context_recoveries(true);
         h.drain_publish_idle_dispatches();
     }
-    assert_eq!(starts(&h).len(), count);
+    assert_eq!(dispatches(&provider), 0);
+    assert!(starts(&h).is_empty());
+    let interrupted = |e: &Event| {
+        matches!(e, Event::AgentStandaloneCompactionFailed(f)
+            if f.transaction_id == successor.transaction_id
+                && f.reason == tau_proto::StandaloneCompactionFailureReason::Interrupted)
+    };
+    assert_eq!(event_log_count(&h, interrupted), 1);
     h.shutdown().expect("shutdown");
 }
 

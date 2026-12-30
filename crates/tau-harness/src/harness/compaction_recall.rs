@@ -53,6 +53,9 @@ pub(super) struct RecallState {
     lease: Option<tau_core::PersistenceLease>,
     /// Current local work owner or resolved cache value.
     phase: RecallPhase,
+    /// Passive observation rejected before admission. Replacing or retiring
+    /// the committed slot drops its retry without touching prompt ownership.
+    pub(super) pending_locator: Option<tau_proto::AgentCompactionArchiveReady>,
     /// Absolute deadline; expiration releases inference, not physical custody.
     deadline: Instant,
     /// Content-free timing retained across the materialization wait.
@@ -335,6 +338,7 @@ impl Harness {
                 live: Arc::new(AtomicBool::new(true)),
                 lease,
                 phase,
+                pending_locator: None,
                 deadline: Instant::now() + RECALL_LIFETIME,
                 timing,
             },
@@ -483,6 +487,58 @@ impl Harness {
             );
         }
         self.resume_compaction_recall(&cid);
+    }
+
+    /// Even a non-interceptable locator can wait behind another publication.
+    /// Check its original committed boundary again at the admission cut.
+    pub(super) fn archive_locator_is_current(
+        &self,
+        cid: &AgentId,
+        ready: &tau_proto::AgentCompactionArchiveReady,
+    ) -> bool {
+        self.ready_compaction_archive(&RecallSlot::Committed(cid.clone()))
+            .as_ref()
+            == Some(&ready.blob)
+            && self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(cid)
+                .and_then(|agent| agent.identity.agent_id.as_ref())
+                == Some(&ready.agent_id)
+    }
+
+    /// Called only after a current locator encounters definite Full.
+    pub(super) fn retain_full_archive_locator(
+        &mut self,
+        event: &Event,
+        sync: Option<&ConversationHeadSync>,
+    ) {
+        if let Event::AgentCompactionArchiveReady(ready) = event
+            && let Some(sync) = sync
+            && let Some(state) = self
+                .prompt_coordination
+                .prompt_runtime
+                .recall
+                .get_mut(&RecallSlot::Committed(sync.cid.clone()))
+        {
+            state.pending_locator = Some(ready.clone());
+        }
+    }
+
+    /// Transfer ownership back to publication before retrying: only another
+    /// Full can re-arm the slot, including on synchronous rejection.
+    pub(super) fn retry_archive_locators(&mut self) {
+        let pending: Vec<_> = self
+            .prompt_coordination
+            .prompt_runtime
+            .recall
+            .iter_mut()
+            .filter_map(|(slot, state)| Some((state.pending_locator.take()?, slot.agent().clone())))
+            .collect();
+        for (ready, cid) in pending {
+            self.publish_for_agent(&cid, Event::AgentCompactionArchiveReady(ready));
+        }
     }
 
     /// Revalidates the original callback; normal dispatch still owns every

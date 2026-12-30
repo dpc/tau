@@ -2591,6 +2591,13 @@ impl Harness {
             self.finish_channel_route_change(&change, true);
             return;
         }
+        if let Event::AgentCompactionArchiveReady(ready) = &event
+            && !sync_head_for
+                .as_ref()
+                .is_some_and(|sync| self.archive_locator_is_current(&sync.cid, ready))
+        {
+            return;
+        }
         let passive = match &event {
             Event::AgentPassiveContextAppended(appended) => {
                 if !self.admit_passive_context_commit(appended) {
@@ -3030,6 +3037,7 @@ impl Harness {
                     ))
                 );
                 if capacity_full {
+                    self.retain_full_archive_locator(&event, sync_head_for.as_ref());
                     self.retain_full_placeholder(&event, source);
                 }
                 if let Event::AgentTimerPresetsApplied(applied) = &event {

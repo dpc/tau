@@ -213,6 +213,176 @@ fn recall_precedes_resumed_inference_and_completion_is_exactly_once() {
     assert_eq!(event_log_events(&h).iter().filter(|event| matches!(event, Event::AgentCompacted(event) if event.compact_prompt_id == compact_prompt.agent_prompt_id)).count(), 1);
 }
 
+/// Complete a manual compaction without a follow-up inference, then force
+/// the archive-ready observation alone to encounter admission pressure.
+fn idle_locator_full(h: &mut Harness) -> (AgentId, tau_proto::AgentCompactionArchiveReady) {
+    h.prompt_coordination
+        .prompt_runtime
+        .recall_eager_test_delivery = false;
+    dispatch::enable_remote_compaction_for_test_model(h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model")
+        .supports_standalone_compaction = true;
+    let session = "s1".parse::<tau_proto::SessionId>().expect("session");
+    h.submit_user_prompt(session.clone(), "detail".to_owned())
+        .expect("inference");
+    let initial = read_nth_prompt_created(h, 0);
+    let agent_id = initial.agent_id;
+    let cid = h
+        .runtime_agent_id_for_target_agent(Some(agent_id.as_str()))
+        .expect("runtime owner");
+    h.handle_provider_response_finished(dispatch::provider_text_response(
+        &initial.agent_prompt_id,
+        agent_id.clone(),
+        "done",
+    ))
+    .expect("finish");
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        session,
+        Some(agent_id.as_str()),
+    );
+    let compact = read_nth_prompt_created(h, 1);
+    h.handle_provider_response_finished(dispatch::standalone_compaction_success_response(
+        &compact, "summary",
+    ))
+    .expect("manual compaction");
+    let done = completion(h);
+    let key = done.result.as_ref().expect("archive").key.clone();
+    let transaction_id = event_log_events(h)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::AgentCompacted(c) => Some(c.transaction_id),
+            _ => None,
+        })
+        .expect("committed boundary");
+    reject_next_semantic_admission(h);
+    h.handle_harness_command(HarnessCommand::RecallCompleted(done))
+        .expect("archive completion");
+    assert!(
+        !event_log_events(h)
+            .iter()
+            .any(|e| matches!(e, Event::AgentCompactionArchiveReady(_)))
+    );
+    (
+        cid,
+        tau_proto::AgentCompactionArchiveReady {
+            agent_id,
+            blob: tau_proto::CompactionRecallBlob {
+                transaction_id,
+                key,
+            },
+        },
+    )
+}
+
+/// A capacity edge alone restores the idle compact row, including for late
+/// subscribers, without dispatching another prompt.
+#[test]
+fn idle_archive_locator_retries_only_until_admission() {
+    let td = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let observe = |h: &mut Harness, name: &str| {
+        let sink = connect_test_tool(h, name);
+        let id = crate::test_connection_id(name);
+        h.runtime_io
+            .bus
+            .set_protocol_version(&id, tau_proto::PROTOCOL_VERSION);
+        let selectors = vec![EventSelector::Exact(
+            tau_proto::EventName::AGENT_COMPACTION_ARCHIVE_READY,
+        )];
+        h.complete_subscription(&id, selectors.clone(), selectors)
+            .expect("subscribe");
+        drive_harness_until_history_complete(h);
+        sink
+    };
+    let live = observe(&mut h, "live");
+    let (_, ready) = idle_locator_full(&mut h);
+    reject_next_semantic_admission(&h);
+    h.handle_publication_capacity_ready();
+    assert!(
+        !event_log_events(&h)
+            .iter()
+            .any(|e| matches!(e, Event::AgentCompactionArchiveReady(_)))
+    );
+    h.session_runtime
+        .persistence_owner
+        .as_ref()
+        .expect("owner")
+        .signal_capacity_ready_for_test();
+    h.observe_semantic_persistence_progress();
+    assert_eq!(
+        dispatch::event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentCompactionArchiveReady(r) if r == &ready)
+        ),
+        1
+    );
+    h.handle_publication_capacity_ready();
+    assert_eq!(
+        dispatch::event_log_count(&h, |e| matches!(e, Event::AgentCompactionArchiveReady(_))),
+        1
+    );
+    assert_eq!(
+        dispatch::event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        2
+    );
+    let late = observe(&mut h, "late");
+    for (sink, replay) in [(live, false), (late, true)] {
+        let deliveries = sink
+            .lock()
+            .expect("frames")
+            .iter()
+            .filter_map(|f| f.frame.as_delivery())
+            .filter(|d| matches!(d.event(), Event::AgentCompactionArchiveReady(r) if r == &ready))
+            .map(|d| d.replay)
+            .collect::<Vec<_>>();
+        assert_eq!(deliveries, [replay]);
+    }
+}
+
+/// Neither retirement nor a non-Full rejection leaves a live retry owner.
+#[test]
+fn idle_archive_locator_drops_on_retirement_or_closed_journal() {
+    for retire in [true, false] {
+        let td = TempDir::new().expect("state");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let (cid, ready) = idle_locator_full(&mut h);
+        let pending = |h: &Harness| {
+            h.prompt_coordination
+                .prompt_runtime
+                .recall
+                .values()
+                .any(|s| s.pending_locator.is_some())
+        };
+        assert!(pending(&h));
+        if retire {
+            h.retire_agent_recall(&cid);
+        } else {
+            let lease = h
+                .session_runtime
+                .agent_store
+                .managed_persistence_lease(&ready.agent_id)
+                .expect("lease");
+            h.session_runtime
+                .persistence_owner
+                .as_ref()
+                .expect("owner")
+                .release(&[lease], Duration::from_secs(5))
+                .expect("release journal");
+        }
+        h.handle_publication_capacity_ready();
+        assert!(!pending(&h));
+        assert!(
+            !event_log_events(&h)
+                .iter()
+                .any(|e| matches!(e, Event::AgentCompactionArchiveReady(_)))
+        );
+    }
+}
+
 /// Finish reactive recovery, then discard the runtime archive cache as on
 /// reload. The next ordinary checkpoint must rebuild from the compacted tree.
 pub(super) fn compact_to_idle(h: &mut Harness) -> (AgentId, tau_proto::AgentId) {
