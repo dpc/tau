@@ -1801,7 +1801,7 @@ fn status_reminder_counts_substantive_rounds_per_wake() {
     assert_eq!(
         event_log_count(
             &h,
-            |event| matches!(event, Event::AgentPromptSteered(p) if p.agent_id == id && p.text == "Reminder: your status is still working. Report waiting, blocked, or done before ending your turn.")
+            |event| matches!(event, Event::AgentPromptSteered(p) if p.agent_id == id && p.text == WORKING_FINAL_STATUS_REMINDER)
         ),
         1
     );

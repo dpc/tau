@@ -37,7 +37,7 @@ const MAX_SCENARIO_BYTES: usize = 16 * 1024;
 const WATCH_PROMPT_NOTICE: &str = "The user is communicating directly with this agent.";
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
 const STATUS_REMINDER: &str = "Reminder: if you’re doing sustained work, report `working` now.";
-const WORKING_FINAL_STATUS_REMINDER: &str = "Reminder: your status is still working. Report waiting, blocked, or done before ending your turn.";
+const WORKING_FINAL_STATUS_REMINDER: &str = "Your status is still working. Report waiting, blocked, or done. Your previous reply was not accepted as final; include the full intended answer in your next final reply, not just the status.";
 const ATTENTION_GUIDANCE: &str = "### Requesting user attention\n\n\
     When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.";
 const STATUS_GUIDANCE: &str = "### Reporting work status\n\n\
