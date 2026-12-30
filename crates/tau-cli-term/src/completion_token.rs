@@ -16,10 +16,10 @@ pub struct CompletionToken<'a> {
 
 /// Find the cursor token without evaluating shell expansion or substitutions.
 ///
-/// Ordinary prompts treat apostrophes inside words as literal prose, not
-/// opening quotes. Explicit bang commands retain shell quoting, including
-/// concatenation. Both rule selection and remote replacement must use these
-/// same boundaries.
+/// In ordinary prompts, an apostrophe after an alphanumeric character does
+/// not open a quote, and one between alphanumeric characters does not close
+/// it. Explicit bang commands retain shell quoting, including concatenation.
+/// Rule selection and remote replacement use these same boundaries.
 pub fn completion_token(buffer: &str, cursor: usize) -> Option<CompletionToken<'_>> {
     buffer.get(..cursor)?;
     let mut start = 0;
@@ -30,8 +30,13 @@ pub fn completion_token(buffer: &str, cursor: usize) -> Option<CompletionToken<'
     let mut decoded = String::new();
     let shell = buffer.starts_with('!');
     let mut previous = None;
-    for (index, ch) in buffer.char_indices() {
+    let mut chars = buffer.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
         let apostrophe = !shell && ch == '\'' && previous.is_some_and(char::is_alphanumeric);
+        let within_word = apostrophe
+            && chars
+                .peek()
+                .is_some_and(|&(_, next)| next.is_alphanumeric());
         if !escaped && (quote.is_none() || unfinished) && ch.is_whitespace() {
             quote = None;
             unfinished = false;
@@ -53,7 +58,7 @@ pub fn completion_token(buffer: &str, cursor: usize) -> Option<CompletionToken<'
             escaped = false;
         } else if ch == '\\' && quote != Some('\'') {
             escaped = true;
-        } else if quote == Some(ch) {
+        } else if quote == Some(ch) && !within_word {
             quote = None;
         } else if quote.is_none() && matches!(ch, '\'' | '"') && !apostrophe {
             // In prose an unfinished quote still introduces a path, but
@@ -76,14 +81,19 @@ pub fn completion_token(buffer: &str, cursor: usize) -> Option<CompletionToken<'
 
 /// Look through only this quoted segment, respecting double-quote escapes.
 fn has_closing_quote(rest: &str, quote: char) -> bool {
-    let mut chars = rest.chars();
+    let mut chars = rest.chars().peekable();
+    let mut previous = quote;
     while let Some(ch) = chars.next() {
-        if ch == quote {
+        let within_word = ch == '\''
+            && previous.is_alphanumeric()
+            && chars.peek().is_some_and(|next| next.is_alphanumeric());
+        if ch == quote && !within_word {
             return true;
         }
         if quote == '"' && ch == '\\' {
             chars.next();
         }
+        previous = ch;
     }
     false
 }

@@ -125,6 +125,30 @@ fn path_targets(client: &Client, buffer: &str) -> Vec<Target> {
         .collect()
 }
 
+/// Lower the local draft to wire requests containing only the decoded token.
+fn completion_requests(client: &Client, draft: &Draft) -> Option<Vec<Request>> {
+    let token = token(&draft.buffer, draft.cursor)?;
+    Some(
+        draft
+            .targets
+            .iter()
+            .take(32)
+            .map(|target| Request {
+                context: client.context(draft.agent.clone()),
+                target: Some(target.clone()),
+                operation: Operation::Complete {
+                    token: token.decoded.clone(),
+                    matching: if draft.fuzzy {
+                        CompletionKind::PathFuzzy
+                    } else {
+                        CompletionKind::Path
+                    },
+                },
+            })
+            .collect(),
+    )
+}
+
 impl ShellCompletion {
     /// Start one bounded worker. It never executes commands or retries
     /// requests.
@@ -143,29 +167,10 @@ impl ShellCompletion {
                 let Some(draft) = state.draft.clone() else {
                     continue;
                 };
-                let Some(token) = token(&draft.buffer, draft.cursor) else {
+                let Some(requests) = completion_requests(&client, &draft) else {
                     continue;
                 };
                 let revision = state.revision;
-                let requests = {
-                    draft
-                        .targets
-                        .iter()
-                        .take(32)
-                        .map(|target| Request {
-                            context: client.context(draft.agent.clone()),
-                            target: Some(target.clone()),
-                            operation: Operation::Complete {
-                                token: token.decoded.clone(),
-                                matching: if draft.fuzzy {
-                                    CompletionKind::PathFuzzy
-                                } else {
-                                    CompletionKind::Path
-                                },
-                            },
-                        })
-                        .collect::<Vec<_>>()
-                };
                 drop(client);
                 for request in &requests {
                     state.pending.insert(
