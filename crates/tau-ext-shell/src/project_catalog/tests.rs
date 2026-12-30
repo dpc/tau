@@ -48,6 +48,7 @@ fn project_catalog_excludes_user_roots_and_preserves_hidden_candidates() {
     symlink(home, &home_alias).expect("symlink HOME");
     let owner =
         scan_project_catalog(target(), Some(&cwd), Some(&home_alias)).expect("project scan");
+    let canonical_cwd = cwd.canonicalize().expect("canonical project cwd");
     let catalog = owner.declaration();
     assert_eq!(catalog.skills.len(), 2);
     assert_ne!(catalog.skills[0].entry, catalog.skills[1].entry);
@@ -55,7 +56,7 @@ fn project_catalog_excludes_user_roots_and_preserves_hidden_candidates() {
         catalog
             .skills
             .iter()
-            .all(|skill| skill.reference_path.starts_with(&cwd) && skill.add_to_prompt)
+            .all(|skill| skill.reference_path.starts_with(&canonical_cwd) && skill.add_to_prompt)
     );
     assert!(
         catalog

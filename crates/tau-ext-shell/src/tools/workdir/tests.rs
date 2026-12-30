@@ -24,7 +24,12 @@ fn missing_setter_reports_identifier_and_payload() {
         &mut text,
     )
     .expect("render");
-    assert!(text.starts_with("error: directory-not-found\n\n"));
+    let diagnostic = dir
+        .path()
+        .join("missing")
+        .canonicalize()
+        .expect_err("missing directory");
+    assert_eq!(text, format!("error: directory-not-found\n\n{diagnostic}"));
     assert!(!text.contains(dir.path().to_str().expect("path")));
 }
 
