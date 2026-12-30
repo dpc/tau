@@ -63,18 +63,15 @@ pub(super) fn pump_until(h: &mut Harness, mut done: impl FnMut(&Harness) -> bool
     }
 }
 
-/// Cut at a real foreground shell call, with or without a preceding clean
-/// unlock.
-fn resume_shell_round(state: &Path, released: bool) -> (Harness, AgentPromptCreated) {
-    let mut h = boot_locking_shell(state, tau_proto::SessionStartReason::Initial);
+fn grant_project_lock(h: &mut Harness) -> AgentPromptCreated {
     let cid = h.create_durable_user_agent(
         h.session_runtime.current_session_id.clone(),
         &h.config.selected_role.clone(),
     );
-    pump_until(&mut h, |h| h.agent_context_ready_for(&cid));
+    pump_until(h, |h| h.agent_context_ready_for(&cid));
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("check the project".to_owned()))
         .expect("start user prompt");
-    let first = read_nth_prompt_created(&h, 0);
+    let first = read_nth_prompt_created(h, 0);
     h.handle_provider_response_finished(provider_tool_response(
         &first,
         "manual-grant",
@@ -82,12 +79,111 @@ fn resume_shell_round(state: &Path, released: bool) -> (Harness, AgentPromptCrea
         tau_proto::json_to_cbor(&serde_json::json!({"command":"update","directory":"."})),
     ))
     .expect("issue manual grant");
-    pump_until(&mut h, |h| {
+    pump_until(h, |h| {
         event_log_contains_any_source(
             h,
             |e| matches!(e,Event::ProviderToolResult(r) if r.call_id.as_str()=="manual-grant"),
         )
     });
+    first
+}
+
+/// Tracked completion leaves the delegate loaded. Its prevented
+/// edit must settle on the retained route, not wait for disconnection.
+#[test]
+fn delegate_return_settles_background_edit_waiting_on_parent_lock() {
+    let td = TempDir::new().expect("private fixture root");
+    let mut h = boot_locking_shell(td.path(), tau_proto::SessionStartReason::Initial);
+    for role in h.config.available_roles.values_mut() {
+        role.enable_tools.push(ToolName::new("replace"));
+    }
+    let first = grant_project_lock(&mut h);
+    let parent = h.agent_runtime.agent_registry.agent_routes[&first.agent_id].clone();
+    let mut query = ext_query("waiting-delegate");
+    h.tool_routing
+        .tool_runtime
+        .tool_agents
+        .insert("delegate-call".into(), parent);
+    query.tool_call_id = Some("delegate-call".into());
+    h.handle_start_agent_request(crate::harness::harness_connection_id(), query)
+        .expect("start tracked delegate");
+    let delegate = ext_query_cid(&h, "waiting-delegate").expect("delegate route");
+    pump_until(&mut h, |h| {
+        event_log_contains_any_source(
+            h,
+            |event| matches!(event, Event::AgentPromptCreated(p) if p.agent_id != first.agent_id),
+        )
+    });
+    let prompt = read_nth_prompt_created(&h, 2);
+    let fixture = td.path().join("test-project/fixture");
+    std::fs::write(&fixture, "old").expect("seed edit target");
+    let mut edit = provider_tool_response(
+        &prompt,
+        "waiting-edit",
+        "edit",
+        tau_proto::json_to_cbor(
+            &serde_json::json!({"path":"fixture","edits":[{"oldText":"old","newText":"no"}]}),
+        ),
+    );
+    edit.originator = prompt.originator.clone();
+    h.handle_provider_response_finished(edit)
+        .expect("issue edit");
+    pump_until(&mut h, |h| {
+        event_log_contains_any_source(h, |event| {
+            matches!(event, Event::ToolProgress(p) if p.call_id.as_str()=="waiting-edit" &&
+            p.display.as_ref().is_some_and(|d| d.status_text == "waiting"))
+        })
+    });
+    h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+    assert!(
+        h.tool_routing
+            .tool_runtime
+            .tool_turn
+            .is_backgrounded(&"waiting-edit".into())
+    );
+    let next = read_nth_prompt_created(&h, 3);
+    let mut done = provider_text_response(&next.agent_prompt_id, next.agent_id.clone(), "done");
+    done.originator = next.originator.clone();
+    h.handle_provider_response_finished(done)
+        .expect("return delegate");
+    pump_until(&mut h, |h| {
+        event_log_contains_any_source(
+            h,
+            |event| matches!(event, Event::ToolBackgroundError(e) if e.call_id.as_str()=="waiting-edit"),
+        )
+    });
+    assert_eq!(
+        h.tool_routing
+            .tool_runtime
+            .background_completion_targets
+            .get("waiting-edit"),
+        Some(&delegate)
+    );
+    assert!(
+        !h.tool_routing
+            .tool_runtime
+            .tool_agents
+            .contains_key("waiting-edit")
+    );
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::ToolCancelledReported(c) if c.call_id.as_str()=="waiting-edit")
+        ),
+        1
+    );
+    h.shutdown().expect("shutdown");
+    assert_eq!(
+        std::fs::read_to_string(fixture).expect("read target"),
+        "old"
+    );
+}
+
+/// Cut at a real foreground shell call, with or without a preceding clean
+/// unlock.
+fn resume_shell_round(state: &Path, released: bool) -> (Harness, AgentPromptCreated) {
+    let mut h = boot_locking_shell(state, tau_proto::SessionStartReason::Initial);
+    let first = grant_project_lock(&mut h);
     let mut next = read_nth_prompt_created(&h, 1);
     if released {
         h.handle_provider_response_finished(provider_tool_response(

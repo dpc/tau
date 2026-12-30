@@ -44,6 +44,15 @@ pub(crate) struct ToolLifecycle {
     entry: Arc<Entry>,
 }
 
+/// Whether a retired owner's tool routes still need terminal reports.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentRetirement {
+    /// Tracked start completed, but the harness retains background routes.
+    DelegateReturned,
+    /// The owner has left and its routes are gone.
+    Unloaded,
+}
+
 /// Result of processing a cancellation against a live lifecycle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CancelOutcome {
@@ -251,21 +260,8 @@ impl ToolLifecycleRegistry {
                 State::Terminal => return None,
             }
         };
-        if outcome == CancelOutcome::PreventedEffect
-            && entry
-                .tx
-                .report_tool_terminal(Event::ToolCancelled(ToolCancelled {
-                    output: None,
-                    captured_output: None,
-                    presentation: Default::default(),
-                    call_id: entry.call_id.clone(),
-                    tool_name: entry.tool_name.clone(),
-                    tool_type: ToolType::Function,
-                    display: None,
-                }))
-                .is_ok()
-        {
-            entry.remove_from_registry();
+        if outcome == CancelOutcome::PreventedEffect {
+            entry.report_prevented();
         }
         Some(outcome)
     }
@@ -283,11 +279,11 @@ impl ToolLifecycleRegistry {
         }
     }
 
-    /// Prevent queued or pre-effect work owned by an agent that is leaving.
+    /// Prevent queued or pre-effect work at tracked completion or unload.
     ///
     /// Active work retains its entry until its ordinary terminal path because
     /// agent unload did not previously cancel already-running model tools.
-    pub(crate) fn remove_agent(&self, agent_id: &AgentId) {
+    pub(crate) fn remove_agent(&self, agent_id: &AgentId, reason: AgentRetirement) {
         let entries = {
             self.inner
                 .lock()
@@ -309,12 +305,16 @@ impl ToolLifecycleRegistry {
                 removed.push(entry);
             }
         }
-        let mut registry = self
-            .inner
-            .lock()
-            .expect("tool lifecycle registry lock poisoned");
-        registry.retain(|_, entry| !removed.iter().any(|removed| Arc::ptr_eq(removed, entry)));
+        // Claim every prevention before publishing any reports. Never hold
+        // a registry or lifecycle lock across output.
+        for entry in removed {
+            match reason {
+                AgentRetirement::DelegateReturned => entry.report_prevented(),
+                AgentRetirement::Unloaded => entry.remove_from_registry(),
+            }
+        }
     }
+
     /// Stop pre-effect calls and preserve cancellation across active sender
     /// handoff.
     pub(crate) fn prepare_shutdown(&self) {
@@ -408,22 +408,8 @@ impl ToolLifecycle {
                 false
             }
         };
-        if should_report
-            && self
-                .entry
-                .tx
-                .report_tool_terminal(Event::ToolCancelled(ToolCancelled {
-                    output: None,
-                    captured_output: None,
-                    presentation: Default::default(),
-                    call_id: self.entry.call_id.clone(),
-                    tool_name: self.entry.tool_name.clone(),
-                    tool_type: ToolType::Function,
-                    display: None,
-                }))
-                .is_ok()
-        {
-            self.entry.remove_from_registry();
+        if should_report {
+            self.entry.report_prevented();
         }
     }
 
@@ -527,6 +513,25 @@ impl ToolLifecycle {
 }
 
 impl Entry {
+    /// Publish only after winning the transition from BeforeEffect to Terminal.
+    fn report_prevented(self: &Arc<Self>) {
+        if self
+            .tx
+            .report_tool_terminal(Event::ToolCancelled(ToolCancelled {
+                output: None,
+                captured_output: None,
+                presentation: Default::default(),
+                call_id: self.call_id.clone(),
+                tool_name: self.tool_name.clone(),
+                tool_type: ToolType::Function,
+                display: None,
+            }))
+            .is_ok()
+        {
+            self.remove_from_registry();
+        }
+    }
+
     /// Take and execute one deterministic test handoff without holding hook
     /// state.
     #[cfg(test)]

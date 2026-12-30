@@ -441,6 +441,8 @@ fn automatic_wait_worker_exits_before_retirement_sweeps_locks() {
         paused
             .recv_timeout(Duration::from_secs(4))
             .expect("before registration");
+        b.lock("parked", "update");
+        b.start("suffix", "read", serde_json::json!({"path":"fixture"}));
         b.runtime
             .cancellation
             .lifecycles
@@ -458,6 +460,33 @@ fn automatic_wait_worker_exits_before_retirement_sweeps_locks() {
                     .expect("sweep ran before retirement");
             });
         b.retire(reason);
+        for id in ["parked", "suffix", "edit"] {
+            b.runtime
+                .handle_tool_cancel_request(tau_proto::ToolCancelRequest {
+                    target_call_id: id.into(),
+                });
+        }
+        b.runtime.final_shutdown();
+        let mut cancelled = Vec::new();
+        for message in b.rx.try_iter() {
+            if let HarnessInputMessage::Emit(emit) = message {
+                match *emit.event {
+                    Event::ToolCancelledReported(c) => {
+                        cancelled.push(c.call_id.as_str().to_owned())
+                    }
+                    Event::ToolErrorReported(_) | Event::ToolResultReported(_) => {
+                        panic!("unexpected terminal: {:?}", emit.event)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if matches!(reason, Retirement::Delegate) {
+            cancelled.sort();
+            assert_eq!(cancelled, ["edit", "parked", "suffix"]);
+        } else {
+            assert!(cancelled.is_empty());
+        }
         assert_eq!(
             std::fs::read_to_string(b.dir.path().join("fixture")).expect("read"),
             "old"

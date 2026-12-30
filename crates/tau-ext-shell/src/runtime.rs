@@ -33,7 +33,7 @@ use crate::dir_lock::DirLockManager;
 #[cfg(unix)]
 use crate::forwarding::{Projection, blobs};
 use crate::scheduler::WorkScheduler;
-use crate::tool_lifecycle::{CancelOutcome, ToolCancellationState};
+use crate::tool_lifecycle::{AgentRetirement, CancelOutcome, ToolCancellationState};
 
 #[derive(Clone, Copy)]
 enum StartupCwdSource {
@@ -534,9 +534,9 @@ impl ShellRuntime {
     fn handle_session_agent_unloaded(&mut self, unloaded: tau_proto::SessionAgentUnloaded) {
         #[cfg(unix)]
         self.cancellation.sockets.retire(&unloaded.agent_id);
-        self.orders.unload(&unloaded.agent_id);
+        drop(self.orders.retire(&unloaded.agent_id));
         self.cancel_user_commands_for_agent(&unloaded.agent_id);
-        self.retire_locks(&unloaded.agent_id);
+        self.retire_locks(&unloaded.agent_id, AgentRetirement::Unloaded);
         self.lock_receipts.unload(&unloaded.agent_id);
         if let Some(scheduler) = &self.scheduler {
             scheduler.cancel_agent(&unloaded.agent_id);
@@ -1157,8 +1157,8 @@ impl ShellRuntime {
 
     /// Retire admissions before sweeping: a worker missed by the sweep
     /// must already see retirement when it registers its waiter.
-    fn retire_locks(&self, agent_id: &tau_proto::AgentId) -> Vec<PathBuf> {
-        self.cancellation.lifecycles.remove_agent(agent_id);
+    fn retire_locks(&self, agent_id: &tau_proto::AgentId, reason: AgentRetirement) -> Vec<PathBuf> {
+        self.cancellation.lifecycles.remove_agent(agent_id, reason);
         #[cfg(test)]
         self.cancellation.lifecycles.test_before_lock_sweep();
         self.lock_manager.release_agent(agent_id)
@@ -1168,8 +1168,11 @@ impl ShellRuntime {
         if let Some(agent_id) = self.start_agent_owners.remove(&result.query_id) {
             #[cfg(unix)]
             self.cancellation.sockets.retire(&agent_id);
-            self.orders.unload(&agent_id);
-            let released = self.retire_locks(&agent_id);
+            let parked = self.orders.retire(&agent_id);
+            let released = self.retire_locks(&agent_id, AgentRetirement::DelegateReturned);
+            for start in parked {
+                start.report_cancelled(&self.tx);
+            }
             if !released.is_empty()
                 && let Some(session) = &self.bound_session_id
             {

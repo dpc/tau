@@ -7,10 +7,9 @@ use crate::config::DirLockBackendConfig;
 mod response_order;
 mod workdir_discovery;
 
-/// Ensures correlated delegate completion removes lifecycle state for queued
-/// work that scheduler ownership drops, so late cancellation cannot report.
+/// A retained delegate route needs one terminal even if no worker dequeues it.
 #[test]
-fn start_agent_result_removes_queued_tool_lifecycle() {
+fn start_agent_result_settles_queued_tool_once() {
     let (tx, rx) = mpsc::channel();
     let mut runtime = ShellRuntime::new(
         Output::channel(tx),
@@ -47,15 +46,12 @@ fn start_agent_result_removes_queued_tool_lifecycle() {
         text: "done".to_owned(),
         error: None,
     });
+    assert_cancelled_report(&rx, &call_id);
     runtime.handle_tool_cancel_request(tau_proto::ToolCancelRequest {
-        target_call_id: call_id,
+        target_call_id: call_id.clone(),
     });
-
-    assert!(
-        rx.recv_timeout(path_std_time::Duration::from_millis(50))
-            .is_err(),
-        "removed queued work must not emit a late cancellation"
-    );
+    runtime.final_shutdown();
+    assert_no_terminal_for(&rx, &call_id);
 }
 
 /// Ensures disabling directory locking while an automatic mutation waits emits

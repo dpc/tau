@@ -179,6 +179,9 @@ The test checks that cleanup releases the lock and that the notice does not
 start a prompt. It also checks that the next prompt to the same loaded
 delegate contains exactly one lock-loss notice naming the directory.
 
+`delegate_return_settles_background_edit_waiting_on_parent_lock` checks that
+a prevented edit settles on the loaded delegate’s background route.
+
 The `response_barriers` tests pause real workers at manual and automatic lock
 handoffs. They cover parallel sibling calls and consecutive regions, plus
 rejected and canceled barriers, ordinary errors, replacement grants, and

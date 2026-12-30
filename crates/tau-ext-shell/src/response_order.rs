@@ -98,6 +98,21 @@ pub(crate) struct Start {
 }
 
 impl Start {
+    /// Settle a parked start without scheduler admission.
+    pub(crate) fn report_cancelled(self, tx: &Output) {
+        let label = crate::tools::request_label(self.local.as_str(), &self.invoke.arguments);
+        let _ =
+            tx.report_tool_terminal(tau_proto::Event::ToolCancelled(tau_proto::ToolCancelled {
+                call_id: self.invoke.call_id,
+                tool_name: self.invoke.tool_name,
+                tool_type: tau_proto::ToolType::Function,
+                output: None,
+                captured_output: None,
+                presentation: Default::default(),
+                display: Some(crate::display::cancelled(&label)),
+            }));
+    }
+
     fn barrier(&self) -> bool {
         self.local == DIR_LOCK_TOOL_NAME
     }
@@ -277,19 +292,7 @@ impl Orders {
                 if start.barrier() {
                     scope.close_from(index, tx);
                 }
-                let label =
-                    crate::tools::request_label(start.local.as_str(), &start.invoke.arguments);
-                let _ = tx.report_tool_terminal(tau_proto::Event::ToolCancelled(
-                    tau_proto::ToolCancelled {
-                        call_id: start.invoke.call_id,
-                        tool_name: start.invoke.tool_name,
-                        tool_type: tau_proto::ToolType::Function,
-                        output: None,
-                        captured_output: None,
-                        presentation: Default::default(),
-                        display: Some(crate::display::cancelled(&label)),
-                    },
-                ));
+                start.report_cancelled(tx);
                 return true;
             }
         }
@@ -304,15 +307,18 @@ impl Orders {
         }
     }
 
-    /// Forget queued and running bookkeeping when an agent leaves.
-    pub(crate) fn unload(&mut self, agent: &AgentId) {
-        self.0.retain(|scope| {
+    /// Retire response scopes and return parked starts for terminal reporting.
+    pub(crate) fn retire(&mut self, agent: &AgentId) -> Vec<Start> {
+        let mut parked = Vec::new();
+        self.0.retain_mut(|scope| {
             if &scope.agent != agent {
                 return true;
             }
             scope.revoke_barrier();
+            parked.extend(scope.pending.drain(..));
             false
         });
+        parked
     }
 
     /// Select all runnable calls; a barrier is always selected alone in its

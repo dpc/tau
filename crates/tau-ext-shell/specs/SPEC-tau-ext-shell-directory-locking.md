@@ -122,6 +122,10 @@ An automatic waiter that registers
 after cancellation or retirement removes itself without submitting wait
 progress. This orders local submissions, not wire delivery across lanes.
 
+Tracked-start cleanup leaves background routes live. Unlike unload or
+shutdown, it reports one cancellation for each call it prevents, including
+parked response phases, queued jobs and automatic lock waiters.
+
 When tracked-start cleanup releases a loaded owner's manual lock, the shell
 tries to append a passive `DirectoryLockLost` notice naming the canonical
 directory. The owner sees the notice in its next prompt after the append commits.

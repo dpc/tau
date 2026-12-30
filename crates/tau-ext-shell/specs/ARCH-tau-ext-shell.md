@@ -297,6 +297,8 @@ terminal and prevents process spawn or filesystem mutation; effect start first
 retains active shell/search cancellation without promising rollback. Terminal
 reporting removes the live registry entry rather than retaining call-id
 tombstones. UI `!` / `!!` commands keep their separate cancellation path.
+On tracked completion the shell also settles parked calls that have not
+reached the scheduler, since the delegate can remain loaded.
 
 Long-running read-only search tools that run after dequeuing (`grep` / `find`)
 also register cancellation handles while active. Tool cancellation and runtime

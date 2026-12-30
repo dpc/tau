@@ -37,7 +37,8 @@ from inheriting another's stderr pipe before Rust marks it close-on-exec.
 Model shell calls carry cancellation state across scheduling and automatic-lock
 handoffs, including [late waiter registration](SPEC-tau-ext-shell-directory-locking.md#cleanup-recovery-and-ui).
 Cancellation before the shared effect-start transition prevents spawn
-and reports one cancelled terminal; once effect start wins, cancellation retains
+and reports one cancelled terminal on a live route, including after a
+tracked delegate returns. Once effect start wins, cancellation retains
 the platform behavior above and does not promise rollback.
 Model shells may briefly retry Unix spawn failures from resource contention
 (`EAGAIN`) or an executable open for writing (`ETXTBSY`). This wait remains

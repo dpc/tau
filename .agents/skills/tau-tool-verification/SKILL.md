@@ -112,6 +112,8 @@ Check that partial coverage of a queued patch fails without blocking later
 locks and that a backend swap cancels old waiters. Verify that a pending
 manual update revoked by owner cleanup or disable cannot report success
 when its blocker releases, even after re-enable.
+Return a delegate while its background edit waits on a lock. Expect one
+cancellation report and one background error on the delegate's route.
 
 Your goal is to verify if basic Tau harness tools still work as expected,
 and conform to our standards and guidelines.
