@@ -1,3 +1,8 @@
+import asyncio
+import json
+import re
+
+
 class updates:
     def __init__(self, f):
         self._handle = f.handle

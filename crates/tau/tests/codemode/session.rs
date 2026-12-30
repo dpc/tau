@@ -40,6 +40,22 @@ fn run(snippets: &[&str]) -> Vec<Value> {
 }
 
 #[test]
+fn fresh_python_vm_preimports_common_modules() {
+    let replies = run(&[
+        r#"async def extract(text):
+    return int(re.search(r"\d+", json.loads(text)["id"]).group())
+
+await asyncio.gather(extract('{"id":"job-17"}'), extract('{"id":"job-42"}'))"#,
+        r#"import asyncio as a
+import json as j
+import re as r
+a is asyncio and j is json and r is re"#,
+    ]);
+    assert_eq!(replies[0]["result"], json!({"Ok":"[17, 42]"}));
+    assert_eq!(replies[1]["result"], json!({"Ok":"True"}));
+}
+
+#[test]
 fn next_stops_at_the_first_matching_row() {
     let replies = run(&[
         "rows = [{'id': 1}, {'id': 2}, {}]\nnext(row for row in rows if row['id'] == 2)['id']",

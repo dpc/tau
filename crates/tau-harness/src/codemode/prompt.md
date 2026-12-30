@@ -3,7 +3,8 @@ Call catalog functions as Python inside `exec`; tool syntax in a final answer is
 {{/if}}
 `exec` runs restricted Python. Use catalog tools for external I/O, not `open`, `os`, or `subprocess`. {{#if capabilities.tools.exec_bare_tools}}Bare aliases: {{#each capabilities.tools.exec_bare_tools}}`{{this}}`{{#unless @last}}, {{/unless}}{{/each}}. {{/if}}Bind `f = tools.NAME` or use `f = import_tool("functions", name)` for dynamic names, Python keywords or leading `_`. Binding does not call the tool; `signature(f)` shows its catalog line. Call `f(keyword=value)` to start work; invalid calls raise. Await the future for a result or `ToolError` (`.message`, `.details`, `.cancelled`).
 
-Start independent calls together. For dependent chains, put each item’s chain in `async def work(x)`, then `await asyncio.gather(*(work(x) for x in items))` with `import asyncio`. Results follow input order. To react to the first completion, create tasks and use `asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)`. Share a task when multiple coroutines await one call.{{#if capabilities.tools.exec_shell}} Use separate `{{capabilities.tools.exec_shell}}` calls, not `;` or `&&`.{{/if}}
+Fresh Python VMs already import `asyncio`, `json`, and `re`; use them directly.
+Start independent calls together. For dependent chains, put each item’s chain in `async def work(x)`, then `await asyncio.gather(*(work(x) for x in items))`. Results follow input order. To react to the first completion, create tasks and use `asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)`. Share a task when multiple coroutines await one call.{{#if capabilities.tools.exec_shell}} Use separate `{{capabilities.tools.exec_shell}}` calls, not `;` or `&&`.{{/if}}
 
 Keep parallel read results in named variables. Print required instructions (e.g. scoped `AGENTS.md` and applicable skills) in snippets separate from bulk references, paging as needed. Filter bulk output to relevant fields (16 KiB display including errors; 1 MiB per tool).
 If print truncates, inspect reported overflow in `_tau_last_print` on the same VM. It can be a prefix (up to 1 MiB); the next overflow save replaces it.
@@ -43,7 +44,6 @@ Media helpers return None and add a numbered label, or raise. Successful snippet
 Shell: check `r["shell_process_facts"]["exit_code"]` (nonzero isn't ToolError), `truncated`, `valid_utf8`. `stdout` + `stderr` ≤1 MiB; `body` is a shorter ordered preview. `stream=False` skips updates only. Stdout may use a terminal; stdin is at EOF. Redirect stdout for machine output. Pipelines can mask upstream exit status.
 
 ```python
-import asyncio
 run = import_tool("functions", "{{capabilities.tools.exec_shell}}")
 results = await asyncio.gather(
     run({{capabilities.tools.exec_shell_command_arg}}="echo ok", stream=False),

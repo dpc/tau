@@ -44,8 +44,8 @@ pub(super) fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
     };
     let mut repl =
         MontyRepl::new("exec.py", tracker, CompileOptions::default()).with_os_policy(policy);
-    repl.feed_run(include_str!("updates.py"), vec![], PrintWriter::Disabled)
-        .map_err(|error| io::Error::other(format!("initialize exec updates: {error}")))?;
+    repl.feed_run(include_str!("prelude.py"), vec![], PrintWriter::Disabled)
+        .map_err(|error| io::Error::other(format!("initialize exec prelude: {error}")))?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     // Compilation and final-value conversion run outside interpreter

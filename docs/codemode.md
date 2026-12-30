@@ -117,6 +117,9 @@ subset and delivery helpers. The following examples use Python.
 
 ## Python
 
+In a fresh Python VM, you can use `asyncio`, `json`, and `re` without
+importing them. Explicit imports still work.
+
 Use `print_user(text)` to show intermediate output in the user's conversation.
 This example shows the user the computed rows and gives the model only a
 short signal:
@@ -234,7 +237,6 @@ and label each result with its command. Check the exit code, truncation, and
 UTF-8 validity for each shell result:
 
 ```python
-import asyncio
 cmds = ["echo hello", "exit 7"]
 results = await asyncio.gather(*[
     tools.exec_command(cmd=cmd, stream=False) for cmd in cmds
@@ -254,10 +256,10 @@ To bind without calling, use `lookup = tools.lookup`; for a dynamic name, a
 Python keyword, or a name starting with `_`, use
 `lookup = import_tool("functions", name)`. Pass tool arguments by keyword.
 
-To collect concurrent results, use `import asyncio` and
-`results = await asyncio.gather(a, b)`. Results follow input order. Group
-dependent steps in an `async def` per item and gather the resulting
-coroutines so that each item advances as soon as its preceding step ends.
+To collect concurrent results in input order, use
+`results = await asyncio.gather(a, b)`. If an item has dependent steps,
+put them in one `async def` and gather the coroutine for each item.
+That lets each item start its next step as soon as the previous one ends.
 
 To act on the first completion, schedule the coroutines with `asyncio.create_task`
 and use `done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)`.
@@ -351,8 +353,6 @@ In this example, `f` is the tool future for an export you started, and `enrich`
 and `seal` are async helpers:
 
 ```python
-import asyncio
-
 async def reader(f):
     async for event in updates(f):
         if is_sample(event["update"]):
