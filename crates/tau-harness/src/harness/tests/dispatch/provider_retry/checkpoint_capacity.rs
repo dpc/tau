@@ -231,8 +231,17 @@ fn check_held_retry(cancel: Cancel) {
         let mut expected = reserved.clone();
         expected.admission_id.clone_from(&fresh.admission_id);
         assert_eq!(fresh, expected);
-        for stage in [Prepared, Ready, Ready] {
-            report_admission(&mut h, &source, &fresh, 1, stage);
+        report_admission(&mut h, &source, &fresh, 1, Prepared);
+        // The replacement is prepared on the same provider and epoch, but
+        // only its own admission ID can authorize execution.
+        report_admission(&mut h, &source, &reserved, 1, Ready);
+        assert_eq!(
+            executions().len(),
+            1,
+            "released grant cannot execute the successor"
+        );
+        for _ in 0..2 {
+            report_admission(&mut h, &source, &fresh, 1, Ready);
         }
         h.handle_publication_capacity_ready();
         assert_eq!(

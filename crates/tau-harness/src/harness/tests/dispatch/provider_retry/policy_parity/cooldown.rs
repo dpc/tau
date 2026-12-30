@@ -55,7 +55,9 @@ fn stale_throttle_cannot_extend_or_supersede_current_evidence() {
     let owner = f.ordinary();
     let first = f.request(&owner);
     f.admit(&first);
+    let cooldown_started = Instant::now();
     f.fail(&first, Throttle, Some(60_000));
+    let cooldown_installed = Instant::now();
     assert!(f.h.retry_provider_attempt_now(&owner, Some(&first.agent_prompt_id)));
     let probe = f.request(&owner);
     f.admit(&probe);
@@ -71,6 +73,16 @@ fn stale_throttle_cannot_extend_or_supersede_current_evidence() {
             .retry
             .delay_millis
             <= 60_000
+    );
+    // The first peer's deadline was already parked. A new peer must read the
+    // live cooldown before the probe succeeds and clears that evidence.
+    let fresh_peer = f.ordinary();
+    f.admit(&f.request(&fresh_peer));
+    assert!(f.executions(&fresh_peer).is_empty());
+    assert!(
+        (cooldown_started + Duration::from_secs(60)..=cooldown_installed + Duration::from_secs(65))
+            .contains(&f.deadline(&fresh_peer)),
+        "fresh admission must use the original cooldown plus bounded jitter"
     );
     f.succeed(&owner);
     assert!(!f.cooling());

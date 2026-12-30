@@ -104,18 +104,22 @@ fn provider_usage_hints_stay_outside_live_and_memory_only_state() {
     assert!(!state.exists());
 }
 
+fn is_quota_event(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::ProviderQuotaReplaceReported(_)
+            | Event::ProviderQuotaPatchReported(_)
+            | Event::ProviderQuotaClearReported(_)
+            | Event::HarnessProviderQuotaChanged(_)
+    )
+}
+
 fn committed_quota_events(harness: &Harness) -> Vec<(Option<tau_proto::ConnectionId>, Event)> {
     let mut events = Vec::new();
     let mut seq = path_crate_event_log::EventLogSeq::new(0);
     while let Some(entry) = harness.runtime_io.event_log.get_next_from(seq) {
         seq = entry.seq.next();
-        if matches!(
-            entry.event,
-            Event::ProviderQuotaReplaceReported(_)
-                | Event::ProviderQuotaPatchReported(_)
-                | Event::ProviderQuotaClearReported(_)
-                | Event::HarnessProviderQuotaChanged(_)
-        ) {
+        if is_quota_event(&entry.event) {
             events.push((entry.source, entry.event));
         }
     }
@@ -463,8 +467,11 @@ fn provider_quota_unowned_report_commits_without_canonical_state() {
 fn provider_quota_reports_and_state_do_not_cold_replay() {
     let temp = TempDir::new().expect("temp dir");
     let state = temp.path().join("state");
-    {
+    let (session_id, agent_id) = {
         let mut harness = quiet_provider_harness(&state).expect("harness");
+        let cid = ensure_test_user_agent(&mut harness);
+        let agent_id = durable_agent_id_for_conversation(&harness, &cid);
+        let session_id = harness.session_runtime.current_session_id.clone();
         connect_ready_configured_extension(
             &mut harness,
             "quota-provider",
@@ -484,23 +491,28 @@ fn provider_quota_reports_and_state_do_not_cold_replay() {
             .expect("submit persist=true quota report");
         assert!(!harness.provider_runtime.quota.is_empty());
         harness.shutdown().expect("shutdown harness");
-    }
+        (session_id, agent_id)
+    };
 
+    let store = tau_core::SessionStore::open(tau_config::settings::sessions_dir_of(&state))
+        .expect("reopen session store");
+    let records = store
+        .session_events(session_id.as_str())
+        .expect("session journal");
+    assert!(records.iter().any(|record| matches!(
+        &record.event,
+        Event::SessionAgentLoaded(loaded) if loaded.agent_id == agent_id
+    )));
+    assert!(
+        !records.iter().any(|record| is_quota_event(&record.event)),
+        "the durable session journal must contain neither quota reports nor snapshots"
+    );
+    drop(store);
     let resumed =
         quiet_provider_harness_with_start_reason(&state, tau_proto::SessionStartReason::Resume)
             .expect("resume harness");
     assert!(resumed.provider_runtime.quota.is_empty());
-    assert!(
-        event_log_events(&resumed)
-            .into_iter()
-            .all(|event| !matches!(
-                event,
-                Event::ProviderQuotaReplaceReported(_)
-                    | Event::ProviderQuotaPatchReported(_)
-                    | Event::ProviderQuotaClearReported(_)
-                    | Event::HarnessProviderQuotaChanged(_)
-            ))
-    );
+    assert!(!event_log_events(&resumed).iter().any(is_quota_event));
 }
 
 /// Quota report names are default-deny authority: configured wrong-kind,
@@ -1484,66 +1496,59 @@ fn quota_split_ownership_publishes_only_empty_current_state() {
 fn quota_catch_up_preserves_clocks_and_model_withdrawal_clears() {
     let temp = TempDir::new().expect("temp dir");
     let mut harness = quiet_provider_harness(temp.path()).expect("harness");
-    harness
-        .apply_provider_models_snapshot(&crate::test_connection_id("owner"), vec![quota_model()]);
-    harness.handle_provider_quota_replace(
-        &crate::test_connection_id("owner"),
-        tau_proto::ProviderQuotaReplace {
-            provider: tau_proto::ProviderName::new("chatgpt"),
-            profile_epoch: tau_proto::ProviderQuotaEpoch::parse("epoch-1").expect("epoch"),
-            sequence: tau_proto::ProviderQuotaSequence::new(1),
-            establishes_new_epoch: true,
-            windows: vec![quota_window(1_000)],
-            route_bindings: vec![quota_binding()],
-        },
+    let owner = crate::test_connection_id("owner");
+    connect_ready_configured_extension(
+        &mut harness,
+        "owner",
+        "owner",
+        tau_proto::ClientKind::Provider,
     );
+    harness.set_provider_models(&owner, vec![quota_model()]);
+    let report = quota_replace_report("epoch-1", 1_000);
+    harness
+        .handle_extension_event_inner_with_persist(&owner, report.clone(), Some(false))
+        .expect("submit quota report");
+    assert!(committed_quota_events(&harness).contains(&(Some(owner.clone()), report)));
     let events = connect_test_client(&mut harness, "late-quota-ui", tau_proto::ClientKind::Ui);
-    let selectors = vec![EventSelector::Exact(
+    let historical_selectors = [
         tau_proto::EventName::HARNESS_PROVIDER_QUOTA_CHANGED,
-    )];
+        tau_proto::EventName::PROVIDER_QUOTA_REPLACE_REPORTED,
+        tau_proto::EventName::PROVIDER_QUOTA_PATCH_REPORTED,
+        tau_proto::EventName::PROVIDER_QUOTA_CLEAR_REPORTED,
+    ]
+    .into_iter()
+    .map(EventSelector::Exact)
+    .collect();
     harness
         .complete_subscription(
             &crate::test_connection_id("late-quota-ui"),
-            selectors.clone(),
-            selectors,
+            historical_selectors,
+            vec![EventSelector::Exact(
+                tau_proto::EventName::HARNESS_PROVIDER_QUOTA_CHANGED,
+            )],
         )
         .expect("subscribe to quota current state");
     let routed_events = events.lock().expect("events");
-    assert!(
-        routed_events.iter().all(|routed| !matches!(
-            &routed.frame,
-            HarnessOutputMessage::Deliver(delivery)
-                if matches!(
-                    delivery.event.as_ref(),
-                    Event::ProviderQuotaReplaceReported(_)
-                        | Event::ProviderQuotaPatchReported(_)
-                        | Event::ProviderQuotaClearReported(_)
-                )
-        )),
-        "late subscribers must never receive raw quota reports"
-    );
-    let observed = routed_events.iter().find_map(|routed| match &routed.frame {
-        HarnessOutputMessage::Deliver(delivery) => match delivery.event.as_ref() {
-            Event::HarnessProviderQuotaChanged(changed) => Some((
-                routed.source_id.clone(),
-                changed.windows[0].usage_observed_at_unix_ms,
-            )),
+    let observed: Vec<_> = routed_events
+        .iter()
+        .filter_map(|routed| match &routed.frame {
+            HarnessOutputMessage::Deliver(delivery) if is_quota_event(&delivery.event) => {
+                Some((&routed.source_id, delivery.event.as_ref()))
+            }
             _ => None,
-        },
-        _ => None,
-    });
-    assert_eq!(
-        observed,
-        Some((
-            Some(crate::test_connection_id(HARNESS_CONNECTION_ID)),
-            tau_proto::UnixMillis::new(123_000)
-        ))
-    );
+        })
+        .collect();
+    let [(Some(source), Event::HarnessProviderQuotaChanged(snapshot))] = observed.as_slice() else {
+        panic!("expected only one canonical quota snapshot, got {observed:?}");
+    };
+    assert_eq!(source.as_str(), HARNESS_CONNECTION_ID);
+    assert_eq!(snapshot.windows, vec![quota_window(1_000)]);
+    assert_eq!(snapshot.route_bindings, vec![quota_binding()]);
     drop(routed_events);
     let provider = tau_proto::ProviderName::new("chatgpt");
     let expected_clear = empty_quota(&harness.provider_runtime.quota[&provider].snapshot);
     let before = committed_quota_events(&harness).len();
-    harness.apply_provider_models_snapshot(&crate::test_connection_id("owner"), Vec::new());
+    harness.apply_provider_models_snapshot(&owner, Vec::new());
     assert!(harness.provider_runtime.quota.is_empty());
     assert_committed_quota_delta(&harness, before, std::slice::from_ref(&expected_clear));
     let cleared_events = subscribe_to_quota(&mut harness, "post-clear-quota-ui");
@@ -1552,10 +1557,9 @@ fn quota_catch_up_preserves_clocks_and_model_withdrawal_clears() {
         vec![expected_clear],
         "late subscribers must retain the same running-harness capability as live clients"
     );
-    harness
-        .apply_provider_models_snapshot(&crate::test_connection_id("owner"), vec![quota_model()]);
+    harness.apply_provider_models_snapshot(&owner, vec![quota_model()]);
     harness.handle_provider_quota_replace(
-        &crate::test_connection_id("owner"),
+        &owner,
         tau_proto::ProviderQuotaReplace {
             provider: tau_proto::ProviderName::new("chatgpt"),
             profile_epoch: tau_proto::ProviderQuotaEpoch::parse("epoch-1").expect("epoch"),

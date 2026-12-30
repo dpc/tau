@@ -51,19 +51,25 @@ fn model_selection_preserves_standalone_admission_before_and_after_execute() {
             request.operation,
             tau_proto::PromptOperation::StandaloneCompaction
         );
+        assert_ne!(alternate, request.model);
         f.stage(&request, tau_proto::ProviderAttemptAdmissionStage::Prepared);
         if executed {
             f.stage(&request, tau_proto::ProviderAttemptAdmissionStage::Ready);
         }
+        assert_eq!(f.executions(&cid).len(), usize::from(executed));
         f.h.handle_ui_agent_model_select(
             crate::harness::harness_connection_id(),
             tau_proto::UiAgentModelSelect {
                 session_id: f.h.session_runtime.current_session_id.clone(),
                 target_agent_id: Some(agent_id),
-                model: alternate,
+                model: alternate.clone(),
             },
         )
         .expect("select alternate during standalone");
+        assert_eq!(
+            f.h.model_for_agent_role(&f.h.agent_runtime.agent_registry.agents[&cid]),
+            Some(alternate)
+        );
         assert_eq!(f.request(&cid), request);
         assert!(!f.released(&request));
         if !executed {
