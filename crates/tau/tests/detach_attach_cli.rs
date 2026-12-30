@@ -2197,12 +2197,29 @@ impl PtyChild {
             .any(|window| window == text.as_bytes())
         {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "terminal did not render `{text}`");
-            let bytes = self
-                .output
-                .recv_timeout(remaining)
-                .expect("terminal output before deadline");
-            self.accumulated_output.extend(bytes);
+            let received = if remaining.is_zero() {
+                Err(mpsc::RecvTimeoutError::Timeout)
+            } else {
+                self.output.recv_timeout(remaining)
+            };
+            match received {
+                Ok(bytes) => self.accumulated_output.extend(bytes),
+                Err(error) => {
+                    let reason = match error {
+                        mpsc::RecvTimeoutError::Timeout => "timed out",
+                        mpsc::RecvTimeoutError::Disconnected => "PTY output channel disconnected",
+                    };
+                    let output = &self.accumulated_output;
+                    let tail = &output[output.len().saturating_sub(1024)..];
+                    panic!(
+                        "{reason} waiting for terminal text {text:?}; escaped PTY output tail \
+                         ({} of {} bytes): {}",
+                        tail.len(),
+                        output.len(),
+                        tail.escape_ascii(),
+                    );
+                }
+            }
         }
     }
 
