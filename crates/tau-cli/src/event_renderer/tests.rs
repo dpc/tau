@@ -3368,7 +3368,7 @@ fn queued_prompt_source_windows_are_bounded() {
 fn queued_prompt_projection_drops_huge_unabridged_content() {
     let source = format!("{}\n{}", "a".repeat(1024 * 1024), "界".repeat(1024 * 1024));
     let projection =
-        queued_prompt_projection(&crate::tests::cli_test_theme(), false, "◯ ".into(), &source);
+        queued_prompt_projection(&crate::tests::cli_test_theme(), false, "○ ".into(), &source);
 
     assert!(projection.unabridged.is_none());
     for excerpt in [&projection.first, &projection.last] {
@@ -3392,7 +3392,7 @@ fn queued_prompt_projection_styles_synthetic_annotations_separately() {
         }"#,
     )
     .expect("valid queued-prompt theme");
-    let projection = queued_prompt_projection(&theme, false, "◯ ".into(), "Some prompt");
+    let projection = queued_prompt_projection(&theme, false, "○ ".into(), "Some prompt");
     let unabridged = projection
         .unabridged
         .as_ref()

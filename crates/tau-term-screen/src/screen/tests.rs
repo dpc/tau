@@ -535,7 +535,7 @@ fn layout_block_applies_padding_margins_and_alignment() {
 #[test]
 fn two_line_elision_adapts_to_current_width() {
     let block = StyledBlock::new("").two_line_elision(crate::TwoLineElision {
-        prefix: "◯ ".into(),
+        prefix: "○ ".into(),
         first: "First line with discarded tail".into(),
         last: "forgotten start end of last line.".into(),
         first_omissions: vec!["   ┄".into(), "┄".into()],
@@ -549,7 +549,7 @@ fn two_line_elision_adapts_to_current_width() {
     assert_eq!(cols(&rows[0]), 32);
     assert_eq!(cols(&rows[1]), 32);
     let text = line_chars(&rows);
-    assert!(text[0].starts_with("◯ First line with discarded"));
+    assert!(text[0].starts_with("○ First line with discarded"));
     assert!(text[0].contains('┄'));
     assert!(text[1].starts_with("┄ "));
     assert!(text[1].contains("last line. (queued)"));
@@ -560,7 +560,7 @@ fn two_line_elision_adapts_to_current_width() {
 #[test]
 fn two_line_elision_handles_unicode_and_narrow_widths() {
     let block = StyledBlock::new("").two_line_elision(crate::TwoLineElision {
-        prefix: "◯ ".into(),
+        prefix: "○ ".into(),
         first: "👩‍🔬研究研究研究".into(),
         last: "研究研究👩‍🔬".into(),
         first_omissions: vec!["   ┄".into(), "┄".into()],
@@ -655,7 +655,7 @@ fn two_line_elision_preserves_boundary_graphemes_and_metadata() {
 #[test]
 fn two_line_elision_keeps_short_content_unabridged() {
     let block = StyledBlock::new("").two_line_elision(crate::TwoLineElision {
-        prefix: "◯ ".into(),
+        prefix: "○ ".into(),
         first: "short".into(),
         last: "short".into(),
         first_omissions: vec!["   ┄".into(), "┄".into()],
@@ -666,7 +666,7 @@ fn two_line_elision_keeps_short_content_unabridged() {
 
     assert_eq!(
         line_chars(&layout_block(&block, 20)),
-        vec!["◯ short (queued)    "]
+        vec!["○ short (queued)    "]
     );
 }
 

@@ -17,7 +17,7 @@ fn active_prompt_uses_composing_marker() {
 
     let prompt = active_prompt_marker(&theme, &settings.symbols.prompt_symbol, None);
 
-    assert_eq!(prompt.spans()[0].text, "◯ ");
+    assert_eq!(prompt.spans()[0].text, "○ ");
 }
 
 /// Ensures CLI and environment theme names share the same normalization path,

@@ -13,7 +13,7 @@
 # send_prompt_draft_content: false
 # Prefix symbols for the live prompt and transcript. Tau adds a space
 # after each symbol.
-# prompt_symbol: "◯"  # ordinary editing, Helix Insert, and queued prompts
+# prompt_symbol: "○"  # ordinary editing, Helix Insert, and queued prompts
 # submitted_prompt_symbol: "⬤"
 # normal_prompt_symbol: "◌"  # live prompt in Helix Normal
 # select_prompt_symbol: "◍"  # live prompt in Helix Select

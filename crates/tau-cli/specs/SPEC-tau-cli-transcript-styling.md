@@ -85,7 +85,7 @@ notices/diagnostics stay on their existing renderers.
 
 Submitted human prompts use `submitted_prompt_symbol` (default `⬤`).
 Queued prompts and the live prompt in ordinary editing or Helix Insert use
-`prompt_symbol` (default `◯`). The live prompt in Helix Normal uses
+`prompt_symbol` (default `○`). The live prompt in Helix Normal uses
 `normal_prompt_symbol` (default `◌`), and the live prompt in Helix Select uses
 `select_prompt_symbol` (default `◍`). Both settings apply only to the live
 prompt.

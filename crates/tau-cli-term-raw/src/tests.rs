@@ -925,7 +925,7 @@ fn empty_input_renders_placeholder_without_moving_cursor() {
 fn input_background_covers_full_element_only() {
     for width in [1, 2, 8, 24] {
         for buffer in ["", "hi", "hello wrapped input", "a\n\nb\n", "界🙂"] {
-            let mut st = SharedState::new(width, 12, "◯ ".into());
+            let mut st = SharedState::new(width, 12, "○ ".into());
             st.editor.input_background = Some(Color::Black);
             st.editor.input_placeholder =
                 Span::new("hint", Style::default().fg(Color::DarkGrey).italic()).into();
@@ -963,7 +963,7 @@ fn input_background_redraw_clears_stale_cells_and_style() {
     crossterm::style::force_color_output(true);
     let buf = SharedBuffer::new();
     let (term, handle, _input_tx) =
-        Term::new_virtual(12, 12, "◯ ", Box::new(buf.clone()), CursorShape::Bar);
+        Term::new_virtual(12, 12, "○ ", Box::new(buf.clone()), CursorShape::Bar);
     let mut parser = vt100::Parser::new(12, 12, 0);
     handle.set_input_styles(Some(Color::Black), None);
     handle.set_input_placeholder(Span::new("hint", Style::default().italic()));

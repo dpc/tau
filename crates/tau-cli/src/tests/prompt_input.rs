@@ -1627,7 +1627,7 @@ fn queued_prompt_uses_composing_marker() {
     }));
     sync(&handle);
 
-    assert!(vt.screen_contains(80, "◯ queued marker check (queued)"));
+    assert!(vt.screen_contains(80, "○ queued marker check (queued)"));
     assert!(!vt.screen_contains(80, "⬤ queued marker check (queued)"));
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
@@ -1644,7 +1644,7 @@ fn queued_prompt_uses_composing_marker() {
     sync(&handle);
 
     assert!(vt.screen_contains(80, "⬤ queued marker check"));
-    assert!(!vt.screen_contains(80, "◯ queued marker check"));
+    assert!(!vt.screen_contains(80, "○ queued marker check"));
 }
 
 /// A failure routed to a hidden agent must not consume the visible agent's
@@ -1829,7 +1829,7 @@ fn queued_prompt_elides_at_layout_without_changing_authoritative_text() {
     }));
     sync(&handle);
     let queued = vt.screen_text(32).join("\n");
-    assert!(queued.contains("◯ First line with discarded"));
+    assert!(queued.contains("○ First line with discarded"));
     assert!(queued.contains("┄"));
     assert!(queued.contains("last line. (queued)"));
     assert!(!queued.contains("middle line retained"));
@@ -3234,7 +3234,7 @@ fn human_steer_behind_internal_queue_promotes_one_visible_prompt() {
                 ..submitted.clone()
             }));
             sync(&handle);
-            assert!(vt.screen_contains(80, "◯ later pending prompt (queued)"));
+            assert!(vt.screen_contains(80, "○ later pending prompt (queued)"));
             assert!(vt.screen_contains(80, "⬤ unrelated accepted prompt"));
         }
         renderer.handle(&Event::AgentPromptSubmitted(submitted));
@@ -3367,7 +3367,7 @@ fn coalesced_human_steer_and_submission_each_render_once() {
 
         let screen = visible_lines(&vt, 80).join("\n");
         assert_eq!(screen.matches(" (queued)").count(), 1, "{screen}");
-        assert!(screen.contains(&format!("◯ {older} (queued)")), "{screen}");
+        assert!(screen.contains(&format!("○ {older} (queued)")), "{screen}");
         assert!(screen.contains(&format!("⬤ {younger}")), "{screen}");
 
         renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
@@ -3465,7 +3465,7 @@ fn submitted_human_prompt_promotes_matching_front_queue_before_start() {
     assert!(vt.screen_contains(80, "⬤ accepted queued prompt"));
     assert!(!vt.screen_contains(80, "■ accepted queued prompt"));
     assert!(!vt.screen_contains(80, "accepted queued prompt (queued)"));
-    assert!(vt.screen_contains(80, "◯ still pending (queued)"));
+    assert!(vt.screen_contains(80, "○ still pending (queued)"));
     assert!(!vt.screen_contains(80, "⬤ still pending"));
     assert_eq!(
         vt.screen_text(80)

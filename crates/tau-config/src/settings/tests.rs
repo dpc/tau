@@ -8081,7 +8081,7 @@ fn cli_marker_overrides_preserve_unspecified_defaults() {
     let s = load_cli_settings_in(&dirs_with_config(config.path())).expect("load CLI config");
     assert_eq!(s.symbols.response_symbol, "done>");
     assert_eq!(s.symbols.select_prompt_symbol, "選");
-    assert_eq!(s.symbols.prompt_symbol, "◯");
+    assert_eq!(s.symbols.prompt_symbol, "○");
     assert_eq!(s.symbols.normal_prompt_symbol, "◌");
     assert_eq!(s.symbols.submitted_prompt_symbol, "⬤");
     assert_eq!(s.symbols.streaming_response_symbol, "◇");

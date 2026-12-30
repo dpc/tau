@@ -54,7 +54,7 @@ fn queued_context_marker_style_and_compact_priority_match_user_prompts() {
         .iter()
         .find(|span| span.text == " (queued)")
         .expect("marker");
-    let prompt = queued_prompt_projection(&renderer.resources.theme, false, "◯ ".into(), "human");
+    let prompt = queued_prompt_projection(&renderer.resources.theme, false, "○ ".into(), "human");
     assert_eq!(marker.style, prompt.labels[0].spans()[0].style);
     assert_eq!(marker.style.fg, Some(tau_cli_term::Color::Yellow));
     assert!(marker.style.italic);

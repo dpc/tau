@@ -332,11 +332,11 @@ fn modal_marker_and_selection_follow_live_styles_without_moving_input() {
     use crate::Color;
     let (term, handle, _tx) = terminal(12);
     let role = Style::default().fg(Color::Magenta);
-    handle.set_left_prompt(Span::new("◯ ", role));
+    handle.set_left_prompt(Span::new("○ ", role));
     let insert = layout_tail(&handle.lock(), 0);
     assert_eq!(insert.lines[0].to_cells()[0].style, role.bold());
     let role = role.bold();
-    handle.set_left_prompt(Span::new("◯ ", role));
+    handle.set_left_prompt(Span::new("○ ", role));
     handle.set_buffer("abc".into(), 0);
     let render = || layout_tail(&handle.lock(), 0);
     let insert = render();

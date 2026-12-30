@@ -45,7 +45,7 @@ Without a saved choice, Tau uses your layered CLI configuration, which
 defaults to ordinary editing.
 
 In Helix-style editing, you start in Insert with a steady bar cursor
-**between** characters. By default, the live prompt shows a bold `◯` in
+**between** characters. By default, the live prompt shows a bold `○` in
 Insert, a cyan `◌` in Normal, and `◍` in Select. In Select, Tau uses the
 theme's selection background color for the symbol (gold in `tau-dpc`). If
 the theme has no selection background, Tau underlines the symbol. When space
