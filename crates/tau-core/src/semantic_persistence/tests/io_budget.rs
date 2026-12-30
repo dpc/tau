@@ -20,6 +20,16 @@ pub(super) struct Traffic {
     pub(super) data_syncs: usize,
     /// Full file or directory synchronization requests.
     pub(super) full_syncs: usize,
+    /// Optional timing capture for the rollback/retry measurement window.
+    retry_timing: Option<RetryTiming>,
+}
+
+#[derive(Debug, Default)]
+struct RetryTiming {
+    /// Most recent successful truncate waiting for the next write.
+    rollback_completed: Option<Instant>,
+    /// Time from each successful truncate to the start of the next write.
+    gaps: Vec<Duration>,
 }
 
 impl Traffic {
@@ -27,6 +37,24 @@ impl Traffic {
     pub(super) fn read(&mut self, len: usize) {
         self.reads += 1;
         self.read_bytes += len;
+    }
+
+    /// Record the start of the next write, which is the retry's frame header
+    /// when rollback has just completed.
+    pub(super) fn start_write(&mut self) {
+        self.writes += 1;
+        if let Some(timing) = &mut self.retry_timing
+            && let Some(completed) = timing.rollback_completed.take()
+        {
+            timing.gaps.push(completed.elapsed());
+        }
+    }
+
+    /// Start measuring the retry delay only after truncation succeeds.
+    pub(super) fn complete_truncate(&mut self) {
+        if let Some(timing) = &mut self.retry_timing {
+            timing.rollback_completed = Some(Instant::now());
+        }
     }
 }
 
@@ -86,9 +114,11 @@ fn session_append_io_budget_after_late_write_failures() {
     let now = tau_proto::UnixMicros::new(7);
 
     // Fail three successive payloads after the header and a large prefix.
-    *backend.traffic() = Traffic::default();
+    *backend.traffic() = Traffic {
+        retry_timing: Some(RetryTiming::default()),
+        ..Traffic::default()
+    };
     backend.inject_short_writes(vec![(2, PREFIX), (4, PREFIX), (6, PREFIX)]);
-    let start = Instant::now();
     store
         .append_session_event_at(session, None, message("x".repeat(PREFIX)), now)
         .expect("seed");
@@ -96,13 +126,26 @@ fn session_append_io_budget_after_late_write_failures() {
         owner.wait_for_latest_durability_for_test(Duration::from_secs(2)),
         DurabilityBarrierOutcome::Durable
     );
-    // The actual FIFO must honor all three backoff intervals.
-    assert!(start.elapsed() >= Duration::from_millis(25 + 50 + 100));
     let seed = len();
     assert!((PREFIX..=PREFIX + 1024).contains(&seed));
     let retry = std::mem::take(&mut *backend.traffic());
     assert_eq!(retry.truncates, 3, "{retry:?}");
     assert_eq!(retry.written, seed + 3 * (8 + PREFIX), "{retry:?}");
+    // Check each FIFO backoff without counting admission or the final sync.
+    let gaps = retry
+        .retry_timing
+        .as_ref()
+        .expect("retry timing")
+        .gaps
+        .as_slice();
+    let minimums = [25, 50, 100].map(Duration::from_millis);
+    assert_eq!(gaps.len(), minimums.len(), "{retry:?}");
+    for (&gap, minimum) in gaps.iter().zip(minimums) {
+        assert!(
+            gap >= minimum,
+            "retry gap {gap:?} fell short of {minimum:?}"
+        );
+    }
 
     let mut expected = 0;
     for seq in 1..=N {

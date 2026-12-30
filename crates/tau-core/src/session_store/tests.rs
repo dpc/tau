@@ -275,6 +275,9 @@ fn locked_restore_writer_preserves_complete_invalid_source_frame() {
                 UnixMicros::new(41),
             )
             .expect("baseline append");
+        store
+            .release_session("session-1", Duration::from_secs(2))
+            .expect("release session before injecting invalid frame");
     }
     append_legacy_source_frame(
         &path,
@@ -286,15 +289,12 @@ fn locked_restore_writer_preserves_complete_invalid_source_frame() {
         },
     );
     let before = fs::read(&path).expect("read malformed restore journal");
-    let mut lazy = SessionStore::open_fixture(temp.path()).expect("lazy store opens");
+    let owner = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("owner"));
+    let mut store = SessionStore::open_managed(temp.path(), owner).expect("managed store opens");
 
-    lazy.append_session_restore_event_at(
-        "session-1",
-        None,
-        restore_started("call-1"),
-        UnixMicros::new(43),
-    )
-    .expect_err("complete invalid source must fail locked restore load");
+    store
+        .lock_and_recover_session_restore_events("session-1")
+        .expect_err("complete invalid source must fail locked restore recovery");
 
     assert_eq!(fs::read(&path).expect("read unchanged journal"), before);
 }
@@ -329,9 +329,9 @@ fn restore_request(call_id: &str) -> Event {
     })
 }
 
-/// Ordinary and restore appends must not clone visible or hidden predecessor
-/// payloads. A pool smaller than the retained history still admits their actual
-/// incremental work, and cold replay keeps both sequence domains intact.
+/// Ordinary and restore appends fit an admission pool smaller than even one
+/// charged copy of the visible or hidden predecessor payloads. The retained
+/// body stays in place, and cold replay keeps both sequence domains intact.
 #[test]
 fn long_session_history_keeps_incremental_normal_and_restore_admission() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -353,7 +353,7 @@ fn long_session_history_keeps_incremental_normal_and_restore_admission() {
             SemanticPersistenceOwner::new(crate::PersistenceCapacity {
                 max_frames: 16,
                 max_streams: 4,
-                max_bytes: 16 * 1024 * 1024,
+                max_bytes: 4 * 1024 * 1024,
             })
             .expect("bounded owner"),
         );
@@ -524,12 +524,12 @@ fn strict_replay_rejects_partial_frame_before_valid_suffix() {
     };
     append_partial_frame_and_valid_suffix(&journal_path, &record);
 
-    let error =
-        SessionStore::open_fixture(temp.path()).expect_err("strict replay rejects torn frame");
+    let error = SessionStore::open(temp.path()).expect_err("strict replay rejects torn frame");
 
     assert!(matches!(
         error,
-        SessionStoreError::Read { .. } | SessionStoreError::Persistence(_)
+        SessionStoreError::Read { path, source }
+            if path == journal_path && source.kind() == io::ErrorKind::UnexpectedEof
     ));
 }
 
@@ -596,21 +596,39 @@ fn malformed_manifest_refresh_preserves_invalid_bytes() {
 fn missing_manifest_is_not_listed_or_resumable() {
     let temp = tempfile::tempdir().expect("tempdir");
     let session_dir = temp.path().join("session-1");
-    fs::create_dir_all(&session_dir).expect("create orphan session directory");
-    fs::write(session_dir.join("events.cbor"), []).expect("write orphan journal");
+    let manifest = session_dir.join("meta.json");
+    {
+        let mut store = SessionStore::open_fixture(temp.path()).expect("seed store");
+        store
+            .append_session_event_at(
+                "session-1",
+                None,
+                delivered_message("baseline"),
+                UnixMicros::new(41),
+            )
+            .expect("seed session");
+        store
+            .release_session("session-1", Duration::from_secs(2))
+            .expect("release session");
+    }
+    assert!(session_dir.join("lock").is_file(), "session lock remains");
+    fs::remove_file(&manifest).expect("remove only the manifest");
 
     assert!(
         list_session_metas(temp.path())
             .expect("list session manifests")
             .is_empty()
     );
-    let mut store = SessionStore::open_fixture(temp.path()).expect("store opens");
+    assert!(!manifest.exists(), "listing must not recreate manifest");
+    let owner = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("owner"));
+    let mut store = SessionStore::open_managed(temp.path(), owner).expect("managed store opens");
     assert!(matches!(
         store
             .lock_and_load_existing_session("session-1")
             .expect_err("orphan session must not resume"),
         SessionStoreError::SessionNotFound { .. }
     ));
+    assert!(!manifest.exists(), "resume must not recreate manifest");
 }
 
 /// Inspection validates both artifacts and caches only committed membership.
@@ -717,28 +735,35 @@ fn strict_restore_replay_rejects_partial_frame_before_valid_suffix() {
         recorded_at: UnixMicros::new(42),
     };
     append_partial_frame_and_valid_suffix(&restore_path, &record);
-    let store = SessionStore::open_fixture(temp.path()).expect("ordinary store opens");
+    let store = SessionStore::open(temp.path()).expect("ordinary store opens");
 
     let error = store
         .session_restore_events("session-1")
         .expect_err("strict restore replay rejects torn frame");
 
-    assert!(matches!(error, SessionStoreError::Read { .. }));
+    assert!(matches!(
+        error,
+        SessionStoreError::Read { path, source }
+            if path == restore_path && source.kind() == io::ErrorKind::UnexpectedEof
+    ));
 }
 
-/// Appends a torn prefix followed by one complete encoded frame.
+/// Appends a length header whose incomplete payload looks like a valid frame.
 fn append_partial_frame_and_valid_suffix(path: &Path, record: &PersistedSessionEvent) {
     let mut encoded = Vec::new();
     ciborium::into_writer(record, &mut encoded).expect("encode suffix");
-    let mut suffix = vec![1, 2, 3];
-    suffix.extend_from_slice(&(encoded.len() as u64).to_le_bytes());
-    suffix.extend_from_slice(&encoded);
-    OpenOptions::new()
+    let mut journal = OpenOptions::new()
         .append(true)
         .open(path)
-        .expect("open journal")
-        .write_all(&suffix)
-        .expect("append malformed suffix");
+        .expect("open journal");
+    let len = encoded.len() as u64;
+    journal
+        .write_all(&(8 + len + 1).to_le_bytes())
+        .expect("declare a payload one byte longer than the framed suffix");
+    journal
+        .write_all(&len.to_le_bytes())
+        .expect("write valid suffix header");
+    journal.write_all(&encoded).expect("write valid suffix");
 }
 
 const SESSION: &str = "window";

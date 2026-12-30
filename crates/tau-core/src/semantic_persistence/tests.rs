@@ -341,7 +341,7 @@ impl PersistenceBackend for WriteFaultBackend {
     }
     fn write_all(&self, file: &File, bytes: &[u8]) -> io::Result<()> {
         let call = self.write_call.fetch_add(1, Ordering::SeqCst) + 1;
-        self.traffic().writes += 1;
+        self.traffic().start_write();
         let short_offset = {
             let mut faults = self.short_writes.lock().expect("short-write faults");
             faults
@@ -399,7 +399,9 @@ impl PersistenceBackend for WriteFaultBackend {
         if self.fail_next_truncate.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected rollback failure"));
         }
-        FilesystemBackend.truncate(file, offset)
+        FilesystemBackend.truncate(file, offset)?;
+        self.traffic().complete_truncate();
+        Ok(())
     }
     fn sync_data(&self, file: &File) -> io::Result<()> {
         self.traffic().data_syncs += 1;
