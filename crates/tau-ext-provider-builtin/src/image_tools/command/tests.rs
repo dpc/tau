@@ -208,6 +208,7 @@ esac
 /// call's generation and publication.
 #[test]
 fn worker_start_refusal_does_not_reserve_capacity_or_interrupt_another_call() {
+    use std::io::{Error as IoError, ErrorKind};
     use std::sync::{Arc, mpsc};
 
     use super::super::{ImageRuntime as _, ImageTools, Phase};
@@ -240,7 +241,7 @@ fn worker_start_refusal_does_not_reserve_capacity_or_interrupt_another_call() {
         let refused_id = refused.started.call_id.clone();
         state
             .start_available_image_with(refused, Vec::new(), handle, |_, _| {
-                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+                Err(IoError::from(ErrorKind::WouldBlock))
             })
             .expect("report spawn refusal");
         assert!(!state.tools.calls.contains_key(&refused_id));

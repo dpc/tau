@@ -25,6 +25,8 @@ impl Harness {
         &self,
         destination: &ModelId,
     ) -> HashSet<ModelId> {
+        use std::borrow::Cow;
+
         let Some(connection) = self.provider_runtime.model_routes.get(destination) else {
             return HashSet::new();
         };
@@ -63,7 +65,7 @@ impl Harness {
                     resolve_provider_profile(&model.provider, bytes, |parent| {
                         settings
                             .get(&format!("{parent}.json"))
-                            .map(|bytes| std::borrow::Cow::Borrowed(bytes.as_slice()))
+                            .map(|bytes| Cow::Borrowed(bytes.as_slice()))
                             .ok_or(ProfileInheritanceError::MissingParent)
                     })
                     .ok()

@@ -2717,13 +2717,15 @@ fn background_notification_repeated_suppress_unsuppress_after_completion_requeue
 }
 
 fn queue_notice_lookalikes(h: &mut Harness, cid: &AgentId, text: &str) {
+    use crate::agent::DeliverySchedule;
+
     for mut prompt in [
         PendingPrompt::human_ui(text.to_owned()),
         PendingPrompt::internal(text.to_owned()),
     ] {
         // Keep these inputs pending without independently interrupting the
         // wait.
-        prompt.delivery_schedule = Some(crate::agent::DeliverySchedule::passive(Instant::now()));
+        prompt.delivery_schedule = Some(DeliverySchedule::passive(Instant::now()));
         h.agent_runtime
             .agent_registry
             .agents

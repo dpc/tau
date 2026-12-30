@@ -7,6 +7,8 @@
 //! its descendants. There is no retry or resumption after a reset.
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind};
+#[cfg(test)]
+use std::sync::mpsc;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Instant;
@@ -56,7 +58,7 @@ struct State {
     queue: VecDeque<Request>,
     /// One-shot test signal emitted under the state lock before parking.
     #[cfg(test)]
-    before_endpoint_wait: Option<std::sync::mpsc::Sender<()>>,
+    before_endpoint_wait: Option<mpsc::Sender<()>>,
 }
 
 #[derive(Default)]

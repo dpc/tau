@@ -841,6 +841,8 @@ impl Harness {
         head: tau_proto::AgentHead,
         preparing: Option<&AgentPromptId>,
     ) -> bool {
+        use crate::agent::DeliveryDeadlineKind;
+
         let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
             return false;
         };
@@ -861,9 +863,11 @@ impl Harness {
             else {
                 return false;
             };
-            if wake.delivery_schedule.as_ref().is_some_and(|schedule| {
-                !schedule.is_ready_at(crate::agent::DeliveryDeadlineKind::Idle, now)
-            }) {
+            if wake
+                .delivery_schedule
+                .as_ref()
+                .is_some_and(|schedule| !schedule.is_ready_at(DeliveryDeadlineKind::Idle, now))
+            {
                 return false;
             }
             match wake

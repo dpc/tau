@@ -30,8 +30,11 @@ impl Wake for DropSibling {
 
 #[test]
 fn replacing_or_removing_waker_can_release_a_sibling_token() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
     for replace in [true, false] {
-        let (done, completed) = std::sync::mpsc::channel();
+        let (done, completed) = mpsc::channel();
         let producer = std::thread::spawn(move || {
             let queue = Arc::new(DetachedOutput::new());
             let mut tokens: Vec<_> = (0..MAX_CAPACITY_WAITERS)
@@ -59,7 +62,7 @@ fn replacing_or_removing_waker_can_release_a_sibling_token() {
             done.send(()).expect("signal registration completed");
         });
         completed
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(5))
             .expect("waker destruction must not deadlock FIFO registration");
         producer.join().expect("join producer");
     }

@@ -3860,6 +3860,8 @@ impl Harness {
         cid: &AgentId,
         terminal: EagerSideConversationTerminal,
     ) {
+        use std::sync::Arc;
+
         let EagerSideConversationTerminal {
             plan: SideConversationTerminalPlan { name, query_id },
             response,
@@ -3915,7 +3917,7 @@ impl Harness {
                 interception::DeferredActivationObligation::DelegateReceipt {
                     prompt: response.agent_prompt_id.clone(),
                     name,
-                    result: std::sync::Arc::new(result),
+                    result: Arc::new(result),
                     source: source.cloned(),
                 },
             );

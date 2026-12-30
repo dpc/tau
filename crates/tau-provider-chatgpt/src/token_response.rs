@@ -32,6 +32,8 @@ pub(crate) struct TokenResponse {
 /// Normalize Unix seconds and offset-qualified timestamps. Round fractions up
 /// so millisecond resolution never permits an early exchange.
 fn refresh_time<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u64>, D::Error> {
+    use serde::de;
+
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Instant {
@@ -43,7 +45,7 @@ fn refresh_time<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u64
     let Some(value) = Option::<Instant>::deserialize(input)? else {
         return Ok(None);
     };
-    let invalid = || serde::de::Error::custom("invalid refresh timestamp");
+    let invalid = || de::Error::custom("invalid refresh timestamp");
     let seconds = match value {
         Instant::Seconds(seconds) => seconds,
         Instant::FractionalSeconds(seconds) => {

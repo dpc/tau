@@ -858,13 +858,14 @@ fn secret_delete_retry_still_syncs_existing_parent() -> std::io::Result<()> {
 #[cfg(unix)]
 #[test]
 fn list_files_skips_unaddressable_names_but_counts_them() {
+    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
 
     use tau_proto::{ExtensionDataErrorKind, ExtensionDataValue};
 
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path();
-    let invalid = std::ffi::OsStr::from_bytes(b"file-\xff");
+    let invalid = OsStr::from_bytes(b"file-\xff");
     let literal = "file-\u{fffd}";
     std::fs::write(root.join(invalid), b"unaddressable").expect("invalid UTF-8 fixture");
     std::fs::write(root.join(literal), b"literal").expect("literal replacement character fixture");

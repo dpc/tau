@@ -1729,6 +1729,7 @@ fn provider_startup_prepares_private_secret_tree_before_spawn()
 /// An aliased legacy root belongs to config, even with different spellings.
 #[test]
 fn provider_startup_shared_roots_preserve_portable_profiles_and_modes() {
+    use std::fs::Permissions;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     let temp = TempDir::new().expect("tempdir");
     let state = temp.path();
@@ -1752,8 +1753,7 @@ fn provider_startup_shared_roots_preserve_portable_profiles_and_modes() {
     std::fs::write(profiles.join("portable.json"), b"{}").expect("profile");
     let dirs = [profiles.parent().expect("parent"), profiles.as_path()];
     for dir in dirs {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
-            .expect("profile fixture");
+        std::fs::set_permissions(dir, Permissions::from_mode(0o755)).expect("profile fixture");
     }
     for root in [state, config.as_path()] {
         let snapshot = start(root);

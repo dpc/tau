@@ -187,6 +187,8 @@ fn external_message_missing_and_denied_targets_are_indistinguishable() {
 /// no longer names the endpoint captured during lookup.
 #[test]
 fn peer_consent_query_rejects_socket_replaced_after_lookup() {
+    use std::io::ErrorKind;
+
     let root = tempfile::TempDir::new().expect("runtime root");
     let stem = root.path().join("restarted-target");
     let socket = crate::runtime_dir::socket_path(&stem);
@@ -206,7 +208,7 @@ fn peer_consent_query_rejects_socket_replaced_after_lookup() {
         let stream = loop {
             match listener.accept() {
                 Ok((stream, _)) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
                     assert!(Instant::now() < deadline, "no consent query connection");
                     std::thread::sleep(Duration::from_millis(5));
                 }

@@ -265,8 +265,8 @@ fn available_theme_choices_omit_description_for_non_regular_entries() {
             r#"{ description: "Regular theme", styles: {} }"#,
         )
         .expect("write target theme");
-        std::os::unix::fs::symlink("target.json5", themes.join("link.json5"))
-            .expect("link described theme");
+        use std::os::unix::fs::symlink;
+        symlink("target.json5", themes.join("link.json5")).expect("link described theme");
         path_std_os_unix_net::UnixListener::bind(themes.join("socket.json5"))
             .expect("bind socket theme")
     };

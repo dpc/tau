@@ -2682,13 +2682,15 @@ fn world_after_shell_authorization(
     shell_config: &ShellConfig,
     tool_cwd: PathBuf,
 ) -> Result<(path_crate_tools_world::ShellWorld, Option<PathBuf>), crate::display::ToolFailure> {
+    use crate::display::ToolFailure;
+
     // An old replay-only invocation must never silently run live.
     if std::env::var_os("TAU_VCR").is_some_and(|mode| {
         !mode
             .to_str()
             .is_some_and(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("off"))
     }) {
-        return Err(crate::display::ToolFailure::new(
+        return Err(ToolFailure::new(
             "TAU_VCR is no longer supported; unset it to run live".to_owned(),
         ));
     }

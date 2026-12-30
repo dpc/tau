@@ -647,7 +647,7 @@ fn wait_for_action(
         let Some(signal) = status.stopped_signal() else {
             return Ok(status);
         };
-        if claimed && signal == nix::libc::SIGTSTP && resumes > 0 && resume_foreground(pid).is_ok()
+        if claimed && signal == nix::libc::SIGTSTP && 0 < resumes && resume_foreground(pid).is_ok()
         {
             resumes -= 1;
             continue;

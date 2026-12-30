@@ -11,8 +11,10 @@ type Error = Box<dyn std::error::Error>;
 
 /// Ordinary test runs must never contact a provider.
 pub(super) fn enabled() -> Result<bool, Error> {
+    use std::env::VarError;
+
     match std::env::var("TAU_IMAGE_FIDELITY_ORACLE") {
-        Err(std::env::VarError::NotPresent) => Ok(false),
+        Err(VarError::NotPresent) => Ok(false),
         Ok(value) if value == "1" => {
             if std::env::var_os("TAU_VCR").is_some() {
                 return Err("unset TAU_VCR for the live oracle".into());
@@ -111,7 +113,8 @@ fn configure(
         .join("providers/provider-builtin")
         .join(&file)
         .canonicalize()?;
-    std::os::unix::fs::symlink(source, profiles.join(&file))?;
+    use std::os::unix::fs::symlink;
+    symlink(source, profiles.join(&file))?;
     let files = tau_harness::inspection_settings_files(&profiles)?;
     let selected: serde_json::Value =
         serde_json::from_slice(files.get(&file).ok_or("missing forwarded profile")?)?;

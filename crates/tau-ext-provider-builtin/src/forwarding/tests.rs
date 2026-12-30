@@ -347,6 +347,8 @@ fn lost_consumer_cancels_upstream_without_refunding_or_replaying() {
     cancellation(true);
 }
 fn cancellation(responses: bool) {
+    use std::io::ErrorKind;
+
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("upstream");
     let listener = UnixListener::bind(&path).expect("bind");
@@ -385,7 +387,7 @@ fn cancellation(responses: bool) {
     let mut upstream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 assert!(Instant::now() < deadline, "upstream never connected");
                 std::thread::sleep(Duration::from_millis(5));
             }

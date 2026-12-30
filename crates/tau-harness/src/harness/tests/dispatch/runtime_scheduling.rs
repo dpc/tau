@@ -2800,6 +2800,8 @@ fn outer_finish_alert_uses_terminal_snapshot_and_retains_hysteresis() {
 /// loop must service the original flush cut before timing out the waiter.
 #[test]
 fn flush_survives_another_agents_full_cohort() {
+    use crate::agent::WorkWaitCut;
+
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("start");
     ensure_test_user_agent(&mut h);
@@ -2848,7 +2850,7 @@ fn flush_survives_another_agents_full_cohort() {
     assert!((base..=Instant::now()).contains(&cut));
     // Another empty submission can commit before deadline dispatch
     // resumes. It must not postpone the original winning cut.
-    h.agent_runtime.agent_watch.work_wait_cut = Some(crate::agent::WorkWaitCut::Before(cut));
+    h.agent_runtime.agent_watch.work_wait_cut = Some(WorkWaitCut::Before(cut));
     h.flush_pending_input(&cid);
     h.agent_runtime.agent_watch.work_wait_cut = None;
     assert_eq!(h.next_notification_delivery_deadline(), Some(cut));

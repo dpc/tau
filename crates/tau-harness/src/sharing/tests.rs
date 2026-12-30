@@ -751,9 +751,12 @@ async fn legacy_worker(replaced: bool) -> io::Result<()> {
 
 #[tokio::test]
 async fn sharing_accept_pressure_preserves_lease_and_listener() -> io::Result<()> {
+    use std::time::Instant as StdInstant;
+
     use rustix::io::Errno;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixStream;
+    use tokio::sync::mpsc as async_mpsc;
     use tokio::time::{Instant, timeout};
 
     let tmp = tempfile::tempdir()?;
@@ -761,7 +764,7 @@ async fn sharing_accept_pressure_preserves_lease_and_listener() -> io::Result<()
     certify(root, SecretKey::from_bytes(&[1; 32]).public(), "host")?;
     install(&root.join("id"), &"01".repeat(32))?;
     install(&root.join("group"), &"42".repeat(32))?;
-    let (send, mut incoming) = tokio::sync::mpsc::channel(2);
+    let (send, mut incoming) = async_mpsc::channel(2);
     let policy = blake3::hash(b"policy");
     let worker = worker::serve(
         async || incoming.recv().await.expect("incoming"),
@@ -805,7 +808,7 @@ async fn sharing_accept_pressure_preserves_lease_and_listener() -> io::Result<()
         drop(lease);
         // Keep the clock frozen while driving real Unix I/O: shutdown
         // must finish before the accept timer can fire.
-        let wall = std::time::Instant::now();
+        let wall = StdInstant::now();
         loop {
             tokio::select! {
                 result = publisher.read_u8() => {

@@ -879,6 +879,8 @@ async fn read_compact_body(
 }
 
 fn parse_compact_response(response_body: &str) -> Result<Vec<ContextItem>, LlmError> {
+    use crate::hosted_action_guard::HostedActionGuard;
+
     #[derive(Deserialize)]
     struct CompactResponse<'a> {
         #[serde(borrow)]
@@ -887,7 +889,7 @@ fn parse_compact_response(response_body: &str) -> Result<Vec<ContextItem>, LlmEr
     let response: CompactResponse<'_> =
         serde_json::from_str(response_body).map_err(LlmError::Json)?;
     let mut state = StreamState::new();
-    state.hosted_action_guard = crate::hosted_action_guard::HostedActionGuard::disabled();
+    state.hosted_action_guard = HostedActionGuard::disabled();
     for (index, item) in response.output.iter().enumerate() {
         let event = format!(
             r#"{{"type":"response.output_item.done","output_index":{index},"item":{}}}"#,

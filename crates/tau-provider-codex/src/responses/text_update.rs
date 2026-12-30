@@ -51,7 +51,8 @@ impl<'a> TextUpdate<'a> {
             None => None,
             // A completed item already reconciled its parts. A late
             // duplicate must not append a part to that authoritative text.
-            Some(_) if matches!(old, Some(OutputItemAccumulator::Message(message)) if message.completed_text_part) => {
+            Some(_) if matches!(old, Some(OutputItemAccumulator::Message(message)) if message.completed_text_part) =>
+            {
                 return Ok(None);
             }
             Some(value) => Some(
@@ -78,7 +79,7 @@ impl<'a> TextUpdate<'a> {
         } else {
             starts.len() + usize::from(insert.is_some())
         };
-        if count > MAX_BOUNDARIES {
+        if MAX_BOUNDARIES < count {
             return Err(LlmError::ResponseResourceLimit);
         }
         let text_bytes = (len - (end - start)) as u64 + text.len() as u64;

@@ -964,12 +964,12 @@ struct ReplyByteBudget {
 
 impl std::io::Write for ReplyByteBudget {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        use std::io::Error as IoError;
+
         self.remaining = self
             .remaining
             .checked_sub(bytes.len() as u64)
-            .ok_or_else(|| {
-                std::io::Error::other("extension data reply exceeds its encoding budget")
-            })?;
+            .ok_or_else(|| IoError::other("extension data reply exceeds its encoding budget"))?;
         Ok(bytes.len())
     }
 

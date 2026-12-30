@@ -126,6 +126,8 @@ fn receive(target: &AgentId, body: &str, delay: Duration) -> AgentMessageReceive
 /// its branch before that scan must not leave a permanently due deadline.
 #[test]
 fn deferred_flush_does_not_rearm_off_branch_wake() {
+    use crate::agent::WorkWaitCut;
+
     let td = TempDir::new().expect("temp");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     let cid = ensure_test_user_agent(&mut h);
@@ -138,8 +140,7 @@ fn deferred_flush_does_not_rearm_off_branch_wake() {
         Some(Duration::MAX),
     )
     .expect("message");
-    h.agent_runtime.agent_watch.work_wait_cut =
-        Some(crate::agent::WorkWaitCut::Before(Instant::now()));
+    h.agent_runtime.agent_watch.work_wait_cut = Some(WorkWaitCut::Before(Instant::now()));
     h.flush_pending_input(&cid);
     h.agent_runtime.agent_watch.work_wait_cut = None;
     let cut = h.next_notification_delivery_deadline().expect("flush cut");

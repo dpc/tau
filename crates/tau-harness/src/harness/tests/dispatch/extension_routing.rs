@@ -575,6 +575,8 @@ fn side_agent_committed_automatic_decision_wins_over_late_deadline() {
 }
 
 fn check_parked_delegate_terminal(delayed: bool) {
+    use crate::agent::DeliveryDeadlineKind;
+
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
     let durable_agent_id;
@@ -740,7 +742,7 @@ fn check_parked_delegate_terminal(delayed: bool) {
                 .as_mut()
                 .expect("finite delay");
             schedule.mark_ready_at(
-                crate::agent::DeliveryDeadlineKind::Idle,
+                DeliveryDeadlineKind::Idle,
                 Instant::now() + Duration::from_secs(3601),
             );
             h.retry_pending_agent_publications();

@@ -5,6 +5,7 @@ use std::error::Error;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, mpsc};
+use std::thread::Builder;
 use std::time::Instant;
 
 use tau_client::{
@@ -101,7 +102,7 @@ impl ImageRuntime for Runtime {
         originals: Vec<Vec<u8>>,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
-        self.start_available_image_with(call, originals, handle, std::thread::Builder::spawn)
+        self.start_available_image_with(call, originals, handle, Builder::spawn)
     }
 }
 
@@ -134,7 +135,7 @@ impl Runtime {
             let _ = tx.send(Completion::Generated(worker_id, result));
             wake.wake();
         };
-        let Ok(worker) = spawn(std::thread::Builder::new(), Box::new(task)) else {
+        let Ok(worker) = spawn(Builder::new(), Box::new(task)) else {
             return call.report_error("image command setup failed", handle);
         };
         // This loop owns completion consumption, so even a result queued

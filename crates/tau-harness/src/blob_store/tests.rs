@@ -4,9 +4,11 @@ use super::*;
 
 #[test]
 fn local_image_verification_respects_lowered_store_limit() {
+    use std::io::Cursor;
+
     let dir = tempfile::tempdir().expect("state");
     let mut store = BlobStore::new(dir.path());
-    let mut png = std::io::Cursor::new(Vec::new());
+    let mut png = Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(2, 2)
         .write_to(&mut png, image::ImageFormat::Png)
         .expect("encode PNG");

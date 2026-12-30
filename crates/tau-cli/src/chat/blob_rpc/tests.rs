@@ -54,6 +54,8 @@ fn writer_contention_rechecks_stop_and_deadline() {
 /// cancellation nor the original deadline permits a second publication.
 #[test]
 fn busy_wait_is_revocable_and_preserves_deadline() {
+    use std::io::BufReader;
+
     for cancel in [true, false] {
         let (ui, peer) = UnixStream::pair().expect("socket pair");
         peer.set_read_timeout(Some(Duration::from_secs(2)))
@@ -61,7 +63,7 @@ fn busy_wait_is_revocable_and_preserves_deadline() {
         let writer = Arc::new(Mutex::new(UiWriter::new(ui, UiIoMeter::default())));
         let rpc = Arc::new(Rpc::new(writer, "session".parse().expect("session ID")));
         let worker_rpc = rpc.clone();
-        let mut reader = tau_proto::HarnessInputReader::new(std::io::BufReader::new(peer));
+        let mut reader = tau_proto::HarnessInputReader::new(BufReader::new(peer));
         let live = Arc::new(AtomicBool::new(true));
         let worker_live = live.clone();
         let worker = std::thread::spawn(move || {

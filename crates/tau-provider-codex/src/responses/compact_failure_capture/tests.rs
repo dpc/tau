@@ -246,6 +246,8 @@ async fn compact_error_body_classification_has_an_independent_limit() {
     use std::sync::Arc;
 
     use tau_proto::ProviderFailureKind;
+    use tokio::sync::Notify;
+    use tungstenite::http::Response;
 
     use crate::common::LlmError;
 
@@ -254,14 +256,14 @@ async fn compact_error_body_classification_has_an_independent_limit() {
             for len in [65535, 65536, 65537] {
                 let mut wire = br#"{"error":{"code":"context_length_exceeded"}}"#.to_vec();
                 wire.resize(len, b' ');
-                let response = tungstenite::http::Response::builder()
+                let response = Response::builder()
                     .status(400)
                     .body(wire)
                     .expect("response");
-                let cancel = Arc::new(tokio::sync::Notify::new());
+                let cancel = Arc::new(Notify::new());
                 let mut capture = context(enabled).with_test_sink(Arc::default());
                 capture.credentials = vec![vec![b'x'; credential_len]];
-                if len > 65536 {
+                if 65536 < len {
                     // Another read after the oversize chunk would see
                     // cancellation.
                     let wake = Arc::clone(&cancel);

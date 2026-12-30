@@ -221,6 +221,10 @@ fn bounded_profile_reader_rejects_fifo_without_blocking() {
 /// A waiter must follow the last legacy profile removal onto the new lock.
 #[test]
 fn instance_lock_waiter_follows_final_legacy_removal() {
+    use std::fs::File;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
     use fs2::FileExt as _;
     let temp = tempfile::tempdir().expect("tempdir");
     let state = temp.path();
@@ -233,10 +237,10 @@ fn instance_lock_waiter_follows_final_legacy_removal() {
     let owner = ProviderSettingsInstanceLock::acquire_existing(state, None, "provider-work")
         .expect("lock")
         .expect("legacy");
-    let successor = std::fs::File::open(&current).expect("successor");
+    let successor = File::open(&current).expect("successor");
     successor.lock_exclusive().expect("lock successor");
     std::thread::scope(|scope| {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         let waiter = scope.spawn(move || {
             instance_lock::acquire_with(state, None, "provider-work", |file| {
                 assert_eq!(
@@ -248,10 +252,7 @@ fn instance_lock_waiter_follows_final_legacy_removal() {
             })
             .expect("wait")
         });
-        let wait = || {
-            rx.recv_timeout(std::time::Duration::from_secs(5))
-                .expect("contention")
-        };
+        let wait = || rx.recv_timeout(Duration::from_secs(5)).expect("contention");
         wait();
         std::fs::remove_file(profile).expect("remove");
         drop(owner);

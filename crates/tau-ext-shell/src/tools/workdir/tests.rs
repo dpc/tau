@@ -102,6 +102,7 @@ fn non_directory_read_has_specific_status() {
 #[cfg(unix)]
 #[test]
 fn workdir_status_requires_search_but_not_list_permission() {
+    use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().expect("tempdir");
     let dir = temp.path().join("child");
@@ -109,7 +110,7 @@ fn workdir_status_requires_search_but_not_list_permission() {
     let probe = dir.join("probe");
     std::fs::write(&probe, "").expect("write");
     for mode in [0, 0o100] {
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        std::fs::set_permissions(&dir, Permissions::from_mode(mode)).expect("chmod");
         // Privileged test runners can traverse even mode 000.
         let available = probe.metadata().is_ok();
         let output = status_output(Some(&dir));
@@ -126,5 +127,5 @@ fn workdir_status_requires_search_but_not_list_permission() {
             }
         );
     }
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("restore");
+    std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).expect("restore");
 }
