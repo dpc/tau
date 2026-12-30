@@ -88,16 +88,16 @@ if sdk_metadata := os.environ.get("SDK_METADATA"):
     elif name == "python3" and args[:1] == ["-c"]:
         os.execv(sys.executable, [sys.executable, *args])
     elif name == "nix" and args[:1] == ["shell"]:
-        consumer = pathlib.Path(args[-1])
-        pathlib.Path(os.environ["SDK_MANIFEST"]).write_text(
+        # Both consumers run through run_sdk_consumer's bash -c wrapper.
+        version, directory, subcommand = args[args.index("-c") + 3:][:3]
+        destination = {
+            ("1.91", "test"): "SDK_MANIFEST",
+            ("1.97", "run"): "SDK_MIXED_MANIFEST",
+        }[version, subcommand]
+        consumer = pathlib.Path(directory)
+        pathlib.Path(os.environ[destination]).write_text(
             (consumer / "Cargo.toml").read_text()
         )
-    elif name == "cargo" and args == ["generate-lockfile"]:
-        pathlib.Path(os.environ["SDK_MIXED_MANIFEST"]).write_text(
-            pathlib.Path("Cargo.toml").read_text()
-        )
-    elif name == "cargo" and args == ["run", "--locked"]:
-        pass
     else:
         sys.exit(f"unexpected registry command: {name} {args}")
 elif name == "cargo" and args[:1] == ["metadata"] and os.environ.get("STOP_METADATA"):
@@ -377,14 +377,13 @@ class Orchestration(unittest.TestCase):
                     metadata = ["cargo", "metadata", "--format-version", "1", "--no-deps"]
                     if registry:
                         self.assertEqual(result.returncode, 0, result.stderr)
-                        first, core, lock, mixed = [
+                        first, core, mixed = [
                             command for command in commands
                             if command[:2] != ["python3", "-c"]
                         ]
                         self.assertEqual(first, metadata)
                         self.assertEqual(core[:2], ["nix", "shell"])
-                        self.assertEqual(lock, ["cargo", "generate-lockfile"])
-                        self.assertEqual(mixed, ["cargo", "run", "--locked"])
+                        self.assertEqual(mixed[:2], ["nix", "shell"])
                         consumer = tomllib.loads(manifest_file.read_text())
                         mixed_consumer = tomllib.loads(mixed_manifest_file.read_text())
                         self.assertNotIn("patch", consumer)
