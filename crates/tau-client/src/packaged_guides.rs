@@ -17,7 +17,9 @@ impl<State: 'static> ExtensionBuilder<State> {
     /// Publish a session-scoped inventory and serve live reads from its owner.
     /// `capture` must use only the package's explicit guide paths and return a
     /// fresh registry. An absent/old harness gets an empty snapshot and normal
-    /// readiness, never path-only skills. Register this once per producer.
+    /// readiness, never path-only skills. Live and replay deliveries for the
+    /// same session on this connection share one publication. Register this
+    /// once per producer.
     pub fn packaged_guides<Owner: 'static>(
         &mut self,
         capture: impl Fn(&mut State, CatalogTarget) -> ClientResult<Owner> + 'static,
@@ -29,8 +31,14 @@ impl<State: 'static> ExtensionBuilder<State> {
         let staged = Rc::new(RefCell::new(None));
         let publication = Rc::clone(&staged);
         let mut owner = None;
+        let published_session = RefCell::new(None);
         let publish = Rc::new(move |cx: EventContext<'_, State, SessionStarted>| {
             let session = cx.event.session_id.clone();
+            // Catch-up can replay SessionStarted while acceptance is pending
+            // or while agents still hold addresses in the accepted catalog.
+            if published_session.borrow().as_ref() == Some(&session) {
+                return Ok(());
+            }
             let target = CatalogTarget::Session {
                 session_id: session.clone(),
             };
@@ -62,7 +70,9 @@ impl<State: 'static> ExtensionBuilder<State> {
                 },
             )?;
             publication.replace(next.zip(catalog_id));
-            cx.handle.emit_session_context_ready(session)
+            cx.handle.emit_session_context_ready(session.clone())?;
+            published_session.replace(Some(session));
+            Ok(())
         });
         let restore = Rc::clone(&publish);
         self.register_session_context_provider()

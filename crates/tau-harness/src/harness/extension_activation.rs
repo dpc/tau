@@ -210,6 +210,9 @@ impl Harness {
         snapshot: tau_proto::ExtensionSessionDiscoverySnapshotDeclared,
         admission: ExtensionFrameAdmission,
     ) {
+        if !self.valid_session_discovery_snapshot(source_id, &snapshot) {
+            return;
+        }
         self.extension_activation_stage_mut(source_id)
             .session_discovery_snapshot = Some(StagedSessionBound {
             admission,
@@ -480,21 +483,38 @@ impl Harness {
         );
     }
 
+    fn valid_session_discovery_snapshot(
+        &mut self,
+        source_id: &tau_proto::ConnectionId,
+        snapshot: &tau_proto::ExtensionSessionDiscoverySnapshotDeclared,
+    ) -> bool {
+        snapshot.session_id == self.session_runtime.current_session_id
+            && self.valid_peer_catalog(
+                source_id,
+                CatalogTarget::Session {
+                    session_id: snapshot.session_id.clone(),
+                },
+                snapshot.catalog.as_deref(),
+            )
+    }
+
     pub(super) fn apply_session_discovery_snapshot(
         &mut self,
         source_id: &tau_proto::ConnectionId,
         snapshot: tau_proto::ExtensionSessionDiscoverySnapshotDeclared,
     ) {
-        if snapshot.session_id != self.session_runtime.current_session_id {
-            return;
+        if self.valid_session_discovery_snapshot(source_id, &snapshot) {
+            self.install_session_discovery_snapshot(source_id, snapshot);
         }
-        let target = CatalogTarget::Session {
-            session_id: snapshot.session_id.clone(),
-        };
+    }
+
+    /// Install a validated snapshot from the current session generation.
+    fn install_session_discovery_snapshot(
+        &mut self,
+        source_id: &tau_proto::ConnectionId,
+        snapshot: tau_proto::ExtensionSessionDiscoverySnapshotDeclared,
+    ) {
         let catalog_id = snapshot.catalog.as_ref().map(|catalog| catalog.id);
-        if !self.valid_peer_catalog(source_id, target, snapshot.catalog.as_deref()) {
-            return;
-        }
         let (skills, agents_files) = self.peer_catalog_inputs(
             source_id,
             snapshot.catalog,
@@ -1001,7 +1021,7 @@ impl Harness {
         if let Some(staged) = stage.session_discovery_snapshot
             && self.extension_frame_admission_is_current(&staged.admission)
         {
-            self.apply_session_discovery_snapshot(source_id, staged.value);
+            self.install_session_discovery_snapshot(source_id, staged.value);
         }
         for staged in stage.agent_discovery_snapshots.into_values() {
             if self.extension_frame_admission_is_current(&staged.admission) {

@@ -1381,6 +1381,90 @@ fn pre_ready_session_snapshot_waits_for_commit_before_activation() {
     )));
 }
 
+#[test]
+fn pre_ready_session_snapshot_keeps_last_valid_replacement() {
+    use tau_proto::skill_catalog::CatalogTarget;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let valid = snapshot(
+        vec![skill(&tmp.path().join("startup.md"), "startup", None)],
+        vec![tau_proto::DiscoveryAgentsFile {
+            scope: tau_proto::DiscoveryScope::Other,
+            display_path: None,
+            file_path: tmp.path().join("AGENTS.md"),
+            content: "startup instructions".to_owned(),
+        }],
+    );
+    let catalog = valid.catalog.as_ref().expect("startup catalog").id;
+    let other = "other".parse::<tau_proto::SessionId>().expect("session id");
+    let mut wrong_session = valid.clone();
+    wrong_session.session_id = other.clone();
+    let mut wrong_catalog = valid.clone();
+    wrong_catalog.catalog.as_mut().expect("catalog").target =
+        CatalogTarget::Session { session_id: other };
+    for (case, replacement, keeps_valid) in [
+        ("wrong session", wrong_session, true),
+        ("wrong catalog target", wrong_catalog, true),
+        ("valid empty", snapshot(vec![], vec![]), false),
+    ] {
+        let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+        let source = crate::test_connection_id("snapshot-owner");
+        let sink = connect_ready_configured_extension(
+            &mut h,
+            source.as_str(),
+            "configured-snapshot-owner",
+            tau_proto::ClientKind::Action,
+        );
+        h.extensions.entries.get_mut(&source).expect("owner").state =
+            path_crate_extension::ExtensionState::Handshaking;
+        for snapshot in [valid.clone(), replacement] {
+            h.handle_extension_message(
+                &source,
+                TestMessage::Emit(tau_proto::Emit {
+                    event: Box::new(Event::ExtensionSessionDiscoverySnapshotDeclared(snapshot)),
+                    persist: false,
+                }),
+            )
+            .expect("submit startup snapshot");
+        }
+        h.handle_extension_message(&source, TestMessage::Ready(Default::default()))
+            .expect("activate owner");
+        assert_eq!(
+            h.extensions.entries[&source].state,
+            path_crate_extension::ExtensionState::Ready,
+            "{case}"
+        );
+        let discovery = &h.prompt_coordination.context_discovery;
+        assert_eq!(
+            discovery.skills.contains_key("startup"),
+            keeps_valid,
+            "{case}"
+        );
+        assert_eq!(
+            discovery
+                .agents_files
+                .iter()
+                .any(|file| file.content == "startup instructions"),
+            keeps_valid,
+            "{case}"
+        );
+        let accepted = sink
+            .lock()
+            .expect("owner sink")
+            .iter()
+            .filter_map(|frame| match frame.frame {
+                HarnessOutputMessage::SkillCatalogAccepted(id) => Some(id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            accepted,
+            if keeps_valid { vec![catalog] } else { vec![] },
+            "{case}"
+        );
+    }
+}
+
 /// Agent snapshot replacement and drop remain effect-free until commit and
 /// preserve the last committed source snapshot when a later update is dropped.
 #[test]

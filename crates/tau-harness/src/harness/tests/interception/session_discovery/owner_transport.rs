@@ -271,12 +271,13 @@ fn exercise_guide_transport(supported: bool) -> Result<(), Box<dyn std::error::E
         }
     }
     let session_id = h.session_runtime.current_session_id.clone();
-    writer.write_message(&HarnessOutputMessage::deliver(Event::SessionStarted(
-        tau_proto::SessionStarted {
-            session_id: session_id.clone(),
-            reason: tau_proto::SessionStartReason::Initial,
-        },
-    )))?;
+    let started = Event::SessionStarted(tau_proto::SessionStarted {
+        session_id: session_id.clone(),
+        reason: tau_proto::SessionStartReason::Initial,
+    });
+    let replay =
+        HarnessOutputMessage::deliver_replay(tau_proto::UnixMicros::now(), started.clone());
+    writer.write_message(&HarnessOutputMessage::deliver(started))?;
     for _ in 0..2 {
         let frame = reader
             .read_message()?
@@ -309,6 +310,7 @@ fn exercise_guide_transport(supported: bool) -> Result<(), Box<dyn std::error::E
             _ => None,
         })
         .expect("accepted guide registry");
+    writer.write_message(&replay)?;
     writer.write_message(&HarnessOutputMessage::SkillCatalogAccepted(accepted))?;
     let role = h.config.selected_role.clone();
     assert!(
@@ -318,6 +320,7 @@ fn exercise_guide_transport(supported: bool) -> Result<(), Box<dyn std::error::E
     let cid = h.create_durable_user_agent(session_id.clone(), &role);
     let id = durable_agent_id_for_conversation(&h, &cid);
     h.ensure_loaded_agent_for_agent(&cid, &id);
+    writer.write_message(&replay)?;
     std::fs::write(&owner_path, "edited owner body")?;
     let mut pending = PendingPrompt::human_ui(":skill packaged arg".into());
     pending.expand_user_skill_on_dispatch = true;
@@ -334,6 +337,7 @@ fn exercise_guide_transport(supported: bool) -> Result<(), Box<dyn std::error::E
             })
             .expect("directed live read")
     };
+    assert_eq!(latest().catalog, accepted);
     let recall = tau_proto::UiRecallQueuedPrompt {
         session_id: session_id.clone(),
         target_agent_id: Some(id.clone()),
@@ -342,6 +346,10 @@ fn exercise_guide_transport(supported: bool) -> Result<(), Box<dyn std::error::E
     for resolved in [false, true] {
         writer.write_message(&HarnessOutputMessage::SkillRead(latest()))?;
         let reply = reader.read_message()?.expect("owner reply");
+        assert!(
+            matches!(&reply, HarnessInputMessage::SkillReadReply(payload) if payload.outcome.is_ok()),
+            "replay before or after acceptance must not republish or invalidate the catalog: {reply:?}"
+        );
         h.extensions.resolving_initial_collisions = true;
         if resolved {
             h.handle_extension_message(&source, reply.clone())?;
