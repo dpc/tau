@@ -216,7 +216,10 @@ fn manual_tool_retains_precedence_across_mixed_successors() {
             _ => None,
         })
         .expect("success");
-    assert!(!tree.automatic_compaction_satisfied_ui_request(&latest));
+    assert!(
+        tree.automatic_compaction_satisfying_ui_request(&latest)
+            .is_none()
+    );
     h.shutdown().expect("shutdown");
 }
 

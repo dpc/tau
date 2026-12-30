@@ -7,7 +7,7 @@ mod ownership;
 mod reserved_ids;
 
 /// Build one clean local-summary length terminal without publishing context.
-fn local_summary_length_response(
+pub(super) fn local_summary_length_response(
     prompt: &tau_proto::AgentPromptCreated,
     text: &str,
 ) -> ProviderResponseFinished {

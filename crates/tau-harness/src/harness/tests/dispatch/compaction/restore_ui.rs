@@ -416,6 +416,28 @@ fn rejected_manual_terminal_commits_before_closed_round_checkpoint() {
 /// UI request's satisfaction fact.
 #[test]
 fn waiting_ui_compaction_replay_records_automatic_satisfaction() {
+    check_ui_satisfaction(AutomaticOutcome::DirectRestart);
+}
+
+#[test]
+fn mixed_automatic_successors_satisfy_ui_live_and_after_restart() {
+    check_ui_satisfaction(AutomaticOutcome::RollingRestart);
+    check_ui_satisfaction(AutomaticOutcome::RollingLive);
+}
+
+#[test]
+fn mixed_automatic_successors_release_ui_after_final_failure() {
+    check_ui_satisfaction(AutomaticOutcome::RollingFailure);
+}
+
+enum AutomaticOutcome {
+    DirectRestart,
+    RollingRestart,
+    RollingLive,
+    RollingFailure,
+}
+
+fn check_ui_satisfaction(outcome: AutomaticOutcome) {
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
     let (request_id, transaction_id);
@@ -443,7 +465,6 @@ fn waiting_ui_compaction_replay_records_automatic_satisfaction() {
                 _ => None,
             })
             .expect("automatic start");
-        transaction_id = started.transaction_id.clone();
         h.handle_compact_request(
             crate::harness::harness_connection_id(),
             test_session_id("s1"),
@@ -459,6 +480,103 @@ fn waiting_ui_compaction_replay_records_automatic_satisfaction() {
             panic!("UI intent did not wait for automatic compaction");
         };
         request_id = request.request_id.clone();
+        let started = if !matches!(outcome, AutomaticOutcome::DirectRestart) {
+            let first = read_nth_prompt_created(&h, 1);
+            h.handle_provider_response_finished(
+                super::super::compaction_reactive_rolling::local_summary_length_response(
+                    &first, "draft",
+                ),
+            )
+            .expect("continue");
+            let second = read_nth_prompt_created(&h, 2);
+            h.handle_provider_response_finished(context_overflow_response(&second))
+                .expect("retreat");
+            let starts: Vec<_> = event_log_events(&h)
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::AgentStandaloneCompactionStarted(start) => Some(start),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(starts.len(), 3);
+            let records = h
+                .session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(started.agent_id.as_str())
+                .expect("records");
+            for (i, record) in records.iter().enumerate() {
+                if matches!(record.event, Event::AgentStandaloneCompactionFailed(_)) {
+                    let cold =
+                        tau_core::AgentTree::from_events(started.agent_id.clone(), &records[..=i]);
+                    assert!(
+                        !cold.manual_ui_compaction_may_follow_automatic(&started.transaction_id)
+                    );
+                }
+            }
+            assert!(
+                !h.session_runtime
+                    .agent_store
+                    .agent(started.agent_id.as_str())
+                    .expect("live automatic chain")
+                    .manual_ui_compaction_may_follow_automatic(&started.transaction_id)
+            );
+            starts[2].clone()
+        } else {
+            started
+        };
+        transaction_id = started.transaction_id.clone();
+        if matches!(outcome, AutomaticOutcome::RollingFailure) {
+            let third = read_nth_prompt_created(&h, 3);
+            let mut failed =
+                provider_text_response(&third.agent_prompt_id, third.agent_id, "ignored");
+            failed.output_items.clear();
+            failed.error = Some("provider failed".to_owned());
+            h.handle_provider_response_finished(failed)
+                .expect("final failure");
+            assert_eq!(
+                event_log_count(
+                    &h,
+                    |event| matches!(event, Event::AgentStandaloneCompactionStarted(start)
+                if matches!(&start.trigger, tau_proto::StandaloneCompactionTrigger::ManualUi { request_id: id } if id == &request_id))
+                ),
+                1
+            );
+            let records = h
+                .session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(started.agent_id.as_str())
+                .expect("records");
+            let cold = tau_core::AgentTree::from_events(started.agent_id.clone(), &records);
+            assert!(matches!(
+                cold.manual_compaction_recoveries().as_slice(),
+                [tau_core::ManualCompactionRecovery::Started { .. }]
+            ));
+            h.shutdown().expect("shutdown");
+            return;
+        }
+        if matches!(outcome, AutomaticOutcome::RollingLive) {
+            let third = read_nth_prompt_created(&h, 3);
+            h.handle_provider_response_finished(standalone_compaction_success_response(
+                &third, "summary",
+            ))
+            .expect("success");
+            assert_eq!(
+                event_log_count(
+                    &h,
+                    |event| matches!(event, Event::AgentManualCompactionRequestSatisfied(s) if s.request_id == request_id && s.transaction_id == transaction_id)
+                ),
+                1
+            );
+            assert_eq!(
+                event_log_count(&h, |event| matches!(
+                    event,
+                    Event::AgentStandaloneCompactionStarted(_)
+                )),
+                3
+            );
+            h.shutdown().expect("shutdown");
+            return;
+        }
         let suffix_end = h.selected_head_for_agent(&cid).expect("selected head");
         h.session_runtime
             .agent_store

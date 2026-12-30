@@ -2000,14 +2000,16 @@ impl Harness {
         if let Some(transaction_id) = request
             .ui_source()
             .and_then(|ui| ui.eligible_automatic_transaction_id.as_ref())
-            && self
-                .session_runtime
-                .agent_store
-                .agent(request.target_agent_id.as_str())
-                .is_some_and(|tree| tree.automatic_compaction_satisfied_ui_request(transaction_id))
+            .and_then(|id| {
+                self.session_runtime
+                    .agent_store
+                    .agent(request.target_agent_id.as_str())?
+                    .automatic_compaction_satisfying_ui_request(id)
+            })
+            .cloned()
             && let Some(head) = self.selected_head_for_agent(cid)
         {
-            self.satisfy_accepted_ui_compaction(cid, head, request, transaction_id);
+            self.satisfy_accepted_ui_compaction(cid, head, request, &transaction_id);
         }
     }
 

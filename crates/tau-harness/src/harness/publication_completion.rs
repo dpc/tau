@@ -4652,7 +4652,15 @@ impl Harness {
                     accepted.request.is_ui_request()
                         && accepted.request.target_agent_id == compacted.agent_id
                         && accepted.request.ui_source().is_some_and(|source| {
-                            source.eligible_automatic_transaction_id.as_ref()
+                            source
+                                .eligible_automatic_transaction_id
+                                .as_ref()
+                                .and_then(|id| {
+                                    self.session_runtime
+                                        .agent_store
+                                        .agent(compacted.agent_id.as_str())?
+                                        .automatic_compaction_satisfying_ui_request(id)
+                                })
                                 == Some(&compacted.transaction_id)
                         })
                 })

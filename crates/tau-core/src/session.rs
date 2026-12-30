@@ -1825,19 +1825,72 @@ impl AgentTree {
         }
     }
 
-    /// Whether a queued manual UI request may follow its pinned automatic
-    /// predecessor. Success satisfies the request instead of allowing a start.
+    /// Follow only rolling starts validated against the failure's exact plan.
+    /// A retired reservation can leave an unused id; an unrelated start or
+    /// explicit supersession never inherits this UI intent.
+    fn automatic_ui_tip(
+        &self,
+        id: &tau_proto::CompactionTransactionId,
+    ) -> Option<&CompactionTransactionFold> {
+        use tau_proto::StandaloneCompactionTrigger as Trigger;
+        let mut tip = self.compaction_transactions.get(id)?;
+        if self.manual_compaction_episode(tip) {
+            return None;
+        }
+        while let Some(CompactionTransactionOutcome::Failed(failed)) = &tip.outcome {
+            let next = failed
+                .context_retreat
+                .as_ref()
+                .map(|plan| &plan.transaction_id)
+                .or_else(|| {
+                    failed
+                        .output_length_continuation
+                        .as_ref()
+                        .map(|plan| &plan.transaction_id)
+                })
+                .and_then(|id| self.compaction_transactions.get(id));
+            let Some(next) = next else { break };
+            match &next.started.trigger {
+                Trigger::AutomaticContextRetreat {
+                    failed_transaction_id,
+                    ..
+                }
+                | Trigger::AutomaticOutputLengthContinuation {
+                    failed_transaction_id,
+                } if failed_transaction_id == &failed.transaction_id => tip = next,
+                _ => break,
+            }
+        }
+        Some(tip)
+    }
+
+    /// A queued UI intent may start only after the automatic episode blocks
+    /// or fails without a remaining successor.
     #[must_use]
     pub fn manual_ui_compaction_may_follow_automatic(
         &self,
         id: &tau_proto::CompactionTransactionId,
     ) -> bool {
-        self.compaction_transactions.get(id).map_or_else(
-            || {
-                self.automatic_compaction_decisions
-                    .get(id)
-                    .is_some_and(|decision| decision.state.is_closed())
+        self.automatic_ui_tip(id).map_or_else(
+            || self.closed_automatic_decision(id),
+            |tip| {
+                !tip.successor_pending
+                    && matches!(tip.outcome, Some(CompactionTransactionOutcome::Failed(_)))
             },
+        )
+    }
+
+    fn closed_automatic_decision(&self, id: &tau_proto::CompactionTransactionId) -> bool {
+        self.automatic_compaction_decisions
+            .get(id)
+            .is_some_and(|decision| decision.state.is_closed())
+    }
+
+    /// Historical journals may already contain a manual start after the
+    /// pinned failure, even if a rolling successor ultimately succeeded.
+    fn valid_recorded_ui_predecessor(&self, id: &tau_proto::CompactionTransactionId) -> bool {
+        self.compaction_transactions.get(id).map_or_else(
+            || self.closed_automatic_decision(id),
             |transaction| {
                 matches!(
                     transaction.outcome,
@@ -1847,21 +1900,19 @@ impl AgentTree {
         )
     }
 
-    /// Whether the pinned automatic transaction has a durable successful
-    /// boundary.
+    /// Return the successful automatic boundary that satisfies the pinned UI
+    /// intent.
     #[must_use]
-    pub fn automatic_compaction_satisfied_ui_request(
+    pub fn automatic_compaction_satisfying_ui_request(
         &self,
         id: &tau_proto::CompactionTransactionId,
-    ) -> bool {
-        self.compaction_transactions
-            .get(id)
-            .is_some_and(|transaction| {
-                matches!(
-                    transaction.outcome,
-                    Some(CompactionTransactionOutcome::Succeeded(_))
-                ) && !self.manual_compaction_episode(transaction)
-            })
+    ) -> Option<&tau_proto::CompactionTransactionId> {
+        let tip = self.automatic_ui_tip(id)?;
+        matches!(
+            tip.outcome,
+            Some(CompactionTransactionOutcome::Succeeded(_))
+        )
+        .then_some(&tip.started.transaction_id)
     }
 
     /// Historical journal validation: whether a typed exhausted-transient or
@@ -6789,7 +6840,7 @@ impl AgentTree {
             let eligible_automatic_finished = accepted
                 .ui_source()
                 .and_then(|source| source.eligible_automatic_transaction_id.as_ref())
-                .is_none_or(|id| self.manual_ui_compaction_may_follow_automatic(id));
+                .is_none_or(|id| self.valid_recorded_ui_predecessor(id));
             if !matches!(request.state, ManualCompactionRequestState::Waiting)
                 || !matches!(
                     accepted.source,
@@ -7924,9 +7975,9 @@ impl AgentTree {
                 .requested
                 .ui_source()
                 .and_then(|source| source.eligible_automatic_transaction_id.as_ref())
+                .and_then(|id| self.automatic_compaction_satisfying_ui_request(id))
                 != Some(&satisfied.transaction_id)
             || !matches!(request.state, ManualCompactionRequestState::Waiting)
-            || !self.automatic_compaction_satisfied_ui_request(&satisfied.transaction_id)
         {
             return Err(AgentEventValidationError::new(
                 "queued UI compaction is not satisfiable by this transaction",
