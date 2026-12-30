@@ -4,6 +4,7 @@ mod handoff;
 mod protection;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::lifecycle::connect_handshaking_tool;
 use super::*;
@@ -11,8 +12,11 @@ use crate::agent::Agent;
 use crate::event::HarnessCommand;
 use crate::history_reader::HistoryReader;
 
-/// The reader stays outside the runtime until explicitly released.
+/// Pause the first prefix read in each controlled batch until explicitly
+/// released. Tests must receive a batch's completion before submitting the next
+/// batch to pause.
 struct ReadCut {
+    armed: Arc<AtomicBool>,
     entered: mpsc::Receiver<()>,
     release: mpsc::Sender<()>,
     completion: mpsc::Receiver<HarnessEvent>,
@@ -23,15 +27,20 @@ impl ReadCut {
         let (entered_tx, entered) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         let (tx, completion) = mpsc::channel();
+        let armed = Arc::new(AtomicBool::new(true));
+        let read_armed = Arc::clone(&armed);
         h.session_runtime.history.set_test_reader(
             HistoryReader::start_with_reader(tx, move |prefix| {
-                entered_tx.send(()).expect("entered");
-                release_rx.recv().expect("release");
+                if read_armed.swap(false, Ordering::Relaxed) {
+                    entered_tx.send(()).expect("entered");
+                    release_rx.recv().expect("release");
+                }
                 prefix.prefetch()
             })
             .expect("reader"),
         );
         Self {
+            armed,
             entered,
             release,
             completion,
@@ -57,6 +66,7 @@ impl ReadCut {
         else {
             panic!("unexpected completion");
         };
+        self.armed.store(true, Ordering::Relaxed);
         *completed
     }
 }
@@ -485,6 +495,15 @@ fn main_resolution_rejects_cold_replacement_until_held_replay_completes() {
     assert_eq!(boundaries[0].error, None);
     sink.lock().expect("frames").clear();
 
+    // Both agents must have a written prefix for the replacement's cold read.
+    assert_eq!(
+        h.session_runtime
+            .persistence_owner
+            .as_ref()
+            .expect("owner")
+            .wait_for_latest_durability_for_test(Duration::from_secs(2)),
+        tau_core::DurabilityBarrierOutcome::Durable,
+    );
     subscribe_ui(&mut h, &ui, true);
     cut.wait();
     assert!(replay_boundaries(&sink).is_empty());
