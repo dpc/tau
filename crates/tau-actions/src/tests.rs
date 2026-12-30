@@ -510,6 +510,47 @@ fn schema_validation_enforces_per_list_choice_boundary() {
     );
 }
 
+/// Integer suggestions must be valid invocations without restricting other
+/// integers.
+#[test]
+fn schema_validation_requires_parseable_integer_suggestions() {
+    let mut count = arg("count", ActionArgKind::Integer, true);
+    for invalid in ["auto", "9223372036854775808", "-9223372036854775809"] {
+        count.suggestions = vec![choice(invalid)];
+        let error = schema_with_leaf(vec![count.clone()])
+            .validate()
+            .expect_err("completion must not offer an unparseable integer");
+        assert_eq!(
+            error.message(),
+            format!(
+                "suggestion `{invalid}` for integer argument `count` in :test must be an integer"
+            ),
+        );
+    }
+
+    count.suggestions = vec![
+        choice("-9223372036854775808"),
+        choice("+9223372036854775807"),
+    ];
+    let schema = schema_with_leaf(vec![count]);
+    schema
+        .validate()
+        .expect("signed i64 bounds should be valid suggestions");
+    for (token, value) in [
+        ("-9223372036854775808", i64::MIN),
+        ("+9223372036854775807", i64::MAX),
+        ("42", 42),
+    ] {
+        let parsed = schema
+            .parse_line(&format!(":test {token}"))
+            .expect("valid integers need not be suggested");
+        assert_eq!(
+            parsed.named_args.get("count"),
+            Some(&ParsedArgValue::Integer(value))
+        );
+    }
+}
+
 /// Preserves inclusive per-field description limits and their command,
 /// argument, and choice context in diagnostics.
 #[test]
@@ -870,6 +911,32 @@ fn parse_unknown_root_is_distinguishable() {
         assert_eq!(error.message(), expected_message);
         assert_eq!(error.usage(), None);
         assert_eq!(error.to_string(), expected_message);
+    }
+}
+
+/// Unknown roots print at most one token budget plus a truncation marker,
+/// without splitting a UTF-8 code point.
+#[test]
+fn parse_unknown_root_bounds_diagnostic() {
+    let exact = format!(":{}", "a".repeat(MAX_ACTION_TOKEN_BYTES - 1));
+    let before_multibyte = &exact[..MAX_ACTION_TOKEN_BYTES - 1];
+    for (root, displayed) in [
+        (exact.clone(), exact.clone()),
+        (format!("{exact}{}", "a".repeat(4096)), format!("{exact}…")),
+        (
+            format!("{before_multibyte}éafter"),
+            format!("{before_multibyte}…"),
+        ),
+    ] {
+        let error = email_schema()
+            .parse_line(&root)
+            .expect_err("unknown root must fail");
+        assert_eq!(error.kind(), &ParseErrorKind::UnknownRoot);
+        assert_eq!(
+            error.message(),
+            format!("unknown action root `{displayed}`")
+        );
+        assert_eq!(error.usage(), None);
     }
 }
 

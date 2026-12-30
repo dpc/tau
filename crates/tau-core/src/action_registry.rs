@@ -262,8 +262,7 @@ fn validate_invoke_against_schema(
             reason: "argv does not match raw_line/schema parse".to_owned(),
         });
     }
-    let expected_arguments = parsed_action_arguments(&parsed.named_args);
-    if expected_arguments != invoke.arguments {
+    if !matches_named_arguments(parsed.named_args, &invoke.arguments) {
         return Err(ActionRouteError::InvalidInvocation {
             reason: "typed arguments do not match raw_line/schema parse".to_owned(),
         });
@@ -271,22 +270,30 @@ fn validate_invoke_against_schema(
     Ok(())
 }
 
-fn parsed_action_arguments(
-    args: &std::collections::BTreeMap<String, tau_actions::ParsedArgValue>,
-) -> CborValue {
-    CborValue::Map(
-        args.iter()
-            .map(|(name, value)| {
-                let value = match value {
-                    tau_actions::ParsedArgValue::String(value) => CborValue::Text(value.clone()),
-                    tau_actions::ParsedArgValue::Integer(value) => {
-                        CborValue::Integer((*value).into())
-                    }
-                };
-                (CborValue::Text(name.clone()), value)
-            })
-            .collect(),
-    )
+fn matches_named_arguments(
+    mut expected: BTreeMap<String, tau_actions::ParsedArgValue>,
+    arguments: &CborValue,
+) -> bool {
+    use tau_actions::ParsedArgValue;
+
+    let CborValue::Map(entries) = arguments else {
+        return false;
+    };
+    // Consume each expected key once: map order is irrelevant, but duplicates
+    // cannot substitute for another argument.
+    entries.len() == expected.len()
+        && entries.iter().all(|(key, actual)| {
+            let CborValue::Text(key) = key else {
+                return false;
+            };
+            match (expected.remove(key), actual) {
+                (Some(ParsedArgValue::String(value)), CborValue::Text(actual)) => value == *actual,
+                (Some(ParsedArgValue::Integer(value)), CborValue::Integer(actual)) => {
+                    *actual == value.into()
+                }
+                _ => false,
+            }
+        })
 }
 
 #[cfg(test)]

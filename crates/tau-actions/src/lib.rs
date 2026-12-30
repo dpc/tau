@@ -128,6 +128,7 @@ pub struct ActionArg {
     #[serde(default, skip_serializing_if = "is_false")]
     pub required: bool,
     /// Static completion suggestions for open-ended arguments.
+    /// Integer suggestions must parse as signed 64-bit integers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggestions: Vec<ActionChoice>,
     /// Argument value kind.
@@ -444,6 +445,17 @@ impl SchemaValidator {
             }
             if !arg.suggestions.is_empty() {
                 self.validate_choices(&arg.suggestions, &arg.name, path)?;
+                if matches!(arg.kind, ActionArgKind::Integer)
+                    && let Some(choice) = arg
+                        .suggestions
+                        .iter()
+                        .find(|choice| choice.value.parse::<i64>().is_err())
+                {
+                    return Err(ValidationError::new(format!(
+                        "suggestion `{}` for integer argument `{}` in {path} must be an integer",
+                        choice.value, arg.name
+                    )));
+                }
             }
             match &arg.kind {
                 ActionArgKind::RestString if index + 1 != args.len() => {
@@ -557,9 +569,11 @@ pub fn parse_line(schema: &ActionSchema, line: &str) -> Result<ParsedAction, Par
         ));
     };
     let Some(mut command) = schema.roots.iter().find(|root| root.name == root_token) else {
+        let end = root_token.floor_char_boundary(MAX_ACTION_TOKEN_BYTES);
+        let suffix = if end < root_token.len() { "…" } else { "" };
         return Err(ParseError::new(
             ParseErrorKind::UnknownRoot,
-            format!("unknown action root `{root_token}`"),
+            format!("unknown action root `{}{suffix}`", &root_token[..end]),
             None,
         ));
     };
