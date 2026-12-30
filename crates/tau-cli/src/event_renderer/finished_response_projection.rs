@@ -1,5 +1,9 @@
 //! Stages and atomically publishes selected transcript provider finals.
 
+use std::ops::Range;
+
+use tau_proto::response_trailer::OmittedText;
+
 use super::*;
 use crate::markdown_render::is_markdown_link_to;
 use crate::turn_stats_projection::{
@@ -621,6 +625,12 @@ impl EventRenderer {
             .filter_map(|(index, item)| match item {
                 ContextItem::Message(message) => assistant_text_with_citations(
                     message,
+                    &finished.accepted_trailer_text[finished
+                        .accepted_trailer_text
+                        .partition_point(|cut| cut.item < index)
+                        ..finished
+                            .accepted_trailer_text
+                            .partition_point(|cut| cut.item <= index)],
                     #[cfg(test)]
                     &mut message_concat_allocations,
                 )
@@ -984,6 +994,7 @@ fn cache_estimate_context(
 /// ordinary Markdown links consumed by the existing OSC8-safe renderer.
 pub(super) fn assistant_text_with_citations<'a>(
     message: &'a tau_proto::MessageItem,
+    omissions: &[OmittedText],
     #[cfg(test)] allocations: &mut u64,
 ) -> Option<Cow<'a, str>> {
     let text = assistant_text_from_message_item(
@@ -1013,10 +1024,29 @@ pub(super) fn assistant_text_with_citations<'a>(
     }
     citations.sort_by_key(|(start, end, _, _)| (*start, *end));
     let chars = text.chars().collect::<Vec<_>>();
-    let (valid_citations, invalid_citations): (Vec<_>, Vec<_>) = citations
-        .into_iter()
-        .partition(|(start, end, _, _)| *start < *end && *end <= chars.len());
-    invalid_metadata |= !invalid_citations.is_empty();
+    let cuts = citation_scalar_cuts(message, omissions);
+    let original_len = chars.len()
+        + cuts
+            .last()
+            .map_or(0, |(original, retained)| original.end - retained);
+    let mut valid_citations = Vec::new();
+    for (start, end, url, title) in citations {
+        if start >= end || end > original_len {
+            invalid_metadata = true;
+            continue;
+        }
+        let project = |index| {
+            cuts.get(..cuts.partition_point(|(range, _)| range.start < index))
+                .and_then(|prefix| prefix.last())
+                .map_or(index, |(cut, retained)| {
+                    retained + index.saturating_sub(cut.end)
+                })
+        };
+        let (start, end) = (project(start), project(end));
+        if start < end {
+            valid_citations.push((start, end, url, title));
+        }
+    }
     let overlaps = valid_citations.windows(2).any(|pair| pair[1].0 < pair[0].1);
     if overlaps {
         let mut rendered = text.into_owned();
@@ -1066,6 +1096,47 @@ pub(super) fn assistant_text_with_citations<'a>(
         rendered.push_str("\n\ncitation metadata invalid");
     }
     Some(Cow::Owned(rendered))
+}
+
+/// Resolve original per-part byte cuts to message-wide scalar ranges and
+/// their insertion points in the retained text. The terminal fact carries
+/// cuts sorted by original offset; within a part, earlier cuts shift later
+/// byte offsets into the retained text.
+fn citation_scalar_cuts(
+    message: &tau_proto::MessageItem,
+    omissions: &[OmittedText],
+) -> Vec<(Range<usize>, usize)> {
+    if omissions.is_empty() {
+        return Vec::new();
+    }
+    let mut cuts = Vec::with_capacity(omissions.len());
+    let mut omissions = omissions.iter().peekable();
+    let mut retained = 0;
+    let mut removed_scalars = 0;
+    for (index, part) in message.content.iter().enumerate() {
+        let text = content_part_text(part);
+        let mut cursor = 0;
+        let mut removed_bytes = 0;
+        while let Some(cut) = omissions.next_if(|cut| cut.part == index) {
+            let Some(prefix) = cut
+                .offset
+                .checked_sub(removed_bytes)
+                .and_then(|offset| text.get(cursor..offset))
+            else {
+                // Canonical terminal facts validate omissions before
+                // publication. Do not trust a broken event to index the UI.
+                return Vec::new();
+            };
+            retained += prefix.chars().count();
+            cursor += prefix.len();
+            let start = retained + removed_scalars;
+            removed_scalars += cut.text.chars().count();
+            removed_bytes += cut.text.len();
+            cuts.push((start..retained + removed_scalars, retained));
+        }
+        retained += text[cursor..].chars().count();
+    }
+    cuts
 }
 
 fn push_markdown_link_label(output: &mut String, label: &str) {

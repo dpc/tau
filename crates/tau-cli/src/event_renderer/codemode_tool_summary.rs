@@ -157,31 +157,92 @@ impl EventRenderer {
 
     /// Drop unfinished children when the connection closes, keeping completed
     /// stats.
-    pub(super) fn retire_interrupted_codemode_summaries(&mut self) {
-        for summary in self.transcript.history.codemode_summary_stats.values_mut() {
-            summary.stats.total = summary.stats.completed;
+    pub(super) fn retire_interrupted_codemode_summaries_everywhere(&mut self) {
+        self.retire_interrupted_codemode_summaries();
+        let detached = self
+            .selection
+            .agents_ui_state
+            .iter()
+            .filter(|(_, state)| {
+                state
+                    .transcript
+                    .runtime
+                    .tool_calls
+                    .values()
+                    .any(ToolCallState::is_nested)
+            })
+            .map(|(agent, _)| agent.clone())
+            .collect::<Vec<_>>();
+        for agent in detached {
+            self.with_hidden_agent(agent, |this| {
+                this.retire_interrupted_codemode_summaries();
+                // Detached child rows cannot continue either. Retire them so
+                // switching to full visibility cannot resurrect a live row.
+                let handle = &this.resources.handle;
+                this.transcript.runtime.tool_calls.retain(|_, state| {
+                    if !state.is_nested() {
+                        return true;
+                    }
+                    if let Some(block) = state.block_id {
+                        handle.remove_block(block);
+                    }
+                    false
+                });
+            });
         }
-        self.rerender_codemode_summaries();
+    }
+
+    fn retire_interrupted_codemode_summaries(&mut self) {
+        let mut interrupted = Vec::new();
+        for (&id, summary) in &mut self.transcript.history.codemode_summary_stats {
+            if summary.stats.completed < summary.stats.total {
+                summary.stats.total = summary.stats.completed;
+                interrupted.push(id);
+            }
+        }
+        for id in interrupted {
+            self.update_codemode_summary(id);
+        }
     }
 
     /// Repaint the selected scope after a visibility change.
-    pub(super) fn rerender_codemode_summaries(&self) {
-        for &block_id in self.transcript.history.codemode_summary_stats.keys() {
+    pub(super) fn rerender_codemode_summaries(&mut self) {
+        let mut ids = self
+            .transcript
+            .history
+            .codemode_summary_stats
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        ids.sort_unstable_by_key(|id| id.0);
+        for block_id in ids {
             self.update_codemode_summary(block_id);
         }
     }
 
-    fn update_codemode_summary(&self, block_id: BlockId) {
+    /// Pending nested summaries take the place of their active child rows.
+    pub(super) fn active_codemode_summary_ids(&self) -> impl Iterator<Item = BlockId> + '_ {
+        self.transcript
+            .runtime
+            .active_codemode_summaries
+            .values()
+            .copied()
+    }
+
+    fn update_codemode_summary(&mut self, block_id: BlockId) {
         let visibility = self.tool_visibility(true);
-        let block = if self.presentation.verbose_mode
-            && let Some(summary) = self
-                .transcript
-                .history
-                .codemode_summary_stats
-                .get(&block_id)
+        let Some(summary) = self
+            .transcript
+            .history
+            .codemode_summary_stats
+            .get(&block_id)
+        else {
+            return;
+        };
+        let visible = self.presentation.verbose_mode
             && visibility == summary.mode
-            && summary.stats.total != 0
-        {
+            && summary.stats.total != 0;
+        let block = if visible {
             let mut display = build_tool_summary_display(&summary.stats);
             display.tool_name = "codemode".to_owned();
             display.mark_nested(true);
@@ -193,6 +254,36 @@ impl EventRenderer {
         } else {
             Self::empty_block()
         };
-        self.resources.handle.set_block(block_id, block);
+        let handle = &self.resources.handle;
+        if visible && summary.stats.completed < summary.stats.total {
+            if let Some(active) = self
+                .transcript
+                .runtime
+                .active_codemode_summaries
+                .get(&block_id)
+            {
+                handle.set_block(*active, block);
+            } else {
+                // Keep an empty placeholder at the original history position
+                // until the visible scope settles or the user changes modes.
+                handle.set_block(block_id, Self::empty_block());
+                let active = handle.new_block("codemode-tool-summary-active", block);
+                handle.push_above_active_before_any(active, self.non_tool_activity_anchor_ids());
+                self.transcript
+                    .runtime
+                    .active_codemode_summaries
+                    .insert(block_id, active);
+            }
+        } else {
+            if let Some(active) = self
+                .transcript
+                .runtime
+                .active_codemode_summaries
+                .remove(&block_id)
+            {
+                handle.remove_block(active);
+            }
+            handle.set_block(block_id, block);
+        }
     }
 }

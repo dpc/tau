@@ -575,8 +575,8 @@ fn typed_url_citations_project_links_and_invalid_diagnostic() {
         responses_raw_json: Some("provider replay only".to_owned()),
     };
     let mut allocations = 0;
-    let projected =
-        assistant_text_with_citations(&message, &mut allocations).expect("assistant projection");
+    let projected = assistant_text_with_citations(&message, &[], &mut allocations)
+        .expect("assistant projection");
     assert_eq!(
         projected,
         "α source\n\nSources:\n- [\"\\] hostile](<https://example.com/a)b>)\n- [overlap](<https://overlap.example/>)\n\ncitation metadata invalid"
@@ -620,7 +620,7 @@ fn settled_citations_keep_existing_markdown_links() {
         phase: None,
         responses_raw_json: None,
     };
-    let projected = assistant_text_with_citations(&message, &mut 0).expect("projection");
+    let projected = assistant_text_with_citations(&message, &[], &mut 0).expect("projection");
     let block = crate::markdown_render::markdown_block_with_osc8(
         &crate::tests::cli_test_theme(),
         tau_themes::names::AGENT_RESPONSE,
@@ -677,7 +677,8 @@ fn citation_projection_preserves_canonical_url_authority() {
         responses_raw_json: None,
     };
     let mut allocations = 0;
-    let projected = assistant_text_with_citations(&message, &mut allocations).expect("projection");
+    let projected =
+        assistant_text_with_citations(&message, &[], &mut allocations).expect("projection");
     let destination = projected
         .strip_prefix("[link](")
         .and_then(|value| value.strip_suffix(')'))
@@ -3458,6 +3459,51 @@ fn queued_prompt_projection_drops_huge_unabridged_content() {
     }
 }
 
+/// Tail excerpts preserve the Markdown context of bounded prompts and do not
+/// guess the context of a tail separated from its opening source lines.
+#[test]
+fn queued_prompt_excerpts_keep_contextual_links() {
+    let theme = crate::tests::cli_test_theme();
+    let url = "https://example.test/";
+    let link = format!("[label]({url})");
+    let excerpt = |text| queued_prompt_projection(&theme, true, "○ ".into(), text).last;
+    let fenced = format!("~~~text\ninside a fence\n{link}");
+    let oversized = format!(
+        "~~~text\n{}\n{link}",
+        "界".repeat(QUEUED_PROJECTION_WINDOW_BYTES)
+    );
+    for source in [&fenced, &oversized] {
+        let last = excerpt(source);
+        let literal = last
+            .spans()
+            .iter()
+            .map(|span| span.text.as_str())
+            .collect::<String>();
+        assert_eq!(literal, link);
+        assert!(last.spans().iter().all(|span| span.hyperlink.is_none()));
+    }
+    let ordinary = format!("normal prose\nsecond line\n{link}");
+    let last = excerpt(&ordinary);
+    assert_eq!(last.spans()[0].text, "label");
+    assert_eq!(last.spans()[0].hyperlink.as_deref(), Some(url));
+
+    let table = format!("| {link} | Heading |\n| --- | --- |\n| Body | {link} |");
+    let table = queued_prompt_projection(&theme, true, "○ ".into(), &table);
+    for line in [table.first, table.last] {
+        let links = line
+            .spans()
+            .iter()
+            .filter_map(|span| {
+                span.hyperlink
+                    .as_deref()
+                    .map(|url| (span.text.as_str(), url))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(links, [("label", url)]);
+        assert!(line.spans().iter().all(|span| span.table.is_none()));
+    }
+}
+
 /// Queued prompt text and the synthetic queue-state annotation must retain
 /// independent semantic styles in both verbose and compact projections.
 #[test]
@@ -4597,7 +4643,7 @@ fn typed_internal_notice_classifications_resolve_italic_style() {
         ),
         (
             "timer wakeup",
-            renderer.timer_wakeup_block("review", Some("Timer `review` fired."), None),
+            renderer.timer_wakeup_block(Some("review"), Some("Timer `review` fired."), None),
         ),
     ];
 
@@ -5506,7 +5552,7 @@ fn verbose_notification_payload_styles_are_independent() {
             Color::Green,
         ),
         (
-            renderer.timer_wakeup_block("reminder", Some(payload), None),
+            renderer.timer_wakeup_block(Some("reminder"), Some(payload), None),
             Color::Yellow,
         ),
     ] {

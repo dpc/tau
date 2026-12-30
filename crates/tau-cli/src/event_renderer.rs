@@ -473,8 +473,8 @@ enum InternalPromptProjection {
     },
     /// A typed timer wakeup.
     TimerWakeup {
-        /// Stable timer identifier.
-        timer_id: String,
+        /// Stable timer identifier, if present in the correlation ID.
+        timer_id: Option<String>,
         /// Optional canonical wakeup text.
         text: Option<String>,
         /// Original extension content, when retained by the harness.
@@ -4333,7 +4333,7 @@ impl EventRenderer {
             }
         }
         self.finish_prompt_tool_summary();
-        self.retire_interrupted_codemode_summaries();
+        self.retire_interrupted_codemode_summaries_everywhere();
         self.transcript.runtime.tool_calls.clear();
         for state in self.transcript.runtime.native_tool_calls.values() {
             if let Some(block_id) = state.block_id {
@@ -8111,6 +8111,7 @@ impl EventRenderer {
                 .values()
                 .filter_map(|state| state.block_id),
         );
+        anchors.extend(self.active_codemode_summary_ids());
         anchors
     }
 

@@ -630,6 +630,115 @@ fn codemode_tool_summary_groups_turns_and_prompts_from_retained_events() {
     assert_eq!(text.matches("First final answer").count(), 1, "{text}");
 }
 
+/// Pending children outlive exec and stay below a streaming answer. On
+/// completion or disconnect, the selected summary returns to its history
+/// position with only settled counts.
+#[test]
+fn pending_codemode_summary_stays_pinned_until_settlement_or_disconnect() {
+    for (mode, interrupt) in [("summarize-turn", false), ("summarize-prompt", true)] {
+        let (_term, handle, vt) = setup(80, 9);
+        let mut renderer = EventRenderer::new(
+            handle.clone(),
+            tau_cli_term::CompletionData::new(),
+            cli_test_theme(),
+        );
+        renderer.switch_agent(agent_id("main"));
+        renderer.apply_setting("show-tools", "off");
+        renderer.apply_setting("show-codemode-tools", mode);
+        let result = |id: &str, tool_name: &str| {
+            Event::ToolResultDisplay(tau_proto::ToolResultDisplay {
+                call_id: id.into(),
+                tool_name: tau_proto::ToolName::new(tool_name),
+                tool_type: tau_proto::ToolType::Function,
+                kind: tau_proto::ToolResultKind::Final,
+                display: None,
+                originator: tau_proto::PromptOriginator::User,
+            })
+        };
+        for (id, name) in [
+            ("parent", "exec"),
+            ("settled-child", "nested_reader"),
+            ("pending-child", "nested_reader"),
+        ] {
+            let mut event = tool_started(id, name, CborValue::Null);
+            let Event::ToolStarted(start) = &mut event else {
+                unreachable!()
+            };
+            start.agent_id = agent_id("main");
+            start.parent_call_id = (id != "parent").then(|| "parent".into());
+            renderer.handle(&event);
+        }
+        renderer.handle(&result("settled-child", "nested_reader"));
+        renderer.handle(&result("parent", "exec"));
+        renderer.handle(&Event::AgentPromptCreated(agent_prompt_created(
+            "stream-with-child",
+            "s1",
+        )));
+        let long = (0..20)
+            .map(|i| format!("streaming line {i}\n"))
+            .collect::<String>();
+        renderer.handle(&Event::ProviderResponseUpdated(
+            provider_response_delta_update(
+                test_agent_prompt_id("stream-with-child"),
+                long,
+                None,
+                tau_proto::PromptOriginator::User,
+            ),
+        ));
+        let assert_pinned = || {
+            sync(&handle);
+            let text = vt.screen_text(80).join("\n");
+            assert_eq!(text.matches("codemode 1/2").count(), 1, "{mode}: {text}");
+            assert!(
+                text.find("streaming line").expect("streamed answer")
+                    < text.find("codemode 1/2").expect("pinned summary"),
+                "{mode}: {text}",
+            );
+            assert!(!text.contains("nested_reader"), "{text}");
+        };
+        assert_pinned();
+        renderer.apply_setting("show-codemode-tools", "full");
+        sync(&handle);
+        assert!(!vt.screen_contains(80, "codemode 1/2"));
+        assert!(vt.screen_contains(80, "nested_reader"));
+        renderer.apply_setting("show-codemode-tools", mode);
+        assert_pinned();
+
+        renderer.handle(&Event::ProviderResponseFinished(finished_response(
+            "stream-with-child",
+            vec![assistant_message_item("Settled response")],
+        )));
+        if interrupt {
+            renderer.switch_agent(agent_id("other"));
+            renderer.handle_disconnect(None);
+            renderer.switch_agent(agent_id("main"));
+        } else {
+            renderer.handle(&result("pending-child", "nested_reader"));
+        }
+        sync(&handle);
+        let text = vt.screen_text(80).join("\n");
+        let settled = if interrupt {
+            "codemode 1/1"
+        } else {
+            "codemode 2/2"
+        };
+        assert_eq!(text.matches(settled).count(), 1, "{mode}: {text}");
+        assert!(
+            text.find(settled).expect("retained summary")
+                < text.find("Settled response").expect("settled response"),
+            "{mode}: {text}",
+        );
+        assert!(!text.contains("codemode 1/2"), "{text}");
+        if interrupt {
+            renderer.apply_setting("show-codemode-tools", "full");
+            sync(&handle);
+            let text = vt.screen_text(80).join("\n");
+            assert_eq!(text.matches("nested_reader").count(), 1, "{text}");
+            assert!(!text.contains("nested_reader …"), "{text}");
+        }
+    }
+}
+
 /// Aggregates the producer's result severity for ordinary and nested calls.
 #[test]
 fn tool_summaries_count_terminal_severity() {

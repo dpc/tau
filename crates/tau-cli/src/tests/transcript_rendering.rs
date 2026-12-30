@@ -5104,6 +5104,191 @@ fn timer_wakeup_prompt_steered_renders_visible_marker() {
     assert!(!vt.screen_contains(100, "woke this agent: Timer `wake` fired"));
 }
 
+/// Typed timer provenance hides the wakeup in compact mode even when the
+/// producer supplied no timer correlation ID.
+#[test]
+fn typed_timer_wakeup_does_not_require_a_correlated_timer_name() {
+    for (steered, ctx_id) in [
+        (false, None),
+        (false, Some("external-context")),
+        (true, None),
+        (true, Some("external-context")),
+    ] {
+        let (_term, handle, vt) = setup(100, 24);
+        let mut renderer = EventRenderer::new(
+            handle.clone(),
+            tau_cli_term::CompletionData::new(),
+            cli_test_theme(),
+        );
+        renderer.toggle_verbose_mode();
+        let agent_id = agent_id("main");
+        let content = tau_proto::InternalPromptContent::Notice(tau_proto::ContextNotice::builder(
+            "check the garden",
+        ));
+        let text = content.render();
+        let submission_source = tau_proto::PromptSubmissionSource::Extension {
+            timer_fired: true,
+            name: tau_proto::ExtensionName::parse("utils").expect("valid extension name"),
+        };
+        let event = if steered {
+            Event::AgentPromptSteered(AgentPromptSteered {
+                internal_content: Some(content),
+                delayed: false,
+                self_compaction_terminal: None,
+                inference_activation: false,
+                submission_source,
+                agent_id,
+                text,
+                trusted_internal_spans: Vec::new(),
+                message_class: tau_proto::PromptMessageClass::Internal,
+                internal_kind: None,
+                ctx_id: ctx_id.map(str::to_owned),
+            })
+        } else {
+            Event::AgentPromptSubmitted(AgentPromptSubmitted {
+                internal_content: Some(content),
+                delayed: false,
+                inference_activation: false,
+                submission_source,
+                agent_id,
+                text,
+                trusted_internal_spans: Vec::new(),
+                message_class: tau_proto::PromptMessageClass::Internal,
+                internal_kind: None,
+                originator: tau_proto::PromptOriginator::User,
+                display_name: None,
+                ctx_id: ctx_id.map(str::to_owned),
+            })
+        };
+        renderer.handle(&event);
+        sync(&handle);
+        for hidden in ["Timer", "check the garden", "External"] {
+            assert!(
+                !vt.screen_contains(100, hidden),
+                "steered={steered} {ctx_id:?}"
+            );
+        }
+        renderer.toggle_verbose_mode();
+        sync(&handle);
+        assert!(vt.screen_contains(100, "Timer woke this agent:"));
+        assert!(vt.screen_contains(100, "check the garden"));
+        for hidden in ["External", "external-context", "<notice"] {
+            assert!(!vt.screen_contains(100, hidden));
+        }
+    }
+}
+
+/// Final rendering interprets citations in the provider's original Unicode
+/// scalar coordinates, even when accepted trailers span text parts.
+#[test]
+fn finished_citations_project_through_accepted_trailer_cuts() {
+    use tau_proto::response_trailer::OmittedText;
+    use tau_proto::{ContentPart, UrlCitation};
+
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    renderer.set_osc8_links(false);
+    let mut last = assistant_message_item("α Source");
+    let ContextItem::Message(message) = &mut last else {
+        unreachable!()
+    };
+    let trailer = "\ntau-status: done - 終";
+    let second_trailer = "\ntau-request-attention: later";
+    message.content.extend([
+        ContentPart::Text {
+            text: " β Next".into(),
+        },
+        ContentPart::Text {
+            text: " γ End".into(),
+        },
+    ]);
+    let start = 2;
+    let first_cut = "α Source".chars().count() as u32;
+    let after_cut = first_cut + trailer.chars().count() as u32;
+    let second_cut = after_cut + " β Next".chars().count() as u32;
+    let after_second = second_cut + second_trailer.chars().count() as u32;
+    let citations = [
+        (start, first_cut + 1, "https://first.example/"),
+        (first_cut + 1, after_cut, "https://removed.example/"),
+        (after_cut + 1, second_cut, "https://second.example/"),
+        (after_second + 1, after_second + 6, "https://third.example/"),
+    ];
+    for (start, end, url) in citations {
+        message.content.push(ContentPart::UrlCitation {
+            citation: UrlCitation::try_new(start, end, url, "").expect("citation"),
+        });
+    }
+    let mut finished = finished_response(
+        "citation-trailers",
+        vec![assistant_message_item("Earlier item"), last],
+    );
+    let trailer_body = trailer.strip_prefix('\n').expect("leading newline");
+    finished.accepted_trailer_text = vec![
+        OmittedText {
+            item: 1,
+            part: 0,
+            offset: "α Source".len(),
+            text: "\n".into(),
+        },
+        OmittedText {
+            item: 1,
+            part: 1,
+            offset: 0,
+            text: trailer_body.into(),
+        },
+        OmittedText {
+            item: 1,
+            part: 1,
+            offset: trailer_body.len() + " β Next".len(),
+            text: second_trailer.into(),
+        },
+    ];
+    let terminal = |finished| Event::ProviderResponseFinished(finished);
+    renderer.handle(&terminal(finished.clone()));
+    sync(&handle);
+    for visible in [
+        "Source (https://first.example/)",
+        "β Next (https://second.example/)",
+        "γ End (https://third.example/)",
+    ] {
+        assert!(
+            vt.screen_contains(100, visible),
+            "{:?}",
+            vt.screen_text(100)
+        );
+    }
+    for hidden in [
+        "tau-status",
+        "tau-request-attention",
+        "removed.example",
+        "citation metadata invalid",
+    ] {
+        assert!(!vt.screen_contains(100, hidden));
+    }
+
+    let ContextItem::Message(message) = &mut finished.output_items[1] else {
+        unreachable!()
+    };
+    message.content.push(ContentPart::UrlCitation {
+        citation: UrlCitation::try_new(
+            after_second + 5,
+            after_second + 7,
+            "https://invalid.example/",
+            "",
+        )
+        .expect("ranges are checked against the message"),
+    });
+    finished.agent_prompt_id = test_agent_prompt_id("citation-trailers-invalid");
+    renderer.handle(&terminal(finished));
+    sync(&handle);
+    assert!(vt.screen_contains(100, "citation metadata invalid"));
+    assert!(!vt.screen_contains(100, "invalid.example"));
+}
+
 /// Timer presentation removes only the known outer notice, keeps literal body
 /// markup and historical raw events, and never interprets ordinary user text.
 #[test]

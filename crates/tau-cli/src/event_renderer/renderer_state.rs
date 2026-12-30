@@ -221,6 +221,8 @@ pub(super) struct TranscriptRuntimeState {
     pub(super) accepted_submission_block: Option<tau_cli_term::BlockId>,
     /// Tool-call lifecycle records.
     pub(super) tool_calls: HashMap<tau_proto::ToolCallId, ToolCallState>,
+    /// Active nested summary copies, indexed by their retained history blocks.
+    pub(super) active_codemode_summaries: HashMap<tau_cli_term::BlockId, tau_cli_term::BlockId>,
     /// Transient provider-native tool rows keyed by prompt and provider call
     /// id.
     pub(super) native_tool_calls: HashMap<(tau_proto::AgentPromptId, String), ToolCallState>,

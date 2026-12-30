@@ -97,7 +97,7 @@ impl EventRenderer {
                 timer_id,
                 text,
                 content,
-            } => self.timer_wakeup_block(timer_id, text.as_deref(), content.as_ref()),
+            } => self.timer_wakeup_block(timer_id.as_deref(), text.as_deref(), content.as_ref()),
         }
     }
 
@@ -109,13 +109,24 @@ impl EventRenderer {
     /// Renders one typed timer wakeup from its semantic payload fields.
     pub(super) fn timer_wakeup_block(
         &self,
-        timer_id: &str,
+        timer_id: Option<&str>,
         text: Option<&str>,
         content: Option<&tau_proto::InternalPromptContent>,
     ) -> tau_cli_term::StyledBlock {
-        self.internal_notice_block(match content {
-            Some(content) => timer_body_summary(timer_id, content.ui_body()),
-            None => timer_wakeup_summary(timer_id, text),
+        self.internal_notice_block(match (timer_id, content) {
+            (Some(timer_id), Some(content)) => timer_body_summary(timer_id, content.ui_body()),
+            (Some(timer_id), None) => timer_wakeup_summary(timer_id, text),
+            (None, content) => {
+                let body = content
+                    .map(|content| content.ui_body().as_str())
+                    .or(text)
+                    .unwrap_or_default();
+                if body.is_empty() {
+                    "Timer woke this agent".to_owned()
+                } else {
+                    format!("Timer woke this agent:\n{body}")
+                }
+            }
         })
     }
 
@@ -133,22 +144,19 @@ impl EventRenderer {
             content,
             Some(tau_proto::InternalPromptContent::CapturedTurn(_))
         ) || !message_class.is_internal()
-            || !matches!(
-                submission_source,
-                tau_proto::PromptSubmissionSource::HarnessInternal
-                    | tau_proto::PromptSubmissionSource::Extension {
-                        timer_fired: true,
-                        ..
-                    }
-            )
         {
             return false;
         }
-        let Some((timer_id, _fire_count)) = timer_wakeup_ctx(ctx_id) else {
-            return false;
-        };
+        let timer_id = timer_wakeup_ctx(ctx_id).map(|(id, _)| id);
+        match submission_source {
+            tau_proto::PromptSubmissionSource::Extension {
+                timer_fired: true, ..
+            } => {}
+            tau_proto::PromptSubmissionSource::HarnessInternal if timer_id.is_some() => {}
+            _ => return false,
+        }
         let projection = InternalPromptProjection::TimerWakeup {
-            timer_id: timer_id.to_owned(),
+            timer_id: timer_id.map(str::to_owned),
             text: text.map(str::to_owned),
             content: content.cloned(),
         };
@@ -288,17 +296,31 @@ pub(super) fn queued_prompt_projection(
         )
         .content
     };
-    let unabridged = (text.len() <= QUEUED_PROJECTION_WINDOW_BYTES).then(|| {
+    let (first, last, unabridged) = if text.len() <= QUEUED_PROJECTION_WINDOW_BYTES {
         let mut prompt = styled_prompt(text);
+        let first = queued_styled_line(&prompt, false);
+        let last = queued_styled_line(&prompt, true);
         for span in queued_marker(theme, osc8_links).spans() {
             prompt.push(span.clone());
         }
-        prompt
-    });
+        (first, last, Some(prompt))
+    } else {
+        let literal = |value: &str| {
+            tau_cli_term::resolve::themed_block(theme, tau_themes::names::USER_PROMPT_QUEUED, value)
+                .content
+        };
+        let first = bounded_queued_line_start(text);
+        let first = if text[first.len()..].starts_with(['\r', '\n']) {
+            styled_prompt(first)
+        } else {
+            literal(first)
+        };
+        (first, literal(bounded_queued_line_end(text)), None)
+    };
     tau_cli_term::TwoLineElision {
         prefix,
-        first: styled_prompt(bounded_queued_line_start(text)),
-        last: styled_prompt(bounded_queued_line_end(text)),
+        first,
+        last,
         first_omissions: vec![styled_prompt("   ┄"), styled_prompt("┄")],
         last_omissions: vec![styled_prompt("┄ "), styled_prompt("┄")],
         labels: vec![
@@ -308,6 +330,36 @@ pub(super) fn queued_prompt_projection(
         ],
         unabridged,
     }
+}
+
+/// Takes a single logical line without reparsing spans outside their Markdown
+/// context, or letting a multi-line table expand inside the elision.
+fn queued_styled_line(text: &tau_cli_term::StyledText, last: bool) -> tau_cli_term::StyledText {
+    let mut line = Vec::new();
+    for span in text.spans().iter().flat_map(|span| {
+        span.table.as_ref().map_or_else(
+            || std::slice::from_ref(span),
+            |table| table.fallback.spans(),
+        )
+    }) {
+        let mut span = span.clone();
+        if last {
+            if let Some(newline) = span.text.rfind(['\r', '\n']) {
+                line.clear();
+                span.text.drain(..=newline);
+            }
+        } else if let Some(newline) = span.text.find(['\r', '\n']) {
+            span.text.truncate(newline);
+            if !span.text.is_empty() {
+                line.push(span);
+            }
+            break;
+        }
+        if !span.text.is_empty() {
+            line.push(span);
+        }
+    }
+    line.into()
 }
 
 /// Parses the timer id and occurrence count from a wakeup context id.
