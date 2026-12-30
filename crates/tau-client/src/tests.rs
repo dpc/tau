@@ -5699,3 +5699,4 @@ fn local_input_observation_path_selector_cannot_be_reused() {
 
 mod checked_pin;
 mod startup;
+mod writer_failures;

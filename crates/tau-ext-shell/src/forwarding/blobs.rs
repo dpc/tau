@@ -193,7 +193,12 @@ impl Router {
         let session = self.session.clone().ok_or(BlobError::Unavailable)?;
         let id = client
             .start_request(session.clone(), op)
-            .map_err(|_| BlobError::Unavailable)?;
+            .map_err(|error| match error {
+                // BlobClient checks the complete frame bound before admission,
+                // so Overloaded here means the FIFO refused to enqueue the RPC.
+                ClientError::Overloaded => BlobError::Busy,
+                _ => BlobError::Unavailable,
+            })?;
         let (tx, rx) = mpsc::channel();
         self.pending.insert(
             id,
@@ -254,3 +259,6 @@ fn serve(socket: &UnixStream, router: &Mutex<Router>, generation: &Arc<()>, clie
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

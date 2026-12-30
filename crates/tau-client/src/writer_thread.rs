@@ -228,23 +228,18 @@ where
         let shutdown = matches!(&command, WriterCommand::Shutdown(_));
         let result = match command {
             WriterCommand::Send(mut output, ack) => {
-                let result = write_output(&mut writer, &mut output);
-                let _ = ack.send(result.as_ref().copied().map_err(clone_error));
-                result.and_then(|()| drain_detached_batch(&mut writer, &receiver.detached))
+                acknowledge(write_output(&mut writer, &mut output), ack, || Ok(()))
+                    .and_then(|()| drain_detached_batch(&mut writer, &receiver.detached))
             }
             WriterCommand::SendReady(mut output, ack, commit) => {
                 // The caller does not wait for writer progress after enqueue
                 // and before resolving this handoff.
                 let result = if commit.recv().is_ok() {
-                    let result = write_output(&mut writer, &mut output);
                     // Runtime commands can already be queued behind Ready.
                     // Activate before acknowledging, without waiting to drain.
-                    let ack_result = match &result {
-                        Ok(()) => receiver.detached.activate(),
-                        Err(error) => Err(clone_error(error)),
-                    };
-                    let _ = ack.send(ack_result);
-                    result
+                    acknowledge(write_output(&mut writer, &mut output), ack, || {
+                        receiver.detached.activate()
+                    })
                 } else {
                     // A detached wake may have coalesced with the cancelled
                     // Ready.
@@ -258,29 +253,87 @@ where
             WriterCommand::SendAfterDetached(mut output, ack) => {
                 let result = drain_detached_batch(&mut writer, &receiver.detached)
                     .and_then(|()| write_output(&mut writer, &mut output));
-                let ack_result = result.as_ref().copied().map_err(clone_error);
-                let _ = ack.send(ack_result);
-                result
+                acknowledge(result, ack, || Ok(()))
             }
             WriterCommand::Shutdown(ack) => {
                 receiver.detached.close();
                 let result = drain_detached_all(&mut writer, &receiver.detached)
-                    .and_then(|()| writer.flush().map_err(ClientError::from));
-                let ack_result = result.as_ref().copied().map_err(clone_error);
-                let _ = ack.send(ack_result);
-                result
+                    .and_then(|()| writer.flush().map_err(WriteFailure::Flush));
+                acknowledge(result, ack, || Ok(()))
             }
         };
         if let Err(error) = result {
             receiver.detached.close();
-            return Err(error);
+            return Err(error.into());
         }
         if shutdown {
             return Ok(());
         }
     }
     receiver.detached.close();
-    drain_detached_all(&mut writer, &receiver.detached)
+    drain_detached_all(&mut writer, &receiver.detached).map_err(Into::into)
+}
+
+/// Failures produced by writing to the protocol transport.
+enum WriteFailure {
+    Encode(tau_proto::EncodeError),
+    Flush(std::io::Error),
+}
+
+impl From<WriteFailure> for ClientError {
+    fn from(error: WriteFailure) -> Self {
+        match error {
+            WriteFailure::Encode(error) => Self::Encode(error),
+            WriteFailure::Flush(error) => Self::Io(error),
+        }
+    }
+}
+
+/// Give the caller the original failure, retaining a typed report for the
+/// writer exit. A successful write can still have a separate Ready gate result.
+fn acknowledge(
+    result: Result<(), WriteFailure>,
+    ack: mpsc::Sender<ClientResult<()>>,
+    on_written: impl FnOnce() -> ClientResult<()>,
+) -> Result<(), WriteFailure> {
+    match result {
+        Ok(()) => {
+            let _ = ack.send(on_written());
+            Ok(())
+        }
+        Err(error) => {
+            use tau_proto::EncodeError;
+
+            let report = match &error {
+                WriteFailure::Encode(EncodeError::Io(error)) => {
+                    WriteFailure::Encode(EncodeError::Io(copy_io_report(error)))
+                }
+                WriteFailure::Encode(EncodeError::Value(message)) => {
+                    WriteFailure::Encode(EncodeError::Value(message.clone()))
+                }
+                WriteFailure::Flush(error) => WriteFailure::Flush(copy_io_report(error)),
+            };
+            match ack.send(Err(error.into())) {
+                Ok(()) => Err(report),
+                // The caller is gone, so no copy is needed. Keep the original
+                // source for whoever joins the writer.
+                Err(mpsc::SendError(Err(ClientError::Encode(error)))) => {
+                    Err(WriteFailure::Encode(error))
+                }
+                Err(mpsc::SendError(Err(ClientError::Io(error)))) => {
+                    Err(WriteFailure::Flush(error))
+                }
+                Err(_) => Err(report),
+            }
+        }
+    }
+}
+
+fn copy_io_report(error: &std::io::Error) -> std::io::Error {
+    match error.raw_os_error() {
+        Some(code) => std::io::Error::from_raw_os_error(code),
+        None => std::io::Error::new(error.kind(), error.to_string()),
+    }
 }
 
 /// Drains one captured FIFO batch so command handling cannot starve under
@@ -288,7 +341,7 @@ where
 fn drain_detached_batch<W>(
     writer: &mut tau_proto::PeerOutputWriter<W>,
     detached: &DetachedOutput,
-) -> ClientResult<()>
+) -> Result<(), WriteFailure>
 where
     W: Write,
 {
@@ -308,7 +361,7 @@ where
 fn drain_detached_all<W>(
     writer: &mut tau_proto::PeerOutputWriter<W>,
     detached: &DetachedOutput,
-) -> ClientResult<()>
+) -> Result<(), WriteFailure>
 where
     W: Write,
 {
@@ -322,7 +375,7 @@ where
 fn write_output<W>(
     writer: &mut tau_proto::PeerOutputWriter<W>,
     output: &mut PeerOutput,
-) -> ClientResult<()>
+) -> Result<(), WriteFailure>
 where
     W: Write,
 {
@@ -330,14 +383,14 @@ where
     let encode_started = output.phase_start();
     let encode_result = writer
         .write_message(output.message())
-        .map_err(ClientError::from);
+        .map_err(WriteFailure::Encode);
     let encode_elapsed = encode_started.map_or(Duration::ZERO, |started| started.elapsed());
     if let Err(error) = encode_result {
         output.finish_output_cost(encode_elapsed, Duration::ZERO, "encode_failed");
         return Err(error);
     }
     let flush_started = output.phase_start();
-    let flush_result = writer.flush().map_err(ClientError::from);
+    let flush_result = writer.flush().map_err(WriteFailure::Flush);
     let flush_elapsed = flush_started.map_or(Duration::ZERO, |started| started.elapsed());
     output.finish_output_cost(
         encode_elapsed,
@@ -349,8 +402,4 @@ where
         },
     );
     flush_result
-}
-
-fn clone_error(error: &ClientError) -> ClientError {
-    ClientError::handler(error.to_string())
 }

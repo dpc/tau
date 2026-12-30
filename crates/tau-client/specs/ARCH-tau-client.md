@@ -179,10 +179,11 @@ Outbound frames go through a writer thread owned by `TauExtensionRunner`.
 waits for each frame to be encoded and flushed before returning. During initial
 Configure dispatch, capability declarations return after entering the startup
 buffer; the runner later reports their encode/flush failure while draining that
-buffer before `Ready`. A closed or panicked
-writer is reported as `ClientError`. Detached enqueue helpers are also available
-for background workers that must not block the protocol reader on output
-backpressure. Detached output enters one shared FIFO without blocking on the
+buffer before `Ready`. A protocol encode or flush failure reaches the
+acknowledged caller as `Encode` or `Io`, respectively, and stops the writer.
+A closed or panicked writer is reported as `ClientError`. Detached enqueue
+helpers are also available for background workers that must not block the
+protocol reader on output backpressure. Detached output enters one shared FIFO without blocking on the
 one-item writer notification/command transport. The FIFO retains at most 64
 frames and 8 MiB of aggregate measured encoded bytes across startup and runtime;
 exhaustion returns `Overloaded`. Every frame, including synchronous and
