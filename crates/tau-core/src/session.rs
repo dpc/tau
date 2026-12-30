@@ -2253,7 +2253,22 @@ impl AgentTree {
         })
     }
 
-    /// Whether this inference directly resumed a successful compaction whose
+    /// Only the first dispatch checkpoints the transaction. Ordinary retries
+    /// and interruption recovery retain that dispatch as their episode root.
+    fn episode_compaction_id<'a>(
+        &'a self,
+        dispatch: &'a InferenceDispatchFold,
+    ) -> Option<&'a tau_proto::CompactionTransactionId> {
+        dispatch.checkpoint.transaction_id.as_ref().or_else(|| {
+            self.inference_dispatches
+                .get(&dispatch.retry_episode_id)?
+                .checkpoint
+                .transaction_id
+                .as_ref()
+        })
+    }
+
+    /// Whether this inference episode resumed a successful compaction whose
     /// accepted replacement grew. The durable transaction link confines this
     /// fact to its own model and execution; unknown historical size is not
     /// growth.
@@ -2262,7 +2277,7 @@ impl AgentTree {
         let Some(dispatch) = self.inference_dispatches.get(prompt_id) else {
             return false;
         };
-        let Some(id) = &dispatch.checkpoint.transaction_id else {
+        let Some(id) = self.episode_compaction_id(dispatch) else {
             return false;
         };
         self.compaction_transactions.get(id).is_some_and(|transaction| {
@@ -2276,7 +2291,7 @@ impl AgentTree {
     }
 
     /// Matches only the failed ordinary input that authorized the successful
-    /// compaction behind this checkpoint, including strict-prefix retreats.
+    /// compaction behind this episode, including strict-prefix retreats.
     pub fn repeats_oversized_delivery(
         &self,
         prompt: &tau_proto::AgentPromptId,
@@ -2285,7 +2300,7 @@ impl AgentTree {
         let Some(id) = self
             .inference_dispatches
             .get(prompt)
-            .and_then(|dispatch| dispatch.checkpoint.transaction_id.as_ref())
+            .and_then(|dispatch| self.episode_compaction_id(dispatch))
         else {
             return false;
         };

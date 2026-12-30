@@ -236,7 +236,7 @@ fn oversized_delivery_recurrence_compares_input_not_size_or_attempt_id() {
     for changed in [false, true] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("harness");
-        let (_, mut first) = recoverable_oversized_prompt(&mut h);
+        let (cid, mut first) = recoverable_oversized_prompt(&mut h);
         release_prompt(&mut h, first.clone());
         let parked = |h: &Harness| match &h
             .runtime_io
@@ -263,6 +263,15 @@ fn oversized_delivery_recurrence_compares_input_not_size_or_attempt_id() {
         .expect("summary");
         let resumed = parked(&h);
         assert_eq!(resumed.operation, tau_proto::PromptOperation::Inference);
+        release_prompt(&mut h, resumed.clone());
+        super::dispatch::provider_retry::fail_transport(
+            &mut h,
+            resumed.agent_id.clone(),
+            &resumed.agent_prompt_id,
+        );
+        super::dispatch::provider_retry::make_retry_due(&mut h, &cid);
+        let retry = parked(&h);
+        assert_ne!(retry.agent_prompt_id, resumed.agent_prompt_id);
         let records = h
             .session_runtime
             .agent_store
@@ -289,6 +298,8 @@ fn oversized_delivery_recurrence_compares_input_not_size_or_attempt_id() {
             panic!("missing local proof")
         };
         assert!(cold.repeats_oversized_delivery(&resumed.agent_prompt_id, digest));
+        assert!(cold.repeats_oversized_delivery(&retry.agent_prompt_id, digest));
+        assert!(!cold.repeats_oversized_delivery(&first.agent_prompt_id, digest));
         #[derive(serde::Deserialize)]
         struct LegacyTerminal {
             recovery_disposition: String,
@@ -298,7 +309,7 @@ fn oversized_delivery_recurrence_compares_input_not_size_or_attempt_id() {
         )
         .expect("older reader");
         assert_eq!(old.recovery_disposition, "reactive_compaction_planned");
-        first.agent_prompt_id = resumed.agent_prompt_id.clone();
+        first.agent_prompt_id = retry.agent_prompt_id.clone();
         if changed {
             first.system_prompt.replace_range(0..1, "Z");
         }
@@ -313,7 +324,7 @@ fn oversized_delivery_recurrence_compares_input_not_size_or_attempt_id() {
         );
         if !changed {
             assert!(events.iter().any(|e| matches!(e, Event::ProviderResponseFinished(r)
-                if r.agent_prompt_id == resumed.agent_prompt_id && r.error.as_deref().is_some_and(|s| s.contains("unchanged")))));
+                if r.agent_prompt_id == retry.agent_prompt_id && r.error.as_deref().is_some_and(|s| s.contains("unchanged")))));
         }
     }
 }

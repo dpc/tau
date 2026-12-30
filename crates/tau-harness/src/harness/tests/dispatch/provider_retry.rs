@@ -49,6 +49,13 @@ fn cold_unknown_ordinary_post_compaction_retry_owns_its_checkpoint() {
         .successor_agent_prompt_id
         .clone();
     make_retry_due(&mut h, &cid);
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(id.as_str())
+        .expect("tree");
+    assert!(tree.preceding_compaction_grew(&retry));
+    assert!(!tree.preceding_compaction_grew(&read_nth_prompt_created(&h, 0).agent_prompt_id));
     let mut restored = crash_and_restart(h, temp.path(), &id);
     assert_eq!(
         event_log_count(
@@ -64,6 +71,39 @@ fn cold_unknown_ordinary_post_compaction_retry_owns_its_checkpoint() {
     let fresh = read_nth_prompt_created(&restored, 0);
     assert_ne!(fresh.agent_prompt_id, source);
     assert_ne!(fresh.agent_prompt_id, retry);
+    // Restart deliberately changed the selected model. Restore eligibility
+    // so only the growth guard can prevent another reactive compaction.
+    restored
+        .agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .identity
+        .model_override = Some("test/model".into());
+    restored
+        .provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model")
+        .supports_standalone_compaction = true;
+    restored
+        .handle_provider_response_finished(context_overflow_response(&fresh))
+        .expect("renewed capacity rejection");
+    assert_eq!(
+        event_log_count(&restored, |e| matches!(e,
+            Event::ProviderResponseFinished(r) if r.agent_prompt_id == fresh.agent_prompt_id
+                && r.recovery_disposition == tau_proto::ContextRecoveryDisposition::CompactionGrowthStopped
+        )),
+        1
+    );
+    let records = restored
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(id.as_str())
+        .expect("journal");
+    let cold = tau_core::AgentTree::from_events(id, &records);
+    assert!(cold.preceding_compaction_grew(&fresh.agent_prompt_id));
     restored.shutdown().expect("shutdown");
 }
 
@@ -423,12 +463,14 @@ fn active_attempt_fixture(
         h.handle_provider_response_finished(context_overflow_response(&initial))
             .expect("reactive rejection");
         let compact = read_nth_prompt_created(&h, 1);
-        h.handle_provider_response_finished(provider_text_response(
-            &compact.agent_prompt_id,
-            compact.agent_id,
-            "summary",
-        ))
-        .expect("compact replacement");
+        let mut summary =
+            provider_text_response(&compact.agent_prompt_id, compact.agent_id, "summary");
+        summary.compaction_input_bytes = Some(tau_proto::CompactionInputBytes {
+            before: 100,
+            after: 101,
+        });
+        h.handle_provider_response_finished(summary)
+            .expect("compact replacement");
         prompt = read_nth_prompt_created(&h, 2).agent_prompt_id;
         observer.assert_start(&prompt, true);
     }
