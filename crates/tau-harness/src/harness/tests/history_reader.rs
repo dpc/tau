@@ -399,6 +399,100 @@ fn main_resolution_releases_live_only_subscription() {
     h.shutdown().expect("shutdown");
 }
 
+/// Tool withdrawal during membership publication does not undo main binding,
+/// but the original requester must be told that main is unavailable.
+#[test]
+fn main_commit_notifies_original_ui_when_required_tool_is_withdrawn() {
+    for held in [false, true] {
+        let td = TempDir::new().expect("root");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let worker =
+            h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+        super::required_tools::register_bot_tool(&mut h);
+        h.config
+            .available_roles
+            .get_mut("engineer")
+            .expect("role")
+            .required_tools = vec![ToolName::new("zulip_register")];
+        let sink = connect_test_client(&mut h, "main-ui", tau_proto::ClientKind::Ui);
+        let ui = crate::test_connection_id("main-ui");
+        let main = park_ui_main(&mut h, &ui);
+        assert!(h.main_agent_is_eligible(&main));
+        if held {
+            subscribe_ui(&mut h, &ui, true);
+            drive_harness_until_history_complete(&mut h);
+        }
+        assert!(replay_boundaries(&sink).is_empty());
+
+        h.handle_disconnect(&crate::test_connection_id("bot-tools"));
+        release_ui_main(&mut h);
+        drive_harness_until_history_complete(&mut h);
+
+        assert_eq!(h.main_agent_id(), Some(&main));
+        assert!(
+            h.agent_runtime
+                .agent_registry
+                .agent_routes
+                .contains_key(&main)
+        );
+        assert!(!h.main_agent_is_eligible(&main));
+        if held {
+            assert_replayed(&sink, &worker, Some(&main));
+        } else {
+            assert!(replay_boundaries(&sink).is_empty());
+        }
+        let frames = sink.lock().expect("frames");
+        let warning = format!("session main agent `{main}` is unavailable");
+        let notice_count = frames
+            .iter()
+            .filter_map(|f| peel_inner_event(&f.frame))
+            .take_while(|e| !matches!(e, Event::SessionReplayComplete(_)))
+            .filter(|e| matches!(e, Event::HarnessNotice(n) if n.message == warning))
+            .count();
+        assert_eq!(notice_count, 1, "held={held}");
+        drop(frames);
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// A held live-only Subscribe owns the next replay boundary even when
+/// a replacement would require a cold read.
+#[test]
+fn main_resolution_rejects_cold_replacement_until_held_replay_completes() {
+    let td = TempDir::new().expect("root");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let worker = cold_user_agent(&mut h);
+    let sink = connect_test_client(&mut h, "main-ui", tau_proto::ClientKind::Ui);
+    let ui = crate::test_connection_id("main-ui");
+    let main = park_ui_main(&mut h, &ui);
+    subscribe_ui(&mut h, &ui, false);
+    assert!(replay_boundaries(&sink).is_empty());
+
+    let cut = ReadCut::install(&mut h);
+    subscribe_ui(&mut h, &ui, true);
+    assert!(!h.session_runtime.history.has_pending());
+    assert!(replay_boundaries(&sink).is_empty());
+    assert!(sink.lock().expect("frames").iter().any(|f| matches!(
+        peel_inner_event(&f.frame),
+        Some(Event::HarnessNotice(n)) if n.kind == tau_proto::notice_kind::HARNESS_REPLAY_ERROR
+            && n.message.contains("already pending")
+    )));
+
+    release_ui_main(&mut h);
+    let boundaries = replay_boundaries(&sink);
+    assert_eq!(boundaries.len(), 1);
+    assert_eq!(boundaries[0].main_agent_id.as_ref(), Some(&main));
+    assert_eq!(boundaries[0].error, None);
+    sink.lock().expect("frames").clear();
+
+    subscribe_ui(&mut h, &ui, true);
+    cut.wait();
+    assert!(replay_boundaries(&sink).is_empty());
+    cut.finish(&mut h);
+    assert_replayed(&sink, &worker, Some(&main));
+    h.shutdown().expect("shutdown");
+}
+
 /// Startup owns replay for installed subscribers only, including live-only
 /// UIs. Demand alone must not fabricate a subscription from bus defaults.
 #[test]

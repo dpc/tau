@@ -508,21 +508,12 @@ impl Harness {
                         instance_id: pending.extension_instance_id,
                     })
                 };
-                let display_name = if pending.query.tool_call_id.is_some() {
-                    normalize_display_name(pending.query.task_name.as_deref()).or_else(|| {
-                        self.display_name_for_new_agent(
-                            &pending.agent_id,
-                            &pending.role,
-                            pending.query.task_name.as_deref(),
-                        )
-                    })
-                } else {
-                    self.display_name_for_new_agent(
-                        &pending.agent_id,
-                        &pending.role,
-                        pending.query.task_name.as_deref(),
-                    )
-                };
+                let display_name = self.display_name_for_start(
+                    &pending.agent_id,
+                    &pending.role,
+                    pending.query.task_name.as_deref(),
+                    pending.query.tool_call_id.is_some(),
+                );
                 let started = Event::AgentStarted(tau_proto::AgentStarted {
                     agent_id: pending.cid.clone(),
                     creator,
@@ -542,7 +533,7 @@ impl Harness {
                     },
                 ));
             }
-            Event::AgentStarted(_) => {
+            Event::AgentStarted(started) => {
                 let persistence_generation = self
                     .session_runtime
                     .agent_store
@@ -578,9 +569,13 @@ impl Harness {
                     pending.pending_agent_message_wakes = buffered_wakes;
                     pending
                 };
-                if let Err(error) =
-                    self.start_agent_request_inner(pending, false, None, true, Some(owner.start_id))
-                {
+                if let Err(error) = self.start_agent_request_inner(
+                    pending,
+                    false,
+                    None,
+                    Some(started),
+                    Some(owner.start_id),
+                ) {
                     self.emit_harness_failure(&format!(
                         "failed to install committed side agent: {error}"
                     ));

@@ -278,7 +278,7 @@ fn canonical_main_tools_reject_other_identities_and_survive_cold_replay() {
             .expect("prepare")
             .expect("child");
         let child = pending.cid.clone();
-        h.start_agent_request_inner(pending, false, None, false, None)
+        h.start_agent_request_inner(pending, false, None, None, None)
             .expect("start");
 
         h.try_create_durable_user_agent_with_parent(

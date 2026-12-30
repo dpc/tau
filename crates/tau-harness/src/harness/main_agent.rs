@@ -181,8 +181,14 @@ impl Harness {
             .expect("synchronous resolution")
     }
 
-    /// Continue only subscriptions held for canonical membership.
+    /// Settle outstanding demand after canonical membership commits.
     pub(super) fn complete_ui_main_demands(&mut self) {
+        if let Some(main) = self.main_agent_id()
+            && !self.main_agent_is_eligible(main)
+        {
+            self.fail_ui_main_demands(&format!("session main agent `{main}` is unavailable"));
+            return;
+        }
         self.fulfill_main_bootstrap();
         self.release_ui_main_demands(None);
     }

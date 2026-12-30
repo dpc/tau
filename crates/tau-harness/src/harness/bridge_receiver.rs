@@ -340,7 +340,7 @@ impl Harness {
             pending,
             false,
             Some(ReceivingPurpose::Bridge),
-            false,
+            None,
             None,
         ) {
             if self.agent_runtime.agent_registry.agents.contains_key(&id) {

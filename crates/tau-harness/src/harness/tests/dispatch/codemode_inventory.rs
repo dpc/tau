@@ -92,7 +92,7 @@ fn inventory_agent(h: &mut Harness, style: ShellToolStyle, main: bool) -> tau_pr
             .expect("prepare")
             .expect("child");
         let child = pending.cid.clone();
-        h.start_agent_request_inner(pending, false, None, false, None)
+        h.start_agent_request_inner(pending, false, None, None, None)
             .expect("start");
         child
     };

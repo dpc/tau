@@ -1048,20 +1048,18 @@ fn startup_prompt_replacement_reaches_provider_with_canonical_text_only() {
             .context
             .flatten()
             .iter()
-            .filter(|item| {
+            .filter_map(|item| match item {
+                tau_proto::ContextItem::Message(message) => Some(&message.content),
+                _ => None,
+            })
+            .flatten()
+            .filter(|part| {
                 matches!(
-                    item,
-                    tau_proto::ContextItem::Message(message)
-                        if message.content.iter().any(|part| matches!(
-                            part,
-                            tau_proto::ContentPart::Text { text: candidate }
-                                | tau_proto::ContentPart::SyntheticCompactionSummary {
-                                    text: candidate
-                                }
-                                | tau_proto::ContentPart::HarnessInternalText {
-                                    text: candidate, ..
-                                } if without_context_time(candidate) == text
-                        ))
+                    part,
+                    tau_proto::ContentPart::Text { text: candidate }
+                        | tau_proto::ContentPart::SyntheticCompactionSummary { text: candidate }
+                        | tau_proto::ContentPart::HarnessInternalText { text: candidate, .. }
+                        if without_context_time(candidate) == text
                 )
             })
             .count()
@@ -1151,11 +1149,69 @@ fn startup_prompt_replacement_reaches_provider_with_canonical_text_only() {
         ),
         1
     );
-    assert_eq!(
-        provider_context_text_count(&provider_prompts[0], "original startup text"),
-        0
-    );
+    let original = "original startup text";
+    let enveloped_original = tau_proto::SemanticEnvelope::AgentContext.render(original);
+    for text in [original, enveloped_original.as_str()] {
+        assert_eq!(provider_context_text_count(&provider_prompts[0], text), 0);
+    }
     assert_start_coordinator_empty(&h);
+}
+
+/// The runtime and live display event use the name rendered for creation.
+#[test]
+fn startup_display_name_matches_committed_creation() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    h.agent_runtime.agent_registry.id_rng = crate::harness::deterministic_agent_id_rng();
+    h.config.agent_display_name_template = Some("{{random_alphanumeric 12}}".to_owned());
+    let requester = connect_ready_configured_extension(
+        &mut h,
+        "requester",
+        "requester",
+        tau_proto::ClientKind::Action,
+    );
+    let observer = connect_start_projection_observer(&mut h);
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("requester"),
+        request_event("random-name", "initial"),
+    )
+    .expect("start agent");
+
+    let agent = directed_acceptance(&requester, "random-name")
+        .expect("accepted")
+        .agent_id;
+    let committed_name = event_log_events(&h)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::AgentStarted(started) if started.agent_id == agent => started.display_name,
+            _ => None,
+        })
+        .expect("committed name");
+    assert_eq!(committed_name.len(), 12);
+    let cid = &h.agent_runtime.agent_registry.agent_routes[&agent];
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[cid]
+            .identity
+            .display_name
+            .as_deref(),
+        Some(committed_name.as_str())
+    );
+    let frames = observer.lock().expect("observer");
+    let display_names = frames
+        .iter()
+        .filter_map(|routed| match &routed.frame {
+            HarnessOutputMessage::Deliver(delivery) if !delivery.is_replay() => {
+                match delivery.event() {
+                    Event::AgentDisplayNameSet(name) if name.agent_id == agent => {
+                        Some(name.display_name.as_str())
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(display_names, [committed_name.as_str()]);
 }
 
 /// Cancellation removes the exact parked acceptance owner before releasing its
@@ -1765,6 +1821,7 @@ fn delegated_start_projections_follow_membership_commit() {
 fn startup_failure_terminal_retries_once_after_capacity_wake() {
     let tmp = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let main_cid = ensure_test_user_agent(&mut h);
     let sink = connect_ready_configured_extension(
         &mut h,
         "requester",
@@ -1780,6 +1837,30 @@ fn startup_failure_terminal_retries_once_after_capacity_wake() {
         })),
     )
     .expect("register creation interceptor");
+    let _capacity_interceptor = connect_test_tool(&mut h, "capacity-wake-interceptor");
+    h.handle_extension_event(
+        "capacity-wake-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PROMPT_SUBMITTED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register capacity probe interceptor");
+    // Establish persistence pressure before retaining the startup terminal.
+    // Ordinary extension ingress would otherwise retry it independently.
+    h.publish_pending_prompt_for_agent(&main_cid, PendingPrompt::user("capacity probe".to_owned()))
+        .expect("park durable capacity probe");
+    reject_next_semantic_admission(&h);
+    h.handle_extension_event(
+        "capacity-wake-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("reject durable capacity probe");
+
     h.handle_start_agent_request(
         &crate::test_connection_id("requester"),
         request("q-terminal-retry", "initial"),
@@ -1803,29 +1884,6 @@ fn startup_failure_terminal_retries_once_after_capacity_wake() {
             .iter()
             .all(|event| !matches!(event, Event::AgentStartFailed(_)))
     );
-
-    let main_cid = ensure_test_user_agent(&mut h);
-    let _capacity_interceptor = connect_test_tool(&mut h, "capacity-wake-interceptor");
-    h.handle_extension_event(
-        "capacity-wake-interceptor",
-        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
-            selectors: vec![EventSelector::Exact(
-                tau_proto::EventName::AGENT_PROMPT_SUBMITTED,
-            )],
-            priority: InterceptionPriority::new(0),
-        })),
-    )
-    .expect("register capacity probe interceptor");
-    h.publish_pending_prompt_for_agent(&main_cid, PendingPrompt::user("capacity probe".to_owned()))
-        .expect("park durable capacity probe");
-    reject_next_semantic_admission(&h);
-    h.handle_extension_event(
-        "capacity-wake-interceptor",
-        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
-            action: InterceptAction::Pass(None),
-        })),
-    )
-    .expect("reject durable capacity probe");
     h.session_runtime
         .persistence_owner
         .as_ref()

@@ -594,7 +594,7 @@ fn bridge_receiver_child_and_role_constraints() {
         .expect("prepare")
         .expect("new child");
     let child = pending.cid.clone();
-    h.start_agent_request_inner(pending, false, None, false, None)
+    h.start_agent_request_inner(pending, false, None, None, None)
         .expect("child");
     assert_eq!(
         selected(resolve(

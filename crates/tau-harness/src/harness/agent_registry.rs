@@ -889,7 +889,7 @@ impl Harness {
         &mut self,
         pending: PendingStartAgentRequest,
     ) -> Result<(), HarnessError> {
-        self.start_agent_request_inner(pending, false, Some(ReceivingPurpose::Peer), false, None)
+        self.start_agent_request_inner(pending, false, Some(ReceivingPurpose::Peer), None, None)
     }
 
     pub(super) fn start_agent_request_inner(
@@ -897,7 +897,7 @@ impl Harness {
         pending: PendingStartAgentRequest,
         publish_initial_instruction: bool,
         receiving_purpose: Option<ReceivingPurpose>,
-        creation_already_committed: bool,
+        committed_start: Option<&tau_proto::AgentStarted>,
         start_operation_id: Option<tau_proto::StartOperationId>,
     ) -> Result<(), HarnessError> {
         let context = match &pending.context {
@@ -927,11 +927,11 @@ impl Harness {
         let parent_call_id = query.tool_call_id.clone();
         let is_tool_backed = parent_call_id.is_some();
         let task_name = query.task_name.clone();
-        let display_name = if is_tool_backed {
-            normalize_display_name(task_name.as_deref())
-                .or_else(|| self.display_name_for_new_agent(&agent_id, &role, task_name.as_deref()))
-        } else {
-            self.display_name_for_new_agent(&agent_id, &role, task_name.as_deref())
+        let display_name = match committed_start {
+            Some(started) => started.display_name.clone(),
+            None => {
+                self.display_name_for_start(&agent_id, &role, task_name.as_deref(), is_tool_backed)
+            }
         };
         let conversation_role = if query.tool_call_id.is_some() || query.role.is_some() {
             Some(role)
@@ -977,7 +977,7 @@ impl Harness {
         // runtime cursor starts at the root. Parent branch NodeIds belong
         // to the parent's agent log and must not be reused in the child log.
         let initial_head = None;
-        if !creation_already_committed
+        if committed_start.is_none()
             && persistence.is_ephemeral()
             && let Err(error) = self
                 .session_runtime
@@ -1022,7 +1022,7 @@ impl Harness {
             ephemeral: self.session_runtime.storage_mode.is_memory_only()
                 || persistence.is_ephemeral(),
         });
-        if !creation_already_committed {
+        if committed_start.is_none() {
             self.append_direct_agent_semantic_event(
                 &agent_id,
                 tau_core::AgentEventParent::InheritHead,
@@ -1107,7 +1107,7 @@ impl Harness {
         for (observation, kind, source_observation) in buffered_activations {
             self.append_activation_queued(&cid, observation, kind, source_observation, None);
         }
-        if !creation_already_committed {
+        if committed_start.is_none() {
             self.agent_runtime
                 .agent_registry
                 .precommitted_starts
@@ -2130,6 +2130,20 @@ impl Harness {
                     }),
             )
             .collect()
+    }
+
+    /// Render the initial name, honoring an explicit tool-backed task name.
+    pub(super) fn display_name_for_start(
+        &mut self,
+        agent_id: &str,
+        role: &str,
+        task_name: Option<&str>,
+        is_tool_backed: bool,
+    ) -> Option<String> {
+        if is_tool_backed && let Some(name) = normalize_display_name(task_name) {
+            return Some(name);
+        }
+        self.display_name_for_new_agent(agent_id, role, task_name)
     }
 
     pub(super) fn display_name_for_new_agent(

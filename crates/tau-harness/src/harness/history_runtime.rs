@@ -201,16 +201,17 @@ impl Harness {
         historical: Vec<tau_proto::EventSelector>,
         live: Vec<tau_proto::EventSelector>,
     ) -> Result<bool, tau_core::RouteError> {
-        if self
-            .session_runtime
-            .history
-            .pending
-            .values()
-            .any(|pending| pending.connection.as_ref() == Some(connection))
+        if self.ui_runtime.main_demand_clients.get(connection) == Some(&true)
+            || self
+                .session_runtime
+                .history
+                .pending
+                .values()
+                .any(|pending| pending.connection.as_ref() == Some(connection))
         {
             let message = "history request already pending; retry after completion";
-            // No second uncorrelated ReplayComplete while the original
-            // subscription still owns its eventual completion.
+            // The original Subscribe owns the replay boundary, whether it
+            // is waiting for main membership or a cold read.
             self.send_replay_error(connection, message);
             return Ok(true);
         }
