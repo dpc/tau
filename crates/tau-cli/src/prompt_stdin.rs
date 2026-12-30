@@ -23,8 +23,7 @@ use crate::exec::response_schema::ResponseSchema;
 use crate::exec::{ExecControl, ExecError};
 use crate::terminal_text::sanitize_terminal_body;
 use crate::ui_prompt::{
-    CreateUserAgentPromptOptions, DEFAULT_AGENT_ROLE, PromptCommandHandling,
-    create_user_agent_prompt,
+    CreateUserAgentPromptOptions, PromptCommandHandling, create_user_agent_prompt,
 };
 use crate::{CliError, PromptStdinError};
 
@@ -47,13 +46,6 @@ pub(crate) fn run_prompt_stdin(
     if prompt.is_empty() {
         return Ok(());
     }
-    print_prompt_stdin_headers(
-        &mut io::stderr().lock(),
-        session_id.as_str(),
-        startup_role,
-        stderr_policy,
-    );
-
     let daemon_output = if attach {
         None
     } else {
@@ -74,9 +66,15 @@ pub(crate) fn run_prompt_stdin(
     )?;
     let (mut reader, mut writer) = connect_prompt_stdin_client(&mut daemon, session_id)?;
     let result = (|| {
-        let role = prompt_stdin_role(startup_role);
-        let submitted =
-            submit_after_subscription(&mut reader, &mut writer, session_id, role, prompt)?;
+        let submitted = submit_after_subscription(
+            &mut reader,
+            &mut writer,
+            session_id,
+            startup_role,
+            prompt,
+            io::stderr(),
+            stderr_policy,
+        )?;
         let (messages, mut output) = admit_prompt(reader, session_id, submitted, None)?;
         read_one_shot_result(&messages, &mut output)?;
         output.write(stdout_policy, stderr_policy)?;
@@ -117,23 +115,10 @@ pub(crate) fn run_exec(
     };
     let result = (|| {
         subscribe_to_prompt_stdin_events(&mut writer, true)?;
-        let mut selected_role = None;
-        crate::ui_client::wait_for_subscription_observing(
-            &mut reader,
-            Some(session_id),
-            |message| {
-                if let HarnessOutputMessage::Deliver(delivery) = message
-                    && let Event::HarnessRoleSelected(selected) = delivery.event()
-                {
-                    selected_role = Some(selected.role.clone());
-                }
-            },
-        )
-        .map_err(|error| CliError::Exec(ExecError::Disconnected(error.to_string())))?;
+        let selected_role = wait_for_startup_role(&mut reader, session_id)
+            .map_err(|error| CliError::Exec(ExecError::Disconnected(error.to_string())))?;
         control.remaining()?;
-        let role = startup_role.or(selected_role.as_deref()).ok_or_else(|| {
-            CliError::Participant("harness did not announce a startup role".to_owned())
-        })?;
+        let role = resolve_startup_role(startup_role, selected_role.as_deref())?;
         let submitted = submit_prompt(&mut writer, session_id, role, prompt, schema)?;
         let (messages, mut output) = admit_prompt(reader, session_id, submitted, Some(control))?;
         let root = output.agent_id.clone().expect("admitted agent");
@@ -243,33 +228,39 @@ fn admit_prompt(
 type OneShotReader = crate::ui_client::UiInputReader;
 type OneShotWriter = crate::ui_client::UiOutputWriter;
 
-fn print_prompt_stdin_headers(
-    stderr: &mut impl Write,
-    session_id: &str,
-    startup_role: Option<&str>,
-    stderr_policy: OutputPolicy,
-) {
-    write_prompt_stdin_headers(stderr, session_id, startup_role, stderr_policy)
-        .expect("failed to print prompt-stdin headers");
-}
-
 /// Write fixed one-shot headers with only the dynamic role under sink policy.
 fn write_prompt_stdin_headers(
     stderr: &mut impl Write,
     session_id: &str,
-    startup_role: Option<&str>,
+    role: &str,
     stderr_policy: OutputPolicy,
 ) -> io::Result<()> {
     writeln!(stderr, "session_id: {session_id}")?;
-    writeln!(
-        stderr,
-        "role: {}",
-        stderr_policy.dynamic_text(prompt_stdin_role(startup_role))
-    )
+    writeln!(stderr, "role: {}", stderr_policy.dynamic_text(role))
 }
 
-fn prompt_stdin_role(startup_role: Option<&str>) -> &str {
-    startup_role.unwrap_or(DEFAULT_AGENT_ROLE)
+fn resolve_startup_role<'a>(
+    startup_role: Option<&'a str>,
+    selected_role: Option<&'a str>,
+) -> Result<&'a str, CliError> {
+    startup_role
+        .or(selected_role)
+        .ok_or_else(|| CliError::Participant("harness did not announce a startup role".to_owned()))
+}
+
+fn wait_for_startup_role(
+    reader: &mut OneShotReader,
+    session_id: &tau_proto::SessionId,
+) -> io::Result<Option<String>> {
+    let mut selected_role = None;
+    crate::ui_client::wait_for_subscription_observing(reader, Some(session_id), |message| {
+        if let HarnessOutputMessage::Deliver(delivery) = message
+            && let Event::HarnessRoleSelected(selected) = delivery.event()
+        {
+            selected_role = Some(selected.role.clone());
+        }
+    })?;
+    Ok(selected_role)
 }
 
 fn connect_prompt_stdin_client(
@@ -292,12 +283,10 @@ fn subscribe_to_prompt_stdin_events(writer: &mut OneShotWriter, exec: bool) -> i
         EventSelector::Exact(EventName::AGENT_PROMPT_FAILED),
         EventSelector::Exact(EventName::AGENT_OUTER_TURN_FINISHED),
         EventSelector::Exact(EventName::UI_CREATE_AGENT_RESULT),
+        EventSelector::Exact(EventName::HARNESS_ROLE_SELECTED),
     ];
     if exec {
-        selectors.extend([
-            EventSelector::Exact(EventName::HARNESS_ROLE_SELECTED),
-            EventSelector::Exact(EventName::PROVIDER_ATTEMPT_FAILED),
-        ]);
+        selectors.push(EventSelector::Exact(EventName::PROVIDER_ATTEMPT_FAILED));
     }
     crate::ui_client::subscribe(writer, selectors)
 }
@@ -307,11 +296,15 @@ fn submit_after_subscription(
     reader: &mut OneShotReader,
     writer: &mut OneShotWriter,
     session_id: &tau_proto::SessionId,
-    role: &str,
+    startup_role: Option<&str>,
     prompt: String,
-) -> io::Result<SubmittedPrompt> {
-    crate::ui_client::wait_for_subscription(reader, Some(session_id))?;
-    submit_prompt(writer, session_id, role, prompt, None)
+    mut stderr: impl Write,
+    stderr_policy: OutputPolicy,
+) -> Result<SubmittedPrompt, CliError> {
+    let selected_role = wait_for_startup_role(reader, session_id)?;
+    let role = resolve_startup_role(startup_role, selected_role.as_deref())?;
+    write_prompt_stdin_headers(&mut stderr, session_id.as_str(), role, stderr_policy)?;
+    Ok(submit_prompt(writer, session_id, role, prompt, None)?)
 }
 
 fn submit_prompt(

@@ -83,27 +83,75 @@ fn directory_filter_matches_only_the_exact_project_root() {
     assert_eq!(output, "exact\n");
 }
 
-/// Complete discovery stays silent so routine human and machine-readable
-/// listings do not gain an unconditional stderr side channel.
-#[test]
-fn complete_listing_has_no_warning() {
-    assert_eq!(incomplete_claim_warning(0), None);
+struct Unwritable(io::ErrorKind);
+
+impl Write for Unwritable {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
-/// Partial discovery reports one count-bearing warning without changing either
-/// stdout representation.
+/// Stderr does not change verified rows. A closed pipe succeeds; another
+/// error fails even though the final diagnostic cannot be displayed either.
 #[test]
-fn incomplete_listing_warning_is_counted_and_pluralized() {
-    assert_eq!(
-        incomplete_claim_warning(1).as_deref(),
-        Some(
-            "warning: omitted 1 contended runtime claim that did not complete compatible exact-session admission"
+fn session_list_warning_preserves_rows_and_handles_stderr_failures() {
+    for (json, expected_stdout) in [
+        (false, "verified\n"),
+        (
+            true,
+            "[{\"session_id\":\"verified\",\"project_root\":\"/work/project\"}]\n",
+        ),
+    ] {
+        let args = crate::cli::SessionListArgs { dir: None, json };
+        let mut snapshot = RunningSessionSnapshot {
+            sessions: vec![session("verified", "/work/project")],
+            incomplete_claims: 0,
+        };
+        for (count, claims) in [
+            (0, ""),
+            (1, "1 contended runtime claim"),
+            (3, "3 contended runtime claims"),
+        ] {
+            snapshot.incomplete_claims = count;
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            write_snapshot(&snapshot, &args, &mut stdout, &mut stderr).expect("listing");
+            assert_eq!(stdout, expected_stdout.as_bytes());
+            if count == 0 {
+                assert!(stderr.is_empty());
+            } else {
+                assert_eq!(
+                    stderr,
+                    format!("warning: omitted {claims} that did not complete compatible exact-session admission\n").as_bytes(),
+                );
+            }
+        }
+
+        let mut stdout = Vec::new();
+        write_snapshot(
+            &snapshot,
+            &args,
+            &mut stdout,
+            &mut Unwritable(io::ErrorKind::BrokenPipe),
         )
-    );
-    assert_eq!(
-        incomplete_claim_warning(3).as_deref(),
-        Some(
-            "warning: omitted 3 contended runtime claims that did not complete compatible exact-session admission"
-        )
-    );
+        .expect("closed warning pipe is not a failure");
+        assert_eq!(stdout, expected_stdout.as_bytes());
+
+        let mut stdout = Vec::new();
+        let mut stderr = Unwritable(io::ErrorKind::StorageFull);
+        let error = write_snapshot(&snapshot, &args, &mut stdout, &mut stderr)
+            .expect_err("other stderr failures fail the listing");
+        assert_eq!(stdout, expected_stdout.as_bytes());
+        assert!(
+            matches!(&error, CliError::Io(error) if error.kind() == io::ErrorKind::StorageFull)
+        );
+        assert_eq!(
+            error.report_exit(&mut stderr),
+            std::process::ExitCode::FAILURE
+        );
+    }
 }

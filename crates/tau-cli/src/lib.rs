@@ -196,6 +196,14 @@ impl CliError {
             Self::ForegroundOwnershipUnconfirmed { .. } | Self::TerminalOutputFailed(_)
         )
     }
+
+    /// Reports the failure if possible without changing its exit status.
+    fn report_exit(&self, mut stderr: impl std::io::Write) -> ExitCode {
+        if self.should_report_to_terminal() {
+            let _ = writeln!(stderr, "error: {self}");
+        }
+        self.exit_code()
+    }
 }
 
 /// Terminal failure while admitting or executing a one-shot stdin prompt.
@@ -1862,12 +1870,7 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            if error.should_report_to_terminal() {
-                eprintln!("error: {error}");
-            }
-            error.exit_code()
-        }
+        Err(error) => error.report_exit(std::io::stderr().lock()),
     }
 }
 

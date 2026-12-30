@@ -27,11 +27,26 @@ impl Read for HandoffReadCut {
     }
 }
 
-/// A held history handoff emits no create request. Success submits once;
-/// rejection, per-agent failure and disconnect submit nothing, without retry.
+/// Before the history handoff no work is sent. After it, the explicit role
+/// wins over the announced role. Missing role evidence, a failed handoff or
+/// an unwritable header sends no work.
 #[test]
-fn prompt_stdin_waits_for_successful_subscription_before_sending_work() {
-    for outcome in ["success", "agent-error", "session-error", "disconnect"] {
+fn prompt_stdin_admits_subscription_and_resolves_role_before_sending_work() {
+    for (outcome, announced_role, override_role, expected_role) in [
+        ("success", Some("coordinator"), None, Some("coordinator")),
+        (
+            "success",
+            Some("coordinator"),
+            Some("reviewer"),
+            Some("reviewer"),
+        ),
+        ("success", None, Some("reviewer"), Some("reviewer")),
+        ("missing-role", None, None, None),
+        ("header-error", Some("coordinator"), None, None),
+        ("agent-error", Some("coordinator"), None, None),
+        ("session-error", Some("coordinator"), None, None),
+        ("disconnect", Some("coordinator"), None, None),
+    ] {
         let (client, mut server) = UnixStream::pair().expect("pair");
         let client_writer = client.try_clone().expect("writer clone");
         let (entered_tx, entered) = mpsc::channel();
@@ -45,14 +60,23 @@ fn prompt_stdin_waits_for_successful_subscription_before_sending_work() {
                 client_writer,
             )
                 as Box<dyn Write + Send>));
-            submit_after_subscription(
+            let mut headers = Vec::new();
+            let mut unavailable = Cursor::new(&mut [][..]);
+            let stderr: &mut dyn Write = if outcome == "header-error" {
+                &mut unavailable
+            } else {
+                &mut headers
+            };
+            let result = submit_after_subscription(
                 &mut reader,
                 &mut writer,
                 &"s1".parse().expect("session"),
-                "engineer",
-                "send once".to_owned(),
-            )
-            .is_ok()
+                override_role,
+                ":skill".to_owned(),
+                stderr,
+                OutputPolicy::NonTerminal,
+            );
+            (result, headers)
         });
         entered
             .recv_timeout(Duration::from_secs(2))
@@ -90,39 +114,54 @@ fn prompt_stdin_waits_for_successful_subscription_before_sending_work() {
             )),
         };
         let mut output = tau_proto::HarnessOutputWriter::new(&mut server);
+        if let Some(role) = announced_role {
+            output
+                .write_message(&HarnessOutputMessage::deliver(Event::HarnessRoleSelected(
+                    tau_proto::HarnessRoleSelected {
+                        role: role.to_owned(),
+                        model: None,
+                        context_window: None,
+                        baseline_params: None,
+                        model_params: Default::default(),
+                    },
+                )))
+                .expect("startup role");
+        }
         output.write_message(&message).expect("handoff");
         output.flush().expect("flush");
-        assert_eq!(worker.join().expect("worker"), outcome == "success");
+        let (result, headers) = worker.join().expect("worker");
         let mut input = tau_proto::HarnessInputReader::new(server);
-        if outcome == "success" {
+        if let Some(role) = expected_role {
+            result.expect("successful submission");
+            assert_eq!(
+                headers,
+                format!("session_id: s1\nrole: {role}\n").as_bytes()
+            );
             assert!(matches!(input.read_message().expect("request"),
                 Some(HarnessInputMessage::Emit(emit))
                     if matches!(emit.event.as_ref(), Event::UiCreateAgent(request)
-                        if request.initial_prompt.as_deref() == Some("send once"))));
+                        if request.role == role && request.literal
+                            && request.initial_prompt.as_deref() == Some(":skill"))));
+        } else {
+            let error = result.err().expect("submission failed");
+            if outcome == "missing-role" {
+                assert!(matches!(
+                    error,
+                    CliError::Participant(message)
+                        if message == "harness did not announce a startup role"
+                ));
+            } else if outcome == "header-error" {
+                assert!(
+                    matches!(error, CliError::Io(error) if error.kind() == io::ErrorKind::WriteZero)
+                );
+            }
+            assert!(headers.is_empty());
         }
         assert!(
             input.read_message().expect("closed uplink").is_none(),
             "no work on rejection and no duplicate work after success"
         );
     }
-}
-
-/// `--prompt-stdin` must mark every initial prompt literal so colon-prefixed
-/// input reaches the created agent instead of entering command dispatch.
-#[test]
-fn prompt_stdin_submission_marks_colon_input_literal() {
-    let request = create_user_agent_prompt(
-        &tau_proto::SessionId::parse("s1").expect("session id"),
-        "engineer",
-        ":skill",
-        CreateUserAgentPromptOptions {
-            command_handling: PromptCommandHandling::LiteralEscape,
-            ..CreateUserAgentPromptOptions::default()
-        },
-    );
-
-    assert_eq!(request.initial_prompt.as_deref(), Some(":skill"));
-    assert!(request.literal);
 }
 
 fn create_result(
@@ -148,6 +187,7 @@ fn prompt_stdin_subscribes_to_turn_boundaries_without_prompt_bodies() {
         panic!("missing subscription");
     };
     let selectors = sub.live_selectors;
+    assert!(selectors.contains(&EventSelector::Exact(EventName::HARNESS_ROLE_SELECTED)));
     assert!(selectors.contains(&EventSelector::Exact(EventName::AGENT_OUTER_TURN_FINISHED)));
     assert!(selectors.contains(&EventSelector::Exact(EventName::AGENT_PROMPT_STARTED)));
     assert!(!selectors.contains(&EventSelector::Exact(EventName::AGENT_PROMPT_CREATED)));
@@ -1356,13 +1396,6 @@ fn hostile_prompt_stdin_errors() -> [CliError; 3] {
 /// Unicode while removing the full hostile control-sequence matrix on a TTY.
 #[test]
 fn prompt_stdin_role_uses_stderr_destination_policy() {
-    let mut stderr = Vec::new();
-    print_prompt_stdin_headers(&mut stderr, "session-1", None, OutputPolicy::Terminal);
-    assert_eq!(
-        stderr,
-        format!("session_id: session-1\nrole: {DEFAULT_AGENT_ROLE}\n").as_bytes()
-    );
-
     let plain = "réviewer\nsecond line";
     assert_eq!(
         OutputPolicy::Terminal.dynamic_text(plain),
@@ -1379,27 +1412,13 @@ fn prompt_stdin_role_uses_stderr_destination_policy() {
         (OutputPolicy::NonTerminal, HOSTILE_TEXT),
     ] {
         let mut stderr = Vec::new();
-        print_prompt_stdin_headers(&mut stderr, "session-1", Some(HOSTILE_TEXT), policy);
+        write_prompt_stdin_headers(&mut stderr, "session-1", HOSTILE_TEXT, policy)
+            .expect("headers");
         assert_eq!(
             stderr,
             format!("session_id: session-1\nrole: {expected_role}\n").as_bytes(),
         );
     }
-}
-
-/// Header rendering must surface a closed or exhausted stderr sink instead of
-/// running provider work after prompt-stdin failed to present its headers.
-#[test]
-#[should_panic(expected = "failed to print prompt-stdin headers")]
-fn prompt_stdin_headers_preserve_write_failures() {
-    let mut storage = [];
-    print_prompt_stdin_headers(
-        &mut Cursor::new(&mut storage[..]),
-        "session-1",
-        Some("engineer"),
-        OutputPolicy::NonTerminal,
-    );
-    panic!("provider continuation ran after header failure");
 }
 
 /// Both the initial task and a correction carry the same optional native hint

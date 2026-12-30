@@ -309,13 +309,17 @@ fn run_parses_ephemeral_flag() {
     assert!(cli.command.is_none());
 }
 
-/// Session-list filtering canonicalizes symlink aliases during parsing and
-/// composes independently with structured output.
+/// A non-UTF-8 alias resolves to its canonical root independently of the
+/// structured-output flag.
 #[test]
 fn session_list_parses_canonical_directory_and_json() {
+    use std::os::unix::ffi::OsStrExt;
+
     let temp = tempfile::tempdir().expect("tempdir");
     let project = temp.path().join("project");
-    let alias = temp.path().join("alias");
+    let alias = temp
+        .path()
+        .join(path_std_ffi::OsStr::from_bytes(b"alias-\xff"));
     std::fs::create_dir(&project).expect("project directory");
     path_std_os_unix::fs::symlink(&project, &alias).expect("project symlink");
 

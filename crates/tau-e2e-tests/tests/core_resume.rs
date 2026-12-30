@@ -84,8 +84,8 @@ fn prompt_stdin_unavailable_role_exits_without_stdout() -> Result<(), Box<dyn st
     Ok(())
 }
 
-/// The real prompt-stdin process follows accepted admission through provider
-/// completion and writes only the correlated assistant text to stdout.
+/// With no role override, the real prompt-stdin process uses the configured
+/// non-default main role for ordinary creation and keeps stdout answer-only.
 #[test]
 fn prompt_stdin_accepted_prompt_prints_correlated_completion()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -99,10 +99,9 @@ fn prompt_stdin_accepted_prompt_prints_correlated_completion()
             }],
         }],
     );
-    let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
+    let fixture = GateFixture::new_peer_entrypoint(&scenario, Path::new(FAKE_PROVIDER))?;
     let mut command = fixture.command(None);
     command
-        .args(["--role", "deterministic-e2e"])
         .arg("--prompt-stdin")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -116,6 +115,11 @@ fn prompt_stdin_accepted_prompt_prints_correlated_completion()
     let output = child.wait_with_output()?;
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout)?, "correlated completion\n");
+    assert!(
+        String::from_utf8(output.stderr)?
+            .lines()
+            .any(|line| line == "role: deterministic-peer")
+    );
     fixture.complete();
     Ok(())
 }

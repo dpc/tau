@@ -1,10 +1,11 @@
 //! Complete live-session snapshot filtering and output.
 
 use std::collections::BTreeSet;
+use std::io::{self, Write};
 use std::path::Path;
 
 use serde::Serialize;
-use tau_harness::runtime_dir::RunningSession;
+use tau_harness::runtime_dir::{RunningSession, RunningSessionSnapshot};
 
 use crate::CliError;
 
@@ -21,10 +22,24 @@ struct SessionListJsonEntry<'a> {
 /// arguments.
 pub(crate) fn run(args: &crate::cli::SessionListArgs) -> Result<(), CliError> {
     let snapshot = tau_harness::runtime_dir::list_running_sessions_tolerant()?;
+    write_snapshot(
+        &snapshot,
+        args,
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+    )
+}
+
+fn write_snapshot(
+    snapshot: &RunningSessionSnapshot,
+    args: &crate::cli::SessionListArgs,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<(), CliError> {
     let output = render(&snapshot.sessions, args)?;
-    crate::line_output::write_stdout(&output)?;
+    crate::line_output::write_output(stdout, &output)?;
     if let Some(warning) = incomplete_claim_warning(snapshot.incomplete_claims) {
-        eprintln!("{warning}");
+        crate::line_output::write_output(stderr, &warning)?;
     }
     Ok(())
 }
@@ -33,11 +48,11 @@ fn incomplete_claim_warning(incomplete_claims: usize) -> Option<String> {
     match incomplete_claims {
         0 => None,
         1 => Some(
-            "warning: omitted 1 contended runtime claim that did not complete compatible exact-session admission"
+            "warning: omitted 1 contended runtime claim that did not complete compatible exact-session admission\n"
                 .to_owned(),
         ),
         count => Some(format!(
-            "warning: omitted {count} contended runtime claims that did not complete compatible exact-session admission"
+            "warning: omitted {count} contended runtime claims that did not complete compatible exact-session admission\n"
         )),
     }
 }

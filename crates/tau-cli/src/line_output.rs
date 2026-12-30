@@ -49,12 +49,9 @@ fn stream_output(
     }
 }
 
-fn write_output(writer: &mut impl io::Write, output: &str) -> Result<(), CliError> {
-    match writer.write_all(output.as_bytes()) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        Err(error) => Err(CliError::Io(error)),
-    }
+/// Writes prepared output to either stream with the line-output error policy.
+pub(crate) fn write_output(writer: &mut impl io::Write, output: &str) -> Result<(), CliError> {
+    stream_output(writer, |writer| writer.write_all(output.as_bytes()))
 }
 
 #[cfg(test)]

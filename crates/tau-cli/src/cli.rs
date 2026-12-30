@@ -1,7 +1,8 @@
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
+use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use tau_proto::SessionId;
 use tau_session_inspect::default_session_id;
@@ -434,7 +435,7 @@ pub enum SessionCommand {
 #[derive(Args, Clone, Debug, Default)]
 pub struct SessionListArgs {
     /// List only harnesses whose canonical startup root is this directory.
-    #[arg(long, value_name = "DIR", value_parser = parse_canonical_directory)]
+    #[arg(long, value_name = "DIR", value_parser = PathBufValueParser::new().try_map(canonicalize_directory))]
     pub dir: Option<PathBuf>,
 
     /// Emit one JSON array with session id and canonical project root fields.
@@ -444,11 +445,15 @@ pub struct SessionListArgs {
 
 /// Canonicalizes one existing directory during CLI parsing.
 fn parse_canonical_directory(value: &str) -> Result<PathBuf, String> {
-    let canonical = Path::new(value)
+    canonicalize_directory(PathBuf::from(value))
+}
+
+fn canonicalize_directory(value: PathBuf) -> Result<PathBuf, String> {
+    let canonical = value
         .canonicalize()
-        .map_err(|error| format!("cannot access directory `{value}`: {error}"))?;
+        .map_err(|error| format!("cannot access directory `{}`: {error}", value.display()))?;
     if !canonical.is_dir() {
-        return Err(format!("path is not a directory: `{value}`"));
+        return Err(format!("path is not a directory: `{}`", value.display()));
     }
     Ok(canonical)
 }
