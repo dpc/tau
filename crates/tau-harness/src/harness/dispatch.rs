@@ -24,6 +24,7 @@ use tau_proto::{AgentId, Event, SessionId};
 
 use super::interception::OrdinarySteerSuccessor;
 use super::prompt_materialization_timing::PrecheckpointMaterializationTiming;
+use super::skill_reads::QueuedSkillRead;
 use super::start_coordinator::{StartPhase, StartPhaseOwner};
 use super::tool_runtime::PromptFoldDisposition;
 use crate::agent as path_crate_agent;
@@ -632,11 +633,11 @@ impl Harness {
         }
     }
 
-    fn reserve_queued_predecessor_skill(&mut self, cid: &AgentId, selected: usize) -> bool {
+    fn queued_predecessor_skill_index(&self, cid: &AgentId, selected: usize) -> Option<usize> {
         let agent = &self.agent_runtime.agent_registry.agents[cid];
         let pending = &agent.dispatch.pending_prompts;
         let selected_prompt = &pending[selected];
-        let skill_index = if Self::ordinary_queue_cut(agent)
+        if Self::ordinary_queue_cut(agent)
             && !Self::has_independent_prompt_owner(selected_prompt)
             && pending
                 .iter()
@@ -646,8 +647,7 @@ impl Harness {
             self.fold_skill_index(cid).filter(|index| *index < selected)
         } else {
             None
-        };
-        skill_index.is_some_and(|index| self.reserve_queued_skill(cid, index))
+        }
     }
 
     fn dispatch_queued_prompt(
@@ -1027,11 +1027,16 @@ impl Harness {
 
             let ready_index = selected.prompt_index.expect("selected FIFO entry");
             let submission_index = self.queued_submission_index(&agent_id, ready_index);
-            if self.reserve_queued_predecessor_skill(&agent_id, submission_index)
-                || self.reserve_queued_skill(&agent_id, submission_index)
-            {
-                deferred_agents.insert(agent_id);
-                continue;
+            let skill_index = self
+                .queued_predecessor_skill_index(&agent_id, submission_index)
+                .unwrap_or(submission_index);
+            match self.reserve_queued_skill(&agent_id, skill_index) {
+                QueuedSkillRead::NotNeeded => {}
+                QueuedSkillRead::Pending => {
+                    deferred_agents.insert(agent_id);
+                    continue;
+                }
+                QueuedSkillRead::Rejected => continue,
             }
             let mut prompt = self
                 .pop_runnable_prompt_at(&agent_id, submission_index)
@@ -1445,7 +1450,7 @@ impl Harness {
         }
     }
 
-    fn pop_runnable_prompt_at(
+    pub(super) fn pop_runnable_prompt_at(
         &mut self,
         agent_id: &AgentId,
         index: usize,

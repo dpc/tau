@@ -43,6 +43,50 @@ fn codemode_drives_provider_configuration_for_runtime_and_inspection() {
 }
 
 #[test]
+fn non_object_config_cannot_disable_builtin_provider_codemode() {
+    use tau_config::settings::{Codemode, PROVIDER_CODEMODE_KEY};
+
+    let mut settings = HarnessSettings::built_in();
+    settings.startup.codemode = Codemode::ExecOnly.into();
+    for (name, config) in [
+        ("provider-builtin", serde_json::json!([])),
+        ("provider-alias", serde_json::json!("not a map")),
+        ("custom-provider", serde_json::json!([1, 2])),
+    ] {
+        let entry = ExtensionEntry {
+            suffix: (name != "provider-builtin")
+                .then(|| vec!["component".into(), "ext-provider-builtin".into()]),
+            command: (name == "custom-provider").then(|| vec!["my-provider".into()]),
+            config: Some(config),
+            ..Default::default()
+        };
+        settings.extensions.insert(name.into(), entry);
+    }
+    let runtime = resolve_extensions(&settings, builtin_extensions()).expect("extensions");
+    let inspection = resolve_inspection_extensions(&settings, builtin_extensions(), &[], &[]);
+    assert!(inspection.unavailable.is_empty());
+    for extensions in [runtime, inspection.extensions] {
+        for (name, component, config) in [
+            (
+                "provider-builtin",
+                Some(BuiltinComponentIdentity::Provider),
+                serde_json::json!({(PROVIDER_CODEMODE_KEY): true}),
+            ),
+            (
+                "provider-alias",
+                Some(BuiltinComponentIdentity::Provider),
+                serde_json::json!({(PROVIDER_CODEMODE_KEY): true}),
+            ),
+            ("custom-provider", None, serde_json::json!([1, 2])),
+        ] {
+            let entry = extensions.iter().find(|ext| ext.name == name).expect(name);
+            assert_eq!(entry.component, component, "{name}");
+            assert_eq!(entry.config, config, "{name}");
+        }
+    }
+}
+
+#[test]
 fn extension_filesystem_isolation_resolves_globally_or_rejects_unknown_modes() {
     use path_tau_config_settings::ExtensionFilesystemIsolation::{External, Harness};
 
@@ -1705,6 +1749,81 @@ fn resolve_extensions_required_empty_command_remains_fatal() {
     assert!(
         matches!(error, ResolveExtensionsError::EmptyCommand(name) if name == "required-empty")
     );
+}
+
+#[test]
+fn empty_executable_is_unavailable_before_argv_flattening() {
+    for wrapping in [None, Some("prefix"), Some("outer_prefix")] {
+        let mut settings = HarnessSettings::built_in();
+        settings.extension_launch.outer_prefix = if wrapping == Some("outer_prefix") {
+            vec!["outer-wrapper".into()]
+        } else {
+            Vec::new()
+        };
+        let prefix = (wrapping == Some("prefix")).then(|| vec!["entry-wrapper".into()]);
+        let entry = |command: &[&str], required, enabled| ExtensionEntry {
+            prefix: prefix.clone(),
+            command: Some(command.iter().map(|arg| (*arg).into()).collect()),
+            suffix: Some(vec!["component".into(), "ext-test-dummy".into()]),
+            require: Some(required),
+            enable: Some(enabled),
+            ..Default::default()
+        };
+        settings
+            .extensions
+            .insert("malformed".into(), entry(&["", "arg"], true, true));
+        settings
+            .extensions
+            .insert("disabled-malformed".into(), entry(&[""], true, false));
+        settings
+            .extensions
+            .insert("literal-argv".into(), entry(&[" ", ""], true, true));
+        assert_eq!(
+            resolve_extensions(&settings, builtins()),
+            Err(ResolveExtensionsError::EmptyCommand("malformed".into()))
+        );
+        settings
+            .extensions
+            .get_mut("malformed")
+            .expect("configured malformed extension")
+            .require = Some(false);
+        let runtime =
+            resolve_extensions_with_cli_overrides_and_diagnostics(&settings, builtins(), &[])
+                .expect("optional malformed entry does not block startup");
+        assert_eq!(runtime.diagnostics.len(), 1);
+        assert_eq!(runtime.diagnostics[0].extension, "malformed");
+        assert_eq!(
+            runtime.diagnostics[0].kind,
+            ExtensionStartupDiagnosticKind::OptionalSkip,
+        );
+        let inspection = resolve_inspection_extensions(&settings, builtins(), &[], &[]);
+        assert_eq!(
+            inspection.unavailable,
+            [UnavailableInspectionExtension {
+                name: "malformed".into(),
+                role: None,
+            }],
+        );
+        assert_eq!(inspection.extensions, runtime.extensions);
+        assert!(
+            runtime
+                .extensions
+                .iter()
+                .all(|ext| !ext.name.ends_with("malformed"))
+        );
+        let literal = runtime
+            .extensions
+            .iter()
+            .find(|ext| ext.name == "literal-argv")
+            .expect("untrimmed executable and empty argument stay valid");
+        assert!(
+            std::iter::once(&literal.command)
+                .chain(&literal.args)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .ends_with(&[" ", "", "component", "ext-test-dummy"])
+        );
+    }
 }
 
 /// Public alias environment layers after the private generic transport for

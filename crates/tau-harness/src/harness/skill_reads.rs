@@ -9,6 +9,13 @@ use crate::discovery::SkillAddress;
 pub(crate) type ReadCompletion =
     Box<dyn FnOnce(&mut Harness, Result<tau_skills::LoadedSkillContent, String>) + Send>;
 
+/// What the draining caller should do after inspecting this slot.
+pub(super) enum QueuedSkillRead {
+    NotNeeded,
+    Pending,
+    Rejected,
+}
+
 /// Reply authority lives only until timeout, disconnect, or completion.
 struct PendingRead {
     tool: Option<(AgentId, ToolCallId)>,
@@ -57,23 +64,26 @@ impl Harness {
 
     /// Keep the FIFO entry in place until the owner replies. Recall and cancel
     /// remove the queue entry itself and therefore revoke this continuation.
-    pub(super) fn reserve_queued_skill(&mut self, cid: &AgentId, index: usize) -> bool {
+    pub(super) fn reserve_queued_skill(&mut self, cid: &AgentId, index: usize) -> QueuedSkillRead {
         let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
-            return false;
+            return QueuedSkillRead::NotNeeded;
         };
         let Some(prompt) = agent.dispatch.pending_prompts.get(index) else {
-            return false;
+            return QueuedSkillRead::NotNeeded;
         };
         let Some(id) = agent.identity.agent_id.clone() else {
-            return false;
+            return QueuedSkillRead::NotNeeded;
         };
         let Some(address) = prompt
             .expand_user_skill_on_dispatch
             .then(|| self.user_skill_address(&id, &prompt.text))
             .flatten()
         else {
-            return false;
+            return QueuedSkillRead::NotNeeded;
         };
+        if prompt.skill_read_reservation.is_some() {
+            return QueuedSkillRead::Pending;
+        }
         let text = prompt.text.clone();
         let revision = self.prompt_coordination.context_discovery.frozen_agents[&id].revision;
         let incarnation = agent.identity.runtime_incarnation;
@@ -85,17 +95,15 @@ impl Harness {
             .expect("known agent")
             .dispatch
             .pending_prompts[index];
-        if prompt.skill_read_reservation.is_some() {
-            return true;
-        }
         let observation = tau_proto::ObservationId::random();
         prompt.skill_read_reservation = Some(observation);
-        let cid = cid.clone();
-        self.request_skill_read(
+        let read_cid = cid.clone();
+        let requested = self.request_skill_read(
             None,
             Some((cid.clone(), observation)),
             address.clone(),
             Box::new(move |h, result| {
+                let cid = read_cid;
                 let Some(index) = h
                     .agent_runtime
                     .agent_registry
@@ -172,7 +180,27 @@ impl Harness {
                 h.try_advance_queue();
             }),
         );
-        true
+        match requested {
+            Ok(()) => QueuedSkillRead::Pending,
+            Err((_complete, error)) => {
+                // No asynchronous owner was installed. Reject this exact
+                // slot and let the current dispatch/fold loop select again.
+                let prompt = self
+                    .pop_runnable_prompt_at(cid, index)
+                    .expect("selected skill remains queued");
+                let (name, _) = user_skill_invocation::parse_user_skill_command(&prompt.text)
+                    .expect("selected command");
+                let message = self.report_explicit_skill_load_failure(name, error);
+                self.reject_removed_skill(
+                    cid,
+                    index,
+                    prompt,
+                    tau_proto::AgentPromptFailureStage::Preprocessing,
+                    &message,
+                );
+                QueuedSkillRead::Rejected
+            }
+        }
     }
 
     /// Reconcile exactly the removed queue slot before the next input can
@@ -244,13 +272,14 @@ impl Harness {
         })
     }
 
+    /// Admit a read, returning its uncalled continuation if admission fails.
     pub(crate) fn request_skill_read(
         &mut self,
         tool: Option<(AgentId, ToolCallId)>,
         reservation: Option<(AgentId, tau_proto::ObservationId)>,
         address: SkillAddress,
         complete: ReadCompletion,
-    ) {
+    ) -> Result<(), (ReadCompletion, &'static str)> {
         let pending = &mut self.prompt_coordination.context_discovery.skill_reads;
         if pending
             .pending
@@ -259,8 +288,7 @@ impl Harness {
             .count()
             >= 8
         {
-            complete(self, Err("skill owner is busy".into()));
-            return;
+            return Err((complete, "skill owner is busy"));
         }
         pending.next_id = pending
             .next_id
@@ -281,8 +309,7 @@ impl Harness {
             )
             .is_ok_and(|report| !report.delivered_to.is_empty());
         if !delivered {
-            complete(self, Err("skill owner is unavailable".into()));
-            return;
+            return Err((complete, "skill owner is unavailable"));
         }
         pending.pending.insert(
             request.request_id,
@@ -295,6 +322,7 @@ impl Harness {
                 complete,
             },
         );
+        Ok(())
     }
 
     pub(super) fn retire_prompt_reads(

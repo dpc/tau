@@ -946,21 +946,11 @@ fn queued_ui_cohort_keeps_selected_response_schema() {
     assert_eq!(next.response_schema, Some(Box::new(schema)));
 }
 
-/// An eligible skill before a separate response owner still joins the current
-/// cut. Provider dispatch waits for the read, while the response owner remains
-/// queued for a later cut.
-#[test]
-fn queued_ui_cohort_reads_skill_before_next_response_boundary() {
-    let td = TempDir::new().expect("tempdir");
-    let mut h = quiet_provider_harness(td.path()).expect("harness");
+/// Install one user-invocable fixture skill on a directed owner route.
+fn install_queued_skill_owner(h: &mut Harness, root: &Path) -> tau_proto::ConnectionId {
     let source = crate::test_connection_id("queued-skill-owner");
-    connect_ready_configured_extension(
-        &mut h,
-        source.as_str(),
-        "packaged",
-        tau_proto::ClientKind::Tool,
-    );
-    let path = td.path().join("guide.md");
+    connect_ready_configured_extension(h, source.as_str(), "packaged", tau_proto::ClientKind::Tool);
+    let path = root.join("guide.md");
     std::fs::write(
         &path,
         "---\ndescription: A guide\n---\nbody from the skill owner",
@@ -987,6 +977,17 @@ fn queued_ui_cohort_reads_skill_before_next_response_boundary() {
             }],
         },
     );
+    source
+}
+
+/// An eligible skill before a separate response owner still joins the current
+/// cut. Provider dispatch waits for the read, while the response owner remains
+/// queued for a later cut.
+#[test]
+fn queued_ui_cohort_reads_skill_before_next_response_boundary() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    install_queued_skill_owner(&mut h, td.path());
     let cid = ensure_test_user_agent(&mut h);
     let id = durable_agent_id_for_conversation(&h, &cid);
     assert!(h.user_skill_address(&id, ":skill guide").is_some());
@@ -1045,6 +1046,123 @@ fn queued_ui_cohort_reads_skill_before_next_response_boundary() {
         .pending_prompts;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].ctx_id.as_deref(), Some("selected-ui-context"));
+}
+
+/// A disconnected frozen owner cannot dispatch skill commands or strand the
+/// ordinary input behind them, either in the dispatch loop or a deferred fold.
+#[test]
+fn disconnected_skill_owner_drains_queued_backlog() {
+    const BACKLOG: usize = 96;
+    for deferred_fold in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let owner = install_queued_skill_owner(&mut h, td.path());
+        let cid = ensure_test_user_agent(&mut h);
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        submit_ui(&mut h, &id, "first");
+        let first = read_nth_prompt_created(&h, 0);
+        submit_advised_ui(
+            &mut h,
+            &id,
+            "earlier passive input",
+            Duration::MAX,
+            Instant::now(),
+        );
+        for index in 0..BACKLOG {
+            h.handle_authenticated_ui_prompt_submitted(
+                crate::harness::harness_connection_id(),
+                UiPromptSubmitted {
+                    response_schema: None,
+                    delivery_delay: None,
+                    session_id: h.session_runtime.current_session_id.clone(),
+                    agent_id: id.clone(),
+                    text: format!(":skill guide {index}"),
+                    literal: false,
+                    message_class: tau_proto::PromptMessageClass::User,
+                    originator: tau_proto::PromptOriginator::User,
+                    ctx_id: None,
+                },
+            )
+            .expect("queue skill command");
+        }
+        submit_ui(&mut h, &id, "trailing ordinary input");
+
+        let terminal = if deferred_fold {
+            // Even an unregistered tool yields a result and an owned
+            // post-tool continuation that must wait for the fold.
+            provider_tool_response(
+                &first,
+                "fold-tool",
+                "unregistered_delivery_tool",
+                CborValue::Map(Vec::new()),
+            )
+        } else {
+            provider_text_response(&first.agent_prompt_id, id.clone(), "visible answer")
+        };
+        h.handle_provider_response_finished(terminal)
+            .expect("finish first inference");
+        let dispatch = &h.agent_runtime.agent_registry.agents[&cid].dispatch;
+        assert_eq!(dispatch.discovery_fold_pending, deferred_fold);
+        assert!(dispatch.pending_prompts[1].skill_read_reservation.is_some());
+        let created =
+            |h: &Harness| event_log_count(h, |e| matches!(e, Event::AgentPromptCreated(_)));
+        assert_eq!(created(&h), 1);
+
+        h.handle_disconnect(&owner);
+        assert_eq!(
+            created(&h),
+            2,
+            "disconnect itself resumes inference (deferred fold: {deferred_fold})"
+        );
+        // A late reply to the first read must not revive the rejected slot.
+        assert!(skill_fixture::serve_one(&mut h));
+        assert!(!skill_fixture::serve_one(&mut h));
+        let dispatch = &h.agent_runtime.agent_registry.agents[&cid].dispatch;
+        assert!(!dispatch.discovery_fold_pending);
+        assert!(dispatch.pending_prompts.is_empty());
+        let events = event_log_events(&h);
+        let rejected: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::AgentPromptRejected(rejected) if rejected.agent_id == id => Some(rejected),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rejected.len(), BACKLOG);
+        assert!(rejected.iter().all(|row| row.class_index == Some(1)));
+        assert!(
+            rejected[0]
+                .message
+                .ends_with("skill owner unavailable or timed out")
+        );
+        assert!(
+            rejected[1..]
+                .iter()
+                .all(|row| row.message.ends_with("skill owner is unavailable"))
+        );
+        let admitted: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::AgentPromptSubmitted(row) if row.agent_id == id => Some(row.text.as_str()),
+                Event::AgentPromptSteered(row) if row.agent_id == id => Some(row.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            admitted,
+            ["first", "earlier passive input", "trailing ordinary input"]
+        );
+
+        h.try_advance_queue();
+        assert_eq!(
+            created(&h),
+            2,
+            "the next inference runs exactly once (deferred fold: {deferred_fold})"
+        );
+        let next = read_nth_prompt_created(&h, 1);
+        let context = serde_json::to_string(&next.context).expect("serialize context");
+        assert_eq!(context.matches("trailing ordinary input").count(), 1);
+    }
 }
 
 /// A fresh wake on an idle agent must respect the same response boundaries

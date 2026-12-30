@@ -390,15 +390,15 @@ fn prepare_extension_entries(
     // under a provider alias. User config cannot override this private key.
     for entry in entries.values_mut() {
         if entry.component == Some(BuiltinComponentIdentity::Provider) {
-            if entry.config.is_null() {
-                entry.config = serde_json::json!({});
-            }
-            if let Some(config) = entry.config.as_object_mut() {
-                config.insert(
-                    tau_config::settings::PROVIDER_CODEMODE_KEY.into(),
-                    settings.startup.codemode.provider_config(),
-                );
-            }
+            let mut config = match entry.config.take() {
+                serde_json::Value::Object(config) => config,
+                _ => serde_json::Map::new(),
+            };
+            config.insert(
+                tau_config::settings::PROVIDER_CODEMODE_KEY.into(),
+                settings.startup.codemode.provider_config(),
+            );
+            entry.config = serde_json::Value::Object(config);
         }
     }
     Ok((order, entries))
@@ -542,7 +542,7 @@ impl ResolvedExtension {
             });
         }
         let command = match self.command {
-            Some(command) if !command.is_empty() => command,
+            Some(command) if command.first().is_some_and(|program| !program.is_empty()) => command,
             None if !self.suffix.is_empty() => vec![current_tau_executable()],
             Some(_) | None => {
                 if self.require {

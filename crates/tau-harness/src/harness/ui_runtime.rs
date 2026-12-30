@@ -2604,12 +2604,15 @@ impl Harness {
                     }],
                 ))
             }
-            Err(message) => {
-                let message = format!(":skill: failed to load `{name}`: {message}");
-                self.emit_info(&message);
-                Err(message)
-            }
+            Err(message) => Err(self.report_explicit_skill_load_failure(name, &message)),
         }
+    }
+
+    /// Report the same diagnostic for both admission and read failures.
+    pub(super) fn report_explicit_skill_load_failure(&mut self, name: &str, error: &str) -> String {
+        let message = format!(":skill: failed to load `{name}`: {error}");
+        self.emit_info(&message);
+        message
     }
 
     pub(super) fn resolve_pending_user_skill_for_agent(

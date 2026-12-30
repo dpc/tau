@@ -2004,12 +2004,12 @@ impl Harness {
                 return;
             }
             let limit = scope.limit(self, cid);
-            if self
-                .fold_skill_index(cid)
-                .filter(|index| *index < limit)
-                .is_some_and(|index| self.reserve_queued_skill(cid, index))
-            {
-                return;
+            if let Some(index) = self.fold_skill_index(cid).filter(|index| *index < limit) {
+                match self.reserve_queued_skill(cid, index) {
+                    skill_reads::QueuedSkillRead::NotNeeded => {}
+                    skill_reads::QueuedSkillRead::Pending => return,
+                    skill_reads::QueuedSkillRead::Rejected => continue,
+                }
             }
             let Some(mut retained) = self
                 .prompt_coordination

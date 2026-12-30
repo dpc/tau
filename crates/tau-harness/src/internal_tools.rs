@@ -665,7 +665,7 @@ impl<'a> InternalToolHost<'a> {
             complete(self, Err("skill selection changed".into()));
             return;
         }
-        self.harness.request_skill_read(
+        let requested = self.harness.request_skill_read(
             Some((cid.clone(), call_id.clone())),
             None,
             requested,
@@ -684,6 +684,9 @@ impl<'a> InternalToolHost<'a> {
                 complete(&mut host, result);
             }),
         );
+        if let Err((complete, error)) = requested {
+            complete(self.harness, Err(error.into()));
+        }
     }
 
     /// Emit an important informational message to the user.
