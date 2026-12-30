@@ -51,6 +51,7 @@ impl ProviderContextProjection<'_> {
             }
             tau_proto::ContextBlock::ToolResults(_) => return,
         };
+        let had_items = !items.is_empty();
         // Classify once: a route is a dependency exactly when losing it
         // would change this block or invalidate a replacement window.
         items.retain_mut(|item| match item {
@@ -83,6 +84,9 @@ impl ProviderContextProjection<'_> {
             | ContextItem::LocalCompactionNarrative(_)
             | ContextItem::CompactionTrigger => true,
         });
+        // Even without a Compaction item, these items can be the only
+        // remaining representation of the compacted prefix.
+        self.incompatible_compaction |= strip && replaces_history && had_items && items.is_empty();
         if private {
             if let Some(source) = alias {
                 self.replay.used_compatible_sources.insert(source.clone());

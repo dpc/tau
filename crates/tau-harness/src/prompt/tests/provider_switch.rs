@@ -264,33 +264,47 @@ fn provider_switch_preserves_backend_metadata_without_false_omission_warning() {
     };
     response.output_items = vec![assistant_message("portable")];
     response.stop_reason = tau_proto::ProviderStopReason::EndTurn;
-    response.backend = Some(tau_proto::ProviderBackend {
+    let backend = tau_proto::ProviderBackend {
         kind: tau_proto::ProviderBackendKind::PublicResponses,
         base_url: "https://synthetic.invalid".to_owned(),
         transport: tau_proto::ProviderBackendTransport::HttpSse,
         stale_chain_fallback: false,
-    });
+    };
+    response.backend = Some(backend.clone());
     history.append(Event::ProviderResponseFinished(response));
     for tree in [&history.tree, &history.cold()] {
         let expected = assemble_prompt_context_from(tree, tree.head()).context;
-        assert_eq!(project(tree, "b"), (expected, false));
+        let (context, omitted) = project(tree, "b");
+        assert!(!omitted);
+        assert_eq!(context, expected);
+        let [tau_proto::ContextBlock::AssistantResponse(block)] = context.blocks.as_slice() else {
+            panic!("expected one assistant response");
+        };
+        assert_eq!(block.backend.as_ref(), Some(&backend));
     }
 }
 
-/// A native replacement is retained exactly for its producing provider but
-/// cannot be stripped on a foreign request, including after cold
-/// reconstruction.
+/// A foreign request must not lose the entire prefix or any native compaction.
 #[test]
 fn provider_switch_refuses_opaque_replacement_and_preserves_compatible_raw_bytes() {
-    let replacement = opaque("compaction", "native prefix");
+    for kind in ["compaction", "reasoning", "future_kind"] {
+        assert_replacement_refused(vec![opaque(kind, "private prefix")]);
+    }
+    assert_replacement_refused(vec![
+        opaque("compaction", "native prefix"),
+        materialized_message("portable"),
+    ]);
+}
+
+fn assert_replacement_refused(replacement: Vec<ContextItem>) {
     let mut history = History::new();
     history.append(compaction_start_event(tau_proto::AgentHead::Root));
-    history.append(compacted_event(vec![replacement.clone()]));
+    history.append(compacted_event(replacement.clone()));
     history.append(user_prompt("retained suffix"));
     for tree in [&history.tree, &history.cold()] {
         let (same, omitted) = project(tree, "provider");
         assert!(!omitted);
-        assert_eq!(same.flatten()[0], replacement);
+        assert!(same.flatten().starts_with(&replacement));
         for cut in [
             None,
             Some(tau_proto::AgentHead::Node(tau_proto::NodeId::new(0))),
@@ -304,6 +318,24 @@ fn provider_switch_refuses_opaque_replacement_and_preserves_compatible_raw_bytes
             );
             assert!(matches!(rejected, Err(message) if message.contains("opaque compaction")));
         }
+    }
+}
+
+/// Non-native opaque items can still be omitted if portable content survives.
+#[test]
+fn provider_switch_keeps_portable_prefix_of_mixed_replacement() {
+    let portable = materialized_message("portable summary");
+    let mut history = History::new();
+    history.append(compaction_start_event(tau_proto::AgentHead::Root));
+    history.append(compacted_event(vec![
+        opaque("reasoning", "private"),
+        portable.clone(),
+        opaque("future_kind", "private"),
+    ]));
+    for tree in [&history.tree, &history.cold()] {
+        let (context, omitted) = project(tree, "foreign");
+        assert!(omitted);
+        assert_eq!(context.flatten(), vec![portable.clone()]);
     }
 }
 
