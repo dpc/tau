@@ -80,16 +80,14 @@ fn complete_failure_capture_preserves_forensic_evidence() {
                 .expect("base64"),
         )
         .expect("decode");
-    assert!(
-        !retained
-            .windows(16)
-            .any(|window| window == b"credential-value")
-    );
-    assert!(
-        retained
-            .windows(21)
-            .any(|window| window == b"<redacted-credential>")
-    );
+    let expected = br#"{"error":{"code":"bad_request","type":"invalid_request","param":"input","message":"<redacted-credential> rejected"}}"#;
+    assert_eq!(retained, expected);
+    assert_eq!(record["body"]["retained_bytes"], expected.len());
+    let message = &record["body"]["parsed_error"]["message"];
+    assert_eq!(message["original_bytes"], 25);
+    assert_eq!(message["original_unicode_scalars"], 25);
+    assert_eq!(message["retained_bytes"], 30);
+    assert_eq!(message["retained_unicode_scalars"], 30);
     assert_eq!(
         record["body"]["parsed_error"]["code"]["utf8"],
         "bad_request"
@@ -98,6 +96,30 @@ fn complete_failure_capture_preserves_forensic_evidence() {
         record["body"]["parsed_error"]["message"]["utf8"],
         "<redacted-credential> rejected"
     );
+}
+
+/// Raw credential replacement can invalidate JSON outside a string. Parse
+/// before replacement, but never infer fields from a valid-looking prefix.
+#[test]
+fn parsed_fields_require_the_complete_original_body() {
+    let mut capture = context(true);
+    capture.credentials = vec![b"12345".to_vec()];
+    let mut bytes = br#"{"status":12345,"error":{"message":"account 12345"}}"#.to_vec();
+    let mut body = capture.body_capture();
+    body.push(&bytes);
+    let record = captured_record(&capture, 400, &HeaderMap::new(), body.finish(true));
+    assert_eq!(
+        record["body"]["parsed_error"]["message"]["utf8"],
+        "account <redacted-credential>"
+    );
+
+    bytes.resize(MAX_RETAINED_BODY_BYTES, b' ');
+    let mut body = capture.body_capture();
+    body.push(&bytes);
+    let record = captured_record(&capture, 400, &HeaderMap::new(), body.finish(true));
+    assert_eq!(record["body"]["complete"], true);
+    assert_eq!(record["body"]["truncated"], true);
+    assert!(record["body"].get("parsed_error").is_none());
 }
 
 /// JSON-decoded parsed fields must redact escaped configured credentials before
@@ -187,21 +209,18 @@ fn parsed_fields_redact_decoded_credentials_before_bounding() {
 /// delivered crossing chunk, and state that EOF/full-body coverage is unknown.
 #[test]
 fn oversized_failure_capture_reports_honest_hash_coverage() {
-    let prefix = vec![b'a'; MAX_RETAINED_BODY_BYTES];
+    let capture = context(true);
+    let prefix = vec![b'a'; MAX_UNREDACTED_PREFIX_BYTES];
     let crossing = vec![b'b'; 257];
-    let mut accumulator = BodyCapture::new(MAX_CREDENTIAL_BYTES - 1);
+    let mut accumulator = capture.body_capture();
     accumulator.push(&prefix);
-    accumulator.push(&crossing);
     assert!(!accumulator.reached_retention_limit());
+    accumulator.push(&crossing);
+    assert!(accumulator.reached_retention_limit());
     let mut delivered = prefix.clone();
     delivered.extend_from_slice(&crossing);
 
-    let record = captured_record(
-        &context(true),
-        413,
-        &HeaderMap::new(),
-        accumulator.finish(false),
-    );
+    let record = captured_record(&capture, 413, &HeaderMap::new(), accumulator.finish(false));
 
     assert_eq!(record["body"]["decoded_bytes_received"], delivered.len());
     assert!(
@@ -218,6 +237,58 @@ fn oversized_failure_capture_reports_honest_hash_coverage() {
         format!("{:x}", Sha256::digest(&delivered))
     );
     assert!(record["body"].get("parsed_error").is_none());
+}
+
+/// Semantic error classification depends on EOF and the inclusive 64-KiB
+/// limit, not on capture policy or the forensic credential lookahead.
+#[tokio::test]
+async fn compact_error_body_classification_has_an_independent_limit() {
+    use std::sync::Arc;
+
+    use tau_proto::ProviderFailureKind;
+
+    use crate::common::LlmError;
+
+    for enabled in [false, true] {
+        for credential_len in [21, 36] {
+            for len in [65535, 65536, 65537] {
+                let mut wire = br#"{"error":{"code":"context_length_exceeded"}}"#.to_vec();
+                wire.resize(len, b' ');
+                let response = tungstenite::http::Response::builder()
+                    .status(400)
+                    .body(wire)
+                    .expect("response");
+                let cancel = Arc::new(tokio::sync::Notify::new());
+                let mut capture = context(enabled).with_test_sink(Arc::default());
+                capture.credentials = vec![vec![b'x'; credential_len]];
+                if len > 65536 {
+                    // Another read after the oversize chunk would see
+                    // cancellation.
+                    let wake = Arc::clone(&cancel);
+                    capture =
+                        capture.with_test_body_chunk_observer(Arc::new(move || wake.notify_one()));
+                }
+                let text = crate::responses::read_compact_error_body(
+                    response.into(),
+                    &capture,
+                    &cancel,
+                    &mut None,
+                )
+                .await
+                .expect("read error body");
+                let expected = if len <= 65536 {
+                    ProviderFailureKind::ContextWindowExceeded
+                } else {
+                    assert!(text.is_empty());
+                    ProviderFailureKind::RequestRejected
+                };
+                assert_eq!(
+                    LlmError::HttpStatus(400, text).failure_kind(),
+                    Some(expected)
+                );
+            }
+        }
+    }
 }
 
 /// Debug-disabled prompts must not submit even bounded failure evidence.
@@ -306,6 +377,31 @@ fn credential_crossing_prefix_boundary_is_fully_redacted() {
             .any(|window| window == REDACTION)
     );
     assert!(!retained.ends_with(&credential[..split]));
+}
+
+/// EOF proves the semantic body complete, but a shorter forensic prefix can
+/// end inside a credential or at an overlapping complete match.
+#[test]
+fn truncated_eof_withholds_credential_fragments() {
+    let mut capture = context(true);
+    capture.credentials = vec![b"abcab".to_vec()];
+    for (suffix, tail) in [("abc", "ab"), ("abcab", "!"), ("abcabc", "ab")] {
+        let padding = vec![b'x'; MAX_UNREDACTED_PREFIX_BYTES + 4 - suffix.len()];
+        let mut body = capture.body_capture();
+        body.push(&padding);
+        body.push(suffix.as_bytes());
+        body.push(tail.as_bytes());
+        let record = captured_record(&capture, 400, &HeaderMap::new(), body.finish(true));
+        let retained = BASE64_STANDARD
+            .decode(
+                record["body"]["redacted_decoded_prefix_base64"]
+                    .as_str()
+                    .expect("base64"),
+            )
+            .expect("decode");
+        assert_eq!(retained.len(), padding.len());
+        assert_eq!(retained, padding);
+    }
 }
 
 /// An incomplete below-cap body ending in a credential prefix must withhold the

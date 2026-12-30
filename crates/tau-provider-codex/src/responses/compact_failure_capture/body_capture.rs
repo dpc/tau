@@ -50,7 +50,7 @@ impl BodyCapture {
     pub(in crate::responses) fn finish(self, complete: bool) -> CapturedBody {
         let truncated =
             u64::try_from(self.retained.len()).unwrap_or(u64::MAX) < self.decoded_bytes_received;
-        let retention_limit_reached = self.retain_limit <= self.retained.len();
+        let retention_limit_reached = self.reached_retention_limit();
         CapturedBody {
             retained: self.retained,
             decoded_bytes_received: self.decoded_bytes_received,
@@ -81,15 +81,4 @@ pub(in crate::responses) struct CapturedBody {
     pub(in crate::responses) truncated: bool,
     /// Whether bounded lookahead was filled before capture stopped.
     pub(in crate::responses) retention_limit_reached: bool,
-}
-
-impl CapturedBody {
-    /// Recover the legacy provider error text only for a complete, bounded
-    /// UTF-8 body; other outcomes previously normalized to an empty string.
-    pub(in crate::responses) fn provider_error_text(&self) -> String {
-        (self.complete && !self.truncated)
-            .then(|| String::from_utf8(self.retained.clone()).ok())
-            .flatten()
-            .unwrap_or_default()
-    }
 }

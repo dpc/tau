@@ -97,6 +97,7 @@ pub(crate) const DEFAULT_PROVIDER_STREAM_IDLE_TIMEOUT: Duration = Duration::from
 const MAX_REQUEST_IMAGE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_REQUEST_IMAGE_DATA_URL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_COMPACT_HTTP_THREADS: usize = 4;
+const MAX_COMPACT_ERROR_BODY_BYTES: usize = 64 * 1024;
 const MAX_COMPACT_SUCCESS_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
@@ -803,6 +804,9 @@ async fn read_compact_error_body(
 ) -> Result<String, LlmError> {
     let status = response.status().as_u16();
     let headers = response.headers().clone();
+    // Classification requires EOF within a fixed inclusive limit. The private
+    // evidence buffer may fill earlier or later depending on credential length.
+    let mut error_bytes = Vec::new();
     let mut body = failure_capture.body_capture();
     let mut complete = false;
     let mut canceled = false;
@@ -823,9 +827,10 @@ async fn read_compact_error_body(
                 body.push(&chunk);
                 #[cfg(test)]
                 failure_capture.observe_test_body_chunk();
-                if body.reached_retention_limit() {
+                if chunk.len() > MAX_COMPACT_ERROR_BODY_BYTES - error_bytes.len() {
                     break;
                 }
+                error_bytes.extend_from_slice(&chunk);
             }
             Ok(None) => {
                 complete = true;
@@ -834,13 +839,15 @@ async fn read_compact_error_body(
             Err(_) => break,
         }
     }
-    let body = body.finish(complete);
-    let provider_error_text = body.provider_error_text();
-    failure_capture.submit(status, &headers, body);
+    failure_capture.submit(status, &headers, body.finish(complete));
     if canceled {
         Err(LlmError::Canceled)
     } else {
-        Ok(provider_error_text)
+        Ok(if complete {
+            String::from_utf8(error_bytes).unwrap_or_default()
+        } else {
+            String::new()
+        })
     }
 }
 

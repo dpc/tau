@@ -2383,6 +2383,12 @@ fn compact_test_failure_capture(
 /// capture before it normalizes an ordinary provider rejection.
 #[test]
 fn compact_http_rejection_submits_failure_capture() {
+    check_compact_http_rejection(false);
+    // Even syntactically complete JSON cannot classify a short read.
+    check_compact_http_rejection(true);
+}
+
+fn check_compact_http_rejection(short_read: bool) {
     use std::io::{Read as _, Write as _};
 
     let listener = path_std_net::TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -2395,7 +2401,7 @@ fn compact_http_rejection_submits_failure_capture() {
         write!(
             stream,
             "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nX-Request-Id: request-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
+            body.len() + usize::from(short_read)
         )
         .expect("headers");
         stream.write_all(body).expect("body");
@@ -2418,14 +2424,21 @@ fn compact_http_rejection_submits_failure_capture() {
         &mut None,
     );
 
-    assert!(matches!(result, Err(LlmError::HttpStatus(400, _))));
+    let Err(LlmError::HttpStatus(400, text)) = result else {
+        panic!("expected HTTP rejection");
+    };
+    assert_eq!(text.is_empty(), short_read);
     server.join().expect("server");
     let captures = sink.lock().expect("sink");
     assert_eq!(captures.len(), 1);
     let record: serde_json::Value = serde_json::from_slice(captures[0].json()).expect("capture");
     assert_eq!(record["http"]["status"], 400);
-    assert_eq!(record["body"]["complete"], true);
-    assert_eq!(record["body"]["parsed_error"]["code"]["utf8"], "rejected");
+    assert_eq!(record["body"]["complete"], !short_read);
+    if short_read {
+        assert!(record["body"].get("parsed_error").is_none());
+    } else {
+        assert_eq!(record["body"]["parsed_error"]["code"]["utf8"], "rejected");
+    }
 }
 
 /// Cancellation after non-success headers and a body prefix must return

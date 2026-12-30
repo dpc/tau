@@ -158,10 +158,10 @@ impl CompactFailureCaptureContext {
             .max()
             .unwrap_or(1)
             .saturating_sub(1);
-        let withheld_suffix = if body.complete {
+        let withheld_suffix = if body.complete && !body.truncated {
             0
         } else {
-            credential_prefix_suffix_len(&body.retained, &self.credentials)
+            credential_suffix_to_withhold(&body.retained, &self.credentials, max_credential_overlap)
         };
         let safe_input = &body.retained[..body.retained.len().saturating_sub(withheld_suffix)];
         let redacted = redact_credentials(safe_input, &self.credentials);
@@ -172,7 +172,7 @@ impl CompactFailureCaptureContext {
         };
         let redacted_prefix_len = floor_char_boundary_if_utf8(&redacted, evidence_limit);
         let redacted_prefix = &redacted[..redacted_prefix_len];
-        let parsed = ParsedProviderError::from_body(&redacted, body.complete, &self.credentials);
+        let parsed = ParsedProviderError::from_body(&body, &self.credentials);
         let record = CompactHttpFailureRecord {
             schema_version: 0,
             capture_kind: "compact_http_failure",
@@ -409,11 +409,11 @@ struct ParsedProviderError {
 }
 
 impl ParsedProviderError {
-    fn from_body(body: &[u8], complete: bool, credentials: &[Vec<u8>]) -> Option<Self> {
-        if !complete {
+    fn from_body(body: &CapturedBody, credentials: &[Vec<u8>]) -> Option<Self> {
+        if !body.complete || body.truncated {
             return None;
         }
-        let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+        let value: serde_json::Value = serde_json::from_slice(&body.retained).ok()?;
         let error = value.get("error").unwrap_or(&value);
         let parsed = Self {
             code: bounded_json_field(
@@ -501,8 +501,14 @@ fn replace_bytes(value: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
     output
 }
 
-fn credential_prefix_suffix_len(value: &[u8], credentials: &[Vec<u8>]) -> usize {
-    credentials
+/// Withhold an ambiguous tail without splitting a complete credential. A
+/// match crossing the cut can itself overlap another match further left.
+fn credential_suffix_to_withhold(
+    value: &[u8],
+    credentials: &[Vec<u8>],
+    max_overlap: usize,
+) -> usize {
+    let ambiguous = credentials
         .iter()
         .flat_map(|credential| {
             (1..credential.len()).filter(move |length| {
@@ -510,7 +516,22 @@ fn credential_prefix_suffix_len(value: &[u8], credentials: &[Vec<u8>]) -> usize 
             })
         })
         .max()
-        .unwrap_or(0)
+        .unwrap_or(0);
+    if ambiguous == 0 {
+        return 0;
+    }
+    let mut cut = value.len() - ambiguous;
+    for start in (0..cut).rev() {
+        if cut - start > max_overlap {
+            break;
+        }
+        if credentials.iter().any(|credential| {
+            credential.len() > cut - start && value[start..].starts_with(credential)
+        }) {
+            cut = start;
+        }
+    }
+    value.len() - cut
 }
 
 fn floor_char_boundary_if_utf8(value: &[u8], max_bytes: usize) -> usize {
