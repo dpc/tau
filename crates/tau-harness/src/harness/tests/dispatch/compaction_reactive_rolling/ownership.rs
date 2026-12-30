@@ -34,7 +34,7 @@ fn target_prompts(h: &Harness, id: &tau_proto::AgentId) -> Vec<tau_proto::AgentP
         .collect()
 }
 
-fn manual(h: &mut Harness) -> (AgentId, tau_proto::AgentId, ToolCallId) {
+fn manual(h: &mut Harness) -> (AgentId, tau_proto::AgentId, ToolCallId, tau_proto::AgentId) {
     enable_backend_capacity_compaction(h);
     let caller = ensure_test_user_agent(h);
     let (target, id) = install_manual_compaction_target(h, "rolling-target");
@@ -44,7 +44,12 @@ fn manual(h: &mut Harness) -> (AgentId, tau_proto::AgentId, ToolCallId) {
     }
     h.request_agent_tool_compaction(&caller, &call, ToolName::new("agent_compact"), Some(&id));
     assert_eq!(durable_compaction_counts(h, &id), (1, 1, 0, 0));
-    (target, id, call.id)
+    (
+        target,
+        id,
+        call.id,
+        durable_agent_id_for_conversation(h, &caller),
+    )
 }
 
 #[test]
@@ -52,7 +57,7 @@ fn navigation_retires_rolling_start_before_failure_or_while_retained() {
     for (retained, retreat) in [(false, false), (true, false), (true, true)] {
         let td = TempDir::new().expect("temp");
         let mut h = quiet_provider_harness(td.path()).expect("start");
-        let (cid, id, call) = manual(&mut h);
+        let (cid, id, call, _) = manual(&mut h);
 
         let first = target_prompts(&h, &id)[0].clone();
         assert_eq!(
@@ -182,7 +187,9 @@ fn navigation_retires_rolling_start_before_failure_or_while_retained() {
 fn manual_tool_retains_precedence_across_mixed_successors() {
     let td = TempDir::new().expect("temp");
     let mut h = quiet_provider_harness(td.path()).expect("start");
-    let (_, id, _) = manual(&mut h);
+    let (_, id, call, caller_id) = manual(&mut h);
+    let caller_outcomes =
+        |h: &Harness| durable_background_outcome_counts(h, &caller_id, call.as_str());
 
     let first = target_prompts(&h, &id)[0].clone();
     assert_eq!(
@@ -191,9 +198,11 @@ fn manual_tool_retains_precedence_across_mixed_successors() {
     );
     h.handle_provider_response_finished(local_summary_length_response(&first, "draft"))
         .expect("length");
+    assert_eq!(caller_outcomes(&h), (0, 0), "after length failure");
     let second = target_prompts(&h, &id)[1].clone();
     h.handle_provider_response_finished(context_overflow_response(&second))
         .expect("retreat");
+    assert_eq!(caller_outcomes(&h), (0, 0), "after context retreat");
     let third = target_prompts(&h, &id)[2].clone();
     h.handle_compact_request(
         crate::harness::harness_connection_id(),
@@ -204,6 +213,7 @@ fn manual_tool_retains_precedence_across_mixed_successors() {
     h.handle_provider_response_finished(standalone_compaction_success_response(&third, "summary"))
         .expect("success");
     assert_eq!(durable_compaction_counts(&h, &id), (1, 3, 2, 1));
+    assert_eq!(caller_outcomes(&h), (1, 0), "after success");
     let tree = h
         .session_runtime
         .agent_store
@@ -388,7 +398,7 @@ fn cancel_owns_parked_rolling_successor() {
 fn cancel_deferred_length_failure_settles_manual_tool_once() {
     let td = TempDir::new().expect("temp");
     let mut h = quiet_provider_harness(td.path()).expect("start");
-    let (cid, id, call) = manual(&mut h);
+    let (cid, id, call, _) = manual(&mut h);
     let first = target_prompts(&h, &id)[0].clone();
     intercept(
         &mut h,

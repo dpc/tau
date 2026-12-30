@@ -2,14 +2,8 @@ use std::collections as path_std_collections;
 
 use super::*;
 
-/// Whether the strict provider remains connected after one reply.
-#[derive(Clone, Copy)]
-enum ReplyControl {
-    /// Wait for the next provider prompt.
-    Continue,
-    /// Exit after flushing this terminal response.
-    Disconnect,
-}
+const QUEUED_INPUT: &str = "later queued prompt";
+const QUEUED_INPUT_SUMMARY: &str = "strict compact summary: includes later queued prompt";
 
 /// Named response data produced by the strict provider's prompt policy.
 struct StrictProviderReply {
@@ -21,12 +15,10 @@ struct StrictProviderReply {
     error: Option<String>,
     /// Usage that drives the automatic compaction threshold.
     usage: Option<tau_proto::ProviderTokenUsage>,
-    /// Connection action after the response is flushed.
-    control: ReplyControl,
 }
 
 impl StrictProviderReply {
-    fn text(text: &str, control: ReplyControl) -> Self {
+    fn text(text: &str) -> Self {
         Self {
             output_items: vec![ContextItem::Message(MessageItem {
                 provider_content: Vec::new(),
@@ -40,7 +32,6 @@ impl StrictProviderReply {
             stop_reason: tau_proto::ProviderStopReason::EndTurn,
             error: None,
             usage: None,
-            control,
         }
     }
 }
@@ -73,6 +64,17 @@ pub(super) fn validate_closed_tool_timeline(
 }
 
 fn reply_for_prompt(prompt: &AgentPromptCreated) -> StrictProviderReply {
+    let has_text = |expected| {
+        prompt.context.flatten_iter().any(|item| {
+            matches!(
+                item,
+                ContextItem::Message(message)
+                    if message.content.iter().any(|part| matches!(
+                        part, ContentPart::Text { text } if text == expected
+                    ))
+            )
+        })
+    };
     if prompt.operation == tau_proto::PromptOperation::StandaloneCompaction {
         return validate_closed_tool_timeline(&prompt.context).map_or_else(
             |error| StrictProviderReply {
@@ -80,46 +82,30 @@ fn reply_for_prompt(prompt: &AgentPromptCreated) -> StrictProviderReply {
                 stop_reason: tau_proto::ProviderStopReason::Error,
                 error: Some(error.to_owned()),
                 usage: None,
-                control: ReplyControl::Continue,
             },
             |()| {
-                let summary = if serde_json::to_string(&prompt.context)
-                    .expect("serialize compact context")
-                    .contains("later queued prompt")
-                {
-                    "strict compact summary: later queued prompt remains owed"
+                let summary = if has_text(QUEUED_INPUT) {
+                    QUEUED_INPUT_SUMMARY
                 } else {
                     "strict compact summary"
                 };
-                StrictProviderReply::text(summary, ReplyControl::Continue)
+                StrictProviderReply::text(summary)
             },
         );
     }
-    let timeline: Vec<_> = prompt.context.flatten_iter().collect();
-    if timeline
+    if prompt
+        .context
+        .flatten_iter()
         .last()
         .is_some_and(|item| matches!(item, ContextItem::ToolResult(_)))
     {
-        return StrictProviderReply::text("tool continuation complete", ReplyControl::Continue);
+        return StrictProviderReply::text("tool continuation complete");
     }
-    let is_later_prompt = timeline.iter().rev().any(|item| {
-        matches!(
-            item,
-            ContextItem::Message(message)
-                if message.content.iter().any(|part| {
-                        matches!(part, ContentPart::Text { text } if text.contains("later"))
-                    })
-        )
-    });
-    if is_later_prompt {
-        return StrictProviderReply::text("later prompt complete", ReplyControl::Disconnect);
+    if has_text(QUEUED_INPUT) || has_text(QUEUED_INPUT_SUMMARY) {
+        return StrictProviderReply::text("later prompt complete");
     }
-    if timeline.iter().any(|item| {
-        matches!(item, ContextItem::Message(message) if message.content.iter().any(|part| {
-            matches!(part, ContentPart::Text { text } if text == "strict compact summary")
-        }))
-    }) {
-        return StrictProviderReply::text("tool continuation complete", ReplyControl::Continue);
+    if has_text("strict compact summary") {
+        return StrictProviderReply::text("tool continuation complete");
     }
     StrictProviderReply {
         output_items: vec![ContextItem::ToolCall(ToolCallItem {
@@ -140,7 +126,6 @@ fn reply_for_prompt(prompt: &AgentPromptCreated) -> StrictProviderReply {
             cache: None,
             response_received_tokens: 1,
         }),
-        control: ReplyControl::Continue,
     }
 }
 
@@ -260,9 +245,6 @@ fn run_provider(r: UnixStream, w: UnixStream) -> Result<(), Box<dyn std::error::
             },
         )))?;
         writer.flush()?;
-        if matches!(reply.control, ReplyControl::Disconnect) {
-            return Ok(());
-        }
     }
     Ok(())
 }

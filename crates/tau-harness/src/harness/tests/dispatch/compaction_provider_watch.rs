@@ -42,8 +42,8 @@ fn durable_provider_watch_notifications(
 /// an existing watcher, a warm late watcher, or durable cold replay.
 #[test]
 fn manual_agent_compaction_has_no_reactive_provider_watch_projection() {
-    let (td, mut h, caller_cid, _target_cid, call, target_id) =
-        setup_manual_cross_compaction_test();
+    let (td, mut h, caller_cid, target_cid, call, target_id) = setup_manual_cross_compaction_test();
+    compaction_reactive_rolling::append_capacity_history(&mut h, &target_cid, "content to compact");
     let state = td.path().join("state");
     let watcher_cid = h.create_durable_user_agent(
         h.session_runtime.current_session_id.clone(),
@@ -76,6 +76,34 @@ fn manual_agent_compaction_has_no_reactive_provider_watch_projection() {
     );
     assert!(provider_watch_notifications(&h, &target_id, &watcher_id).is_empty());
 
+    let started = event_log_events(&h)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::AgentStandaloneCompactionStarted(started)
+                if started.agent_id == target_id
+                    && matches!(
+                        &started.trigger,
+                        tau_proto::StandaloneCompactionTrigger::ManualAgentTool {
+                            initiating_tool_call_id, ..
+                        } if initiating_tool_call_id == &call.id
+                    ) =>
+            {
+                Some(started)
+            }
+            _ => None,
+        })
+        .expect("start the target's manual compaction");
+    let compact = h
+        .read_agent_prompt_created(
+            &h.session_runtime.current_session_id,
+            &started.compact_prompt_id,
+        )
+        .expect("materialize the target's compact prompt");
+    assert_eq!(compact.agent_id, target_id);
+    assert_eq!(
+        compact.operation,
+        tau_proto::PromptOperation::StandaloneCompaction
+    );
     h.set_agent_watch(
         late_id.as_str(),
         target_id.as_str(),
@@ -83,14 +111,20 @@ fn manual_agent_compaction_has_no_reactive_provider_watch_projection() {
         tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
     );
     assert!(provider_watch_notifications(&h, &target_id, &late_id).is_empty());
-
-    let compact = read_nth_prompt_created(&h, 0);
-    h.handle_provider_response_finished(provider_text_response(
-        &compact.agent_prompt_id,
-        compact.agent_id,
+    h.handle_provider_response_finished(standalone_compaction_success_response(
+        &compact,
         "manual compact summary",
     ))
     .expect("finish manual compaction");
+    assert!(event_log_events(&h).iter().any(|event| matches!(
+        event,
+        Event::AgentCompacted(compacted)
+            if compacted.agent_id == target_id
+                && compacted.compact_prompt_id == compact.agent_prompt_id
+                && compacted.transaction_id == started.transaction_id
+    )));
+    assert!(provider_watch_notifications(&h, &target_id, &watcher_id).is_empty());
+    assert!(provider_watch_notifications(&h, &target_id, &late_id).is_empty());
     h.shutdown().expect("shutdown");
     wait_for_session_unlock(&state, "s1");
 
@@ -142,14 +176,18 @@ fn reactive_context_recovery_retains_provider_watch_projection() {
         .expect("start reactive recovery");
     let compact = read_nth_prompt_created(&h, 1);
     let live = provider_watch_notifications(&h, &target_id, &watcher_id);
-    assert!(matches!(
-        live.as_slice(),
-        [tau_proto::AgentWatchProviderStatusNotification {
-            state: tau_proto::AgentWatchProviderState::RecoveringContext { attempt: 1 },
-            initial: false,
-            ..
-        }]
-    ));
+    assert!(
+        matches!(
+            live.as_slice(),
+            [tau_proto::AgentWatchProviderStatusNotification {
+                agent_prompt_id,
+                state: tau_proto::AgentWatchProviderState::RecoveringContext { attempt: 1 },
+                initial: false,
+                ..
+            }] if agent_prompt_id == &inference.agent_prompt_id
+        ),
+        "unexpected live notification: {live:?}"
+    );
 
     h.set_agent_watch(
         late_id.as_str(),
@@ -158,14 +196,18 @@ fn reactive_context_recovery_retains_provider_watch_projection() {
         tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
     );
     let late = provider_watch_notifications(&h, &target_id, &late_id);
-    assert!(matches!(
-        late.as_slice(),
-        [tau_proto::AgentWatchProviderStatusNotification {
-            state: tau_proto::AgentWatchProviderState::RecoveringContext { attempt: 1 },
-            initial: true,
-            ..
-        }]
-    ));
+    assert!(
+        matches!(
+            late.as_slice(),
+            [tau_proto::AgentWatchProviderStatusNotification {
+                agent_prompt_id,
+                state: tau_proto::AgentWatchProviderState::RecoveringContext { attempt: 1 },
+                initial: true,
+                ..
+            }] if agent_prompt_id == &inference.agent_prompt_id
+        ),
+        "unexpected late notification: {late:?}"
+    );
 
     h.handle_provider_response_finished(
         strict_fake_compact_response(&compact).expect("valid compact response"),
