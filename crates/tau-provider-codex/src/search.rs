@@ -1,12 +1,14 @@
 //! Single-attempt command-only client for private Codex standalone search.
 
 use std::borrow::Cow;
+use std::net::ToSocketAddrs;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tau_proto::{ProviderWebSearchAccess, ToolStarted};
-use tokio::runtime::Builder as RuntimeBuilder;
+use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
 
 use crate::ResolvedCredentials;
 use crate::image_generation::GenerationCancellation;
@@ -183,27 +185,91 @@ impl Request {
         let url = format!("{base}/codex/alpha/search");
         let mut body = self.envelope;
         body["commands"] = self.command.to_wire();
-        let runtime = RuntimeBuilder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| "search runtime unavailable")?;
+        static DNS_SLOTS: LazyLock<Arc<tokio::sync::Semaphore>> =
+            LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(DNS_LIMIT)));
+        let resolver = SearchDns {
+            slots: Arc::clone(&DNS_SLOTS),
+            lookup: |name: reqwest::dns::Name| {
+                Ok(Box::new((name.as_str(), 0).to_socket_addrs()?) as reqwest::dns::Addrs)
+            },
+        };
         let client = network
-            .client_for_without_retries(&url)
+            .client_for_without_retries_with_resolver(&url, Arc::new(resolver))
             .map_err(|_| "search network unavailable")?;
-        runtime.block_on(async {
-            let mut post = client.post(url).bearer_auth(credentials.access_token)
-                .header("originator","tau").header("accept","application/json")
-                .header("content-type","application/json").body(body.to_string());
-            if let Some(account) = credentials.account_id {
-                post = post.header("chatgpt-account-id", account);
-            }
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => Err("native search cancelled"),
-                result = tokio::time::timeout(Duration::from_secs(45), submit(post)) => result.map_err(|_|"native search timed out")?,
-            }
+
+        let mut post = client
+            .post(url)
+            .bearer_auth(credentials.access_token)
+            .header("originator", "tau")
+            .header("accept", "application/json")
+            .header("content-type", "application/json")
+            .body(body.to_string());
+        if let Some(account) = credentials.account_id {
+            post = post.header("chatgpt-account-id", account);
+        }
+        run_search(post, cancel, Duration::from_secs(45))
+    }
+}
+
+const DNS_LIMIT: usize = 4;
+
+/// Bound queued as well as running lookups. Tokio's blocking thread limit
+/// alone leaves an unbounded queue behind stalled OS calls.
+struct SearchDns<F> {
+    /// Shared across clients, even after their requests have been canceled.
+    slots: Arc<tokio::sync::Semaphore>,
+    /// Synchronous OS lookup, replaced by a stalled lookup in tests.
+    lookup: F,
+}
+
+impl<F> reqwest::dns::Resolve for SearchDns<F>
+where
+    F: Fn(reqwest::dns::Name) -> std::io::Result<reqwest::dns::Addrs>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let slots = self.slots.clone();
+        let lookup = self.lookup.clone();
+        Box::pin(async move {
+            let permit = slots.acquire_owned().await?;
+            Ok(tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                lookup(name)
+            })
+            .await??)
         })
     }
+}
+
+fn run_search(
+    post: reqwest::RequestBuilder,
+    cancel: &GenerationCancellation,
+    timeout: Duration,
+) -> Result<String, &'static str> {
+    // Dropping a per-call runtime would join any stuck getaddrinfo, pinning
+    // a search slot after cancellation or timeout. Keep DNS separate from
+    // inference and cap blocking threads at the four search worker slots.
+    static RUNTIME: LazyLock<std::io::Result<Runtime>> = LazyLock::new(|| {
+        RuntimeBuilder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(DNS_LIMIT)
+            .thread_name("tau-search")
+            .enable_all()
+            .build()
+    });
+    let runtime = RUNTIME.as_ref().map_err(|_| "search runtime unavailable")?;
+    runtime.block_on(async {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err("native search cancelled"),
+            result = tokio::time::timeout(timeout, submit(post)) => {
+                result.map_err(|_| "native search timed out")?
+            }
+        }
+    })
 }
 
 #[derive(Deserialize)]

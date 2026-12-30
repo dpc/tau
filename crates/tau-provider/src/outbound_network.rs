@@ -314,11 +314,10 @@ impl OutboundNetworkPolicy {
         Self::build_client(builder.retry(reqwest::retry::never()), route_kind)
     }
 
-    /// Builds a client with an explicit resolver for deterministic
-    /// route-failure acceptance without changing the production resolver
-    /// boundary.
-    #[cfg(test)]
-    fn client_for_with_resolver<R>(
+    /// Builds a single-attempt client whose caller supplies the DNS resolver
+    /// and therefore controls both lookup admission and returned addresses.
+    /// The route still determines whether reqwest resolves the target or proxy.
+    pub fn client_for_without_retries_with_resolver<R>(
         &self,
         target: &str,
         resolver: Arc<R>,
@@ -327,7 +326,12 @@ impl OutboundNetworkPolicy {
         R: reqwest::dns::Resolve + 'static,
     {
         let (builder, route_kind) = self.client_builder_for(target)?;
-        Self::build_client(builder.dns_resolver(resolver), route_kind)
+        Self::build_client(
+            builder
+                .retry(reqwest::retry::never())
+                .dns_resolver(resolver),
+            route_kind,
+        )
     }
 
     /// Prepares the route-fixed reqwest builder shared by production and

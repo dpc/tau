@@ -198,3 +198,65 @@ fn standalone_search_checks_each_text_field_at_the_utf8_byte_boundary() {
         }
     }
 }
+
+#[test]
+fn standalone_search_workers_return_while_dns_remains_blocked() {
+    use std::sync::mpsc;
+
+    let (started, lookups) = mpsc::channel();
+    // Leave blocking threads spare so the thread cap cannot mask missing
+    // admission control. Only the first two lookups may reach the OS.
+    let resolver = SearchDns {
+        slots: Arc::new(tokio::sync::Semaphore::new(2)),
+        lookup: move |_| {
+            let (release, wait) = mpsc::channel::<()>();
+            if started.send(release).is_ok() {
+                let _ = wait.recv_timeout(Duration::from_secs(30));
+            }
+            Err(std::io::Error::other("lookup failed"))
+        },
+    };
+    let network = tau_provider::OutboundNetworkPolicy::from_environment(BTreeMap::new(), None);
+    let url = "http://search.invalid/";
+    let client = network
+        .client_for_without_retries_with_resolver(url, Arc::new(resolver))
+        .expect("client");
+    let mut releases = Vec::new();
+    let guard = Duration::from_secs(5);
+    let start = |timeout| {
+        let cancel = Arc::new(GenerationCancellation::default());
+        let worker_cancel = cancel.clone();
+        let post = client.post(url);
+        let (finished, result) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = finished.send(run_search(post, &worker_cancel, timeout));
+        });
+        (cancel, result)
+    };
+    // Reuse each worker slot without letting any resolver finish.
+    for _ in 0..2 {
+        let (cancel, result) = start(Duration::from_secs(45));
+        releases.push(lookups.recv_timeout(guard).expect("lookup started"));
+        cancel.cancel();
+        assert_eq!(
+            result.recv_timeout(guard).expect("worker returned"),
+            Err("native search cancelled")
+        );
+    }
+    // A new search can time out while waiting for DNS capacity.
+    let (_, result) = start(Duration::from_millis(200));
+    assert_eq!(
+        result.recv_timeout(guard).expect("worker returned"),
+        Err("native search timed out")
+    );
+    assert!(lookups.try_recv().is_err());
+    // A released permit must go to a live search, not a stale queued lookup.
+    let (_, result) = start(Duration::from_secs(45));
+    drop(releases.pop().expect("release one lookup"));
+    drop(lookups.recv_timeout(guard).expect("replacement lookup"));
+    assert_eq!(
+        result.recv_timeout(guard).expect("worker returned"),
+        Err("native search transport failed")
+    );
+    drop(releases);
+}

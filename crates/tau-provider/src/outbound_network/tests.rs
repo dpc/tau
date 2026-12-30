@@ -616,7 +616,7 @@ fn selected_proxy_dns_failure_has_no_direct_fallback() {
     let policy = policy(&[("http_proxy", "http://proxy.invalid:8080")]);
     let url = target.http_url("target.invalid");
     let client = policy
-        .client_for_with_resolver(&url, Arc::clone(&resolver))
+        .client_for_without_retries_with_resolver(&url, Arc::clone(&resolver))
         .expect("route-fixed client");
     let runtime = path_tokio_runtime::Builder::new_current_thread()
         .enable_all()
