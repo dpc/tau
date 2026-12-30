@@ -1228,27 +1228,34 @@ proptest! {
     }
 }
 
+fn routed_ready_socket(endpoint: u64) -> tau_core::RoutedFrame {
+    use tau_proto::socket::{Delivery, Notice};
+    tau_core::RoutedFrame::new(
+        None,
+        tau_proto::HarnessOutputMessage::Socket(Box::new(Delivery {
+            endpoint,
+            notice: Notice::Ready(1),
+        })),
+    )
+}
+
 #[test]
 fn named_socket_egress_reserves_ordinary_progress_and_releases_on_retirement() {
     use tau_proto::HarnessOutputMessage;
-    use tau_proto::socket::{Delivery, Notice};
     let log = EventLog::new();
     let consumer = log.register_consumer();
     let target = tau_core::SharedDeliveryTarget::new(log.group(), consumer);
-    let socket = |endpoint| {
-        tau_core::RoutedFrame::new(
-            None,
-            HarnessOutputMessage::Socket(Box::new(Delivery {
-                endpoint,
-                notice: Notice::Ready(1),
-            })),
-        )
-    };
     for i in 0..512 {
-        assert_eq!(log.append_egress(socket(i), &[target]), vec![target]);
+        assert_eq!(
+            log.append_egress(routed_ready_socket(i), &[target]),
+            vec![target]
+        );
     }
     let pending = log.next_egress(consumer).expect("socket");
-    assert!(log.append_egress(socket(512), &[target]).is_empty());
+    assert!(
+        log.append_egress(routed_ready_socket(512), &[target])
+            .is_empty()
+    );
     assert_eq!(
         log.append_egress(routed_notice("ordinary"), &[target]),
         vec![target]
@@ -1259,7 +1266,73 @@ fn named_socket_egress_reserves_ordinary_progress_and_releases_on_retirement() {
     assert!(!matches!(control.frame(), HarnessOutputMessage::Socket(_)));
     log.acknowledge_egress(consumer, &control);
     let next = log.next_egress(consumer).expect("next socket");
-    assert_eq!(next.frame(), &socket(1).frame);
+    assert_eq!(next.frame(), &routed_ready_socket(1).frame);
     log.retire_consumer(consumer);
+    assert!(log.inner.lock().expect("log").sockets.is_empty());
+}
+
+#[test]
+fn named_socket_egress_does_not_rescan_when_unrelated_traffic_moves_tail() {
+    let log = EventLog::new();
+    let consumer = log.register_consumer();
+    let other = log.register_consumer();
+    let target = tau_core::SharedDeliveryTarget::new(log.group(), consumer);
+    let other_target = tau_core::SharedDeliveryTarget::new(log.group(), other);
+    for i in 0..3 {
+        assert_eq!(
+            log.append_egress(routed_ready_socket(i), &[target]),
+            vec![target]
+        );
+    }
+    let first = log.next_egress(consumer).expect("first socket");
+    assert_eq!(first.frame(), &routed_ready_socket(0).frame);
+    log.acknowledge_egress(consumer, &first);
+    assert_eq!(
+        log.append_egress(routed_notice("unrelated"), &[other_target]),
+        vec![other_target]
+    );
+
+    let mut scans = 0;
+    let second = log
+        .next_egress_impl(consumer, || {
+            scans += 1;
+            if scans == 1 {
+                assert_eq!(
+                    log.append_egress(routed_notice("tail moved"), &[other_target]),
+                    vec![other_target]
+                );
+            }
+        })
+        .expect("second socket");
+    assert_eq!(scans, 1, "socket selection must survive a moving tail");
+    assert_eq!(second.frame(), &routed_ready_socket(1).frame);
+    log.acknowledge_egress(consumer, &second);
+    let third = log.next_egress(consumer).expect("third socket");
+    assert_eq!(third.frame(), &routed_ready_socket(2).frame);
+}
+
+#[test]
+fn close_boundary_takes_precedence_over_socket_fallback() {
+    let log = EventLog::new();
+    let consumer = log.register_consumer();
+    let other = log.register_consumer();
+    let target = tau_core::SharedDeliveryTarget::new(log.group(), consumer);
+    let other_target = tau_core::SharedDeliveryTarget::new(log.group(), other);
+    for i in 0..2 {
+        assert_eq!(
+            log.append_egress(routed_ready_socket(i), &[target]),
+            vec![target]
+        );
+    }
+    let first = log.next_egress(consumer).expect("first socket");
+    log.acknowledge_egress(consumer, &first);
+    assert_eq!(
+        log.append_egress(routed_notice("unrelated"), &[other_target]),
+        vec![other_target]
+    );
+    log.close_consumer_after_current(consumer);
+
+    assert!(log.next_egress(consumer).is_none());
+    assert_eq!(log.consumer_count(), 1);
     assert!(log.inner.lock().expect("log").sockets.is_empty());
 }

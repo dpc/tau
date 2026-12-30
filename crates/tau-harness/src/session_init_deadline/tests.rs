@@ -5,8 +5,9 @@ use super::*;
 fn provider_wait_uses_absolute_cap() {
     let start = Instant::now();
     let deadline = SessionInitDeadline::new(start);
+    let cap = start + Duration::from_secs(30);
 
-    assert_eq!(deadline.next_deadline(), start + ABSOLUTE_TIMEOUT);
-    assert!(!deadline.expired(start + Duration::from_secs(2)));
-    assert!(deadline.expired(start + ABSOLUTE_TIMEOUT));
+    assert_eq!(deadline.next_deadline(), cap);
+    assert!(!deadline.expired(cap - Duration::from_nanos(1)));
+    assert!(deadline.expired(cap));
 }

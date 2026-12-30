@@ -382,6 +382,29 @@ impl EventLog {
     }
 
     /// Follows this consumer to its next target, close boundary, or live tail.
+    pub(crate) fn next_egress(
+        &self,
+        consumer: tau_core::SharedConsumerId,
+    ) -> Option<PendingEgress> {
+        self.next_egress_impl(
+            consumer,
+            #[cfg(test)]
+            || {},
+        )
+    }
+
+    /// Returns the queued socket front at the cursor that its ack must match.
+    fn pending_socket(
+        inner: &EventLogInner,
+        consumer: tau_core::SharedConsumerId,
+        cursor: EgressPosition,
+    ) -> Option<PendingEgress> {
+        let frame = inner.sockets.get(&consumer)?.front()?.clone();
+        Some(PendingEgress { seq: cursor, frame })
+    }
+
+    /// Selects the next frame, with a test-only hook after scan progress
+    /// unlocks.
     ///
     /// The scan stops before the first targeted position so successful delivery
     /// acknowledgement remains the only operation that advances past and
@@ -391,9 +414,10 @@ impl EventLog {
     /// observes memory once, pruning only if the old cursor could pin the
     /// front. Every such transition releases the mutex before notifying
     /// progress waiters (and followers only on retirement).
-    pub(crate) fn next_egress(
+    fn next_egress_impl(
         &self,
         consumer: tau_core::SharedConsumerId,
+        #[cfg(test)] mut after_scan_progress: impl FnMut(),
     ) -> Option<PendingEgress> {
         let mut inner = self.inner.lock().expect("event log mutex poisoned");
         loop {
@@ -416,16 +440,9 @@ impl EventLog {
                 continue;
             }
             if (state.socket_turn || state.cursor == inner.next_egress_seq)
-                && let Some(frame) = inner
-                    .sockets
-                    .get(&consumer)
-                    .and_then(|q| q.front())
-                    .cloned()
+                && let Some(pending) = Self::pending_socket(&inner, consumer, state.cursor)
             {
-                return Some(PendingEgress {
-                    seq: state.cursor,
-                    frame,
-                });
+                return Some(pending);
             }
             if state.cursor == inner.next_egress_seq {
                 #[cfg(test)]
@@ -507,9 +524,18 @@ impl EventLog {
                 .cursor = next_cursor;
             Self::prune_after_cursor_locked(&mut inner, state.cursor);
             Self::observe_delivery_memory_locked(&mut inner);
+            // When this scan finds no ordinary target, pick the queued socket
+            // before unlocking. Unrelated appends could otherwise move the tail
+            // on every retry and indefinitely delay even a ready socket writer.
+            let pending = match next_target {
+                Some((_, seq, frame)) => Some(PendingEgress { seq, frame }),
+                None => Self::pending_socket(&inner, consumer, next_cursor),
+            };
             self.notify_changed(inner, Notification::Progress);
-            if let Some((_, seq, frame)) = next_target {
-                return Some(PendingEgress { seq, frame });
+            #[cfg(test)]
+            after_scan_progress();
+            if pending.is_some() {
+                return pending;
             }
             inner = self.inner.lock().expect("event log mutex poisoned");
         }
@@ -674,23 +700,27 @@ impl EventLog {
         }
     }
 
-    /// Waits at most `timeout` for every active test-fixture consumer to
-    /// inspect the current tail, without requiring future appends to
-    /// finish.
+    /// Waits at most `timeout` for the active fixture writers, excluding
+    /// `excluded`, to inspect the captured tail.
     #[cfg(test)]
-    pub(crate) fn wait_for_consumers_at_tail(&self, timeout: std::time::Duration) -> bool {
+    pub(crate) fn wait_for_consumers_at_tail(
+        &self,
+        excluded: tau_core::SharedConsumerId,
+        timeout: Duration,
+    ) -> bool {
         let inner = self.inner.lock().expect("event log mutex poisoned");
         let barrier = inner.next_egress_seq;
+        let has_lagging_writer = |inner: &EventLogInner| {
+            inner
+                .consumers
+                .iter()
+                .any(|(&consumer, state)| consumer != excluded && state.cursor < barrier)
+        };
         let (inner, _) = self
             .cursor_progress
-            .wait_timeout_while(inner, timeout, |inner| {
-                inner.consumers.values().any(|state| state.cursor < barrier)
-            })
+            .wait_timeout_while(inner, timeout, |inner| has_lagging_writer(inner))
             .expect("event log mutex poisoned while waiting for fixture writers");
-        inner
-            .consumers
-            .values()
-            .all(|state| state.cursor >= barrier)
+        !has_lagging_writer(&inner)
     }
 
     /// Returns a maximally lagging active consumer and its cursor distance in

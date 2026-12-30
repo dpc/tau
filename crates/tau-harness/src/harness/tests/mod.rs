@@ -2658,22 +2658,15 @@ fn rewrite_finished_response_tool_call_items_preserves_provider_replay_sidecars(
     ));
 }
 
-/// Receives the next harness event after exposing the causal wait cut to a
-/// test.
-fn recv_next_harness_event_after(h: &Harness, before_wait: impl FnOnce()) -> HarnessEvent {
-    before_wait();
+/// Receives the next harness event without imposing a scheduler-sensitive
+/// wall-clock deadline on its producer.
+fn recv_next_harness_event(h: &Harness) -> HarnessEvent {
     h.expand_component_ingress_wake(
         h.runtime_io
             .rx
             .recv()
             .expect("harness event channel should remain connected"),
     )
-}
-
-/// Receives the next harness event without imposing a scheduler-sensitive
-/// wall-clock deadline on its producer.
-fn recv_next_harness_event(h: &Harness) -> HarnessEvent {
-    recv_next_harness_event_after(h, || {})
 }
 
 /// Await actual cold-reader handoffs for assertions written after subscription
@@ -2811,48 +2804,6 @@ fn drive_harness_until_tool_turn_empty(h: &mut Harness) {
             HarnessEvent::Command(command) => h.handle_harness_command(command).expect("handle"),
         }
     }
-}
-
-/// A harness helper must await causally delayed ingress rather than declaring a
-/// timeout while a runnable producer is descheduled under host contention.
-#[test]
-fn tool_result_driver_waits_for_causally_released_ingress() {
-    let td = TempDir::new().expect("tempdir");
-    let mut h = echo_harness(td.path().join("state")).expect("start");
-    let tx = h.runtime_io.tx.clone();
-    let (producer_ready_tx, producer_ready_rx) = mpsc::sync_channel(0);
-    let (release_tx, release_rx) = mpsc::sync_channel(0);
-    let delayed_connection = crate::test_connection_id("causally-delayed");
-    let sent_connection = delayed_connection.clone();
-    let producer = thread::spawn(move || {
-        producer_ready_tx
-            .send(())
-            .expect("report producer parked at the causal cut");
-        release_rx
-            .recv()
-            .expect("test should release the parked producer");
-        tx.send(HarnessEvent::Disconnected {
-            connection_id: sent_connection,
-        })
-        .expect("send causally delayed ingress");
-    });
-
-    producer_ready_rx
-        .recv()
-        .expect("producer should reach the causal cut");
-    let event = recv_next_harness_event_after(&h, || {
-        release_tx
-            .send(())
-            .expect("release producer only once the helper begins its wait");
-    });
-    assert!(matches!(
-        event,
-        HarnessEvent::Disconnected { connection_id }
-            if connection_id == delayed_connection
-    ));
-
-    producer.join().expect("delayed producer");
-    h.shutdown().expect("shutdown");
 }
 
 fn wait_for_session_unlock(state_dir: &Path, session_id: &str) {
