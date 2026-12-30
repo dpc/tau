@@ -3884,9 +3884,83 @@ fn assemble_conversation_persists_reasoning_on_tool_only_turn() {
     assert!(matches!(&items[1], ContextItem::Reasoning(_)));
 }
 
-/// Ensures both semantic watch payloads survive validated durable folding into
-/// provider context while initial work snapshots remain non-activating and
-/// invisible to the model.
+/// A local notice must preserve the coordinator's typed decision separately
+/// from their free-form guidance, even when that guidance is identical.
+#[test]
+fn historical_review_notice_projects_decision_before_unchanged_guidance() {
+    use tau_proto::PeerMessageReviewAllow::{Conversation, Direction, Message};
+
+    let reviewer = crate::parse_agent_id("coordinator");
+    let worker = crate::parse_agent_id("worker");
+    for (allow, decision) in [
+        (None, "rejected this message"),
+        (Some(Message), "approved this message"),
+        (
+            Some(Direction),
+            "approved this exact pair's reviewed direction",
+        ),
+        (
+            Some(Conversation),
+            "approved this exact pair's bidirectional conversation",
+        ),
+    ] {
+        let mut tree = tau_core::AgentTree::from_events(worker.clone(), &[]);
+        let event = Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+            delivery_delay: None,
+            peer_address: None,
+            intended_recipient: None,
+            route_request: None,
+            peer_review: Some(tau_proto::PeerMessageReview::Notice {
+                source: tau_proto::PeerMessageReviewReference {
+                    main_agent_id: reviewer.clone(),
+                    durable_event_seq: 94,
+                },
+                allow,
+            }),
+            message_id: tau_proto::AgentMessageId::parse("review-notice").expect("message id"),
+            sender_id: reviewer.clone(),
+            sender_session_id: None,
+            cli_origin: None,
+            recipient_id: worker.clone(),
+            kind: tau_proto::AgentMessageKind::Message,
+            watch_provider_status: None,
+            watch_work_status: None,
+            watch_long_wait: None,
+            watch_lifecycle: None,
+            sender_notice: None,
+            recipient_notice: None,
+            message: "Noted.".into(),
+        });
+        tree.validate_event(&event)
+            .expect("valid historical review notice");
+        tree.apply_event(&event);
+        let items = assemble_conversation_from(&tree, tree.head());
+        let [
+            ContextItem::Message(annotation),
+            ContextItem::Message(guidance),
+        ] = items.as_slice()
+        else {
+            panic!("expected exactly one decision annotation followed by guidance");
+        };
+        assert_eq!(annotation.role, ContextRole::System);
+        let [ContentPart::Text { text }] = annotation.content.as_slice() else {
+            panic!("expected text annotation");
+        };
+        assert!(text.starts_with("<agent_message sender=\"coordinator\">"));
+        assert!(text.contains(&format!(
+            "Local coordinator `coordinator` {decision} (review 94)."
+        )));
+        assert_eq!(guidance.role, ContextRole::ToolData);
+        let [ContentPart::Text { text }] = guidance.content.as_slice() else {
+            panic!("expected text guidance");
+        };
+        assert_eq!(
+            text.as_bytes(),
+            b"<agent_message sender=\"coordinator\">\nNoted.\n</agent_message>"
+        );
+    }
+}
+
 /// Typed watch facts retain their activation and live/replay envelope
 /// boundaries. Long-wait text must describe accumulated Working-period waits,
 /// not tool runtime.
@@ -3984,6 +4058,27 @@ fn semantic_watch_payloads_replay_with_activation_boundaries() {
     };
     let initial = status(true, "msg-initial");
     let live = status(false, "msg-live");
+    let provider = |initial, message_id| tau_proto::AgentMessageReceived {
+        kind: tau_proto::AgentMessageKind::WatchProviderStatus,
+        watch_work_status: None,
+        watch_provider_status: Some(tau_proto::AgentWatchProviderStatusNotification {
+            session_id: session_id.clone(),
+            subscription_id: "watch-1".to_owned(),
+            turn_generation: Default::default(),
+            agent_prompt_id: "watched-prompt".parse().expect("prompt id"),
+            state: tau_proto::AgentWatchProviderState::RecoveringContext { attempt: 2 },
+            initial,
+        }),
+        ..status(false, message_id)
+    };
+    let mut unreported = status(false, "msg-unreported");
+    unreported
+        .watch_work_status
+        .as_mut()
+        .expect("work status")
+        .work_status =
+        tau_proto::WorkStatusSnapshot::new(tau_proto::AgentWorkStatusPhase::Unreported, None)
+            .expect("canonical unreported status");
     assert!(crate::harness::agent_message_activation_class(&initial).is_none());
     assert!(matches!(
         crate::harness::agent_message_activation_class(&live),
@@ -4000,14 +4095,31 @@ fn semantic_watch_payloads_replay_with_activation_boundaries() {
 
     let mut tree = tau_core::AgentTree::from_events(watcher.clone(), &[]);
     let mut events = Vec::new();
-    for message in [initial, live, wait, lifecycle, route_loss] {
+    for (message, visible) in [
+        (initial, false),
+        (unreported, false),
+        (provider(true, "msg-provider-initial"), false),
+        (provider(false, "msg-provider-live"), true),
+        (live, true),
+        (wait, true),
+        (lifecycle, true),
+        (route_loss, true),
+    ] {
         let event = tau_proto::Event::AgentMessageReceived(message);
-        tree.validate_event(&event)
+        let mut isolated = tau_core::AgentTree::from_events(watcher.clone(), &[]);
+        isolated
+            .validate_event(&event)
             .expect("semantic watch fact must validate");
+        isolated.apply_event(&event);
+        assert_preflight_matches_materialization(&isolated, visible);
+        assert_eq!(
+            assemble_conversation_from(&isolated, isolated.head()).len(),
+            usize::from(visible),
+        );
         tree.apply_event(&event);
         events.push(event);
     }
-    assert_preflight_matches_materialization(&tree, false);
+    assert_preflight_matches_materialization(&tree, true);
     let context = assemble_conversation_from(&tree, tree.head());
     let replay_events = events
         .into_iter()
@@ -4024,9 +4136,10 @@ fn semantic_watch_payloads_replay_with_activation_boundaries() {
         })
         .collect::<Vec<_>>();
     let replay_tree = tau_core::AgentTree::from_events(watcher, &replay_events);
-    assert_preflight_matches_materialization(&replay_tree, false);
+    assert_preflight_matches_materialization(&replay_tree, true);
     let replay = assemble_conversation_from(&replay_tree, replay_tree.head());
     let expected_text = [
+        "<agent_update agent=\"watched\" status=\"recovering_context\" category=\"context_window\"/>",
         "<agent_update agent=\"watched\" status=\"working\" task=\"trace restore\"/>",
         "<agent_update agent=\"watched\" event=\"long_wait\" threshold_minutes=\"30\">\nCumulative waits in the current Working period, not the runtime of the current tool.\n</agent_update>",
         "<agent_update agent=\"watched\" status=\"stopped\" reason=\"unexpected unload\"/>",

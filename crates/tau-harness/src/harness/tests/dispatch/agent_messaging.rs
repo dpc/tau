@@ -6371,6 +6371,70 @@ fn message_fact_payload_envelope_notice_failure_precedes_dispatch_checkpoint() {
     h.shutdown().expect("shutdown");
 }
 
+/// A durable watch notification alone supplies provenance data to a custom
+/// system template, both before dispatch and in the actual provider prompt.
+#[test]
+fn watch_only_activation_supplies_custom_template_provenance_notice() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path().join("state")).expect("start");
+    h.config.selected_model = Some("test/model".into());
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    h.prompt_coordination.context_discovery.system_prompt_templates.insert(
+        "watch-envelope-conditional".to_owned(),
+        "{{#if payload_envelope_provenance_notice}}NOTICE{{else}}{{missing_strict_value}}{{/if}}"
+            .to_owned(),
+    );
+    h.config
+        .available_roles
+        .entry(h.config.selected_role.clone())
+        .or_default()
+        .prompt_override = Some("watch-envelope-conditional".to_owned());
+    h.extensions.resolving_initial_collisions = true;
+    h.publish_event(
+        Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
+        Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+            delivery_delay: None,
+            peer_address: None,
+            intended_recipient: None,
+            route_request: None,
+            peer_review: None,
+            message_id: tau_proto::AgentMessageId::parse("watch-lifecycle").expect("message id"),
+            sender_id: crate::parse_agent_id("watched"),
+            sender_session_id: None,
+            cli_origin: None,
+            recipient_id: agent_id,
+            kind: tau_proto::AgentMessageKind::WatchLifecycle,
+            watch_provider_status: None,
+            watch_work_status: None,
+            watch_long_wait: None,
+            watch_lifecycle: Some(tau_proto::AgentWatchLifecycleNotification {
+                state: tau_proto::AgentWatchLifecycleState::Stopped,
+                reason: tau_proto::AgentWatchLifecycleReason::UnexpectedUnload,
+            }),
+            sender_notice: None,
+            recipient_notice: None,
+            message: "".into(),
+        }),
+    );
+    h.extensions.resolving_initial_collisions = false;
+    h.try_advance_queue();
+
+    let prompt = read_nth_prompt_created(&h, 0);
+    assert_eq!(prompt.system_prompt, "NOTICE");
+    assert!(prompt.context.flatten().iter().any(|item| matches!(
+        item,
+        ContextItem::Message(message)
+            if message.role == tau_proto::ContextRole::ToolData
+                && message.content.iter().any(|part| matches!(
+                    part,
+                    tau_proto::ContentPart::Text { text }
+                        if text.starts_with("<agent_update ") && text.contains("unexpected unload")
+                ))
+    )));
+    h.shutdown().expect("shutdown");
+}
+
 /// Frozen AGENTS context participates in the same provenance decision during
 /// preflight and final materialization.
 #[test]

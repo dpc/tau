@@ -1095,18 +1095,8 @@ pub(crate) fn watch_work_status_text(
     sender_label: &str,
     status: &tau_proto::AgentWatchWorkStatusNotification,
 ) -> Option<String> {
-    if status.initial {
-        return None;
-    }
+    let state = visible_watch_work_status_label(status)?;
     let title = status.work_status.title().unwrap_or_default().to_owned();
-    let state = match status.work_status.phase() {
-        tau_proto::AgentWorkStatusPhase::Unreported => return None,
-        tau_proto::AgentWorkStatusPhase::Working => "working",
-        tau_proto::AgentWorkStatusPhase::Done => "done",
-        tau_proto::AgentWorkStatusPhase::Blocked => "blocked",
-        tau_proto::AgentWorkStatusPhase::Waiting => "waiting",
-        tau_proto::AgentWorkStatusPhase::Unknown => "unknown",
-    };
     Some(tau_proto::SemanticEnvelope::AgentUpdate.render_fields(
         &[
             ("agent", sender_label.to_owned()),
@@ -1115,6 +1105,22 @@ pub(crate) fn watch_work_status_text(
         ],
         "",
     ))
+}
+
+fn visible_watch_work_status_label(
+    status: &tau_proto::AgentWatchWorkStatusNotification,
+) -> Option<&'static str> {
+    if status.initial {
+        return None;
+    }
+    Some(match status.work_status.phase() {
+        tau_proto::AgentWorkStatusPhase::Unreported => return None,
+        tau_proto::AgentWorkStatusPhase::Working => "working",
+        tau_proto::AgentWorkStatusPhase::Done => "done",
+        tau_proto::AgentWorkStatusPhase::Blocked => "blocked",
+        tau_proto::AgentWorkStatusPhase::Waiting => "waiting",
+        tau_proto::AgentWorkStatusPhase::Unknown => "unknown",
+    })
 }
 
 /// Render only closed structured provider categories; no provider-authored text
@@ -1549,17 +1555,8 @@ pub(crate) fn active_prompt_context_contains_payload_envelope_provenance_project
                     tool_results_contain_payload_envelope_provenance_projection(items.as_slice())
                 });
             }
-            AgentEntry::AgentMessage {
-                direction, kind, ..
-            } => {
-                contains_projection |= *direction == tau_core::AgentMessageDirection::Inbound
-                    && matches!(
-                        kind,
-                        tau_proto::AgentMessageKind::Message
-                            | tau_proto::AgentMessageKind::RouteAssignment(_)
-                            | tau_proto::AgentMessageKind::WatchResponse
-                            | tau_proto::AgentMessageKind::WatchPrompt
-                    );
+            AgentEntry::AgentMessage { .. } => {
+                contains_projection |= agent_message_is_provider_visible(entry);
             }
             AgentEntry::MessageFact { .. } => contains_projection = true,
             AgentEntry::AssistantResponse { .. } | AgentEntry::CompactionTrigger { .. } => {}
@@ -1612,7 +1609,6 @@ pub(crate) fn assemble_prompt_context_for_provider(
 pub(crate) fn agent_message_is_provider_visible(entry: &AgentEntry) -> bool {
     let AgentEntry::AgentMessage {
         direction,
-        sender_id,
         kind,
         watch_provider_status,
         watch_work_status,
@@ -1636,7 +1632,7 @@ pub(crate) fn agent_message_is_provider_visible(entry: &AgentEntry) -> bool {
             .is_some_and(|status| !status.initial),
         tau_proto::AgentMessageKind::WatchWorkStatus => watch_work_status
             .as_deref()
-            .is_some_and(|status| watch_work_status_text(sender_id.as_str(), status).is_some()),
+            .is_some_and(|status| visible_watch_work_status_label(status).is_some()),
         tau_proto::AgentMessageKind::WatchLongWait => watch_long_wait.is_some(),
         tau_proto::AgentMessageKind::WatchLifecycle => watch_lifecycle.is_some(),
     }
@@ -1829,10 +1825,13 @@ fn assemble_prompt_context_window(
             .node(node_id)
             .expect("selected transcript node")
             .recorded_at;
-        if matches!(entry, AgentEntry::AgentMessage { .. })
-            && !agent_message_is_provider_visible(entry)
-        {
-            continue;
+        if matches!(entry, AgentEntry::AgentMessage { .. }) {
+            if !agent_message_is_provider_visible(entry) {
+                continue;
+            }
+            // Every provider-visible agent message is framed in a registered
+            // envelope.
+            contains_payload_envelope_provenance_projection = true;
         }
         let projected_blocks_start = if matches!(entry, AgentEntry::Compaction { .. }) {
             0
@@ -1971,7 +1970,6 @@ fn assemble_prompt_context_window(
                         // routing fact would fabricate assistant output.
                         continue;
                     }
-                    contains_payload_envelope_provenance_projection = true;
                     let review_annotation = match peer_review {
                         Some(tau_proto::PeerMessageReview::Pending { intended_recipient }) => {
                             let reference = serde_json::json!({
@@ -2091,7 +2089,10 @@ fn assemble_prompt_context_window(
                                 let mut items = Vec::new();
                                 if matches!(
                                     peer_review,
-                                    Some(tau_proto::PeerMessageReview::Outbound { .. })
+                                    Some(
+                                        tau_proto::PeerMessageReview::Outbound { .. }
+                                            | tau_proto::PeerMessageReview::Notice { .. }
+                                    )
                                 ) {
                                     items.push(context_text_item(
                                         tau_proto::ContextRole::System,
@@ -2116,7 +2117,6 @@ fn assemble_prompt_context_window(
                 }
                 tau_proto::AgentMessageKind::WatchResponse => {
                     if *direction == tau_core::AgentMessageDirection::Inbound {
-                        contains_payload_envelope_provenance_projection = true;
                         let sender_label = sender_session_id
                             .as_ref()
                             .map(|session_id| format!("{session_id}/{sender_id}"))
@@ -2147,7 +2147,6 @@ fn assemble_prompt_context_window(
                 }
                 tau_proto::AgentMessageKind::WatchPrompt => {
                     if *direction == tau_core::AgentMessageDirection::Inbound {
-                        contains_payload_envelope_provenance_projection = true;
                         let sender_label = sender_session_id
                             .as_ref()
                             .map(|session_id| format!("{session_id}/{sender_id}"))
