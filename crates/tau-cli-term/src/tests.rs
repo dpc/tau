@@ -1813,6 +1813,36 @@ printf 'resolved token\n'"#,
     assert_eq!(handle.get_buffer(), "resolved token");
 }
 
+/// Cursor-adjacent whitespace is not a separator when the token escapes it.
+#[cfg(unix)]
+#[test]
+fn completion_command_requires_whole_token() {
+    let program = fake_completion_command("printf 'resolved token\\n'");
+    let rules = CompletionRules::new(
+        ["#/", "#/\\"]
+            .into_iter()
+            .map(|prefix| CompletionRule {
+                prefix: prefix.to_owned(),
+                kind: CompletionRuleKind::Command(vec![program.to_string_lossy().into_owned()]),
+            })
+            .collect(),
+    );
+    let (mut term, handle, _input_tx) = new_test_term_with_completion_rules(rules);
+
+    let escaped = r"ask #/\ later";
+    handle.set_buffer(escaped.to_owned(), r"ask #/\".len());
+    assert!(!term.maybe_run_command_completion().expect("no command ran"));
+    assert_eq!(handle.get_buffer(), escaped);
+
+    handle.set_buffer("ask #/ later".to_owned(), "ask #/".len());
+    assert!(
+        term.maybe_run_command_completion()
+            .expect("completion command succeeds")
+    );
+    assert_eq!(handle.get_buffer(), "ask resolved token later");
+    assert_eq!(handle.get_cursor(), "ask resolved token".len());
+}
+
 /// A public empty command vector keeps its local `empty command` notice and
 /// never reaches the subprocess runner or rewrites the exact trigger token.
 #[test]

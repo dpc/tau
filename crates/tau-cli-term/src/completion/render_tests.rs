@@ -47,6 +47,35 @@ fn selected_candidate_stays_visible_inside_capped_menu() {
 }
 
 #[test]
+fn multiline_candidates_share_the_menu_row_and_width_caps() {
+    let mut view = view(10, Some(3));
+    for (i, candidate) in view.candidates.iter_mut().enumerate() {
+        candidate.label = format!("item-{i}\r\nnext");
+        candidate.description = format!("first\rsecond\n{}", "wide ".repeat(30));
+        candidate.replacement = candidate.label.clone();
+        candidate.cursor = candidate.replacement.len();
+        candidate.middle_fit_label = i == 3;
+    }
+
+    let text = block_text(&render_menu_block(&view, &Theme::new(), 80, 24));
+    let rows: Vec<_> = text.split('\n').collect();
+
+    assert_eq!(rows.len(), 7, "{text:?}");
+    for (i, row) in rows.into_iter().enumerate() {
+        assert!(!row.contains('\r'), "{row:?}");
+        assert!(display_width(row) <= 80, "{row:?}");
+        assert!(
+            row.contains(&format!("item-{i} next  first second ")),
+            "{row:?}"
+        );
+        assert!(row.contains('…'), "{row:?}");
+        let candidate = &view.candidates[i];
+        assert_eq!(candidate.replacement, format!("item-{i}\r\nnext"));
+        assert_eq!(candidate.cursor, candidate.replacement.len());
+    }
+}
+
+#[test]
 fn long_candidates_are_truncated_to_one_terminal_row() {
     let view = CompletionView {
         candidates: vec![Candidate {

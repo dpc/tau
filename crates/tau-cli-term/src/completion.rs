@@ -10,6 +10,7 @@
 //! - [`build_candidates`] — turns the current buffer into a `Vec<Candidate>`
 //! - [`render_menu_block`] — turns a [`CompletionView`] into a [`StyledBlock`]
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::{collections as path_std_collections, fmt};
@@ -654,15 +655,7 @@ fn exact_command_token(buffer: &str, cursor: usize) -> Option<PathToken<'_>> {
         return None;
     }
     let token = word_token(buffer, cursor)?;
-    if buffer
-        .get(cursor..)?
-        .chars()
-        .next()
-        .is_some_and(|ch| !ch.is_whitespace())
-    {
-        return None;
-    }
-    Some(token)
+    token.suffix.is_empty().then_some(token)
 }
 
 impl Default for CompletionRules {
@@ -1024,6 +1017,34 @@ struct MenuLineParts {
     description: String,
 }
 
+/// The visible text of a candidate, with one space per line ending.
+struct MenuCandidateText<'a> {
+    /// Single-line label.
+    label: Cow<'a, str>,
+    /// Single-line description.
+    description: Cow<'a, str>,
+    /// Whether to keep both ends of a truncated label.
+    middle_fit_label: bool,
+}
+
+impl<'a> From<&'a Candidate> for MenuCandidateText<'a> {
+    fn from(candidate: &'a Candidate) -> Self {
+        Self {
+            label: menu_single_line(&candidate.label),
+            description: menu_single_line(&candidate.description),
+            middle_fit_label: candidate.middle_fit_label,
+        }
+    }
+}
+
+fn menu_single_line(text: &str) -> Cow<'_, str> {
+    if text.contains(['\r', '\n']) {
+        Cow::Owned(text.replace("\r\n", " ").replace(['\r', '\n'], " "))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 /// Content width after the menu's symmetric two-column margins.
 fn menu_inner_width(terminal_width: usize) -> usize {
     if terminal_width < 4 {
@@ -1034,7 +1055,7 @@ fn menu_inner_width(terminal_width: usize) -> usize {
 }
 
 fn menu_line_parts(
-    candidate: &Candidate,
+    candidate: &MenuCandidateText<'_>,
     label_budget: usize,
     inner_width: usize,
 ) -> MenuLineParts {
@@ -1065,7 +1086,7 @@ fn menu_line_parts(
 
 /// Preserve a shared description column for identity labels, even when a
 /// long identity could otherwise occupy the whole row.
-fn menu_label_budget(candidates: &[Candidate], inner_width: usize) -> usize {
+fn menu_label_budget(candidates: &[MenuCandidateText<'_>], inner_width: usize) -> usize {
     let max_label = candidates
         .iter()
         .map(|candidate| display_width(&candidate.label))
@@ -1096,13 +1117,15 @@ fn render_menu_block_with_max_rows(
     let desc_style = resolve::resolve(theme, tau_themes::names::COMPLETION_DESC);
 
     let visible = visible_candidate_range(view, max_rows);
-    let candidates = &view.candidates[visible.clone()];
+    let candidates: Vec<_> = view.candidates[visible.clone()]
+        .iter()
+        .map(MenuCandidateText::from)
+        .collect();
     let inner_width = menu_inner_width(terminal_width);
-    let label_budget = menu_label_budget(candidates, inner_width);
+    let label_budget = menu_label_budget(&candidates, inner_width);
 
     let mut spans: Vec<Span> = Vec::new();
-    for (row, i) in visible.enumerate() {
-        let candidate = &view.candidates[i];
+    for (row, (i, candidate)) in visible.zip(&candidates).enumerate() {
         if 0 < row {
             spans.push(Span::plain("\n"));
         }

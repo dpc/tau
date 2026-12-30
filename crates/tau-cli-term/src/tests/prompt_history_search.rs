@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::{
     EditorContext, PROMPT_HISTORY_PREVIEW_MAX_BYTES, PROMPT_HISTORY_PREVIEW_TOTAL_BYTES,
-    PROMPT_HISTORY_SEARCH_MAX_ROWS, PROMPT_HISTORY_SUMMARY_MAX_CHARS, PromptShellAction,
-    PromptShellCommand, PromptShellResult, prompt_history_preview_dir, prompt_history_search_rows,
+    PROMPT_HISTORY_SEARCH_MAX_ROWS, PROMPT_HISTORY_SUMMARY_MAX_CHARS, PromptActionOutcome,
+    PromptShellAction, PromptShellCommand, prompt_history_preview_dir, prompt_history_search_rows,
     run_prompt_shell_action,
 };
 
@@ -119,39 +119,22 @@ fn selected_history_prompt_replaces_buffer_and_can_be_undone() {
     // previews, then replace the buffer with the original history entry
     // (including embedded newlines). Undo should restore the draft the
     // user had before opening the picker.
-    let (term, handle, _input_tx) = tau_cli_term_raw::Term::new_virtual(
-        80,
-        24,
-        "> ",
-        Box::new(std::io::sink()),
-        crate::CursorShape::Bar,
-    );
+    let (mut term, handle, _input_tx) = super::new_test_term(Vec::new());
     handle.set_buffer("current draft".to_owned(), "current draft".len());
-    let history = vec!["old".to_owned(), "chosen\noriginal".to_owned()];
+    term.prompt_history = vec!["old".to_owned(), "chosen\noriginal".to_owned()];
     let action = PromptShellAction::HistorySearch(PromptShellCommand {
-            command: r#"index=$(head -n 1 | cut -f1); expected=$(printf 'chosen\noriginal'); test "$(cat "$TAU_PROMPT_HISTORY_DIR/$index")" = "$expected"; printf '%s\n' "$index""#.to_owned(),
-            trim: true,
-        });
+        command: r#"index=$(head -n 1 | cut -f1)
+expected=$(printf 'chosen\noriginal')
+test "$(cat "$TAU_PROMPT_HISTORY_DIR/$index")" = "$expected" && printf '%s\n' "$index""#
+            .to_owned(),
+        trim: true,
+    });
 
-    let result = run_prompt_shell_action(
-        &term,
-        &handle,
-        Arc::new(Mutex::new(EditorContext::default())),
-        None,
-        &history,
-        action,
-    )
-    .expect("history search action")
-    .expect("selected prompt");
-
-    match result {
-        PromptShellResult::ReplacePreservingUndo(text) => {
-            assert_eq!(text, "chosen\noriginal");
-            handle.set_buffer_preserving_undo(text, "chosen\noriginal".len());
-        }
-        _ => panic!("expected undo-preserving replacement"),
-    }
+    assert!(matches!(
+        term.run_prompt_action(action),
+        PromptActionOutcome::BufferChanged
+    ));
     assert_eq!(handle.get_buffer(), "chosen\noriginal");
-    assert!(term.trigger_undo());
+    term.run_prompt_action(PromptShellAction::PromptUndo);
     assert_eq!(handle.get_buffer(), "current draft");
 }
