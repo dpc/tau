@@ -58,9 +58,27 @@ fn typed_tool_event_uses_lossless_cbor_projection() {
     });
 
     let projected = event_json(&event).expect("lossless typed event");
-    let encoded = serde_json::to_string(&projected).expect("event JSON");
+    let field = |map: &Value, name: &str| {
+        let entries = map["value"].as_array().expect("tagged map entries");
+        let entry = entries
+            .iter()
+            .find(|entry| entry["key"] == json!({"type":"text","value":name}))
+            .expect("requested field");
+        entry["value"].clone()
+    };
 
-    assert!(encoded.contains("\"type\":\"bytes\""));
-    assert!(encoded.contains("7ff8000000000000"));
-    assert!(encoded.contains("AA=="));
+    let payload = &projected["payload"];
+    assert_eq!(
+        field(payload, "result"),
+        json!({"type":"map","value":[{
+            "key":{"type":"bytes","encoding":"base64","value":"AQID"},
+            "value":{"type":"float64_bits","value":"7ff8000000000000"}
+        }]})
+    );
+    let provider_content = field(payload, "provider_content");
+    let content = field(&provider_content["value"][0], "content");
+    assert_eq!(
+        field(&content, "data"),
+        json!({"type":"bytes","encoding":"base64","value":"AA=="})
+    );
 }

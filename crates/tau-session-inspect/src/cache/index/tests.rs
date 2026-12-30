@@ -201,6 +201,27 @@ fn index_rejects_shared_permissions_and_symlinks() {
     );
 }
 
+/// An old response-ID encoding is rejected even when the producer build
+/// matches.
+#[test]
+fn index_rejects_old_chain_fingerprints_from_matching_build() {
+    let root = tempfile::tempdir().expect("directory");
+    let path = root.path().join("cache.index");
+    let state = IndexState::open(&path, "build", 1024 * 1024).expect("new index");
+    state.commit("build", &[], &[]).expect("commit");
+    let bytes = std::fs::read(&path).expect("read");
+    let mut index: IndexFile = tau_proto::decode_message_from_slice(&bytes).expect("decode");
+    index.schema_version = 0;
+    let mut old = Vec::new();
+    tau_proto::encode_message(&mut old, &index).expect("encode old index");
+    std::fs::write(&path, &old).expect("write old index");
+    assert!(matches!(
+        IndexState::open(&path, "build", 1024 * 1024),
+        Err("cache_index_unsupported_schema_or_build")
+    ));
+    assert_eq!(std::fs::read(&path).expect("read"), old);
+}
+
 /// An explicit index must be discarded by the operator, never silently
 /// replaced when its framing, field identity or format is invalid.
 #[test]

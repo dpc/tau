@@ -252,7 +252,8 @@ pub(super) fn request(
             .map(|value| fingerprint(key, b"cache-key", value)),
         previous_response: body
             .get("previous_response_id")
-            .map(|value| fingerprint(key, b"response-id", value)),
+            .and_then(Value::as_str)
+            .map(|id| identity(key, b"response-id", id)),
         items,
         prefixes,
         complete,
@@ -279,7 +280,7 @@ pub(super) fn response(
             .and_then(Value::as_str)
             .map(|id| fingerprint_bytes(key, b"attempt-id", id.as_bytes())),
         dispatch: capture.get("wire_dispatch_index").and_then(Value::as_u64),
-        response: fingerprint_bytes(key, b"response-id", response.as_bytes()),
+        response: identity(key, b"response-id", response),
         indexed: false,
     })
 }

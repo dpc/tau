@@ -1629,6 +1629,77 @@ fn exact_request_geometry_is_content_free_and_does_not_claim_tokens_or_residency
     assert_eq!(report.exclusions["exact_chain_not_equal"], 1);
 }
 
+/// The exact-chain filter keeps only edges backed by a matching captured
+/// response ID.
+#[test]
+fn exact_chain_filter_keeps_only_matching_captured_response_ids() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let agents = root.path().join("agents");
+    create_trace_agent(&agents, "agent", tau_proto::AgentCreator::User, None, 1);
+    append_trace_prompt_lifecycle(&agents, "agent", "prompt", 2);
+    let captures = root
+        .path()
+        .join("sessions/trace-session/debug/provider-requests");
+    for (sequence, previous, response_id) in [
+        (1, None, "PRIVATE-RESPONSE-1"),
+        (2, Some(json!("PRIVATE-RESPONSE-1")), "PRIVATE-RESPONSE-2"),
+        (3, Some(json!("PRIVATE-MISMATCH")), "42"),
+        (4, Some(json!(42)), "PRIVATE-RESPONSE-4"),
+    ] {
+        let attempt = format!("{sequence:032x}");
+        let mut scalar = diagnostic("dispatch", sequence);
+        scalar["session_id"] = "trace-session".into();
+        scalar["attempt_id"] = attempt.clone().into();
+        scalar["recorded_at_unix_micros"] = sequence.into();
+        let mut body = json!({"input":[]});
+        if let Some(previous) = previous {
+            body["previous_response_id"] = previous;
+            scalar["request_form"] = "anchored_suffix".into();
+            scalar["anchor_validation"] = "matched".into();
+            scalar["connection_state"] = "reused".into();
+        }
+        capture_json(&captures, &format!("{sequence}-scalar.json.zst"), &scalar);
+        capture_json(
+            &captures,
+            &format!("{sequence}-request.json.zst"),
+            &json!({
+                "session_id":"trace-session","agent_prompt_id":"prompt",
+                "backend":"responses","transport":"websocket","model":"fixture-model",
+                "attempt_id":attempt,"wire_dispatch_index":1,"body":body
+            }),
+        );
+        capture_json(
+            &captures,
+            &format!("{sequence}-response.json.zst"),
+            &json!({
+                "session_id":"trace-session","agent_prompt_id":"prompt",
+                "attempt_id":attempt,"wire_dispatch_index":1,
+                "provider_response_id":response_id,"usage":null
+            }),
+        );
+    }
+    let mut options = cache_options(root.path(), CacheView::Geometry);
+    options.selection.require_exact_chain = true;
+    let report = read_cache_report(&options).expect("exact-chain report");
+    let comparisons = report
+        .lines
+        .iter()
+        .map(|line| serde_json::from_str::<Value>(line).expect("JSONL row"))
+        .filter(|row| row["derived"]["method"] == "exact_captured_request_comparison_v0")
+        .collect::<Vec<_>>();
+    let [comparison] = comparisons.as_slice() else {
+        panic!("expected one matching chain edge, got {comparisons:?}");
+    };
+    assert_eq!(comparison["derived"]["chain_continuity"], "equal");
+    assert_eq!(
+        comparison["derived"]["input_records"],
+        json!(["exact-request-1", "exact-request-2"])
+    );
+    assert_eq!(report.exclusions["exact_chain_not_equal"], 1);
+    assert_eq!(report.exclusions["exact_chain_unavailable"], 1);
+    assert!(!report.lines.join("\n").contains("PRIVATE-"));
+}
+
 /// Request qualification is independent of the selected report view so an
 /// explicit summary-view index first-write and reopen retain current evidence.
 #[test]

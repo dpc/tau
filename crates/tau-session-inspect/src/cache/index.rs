@@ -13,6 +13,9 @@ use super::exact_geometry::{ExactRequest, ExactResponse, FingerprintKey};
 #[cfg(test)]
 mod tests;
 
+// Version 0 used incompatible encodings for request and response chain IDs.
+const INDEX_SCHEMA_VERSION: u64 = 1;
+
 /// Loaded index key and fixed-size historical evidence.
 pub(super) struct IndexState {
     /// Requested destination.
@@ -88,7 +91,7 @@ impl IndexState {
         let mut index: IndexFile =
             tau_proto::decode_message_from_slice(&bytes).map_err(|_| "cache_index_malformed")?;
         if index.schema != "tau.cache_diagnostic.index"
-            || index.schema_version != 0
+            || index.schema_version != INDEX_SCHEMA_VERSION
             || index.producer_build != producer_build
         {
             return Err("cache_index_unsupported_schema_or_build");
@@ -127,7 +130,7 @@ impl IndexState {
         }
         let index = IndexFile {
             schema: "tau.cache_diagnostic.index".to_owned(),
-            schema_version: 0,
+            schema_version: INDEX_SCHEMA_VERSION,
             producer_build: producer_build.to_owned(),
             key: STANDARD_NO_PAD.encode(self.key.0),
             requests: requests.to_vec(),
