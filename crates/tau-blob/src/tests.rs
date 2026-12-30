@@ -12,10 +12,10 @@ use super::*;
 #[test]
 fn roundtrip_is_private_and_repeatable() {
     let source = tempfile::tempdir().expect("private source");
-    fs::create_dir(source.path().join("empty")).expect("empty directory");
+    fs::write(source.path().join("zero"), []).expect("empty fixture");
     fs::create_dir(source.path().join("nested")).expect("nested directory");
     fs::write(source.path().join("nested/data"), [0, 255, 1]).expect("binary fixture");
-    fs::write(source.path().join("zero"), []).expect("empty fixture");
+    fs::create_dir(source.path().join("empty")).expect("empty directory");
     let bytes = pack(source.path(), Limits::default(), || false).expect("encode directory");
     assert!(is_zstd(&bytes));
     let tar = zstd::stream::decode_all(&bytes[..]).expect("standard zstd decoder");
@@ -30,15 +30,24 @@ fn roundtrip_is_private_and_repeatable() {
                 .into_owned()
         })
         .collect::<Vec<_>>();
-    assert!(paths.contains(&std::path::PathBuf::from("nested/data")));
+    assert_eq!(
+        paths,
+        ["empty", "nested", "nested/data", "zero"].map(std::path::PathBuf::from)
+    );
+
+    let reordered = tempfile::tempdir().expect("second source");
+    fs::create_dir(reordered.path().join("empty")).expect("empty directory");
+    fs::create_dir(reordered.path().join("nested")).expect("nested directory");
+    fs::write(reordered.path().join("nested/data"), [0, 255, 1]).expect("binary fixture");
+    fs::write(reordered.path().join("zero"), []).expect("empty fixture");
     fs::set_permissions(
-        source.path().join("nested/data"),
+        reordered.path().join("nested/data"),
         fs::Permissions::from_mode(0o755),
     )
     .expect("change source permissions");
     assert_eq!(
         bytes,
-        pack(source.path(), Limits::default(), || false).expect("encode again")
+        pack(reordered.path(), Limits::default(), || false).expect("encode reordered tree")
     );
     let decoded = unpack(&bytes, Limits::default(), || false).expect("extract valid bundle");
     assert_eq!(
@@ -201,6 +210,24 @@ fn bundle(entries: &[(&str, tar::EntryType)]) -> Vec<u8> {
     encoder.write_all(&tar).expect("compress tar");
     encoder.finish().expect("finish frame");
     bytes
+}
+
+/// Imported archive permissions never make extracted paths executable or
+/// shared.
+#[test]
+fn extraction_ignores_permissive_archive_modes() {
+    let bytes = bundle(&[
+        ("nested", tar::EntryType::Directory),
+        ("nested/file", tar::EntryType::Regular),
+    ]);
+    let decoded = unpack(&bytes, Limits::default(), || false).expect("extract standard bundle");
+    for (path, mode) in [("nested", 0o700), ("nested/file", 0o600)] {
+        let actual = fs::metadata(decoded.path().join(path))
+            .expect("extracted member")
+            .permissions()
+            .mode();
+        assert_eq!(actual & 0o7777, mode, "{path}");
+    }
 }
 
 /// Raw iteration prevents tar link, sparse and metadata interpretation;

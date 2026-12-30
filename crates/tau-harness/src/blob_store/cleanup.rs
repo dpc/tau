@@ -188,8 +188,9 @@ impl BlobStore {
             if retained.contains(&key) {
                 continue;
             }
-            let metadata = match Metadata::read(&self.object_directory(&digest)?, Access::Exclusive)
-            {
+            // An ordinary object and its protected alias have separate records.
+            let directory = entry.path();
+            let metadata = match Metadata::read(&directory, Access::Exclusive) {
                 Ok(metadata) => metadata,
                 Err(BlobError::Integrity) => {
                     report.objects += 1;
@@ -203,7 +204,7 @@ impl BlobStore {
             }) {
                 // Age was read under the same stable exclusive lock as renewal
                 // and detach, not from a stale enumeration-time observation.
-                self.detach(&entry.path())?;
+                self.detach(&directory)?;
             }
         }
         Ok(())

@@ -3,6 +3,75 @@ use std::collections::HashSet;
 use super::*;
 
 #[test]
+fn expired_legacy_array_metadata_is_preserved_without_migration() {
+    let temp = tempfile::tempdir().expect("state");
+    let store = BlobStore::new(temp.path());
+    let bytes = b"bytes";
+    let digest = StorageDigest::from_hash(blake3::hash(bytes));
+    let object = store.root.join("blake3").join(digest.as_hex());
+    private_dir(&object).expect("legacy object");
+    let data = object.join("data");
+    fs::write(&data, bytes).expect("original");
+    let json_path = object.join("meta.json");
+    let json = br#" [1,5,0,"LegacyPayload"]"#;
+    fs::write(&json_path, json).expect("positional legacy metadata");
+
+    let report = store.cleanup_reporting(Some(Duration::from_secs(1)), 100);
+    assert_eq!(report.result(), Err(BlobError::Integrity));
+    assert_eq!(report.objects, 1);
+    assert_eq!(fs::read(&json_path).expect("retained JSON"), json);
+    assert!(!object.join("meta.cbor").exists());
+    assert_eq!(fs::read(&data).expect("retained original"), bytes);
+}
+
+#[test]
+fn cleanup_validates_alias_when_ordinary_object_is_outside_scan() {
+    let temp = tempfile::tempdir().expect("state");
+    let store = BlobStore::new(temp.path());
+    let ordinary = store.root.join("blake3");
+    let mut metadata = Metadata {
+        version: 0,
+        size: 1,
+        last_put_at: 100,
+        identity: tau_proto::BlobIdentity::LegacyPayload,
+    };
+    let fresh = encode_record(&metadata, 4096).expect("fresh record");
+    for index in 0..=CLEANUP_LIMIT {
+        let digest = StorageDigest::from_hash(blake3::hash(&index.to_le_bytes()));
+        let directory = ordinary.join(digest.as_hex());
+        private_dir(&directory).expect("ordinary entry");
+        fs::write(directory.join("meta.cbor"), &fresh).expect("fresh metadata");
+    }
+    // Observe the directory's order rather than assuming that creation order
+    // determines which entry the bounded scan leaves out.
+    let omitted = fs::read_dir(&ordinary)
+        .expect("ordinary catalog")
+        .nth(CLEANUP_LIMIT)
+        .expect("entry outside scan")
+        .expect("directory entry");
+    metadata.last_put_at = 1;
+    metadata.publish(&omitted.path()).expect("expired metadata");
+
+    let alias = store
+        .root
+        .join("transcript-objects")
+        .join(omitted.file_name());
+    private_dir(&alias).expect("unrooted protected alias");
+    let record = alias.join("meta.cbor");
+    let malformed = b"not a CBOR map";
+    fs::write(&record, malformed).expect("corrupt alias record");
+
+    let report = store.cleanup_reporting(Some(Duration::from_secs(1)), 100);
+    assert_eq!(report.result(), Err(BlobError::Integrity));
+    assert_eq!(report.objects, 1);
+    assert_eq!(fs::read(&record).expect("retained alias record"), malformed);
+    assert!(
+        omitted.path().is_dir(),
+        "ordinary entry must remain outside scan"
+    );
+}
+
+#[test]
 fn recovery_syncs_all_detach_sources_before_draining_staging() {
     let temp = tempfile::tempdir().expect("state");
     let store = BlobStore::new(temp.path());

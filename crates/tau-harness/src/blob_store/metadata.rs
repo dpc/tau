@@ -92,6 +92,14 @@ impl Metadata {
             #[serde(default)]
             identity: tau_proto::BlobIdentity,
         }
+        // Derived struct deserialization also accepts positional arrays.
+        let first = bytes
+            .iter()
+            .copied()
+            .find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'));
+        if first != Some(b'{') {
+            return Err(BlobError::Integrity);
+        }
         let old: Legacy = serde_json::from_slice(bytes).map_err(|_| BlobError::Integrity)?;
         let expected = match old.identity {
             tau_proto::BlobIdentity::LegacyPayload => 1,
