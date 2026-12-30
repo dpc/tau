@@ -2365,6 +2365,9 @@ fn parse_settings_profile(
             }
         })?;
     profile.validate().map_err(|error| match error {
+        chat_completions::INVALID_TCP_BASE_URL => {
+            ProviderSettingsValidationReason::InvalidChatCompletionsTcpBaseUrl
+        }
         chat_completions::UNSUPPORTED_HOSTED_TOOL_CAPABILITIES => {
             ProviderSettingsValidationReason::UnsupportedHostedToolCapabilities
         }

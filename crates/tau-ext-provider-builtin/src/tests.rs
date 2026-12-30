@@ -842,6 +842,7 @@ fn provider_setup_component_identity_is_exact() {
 fn provider_settings_accept_only_explicit_supported_keyless_profiles() {
     let settings = serde_json::to_vec(&serde_json::json!({
         "kind": "chat_completions",
+        "base_url": "http://localhost/v1",
         "models": [{"id": "local-model"}],
         "credential": {"kind": "none"}
     }))
@@ -1143,6 +1144,7 @@ fn chatgpt_initial_hydration_retains_credential_identity() {
 fn configured_chat_completions_settings(_provider: &str, extra: serde_json::Value) -> Vec<u8> {
     let mut settings = serde_json::json!({
         "kind": "chat_completions",
+        "base_url": "https://provider.example.invalid/v1",
         "models": [{"id": "deepseek-chat"}],
         "credential": {
             "kind": "api_key",
@@ -2390,7 +2392,7 @@ fn local_summary_compaction_omission_and_empty_object_match_for_all_provider_kin
         } else {
             serde_json::json!({"kind": "none"})
         };
-        let settings = serde_json::json!({
+        let mut settings = serde_json::json!({
             "kind": kind,
             "models": [
                 {"id": "omitted", "context_window": 8192},
@@ -2402,6 +2404,9 @@ fn local_summary_compaction_omission_and_empty_object_match_for_all_provider_kin
             ],
             "credential": credential
         });
+        if kind == "chat_completions" {
+            settings["base_url"] = serde_json::json!("http://localhost/v1");
+        }
         let provider_name = ProviderName::new(kind);
         let (profile, _) =
             parse_settings_profile(&serde_json::to_vec(&settings).expect("settings JSON"))
@@ -2485,6 +2490,7 @@ fn local_summary_compaction_invalid_bounds_reject_profile_snapshot() {
 fn keyless_provider_configure_publishes_models_without_secret_state() {
     let settings = serde_json::to_vec(&serde_json::json!({
         "kind": "chat_completions",
+        "base_url": "http://localhost/v1",
         "models": [{"id": "local-model"}],
         "credential": {"kind": "none"}
     }))
@@ -2507,6 +2513,78 @@ fn keyless_provider_configure_publishes_models_without_secret_state() {
     }));
 }
 
+#[test]
+fn configure_requires_a_usable_tcp_endpoint_for_chat_completions_models() {
+    let profile = |base_url: Option<&str>| {
+        let mut settings = serde_json::json!({
+            "kind": "chat_completions",
+            "models": [{"id": "local-model"}],
+            "credential": {"kind": "none"}
+        });
+        if let Some(base_url) = base_url {
+            settings["base_url"] = serde_json::json!(base_url);
+        }
+        serde_json::to_vec(&settings).expect("profile settings")
+    };
+
+    for base_url in [
+        None,
+        Some(""),
+        Some("/private/provider/path-sentinel"),
+        Some("http://"),
+        Some("ftp://provider.example.invalid/v1"),
+        Some("https://provider.example.invalid/v1?secret"),
+        Some("https://provider.example.invalid/v1#secret"),
+        Some("http://localhost "),
+    ] {
+        let (result, frames) = run_provider_configure(BTreeMap::from([
+            ("parent.json".to_owned(), profile(base_url)),
+            (
+                "child.json".to_owned(),
+                br#"{"inherits":"parent","base_url":"http://localhost/v1","credential":{"kind":"none"}}"#
+                    .to_vec(),
+            ),
+        ]));
+        assert!(result.is_err());
+        let [
+            HarnessInputMessage::Hello(_),
+            HarnessInputMessage::ConfigError(error),
+        ] = frames.as_slice()
+        else {
+            panic!("invalid parent must prevent all runtime publication: {frames:?}");
+        };
+        assert_eq!(
+            error.message,
+            "provider profile 'parent' has invalid credential-free settings: Chat Completions models require an absolute HTTP(S) base_url without a query or fragment for TCP"
+        );
+    }
+
+    let (result, frames) = run_provider_configure(BTreeMap::from([
+        (
+            "parent.json".to_owned(),
+            br#"{"kind":"chat_completions","credential":{"kind":"none"}}"#.to_vec(),
+        ),
+        (
+            "child.json".to_owned(),
+            br#"{"inherits":"parent","models":[{"id":"local-model"}],"base_url":"https://provider.example.invalid/v1/","credential":{"kind":"none"}}"#
+                .to_vec(),
+        ),
+    ]));
+    result.expect("a model-free parent does not need an endpoint");
+    let models = frames
+        .iter()
+        .find_map(|frame| match frame {
+            HarnessInputMessage::Emit(emit) => match emit.event.as_ref() {
+                Event::ProviderModelsDeclared(declaration) => Some(&declaration.models),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("publish the child model without probing the endpoint");
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id.provider, ProviderName::new("child"));
+}
+
 /// Neither Chat Completions profile kind can select provider-hosted search.
 /// Reject the entire Configure snapshot rather than publish an unusable route.
 #[test]
@@ -2522,12 +2600,15 @@ fn configure_rejects_hosted_tool_capabilities_for_chat_completions_routes() {
         ),
     ] {
         let settings = |models| {
-            serde_json::to_vec(&serde_json::json!({
+            let mut settings = serde_json::json!({
                 "kind": kind,
                 "credential": credential,
                 "models": models
-            }))
-            .expect("profile settings")
+            });
+            if kind == "chat_completions" {
+                settings["base_url"] = serde_json::json!("http://localhost/v1");
+            }
+            serde_json::to_vec(&settings).expect("profile settings")
         };
         let valid = settings(serde_json::json!([{
             "id": "route/model",
@@ -2830,6 +2911,7 @@ fn benchmark_selected_profile_credential_resolution_scaling() {
                 let provider = ProviderName::new(format!("provider-{index:04}"));
                 let settings = serde_json::to_vec(&serde_json::json!({
                     "kind": "chat_completions",
+                    "base_url": "https://provider.example.invalid/v1",
                     "models": [{"id": format!("model-{index}")}],
                     "credential": {
                         "kind": "api_key",
@@ -2936,6 +3018,7 @@ fn selected_identity_rotation_declaration_preserves_sibling_models() {
             sibling.clone(),
             serde_json::to_vec(&serde_json::json!({
                 "kind": "chat_completions",
+                "base_url": "http://localhost/v1",
                 "models": [{"id": "sibling-model"}],
                 "credential": {"kind": "none"}
             }))

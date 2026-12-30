@@ -118,7 +118,10 @@ fn chat_completions_compat_tool_choice_defaults_are_canonical() {
 #[test]
 fn chat_completions_model_tool_capabilities_are_coherent() {
     let profile = |supported_tool_types, supports_parallel_tool_calls| {
-        let mut provider = ChatCompletionsProvider::default();
+        let mut provider = ChatCompletionsProvider {
+            base_url: "http://localhost/v1".into(),
+            ..Default::default()
+        };
         let mut model: ChatCompletionsModel = serde_json::from_value(serde_json::json!({
             "id": "route/model",
             "supported_tool_types": supported_tool_types,
@@ -157,6 +160,7 @@ fn chat_completions_model_tool_capabilities_are_coherent() {
 #[test]
 fn qwen_reasoning_profile_publishes_exact_efforts() {
     let provider: ChatCompletionsProvider = serde_json::from_value(serde_json::json!({
+        "base_url": "http://localhost/v1",
         "models": [{
             "id": "Qwen/Qwen3.8-27B",
             "context_window": 262144,
@@ -223,6 +227,7 @@ fn qwen_reasoning_profile_publishes_exact_efforts() {
 #[test]
 fn image_tool_result_modalities_are_model_local_and_published() {
     let provider: ChatCompletionsProvider = serde_json::from_value(serde_json::json!({
+        "base_url": "http://localhost/v1",
         "models": [
             {
                 "id": "Qwen/Qwen3.8-27B",
@@ -295,9 +300,11 @@ fn image_tool_result_modalities_fail_closed() {
             "tool_result_modalities": ["image", "text"]
         }),
     ] {
-        let provider: ChatCompletionsProvider =
-            serde_json::from_value(serde_json::json!({"models": [model]}))
-                .expect("syntactically valid profile");
+        let provider: ChatCompletionsProvider = serde_json::from_value(serde_json::json!({
+            "base_url": "http://localhost/v1",
+            "models": [model]
+        }))
+        .expect("syntactically valid profile");
         assert!(provider.validate().is_err());
     }
 }
@@ -410,6 +417,7 @@ fn omitted_reasoning_effort_wire_requires_one_effective_effort() {
 #[test]
 fn omitted_reasoning_effort_wire_publishes_fixed_capability() {
     let provider: ChatCompletionsProvider = serde_json::from_value(serde_json::json!({
+        "base_url": "http://localhost/v1",
         "models": [{
             "id": "llama-cpp-qwen",
             "compat": {

@@ -35,7 +35,7 @@ impl Target {
             "expected an absolute Unix socket path or TCP host:nonzero-port (bracket IPv6)";
         let (host, port) = text.rsplit_once(':').ok_or(invalid)?;
         let port = parse_port(port).ok_or(invalid)?;
-        if !valid_hostname(host) {
+        if !valid_resolver_name(host) {
             return Err(invalid);
         }
         text.truncate(host.len());
@@ -50,7 +50,7 @@ fn parse_port(text: &str) -> Option<u16> {
     text.parse().ok().filter(|&port| port != 0)
 }
 
-fn valid_hostname(host: &str) -> bool {
+fn valid_resolver_name(host: &str) -> bool {
     let name = host.strip_suffix('.').unwrap_or(host);
     name.len() <= 253
         // Don't send malformed dotted IPv4 addresses to the name resolver.
@@ -60,6 +60,9 @@ fn valid_hostname(host: &str) -> bool {
                 && label.len() <= 63
                 && !label.starts_with('-')
                 && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                // Local resolver aliases (for example in hosts files) can use `_`.
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         })
 }

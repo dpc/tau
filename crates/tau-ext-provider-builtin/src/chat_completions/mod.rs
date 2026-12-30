@@ -16,6 +16,9 @@ const DEFAULT_CONTEXT_WINDOW: TokenCount = TokenCount::new(128_000);
 /// Closed validation reason for a capability this backend cannot send.
 pub(super) const UNSUPPORTED_HOSTED_TOOL_CAPABILITIES: &str = "Chat Completions and OpenRouter do not support hosted_tool_capabilities; remove the declaration";
 
+/// Closed validation reason for an unusable TCP endpoint.
+pub(super) const INVALID_TCP_BASE_URL: &str = "Chat Completions models require an absolute HTTP(S) base_url without a query or fragment for TCP";
+
 /// One serialized Chat Completions-compatible provider profile.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -483,8 +486,26 @@ impl ChatCompletionsProvider {
                 compat.validate()?;
             }
         }
+        if self.unix_socket.is_none()
+            && !self.models.is_empty()
+            && !valid_tcp_base_url(&self.base_url)
+        {
+            return Err(INVALID_TCP_BASE_URL);
+        }
         Ok(())
     }
+}
+
+fn valid_tcp_base_url(base_url: &str) -> bool {
+    // The backend appends a path to the raw string. Reject a query, fragment,
+    // or surrounding characters that the URL parser would silently strip.
+    base_url == base_url.trim_matches(|c| c <= ' ')
+        && url::Url::parse(base_url).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.has_host()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
 }
 
 impl ChatCompletionsCompat {

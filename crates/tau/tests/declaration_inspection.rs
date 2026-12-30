@@ -213,7 +213,7 @@ fn declaration_cli_provider_omits_state_profiles_and_credentials() {
     std::fs::create_dir_all(&config).expect("config profiles");
     std::fs::write(
         config.join("fixture.json"),
-        r#"{"kind":"chat_completions","models":[{"id":"candidate"}],"credential":{"kind":"api_key","identity":"0123456789abcdef0123456789abcdef"}}"#,
+        r#"{"kind":"chat_completions","base_url":"https://provider.example.invalid/v1","models":[{"id":"candidate"}],"credential":{"kind":"api_key","identity":"0123456789abcdef0123456789abcdef"}}"#,
     )
     .expect("config profile");
     let state = root

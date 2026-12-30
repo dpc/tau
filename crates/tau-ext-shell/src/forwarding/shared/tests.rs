@@ -7,6 +7,30 @@ use super::*;
 use crate::tool_lifecycle::ToolLifecycleRegistry;
 
 #[test]
+fn socket_target_accepts_local_resolver_aliases() {
+    for name in ["test_backend", "test_backend.service_net."] {
+        let target = target::Target::parse(format!("{name}:8080")).expect("resolver alias");
+        assert!(matches!(target, target::Target::Host(host, 8080) if host == name));
+    }
+
+    for malformed in [
+        "test_backend..net:8080",
+        "-test_backend:8080",
+        "test_backend-:8080",
+        "test_backend/net:8080",
+        "test_backend:0",
+        "test_backend:65536",
+        "999.0.0.1:8080",
+        "::1:8080",
+    ] {
+        assert!(
+            target::Target::parse(malformed.to_owned()).is_err(),
+            "{malformed}"
+        );
+    }
+}
+
+#[test]
 fn retired_control_releases_capacity_before_reload() {
     enum Retirement {
         Monitor,

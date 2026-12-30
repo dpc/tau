@@ -19,6 +19,8 @@ pub(super) enum ProviderSettingsValidationReason {
     InvalidCredentialReference,
     /// The remaining provider-specific fields do not match a built-in profile.
     InvalidProfile,
+    /// A TCP Chat Completions profile lists models but lacks a usable base URL.
+    InvalidChatCompletionsTcpBaseUrl,
     /// A Chat Completions or OpenRouter model claims provider-hosted tools.
     UnsupportedHostedToolCapabilities,
     /// A removed local-summary serialization selector remains configured.
@@ -42,6 +44,7 @@ impl std::fmt::Display for ProviderSettingsValidationReason {
             Self::CredentialFieldsPresent => "credential fields are forbidden",
             Self::InvalidCredentialReference => "credential reference is invalid",
             Self::InvalidProfile => "provider-specific settings are invalid",
+            Self::InvalidChatCompletionsTcpBaseUrl => crate::chat_completions::INVALID_TCP_BASE_URL,
             Self::UnsupportedHostedToolCapabilities => {
                 crate::chat_completions::UNSUPPORTED_HOSTED_TOOL_CAPABILITIES
             }
