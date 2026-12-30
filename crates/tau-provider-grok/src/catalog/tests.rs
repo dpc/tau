@@ -10,8 +10,9 @@ use super::*;
 fn language_discovery_intersects_exact_ids_and_explicit_modalities() {
     let general = parse(
         br#"{"object":"list","data":[
-        {"id":"text","context_length":500000,"aliases":["alias"],"prompt_image_token_price":0},
-        {"id":"vision","aliases":[],"context_length":128000},
+        {"id":"text","context_length":500000,"aliases":["alias","shared","alias"],"prompt_image_token_price":0},
+        {"id":"vision","context_length":128000},
+        {"id":"other-text","context_length":2048},
         {"id":"image-generator","aliases":[],"context_length":1024},
         {"id":"unmatched","aliases":[],"context_length":32000}
     ]}"#,
@@ -20,18 +21,26 @@ fn language_discovery_intersects_exact_ids_and_explicit_modalities() {
     let joined = join_language_models(
         general,
         br#"{"models":[
-        {"id":"text","input_modalities":["text"],"output_modalities":["text"]},
-        {"id":"vision","input_modalities":["text","image"],"output_modalities":["text"]},
-        {"id":"image-generator","input_modalities":["text"],"output_modalities":["image"]},
+        {"id":"text","aliases":["language-alias","shared","language-alias"],"input_modalities":["text"],"output_modalities":["text"]},
+        {"id":"vision","aliases":["vision-alias"],"input_modalities":["text","image"],"output_modalities":["text"]},
+        {"id":"other-text","input_modalities":["text"],"output_modalities":["text"]},
+        {"id":"image-generator","aliases":["image-alias"],"input_modalities":["text"],"output_modalities":["image"]},
         {"id":"alias","input_modalities":["text"],"output_modalities":["text"]}
     ]}"#,
     )
     .expect("join");
-    assert_eq!(joined.len(), 2);
+    assert_eq!(joined.len(), 3);
     assert_eq!(joined[0].metadata.id, "text");
+    assert_eq!(
+        joined[0].metadata.aliases,
+        ["alias", "shared", "language-alias"]
+    );
     assert!(!joined[0].image_input);
     assert_eq!(joined[1].metadata.id, "vision");
+    assert_eq!(joined[1].metadata.aliases, ["vision-alias"]);
     assert!(joined[1].image_input);
+    assert_eq!(joined[2].metadata.id, "other-text");
+    assert!(joined[2].metadata.aliases.is_empty());
     assert!(
         join_language_models(
             Vec::new(),
@@ -43,6 +52,21 @@ fn language_discovery_intersects_exact_ids_and_explicit_modalities() {
         .is_err()
     );
     assert!(parse(br#"{"object":"list","data":[{"id":"duplicate","aliases":[]},{"id":"duplicate","aliases":[]}]}"#).is_err());
+}
+
+/// Language aliases must be usable identifiers before setup can expose them.
+#[test]
+fn language_discovery_rejects_malformed_aliases() {
+    let general = parse(br#"{"object":"list","data":[{"id":"text"}]}"#).expect("general catalog");
+    for aliases in [r#"["foreign/model"]"#, r#"[""]"#, r#"[1]"#] {
+        let body = format!(
+            r#"{{"models":[{{"id":"text","aliases":{aliases},"input_modalities":["text"],"output_modalities":["text"]}}]}}"#
+        );
+        assert!(matches!(
+            join_language_models(general.clone(), body.as_bytes()),
+            Err(Error::InvalidResponse)
+        ));
+    }
 }
 
 /// Optional values stay unknown; zero prices and future selectors stay exact.

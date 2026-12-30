@@ -285,14 +285,21 @@ async fn refresh_omission_and_server_validated_subject() {
 /// Unknown provider errors and oversized bodies never expose untrusted details.
 #[tokio::test]
 async fn response_bounds_and_unknown_errors() {
+    let tokens = r#"{"access_token":"new-access"}"#;
+    let mut at_limit = tokens.to_owned();
+    at_limit.extend(std::iter::repeat_n(' ', 65_536 - tokens.len()));
+    let over_limit = format!("{at_limit} ");
     let server = Server::start(vec![
-        (200, "x".repeat(MAX_RESPONSE_BYTES + 1)),
+        (200, at_limit),
+        (200, over_limit),
         (
             500,
             r#"{"error":"token-in-error","error_description":"secret"}"#.to_owned(),
         ),
     ]);
     let client = server.client();
+    let accepted = client.refresh("refresh").await.expect("body at limit");
+    assert_eq!(accepted.access_token, "new-access");
     assert!(matches!(
         client.refresh("refresh").await,
         Err(Error::InvalidResponse)
@@ -301,25 +308,23 @@ async fn response_bounds_and_unknown_errors() {
         client.refresh("refresh").await,
         Err(Error::Rejected)
     ));
-    assert_eq!(server.finish().len(), 2);
+    assert_eq!(server.finish().len(), 3);
 }
 
 /// Cancellation and expiry stop before sending any device-code credential.
 #[tokio::test]
 async fn canceled_and_expired_device_do_not_dispatch() {
-    let server = Server::start(Vec::new());
-    let client = server.client();
+    let exchange = || async { panic!("canceled or expired device grant must not be exchanged") };
     assert!(matches!(
-        client.finish_device(device(), ready(())).await,
+        poll_device(device(), ready(()), exchange).await,
         Err(Error::Canceled)
     ));
     let mut expired = device();
     expired.deadline = Instant::now();
     assert!(matches!(
-        client.finish_device(expired, pending()).await,
+        poll_device(expired, pending(), exchange).await,
         Err(Error::Expired)
     ));
-    assert!(server.finish().is_empty());
 }
 
 /// Device denial and a success without a refresh credential are terminal

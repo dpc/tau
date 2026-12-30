@@ -13,6 +13,7 @@ pub struct Model {
     /// Exact upstream request identifier.
     pub id: String,
     /// Alternate request identifiers reported by the server.
+    #[serde(default)]
     pub aliases: Vec<String>,
     /// Advertised token context limit, if known.
     pub context_length: Option<u64>,

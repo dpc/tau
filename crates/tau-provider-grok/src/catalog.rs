@@ -127,7 +127,7 @@ impl Catalog {
 /// A text-inference route positively identified by the language catalog.
 #[derive(Clone, Debug)]
 pub struct LanguageModel {
-    /// Exact general-catalog metadata, including optional context and prices.
+    /// General-catalog metadata with aliases from both catalogs.
     pub metadata: Model,
     /// Explicit image input modality; not native tool-result image authority.
     pub image_input: bool,
@@ -140,11 +140,14 @@ struct LanguageEnvelope {
     models: Vec<LanguageRow>,
 }
 
-/// Only modality facts are consumed from the language-specific catalog.
+/// Language-specific facts used to identify and name a text route.
 #[derive(Deserialize)]
 struct LanguageRow {
     /// Canonical identifier joined without alias rewriting.
     id: String,
+    /// Alternate request identifiers for this exact route.
+    #[serde(default)]
+    aliases: Vec<String>,
     /// Explicit input modalities.
     input_modalities: Vec<String>,
     /// Explicit output modalities.
@@ -157,19 +160,25 @@ fn join_language_models(models: Vec<Model>, body: &[u8]) -> Result<Vec<LanguageM
         serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
     let mut rows = BTreeMap::new();
     for row in language.models {
-        if !valid_id(&row.id) || rows.contains_key(&row.id) {
+        if !valid_id(&row.id)
+            || row.aliases.iter().any(|alias| !valid_id(alias))
+            || rows.contains_key(&row.id)
+        {
             return Err(Error::InvalidResponse);
         }
         rows.insert(row.id.clone(), row);
     }
     let mut result = Vec::new();
-    for metadata in models {
+    for mut metadata in models {
         let Some(row) = rows.remove(&metadata.id) else {
             continue;
         };
         if row.input_modalities.iter().any(|value| value == "text")
             && row.output_modalities.iter().any(|value| value == "text")
         {
+            let mut seen = BTreeSet::new();
+            metadata.aliases.extend(row.aliases);
+            metadata.aliases.retain(|alias| seen.insert(alias.clone()));
             result.push(LanguageModel {
                 metadata,
                 image_input: row.input_modalities.iter().any(|value| value == "image"),

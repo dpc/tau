@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use tau_proto::*;
 
 use super::*;
+use crate::compact::tests::{RAW_ITEM, parsed_fixture};
 
 /// Minimal destination-projected prompt without inferred model capabilities.
 fn prompt() -> AgentPromptCreated {
@@ -93,21 +94,19 @@ fn compact_request_reuses_typed_replay_without_trigger() {
 /// A provider compaction item survives the next ordinary Grok request exactly.
 #[test]
 fn inference_replays_compaction_item_with_exact_raw_json() {
-    let raw = r#"{"type":"compaction","id":"cmp_1","encrypted_content":"sealed","num":1.2300}"#;
+    let success = parsed_fixture();
     let mut prompt = prompt();
     prompt
         .context
         .blocks
         .push(ContextBlock::AssistantResponse(AssistantResponseBlock {
-            provider_response_id: None,
+            provider_response_id: success.response_id,
             backend: None,
-            usage: None,
-            output_items: vec![ContextItem::Compaction(
-                OpaqueProviderItem::from_raw_json(raw).expect("opaque item"),
-            )],
+            usage: success.usage,
+            output_items: vec![success.output],
         }));
     let request = Request::lower(&prompt, &model(), 0, &[], false).expect("inference");
-    assert!(request.prepared().json().get().contains(raw));
+    assert!(request.prepared().json().get().contains(RAW_ITEM));
     let replayed: AgentPromptCreated =
         serde_json::from_slice(&serde_json::to_vec(&prompt).expect("encode")).expect("replay");
     let after = Request::lower(&replayed, &model(), 0, &[], false).expect("cold inference");

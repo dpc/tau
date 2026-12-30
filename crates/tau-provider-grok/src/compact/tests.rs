@@ -2,15 +2,26 @@
 
 use super::*;
 
+/// Complete provider item, including syntax that reserialization would lose.
+pub(crate) const RAW_ITEM: &str =
+    r#"{"type":"compaction","id":"cmp_1","encrypted_content":"sealed","extra\u005fkey":1.2300}"#;
+
+/// Parse an opaque replacement with adjacent metadata and usage.
+pub(crate) fn parsed_fixture() -> Success {
+    let raw = format!(
+        r#"{{"object":"response.compaction","id":"cmp_1","future":true,"output":[{{"type":"future_metadata","payload":"ignored"}},{RAW_ITEM},{{"type":"future_notice"}}],"usage":{{"input_tokens":12000,"input_tokens_details":{{"cached_tokens":300}},"output_tokens":800}}}}"#
+    );
+    parse(raw.as_bytes()).unwrap_or_else(|_| panic!("valid compact response"))
+}
+
 /// Exactly one opaque item retains provider JSON syntax and usage.
 #[test]
 fn compact_response_preserves_one_opaque_item_and_usage() {
-    let raw = r#"{"object":"response.compaction","id":"cmp_1","future":true,"output":[{"type":"future_metadata","payload":"ignored"},{"type":"compaction","id":"cmp_1","encrypted_content":"sealed","extra\u005fkey":1.2300},{"type":"future_notice"}],"usage":{"input_tokens":12000,"input_tokens_details":{"cached_tokens":300},"output_tokens":800}}"#;
-    let success = parse(raw.as_bytes()).unwrap_or_else(|_| panic!("valid compact response"));
+    let success = parsed_fixture();
     let ContextItem::Compaction(item) = success.output else {
         panic!("opaque compaction item");
     };
-    assert!(item.raw_json().contains(r#""extra\u005fkey":1.2300"#));
+    assert_eq!(item.raw_json(), RAW_ITEM);
     assert_eq!(success.response_id.as_deref(), Some("cmp_1"));
     let usage = success.usage.expect("usage");
     assert_eq!(usage.prompt_sent_tokens, 12000);
