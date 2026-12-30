@@ -45,6 +45,12 @@ assembles a fresh two-part summary before ordinary resume through the real adapt
 
 ## Deterministic provider tests
 
+Run these tests with a functioning orphan reaper (for example, `docker run
+--init` in containers or `tini -s -- cargo nextest run …`). Crash tests kill
+a private process group and require it to disappear before restarting. The
+fixture reaps its direct child, but PID 1 or a subreaper must reap orphaned
+descendants. Even one zombie keeps the group visible after `SIGKILL`.
+
 `core_shell_endpoint_output_activates_exactly_once` exercises the production
 shell endpoint over the generic bus. With two UIs attached, the test submits
 duplicate intent and checks for one durable attributed append and one provider

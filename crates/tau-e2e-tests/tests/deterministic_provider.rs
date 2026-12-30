@@ -1308,6 +1308,12 @@ fn deterministic_restart_preserves_response_before_successor_input()
     Ok(())
 }
 
+/// A failed readiness setup must not leave a running daemon or a zombie.
+#[test]
+fn daemon_pidfd_failure_reaps_group_leader_promptly() {
+    assert_pidfd_failure_reaps_daemon();
+}
+
 /// Proves the daemon guard refuses a nominally successful parent exit while a
 /// process-group child remains, then reaps that child as failure containment.
 #[test]

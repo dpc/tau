@@ -24,7 +24,7 @@ use super::*;
 /// early through `?`.
 pub(super) struct DaemonGuard {
     /// Killable test-only daemon process.
-    child: Option<Child>,
+    child: Child,
     /// Whether a consuming shutdown method already reaped the daemon.
     completed: bool,
     /// Captured synthetic daemon diagnostic.
@@ -70,10 +70,31 @@ impl TerminatedDaemon {
 }
 
 impl DaemonGuard {
+    /// Takes ownership of a freshly spawned private process group, including
+    /// cleanup if opening its readiness descriptor fails.
+    fn new(
+        mut child: Child,
+        stderr_path: PathBuf,
+        socket: &Path,
+        open: fn(u32) -> Result<OwnedFd, IoError>,
+    ) -> Result<Self, IoError> {
+        let pgid =
+            path_nix_unistd::Pid::from_raw(child.id().try_into().expect("daemon pid fits i32"));
+        let pidfd = open(child.id()).inspect_err(|_| cleanup_on_error(&mut child, pgid))?;
+        Ok(Self {
+            child,
+            completed: false,
+            stderr_path,
+            pgid,
+            pidfd,
+            socket_path: socket.to_path_buf(),
+        })
+    }
+
     /// Returns the operating-system process identity used by fixture
     /// diagnostics.
     pub(super) fn pid(&self) -> u32 {
-        self.child.as_ref().expect("daemon guard owns child").id()
+        self.child.id()
     }
 
     /// Borrows the readiness descriptor that becomes readable at daemon exit.
@@ -83,7 +104,7 @@ impl DaemonGuard {
 
     /// Reports a completed daemon parent without consuming cleanup ownership.
     pub(super) fn poll_exit_diagnostic(&mut self) -> Result<Option<String>, String> {
-        let child = self.child.as_mut().expect("daemon guard owns child");
+        let child = &mut self.child;
         let Some(status) = child.try_wait().map_err(|error| error.to_string())? else {
             return Ok(None);
         };
@@ -107,7 +128,7 @@ impl DaemonGuard {
         path_nix_sys::signal::killpg(self.pgid, path_nix_sys_signal::Signal::SIGKILL)
             .map_err(|error| format!("kill deterministic daemon process group: {error}"))?;
         let deadline = Instant::now() + Duration::from_secs(5);
-        let child = self.child.as_mut().expect("daemon guard owns child");
+        let child = &mut self.child;
         let status = loop {
             match child.try_wait().map_err(|error| error.to_string())? {
                 Some(status) => break status,
@@ -120,8 +141,9 @@ impl DaemonGuard {
                 "crashed daemon parent did not exit from SIGKILL: {status}"
             ));
         }
-        if !wait_for_process_group_exit(self.pgid, Duration::from_secs(2)) {
-            return Err("crashed daemon process group survived SIGKILL deadline".to_owned());
+        self.completed = true;
+        if !wait_for_process_group_exit(child, self.pgid) {
+            return Err(group_timeout(self.pgid));
         }
         if self.socket_path.exists() {
             std::fs::remove_file(&self.socket_path)
@@ -131,8 +153,6 @@ impl DaemonGuard {
             pgid: self.pgid,
             socket_path: self.socket_path.clone(),
         };
-        self.child.take();
-        self.completed = true;
         Ok(terminated)
     }
 
@@ -140,27 +160,24 @@ impl DaemonGuard {
     /// terminal result.
     pub(super) fn finish(mut self) -> Result<(), String> {
         let deadline = Instant::now() + Duration::from_secs(15);
-        let child = self.child.as_mut().expect("daemon guard owns child");
+        let child = &mut self.child;
         let status = loop {
             match child.try_wait().map_err(|error| error.to_string())? {
                 Some(status) => break status,
-                None if Instant::now() < deadline => thread::yield_now(),
-                None => {
-                    child.kill().map_err(|error| error.to_string())?;
-                    let _ = child.wait();
-                    return Err("deterministic daemon exceeded shutdown deadline".to_owned());
-                }
+                None if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                // Drop owns bounded group termination and reaping on early
+                // return.
+                None => return Err("deterministic daemon exceeded shutdown deadline".to_owned()),
             }
         };
-        let clean_group_exit = wait_for_process_group_exit(self.pgid, Duration::from_secs(2));
+        self.completed = true;
+        let clean_group_exit = wait_for_process_group_exit(child, self.pgid);
         if !clean_group_exit {
-            force_process_group_cleanup(self.pgid)?;
+            force_process_group_cleanup(child, self.pgid)?;
         }
         if self.socket_path.exists() {
             return Err("daemon socket survived process-group cleanup".to_owned());
         }
-        self.child.take();
-        self.completed = true;
         if !clean_group_exit {
             return Err(
                 "daemon process group required forced cleanup after parent exit".to_owned(),
@@ -182,28 +199,13 @@ impl DaemonGuard {
 
 impl Drop for DaemonGuard {
     fn drop(&mut self) {
-        if self.completed {
-            return;
-        }
-        if let Some(mut child) = self.child.take() {
-            let _ = path_nix_sys::signal::killpg(self.pgid, path_nix_sys_signal::Signal::SIGTERM);
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < deadline && process_group_exists(self.pgid) {
-                thread::sleep(Duration::from_millis(5));
-            }
-            if process_group_exists(self.pgid) {
-                let _ =
-                    path_nix_sys::signal::killpg(self.pgid, path_nix_sys_signal::Signal::SIGKILL);
-                let deadline = Instant::now() + Duration::from_secs(2);
-                while Instant::now() < deadline && process_group_exists(self.pgid) {
-                    thread::sleep(Duration::from_millis(5));
-                }
-            }
-            let _ = child.wait();
+        if !self.completed {
+            cleanup_on_error(&mut self.child, self.pgid);
         }
     }
 }
 
+/// Spawns a daemon in its own process group.
 pub(super) fn spawn_daemon(
     fixture: &DeterministicFixture,
     socket: &Path,
@@ -257,16 +259,7 @@ pub(super) fn spawn_serve(
         .stdout(Stdio::from(write))
         .stderr(path_std_fs::File::create(&stderr_path)?)
         .spawn()?;
-    let daemon = DaemonGuard {
-        pidfd: open_pidfd(child.id())?,
-        pgid: path_nix_unistd::Pid::from_raw(
-            i32::try_from(child.id()).expect("child pid fits i32"),
-        ),
-        child: Some(child),
-        completed: false,
-        stderr_path,
-        socket_path: socket.to_path_buf(),
-    };
+    let daemon = DaemonGuard::new(child, stderr_path, socket, open_pidfd)?;
     // The configured Command owns the remaining writer in the test process.
     drop(command);
     let mut record = String::new();
@@ -331,16 +324,8 @@ pub(super) fn spawn_daemon_inner_with_cli_override(
         .stderr(Stdio::from(stderr))
         .spawn()
         .expect("spawn deterministic daemon");
-    let pidfd = open_pidfd(child.id()).expect("open deterministic daemon pidfd");
-    let pgid = path_nix_unistd::Pid::from_raw(child.id().try_into().expect("daemon pid fits i32"));
-    DaemonGuard {
-        child: Some(child),
-        completed: false,
-        stderr_path,
-        pgid,
-        pidfd,
-        socket_path: socket.to_path_buf(),
-    }
+    DaemonGuard::new(child, stderr_path, socket, open_pidfd)
+        .expect("open deterministic daemon pidfd")
 }
 
 /// Closed durable cut supported by the deterministic output-length daemon.
@@ -430,40 +415,74 @@ fn spawn_daemon_inner(
         .stderr(Stdio::from(stderr))
         .spawn()
         .expect("spawn deterministic daemon");
-    let pidfd = open_pidfd(child.id()).expect("open deterministic daemon pidfd");
-    let pgid = path_nix_unistd::Pid::from_raw(child.id().try_into().expect("daemon pid fits i32"));
-    DaemonGuard {
-        child: Some(child),
-        completed: false,
-        stderr_path,
-        pgid,
-        pidfd,
-        socket_path: socket.to_path_buf(),
-    }
+    DaemonGuard::new(child, stderr_path, socket, open_pidfd)
+        .expect("open deterministic daemon pidfd")
 }
 
 fn process_group_exists(pgid: nix::unistd::Pid) -> bool {
     path_nix_sys::signal::killpg(pgid, None).is_ok()
 }
 
-fn wait_for_process_group_exit(pgid: nix::unistd::Pid, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline && process_group_exists(pgid) {
+fn wait_for_process_group_exit(child: &mut Child, pgid: nix::unistd::Pid) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        // A zombie leader keeps the group visible. try_wait also returns
+        // the cached status when finish or the crash path already reaped it.
+        if matches!(child.try_wait(), Ok(Some(_))) && !process_group_exists(pgid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
         thread::sleep(Duration::from_millis(5));
     }
-    !process_group_exists(pgid)
 }
 
-fn force_process_group_cleanup(pgid: nix::unistd::Pid) -> Result<(), String> {
-    let _ = path_nix_sys::signal::killpg(pgid, path_nix_sys_signal::Signal::SIGTERM);
-    if wait_for_process_group_exit(pgid, Duration::from_secs(2)) {
-        return Ok(());
+fn group_timeout(pgid: nix::unistd::Pid) -> String {
+    format!(
+        "daemon process group {pgid} still present after SIGKILL deadline; \
+        unreaped zombies count as members. Check that PID 1 or a subreaper reaps orphans \
+        (e.g. docker run --init)"
+    )
+}
+
+fn cleanup_on_error(child: &mut Child, pgid: nix::unistd::Pid) {
+    if let Err(error) = force_process_group_cleanup(child, pgid) {
+        eprintln!("{error}");
     }
-    let _ = path_nix_sys::signal::killpg(pgid, path_nix_sys_signal::Signal::SIGKILL);
-    if wait_for_process_group_exit(pgid, Duration::from_secs(2)) {
-        return Ok(());
+}
+
+fn force_process_group_cleanup(child: &mut Child, pgid: nix::unistd::Pid) -> Result<(), String> {
+    for signal in [
+        path_nix_sys_signal::Signal::SIGTERM,
+        path_nix_sys_signal::Signal::SIGKILL,
+    ] {
+        let _ = path_nix_sys::signal::killpg(pgid, signal);
+        if wait_for_process_group_exit(child, pgid) {
+            return Ok(());
+        }
     }
-    Err("daemon process group survived SIGKILL cleanup".to_owned())
+    Err(group_timeout(pgid))
+}
+
+/// Exercises cleanup before the guard can return a readiness descriptor.
+pub(super) fn assert_pidfd_failure_reaps_daemon() {
+    let child = Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .expect("spawn daemon stand-in");
+    let pgid = path_nix_unistd::Pid::from_raw(child.id().try_into().expect("child pid fits i32"));
+    let start = Instant::now();
+    let result = DaemonGuard::new(child, PathBuf::new(), Path::new(""), |_| {
+        Err(IoError::other("injected pidfd failure"))
+    });
+    assert!(result.is_err());
+    assert!(!process_group_exists(pgid));
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "cleanup exhausted both grace periods"
+    );
 }
 
 /// Requires successful `finish` to reject, rather than silently repair, a
@@ -482,15 +501,13 @@ pub(super) fn assert_daemon_finish_rejects_a_lingering_process_group_member() {
         .spawn()
         .expect("spawn lingering process group");
     let pgid = path_nix_unistd::Pid::from_raw(child.id().try_into().expect("child pid fits i32"));
-    let pidfd = open_pidfd(child.id()).expect("open lingering child pidfd");
-    let guard = DaemonGuard {
-        child: Some(child),
-        completed: false,
+    let guard = DaemonGuard::new(
+        child,
         stderr_path,
-        pgid,
-        pidfd,
-        socket_path: tempdir.path().join("absent.sock"),
-    };
+        &tempdir.path().join("absent.sock"),
+        open_pidfd,
+    )
+    .expect("open lingering child pidfd");
     let error = guard.finish().expect_err("lingering member must fail");
     assert!(error.contains("required forced cleanup"), "{error}");
     assert!(!process_group_exists(pgid));
