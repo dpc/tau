@@ -21,7 +21,7 @@ use ciborium::de::Error as CborDecodeError;
 use inventory::Inventory;
 pub use options::{
     CacheGroup, CacheOperation, CacheOptions, CacheScanLimits, CacheScope, CacheSelection,
-    CacheView,
+    CacheTimeRange, CacheView,
 };
 use serde_json::{Value, json};
 use tau_core::{AgentJournalSnapshot, SessionStore};
@@ -142,11 +142,10 @@ fn prepare_cache_report(options: &CacheOptions) -> Result<CacheReport, InspectEr
         || options.limits.compressed_file_bytes == 0
         || options.limits.decompressed_file_bytes == 0
         || options.limits.total_decompressed_bytes == 0
-        || options
-            .selection
-            .since_unix_micros
-            .zip(options.selection.until_unix_micros)
-            .is_some_and(|(since, until)| until < since)
+        || matches!(
+            options.selection.time_range,
+            CacheTimeRange::Inclusive { since: Some(since), until: Some(until) } if until < since
+        )
         || options
             .selection
             .model
@@ -266,6 +265,10 @@ fn prepare_cache_report(options: &CacheOptions) -> Result<CacheReport, InspectEr
         index_written: false,
     };
     let mut remaining = options.limits.working_memory_bytes / 4;
+    let (since, until, time_range_empty) = match options.selection.time_range {
+        CacheTimeRange::Inclusive { since, until } => (since, until, false),
+        CacheTimeRange::Empty => (None, None, true),
+    };
     append(
         &mut report,
         options,
@@ -282,8 +285,9 @@ fn prepare_cache_report(options: &CacheOptions) -> Result<CacheReport, InspectEr
                 },
                 "prompt": options.prompt,
                 "selection": {
-                    "since_unix_micros": options.selection.since_unix_micros,
-                    "until_unix_micros": options.selection.until_unix_micros,
+                    "since_unix_micros": since,
+                    "until_unix_micros": until,
+                    "time_range_empty": time_range_empty,
                     "model": options.selection.model,
                     "operation": options.selection.operation,
                     "attempt": options.selection.attempt,
@@ -661,14 +665,14 @@ fn canonical_selected(
         PromptOperation::Inference => options::CacheOperation::Inference,
         PromptOperation::StandaloneCompaction => options::CacheOperation::StandaloneCompaction,
     };
-    let matched = options
-        .selection
-        .since_unix_micros
-        .is_none_or(|since| since <= recorded_at)
-        && options
-            .selection
-            .until_unix_micros
-            .is_none_or(|until| recorded_at <= until)
+    let time_matches = match options.selection.time_range {
+        CacheTimeRange::Inclusive { since, until } => {
+            since.is_none_or(|since| since <= recorded_at)
+                && until.is_none_or(|until| recorded_at <= until)
+        }
+        CacheTimeRange::Empty => false,
+    };
+    let matched = time_matches
         && options
             .selection
             .model

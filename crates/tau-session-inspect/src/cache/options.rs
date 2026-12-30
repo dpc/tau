@@ -39,13 +39,25 @@ pub enum CacheGroup {
     Controls,
 }
 
+/// Observation time filter at the inspector's Unix-microsecond resolution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CacheTimeRange {
+    /// An inclusive interval, optionally unbounded at either end.
+    Inclusive {
+        /// Earliest selected Unix microsecond.
+        since: Option<u64>,
+        /// Latest selected Unix microsecond.
+        until: Option<u64>,
+    },
+    /// A valid interval containing no whole microsecond.
+    Empty,
+}
+
 /// Bounded offline selection controls shared by every cache view.
 #[derive(Clone)]
 pub struct CacheSelection {
-    /// Inclusive lower observation-time boundary in Unix microseconds.
-    pub since_unix_micros: Option<u64>,
-    /// Inclusive upper observation-time boundary in Unix microseconds.
-    pub until_unix_micros: Option<u64>,
+    /// Observation time filter shared by canonical and captured evidence.
+    pub time_range: CacheTimeRange,
     /// Exact effective/configured model selector.
     pub model: Option<String>,
     /// Exact closed operation selector.
@@ -61,8 +73,10 @@ pub struct CacheSelection {
 impl Default for CacheSelection {
     fn default() -> Self {
         Self {
-            since_unix_micros: None,
-            until_unix_micros: None,
+            time_range: CacheTimeRange::Inclusive {
+                since: None,
+                until: None,
+            },
             model: None,
             operation: None,
             attempt: None,

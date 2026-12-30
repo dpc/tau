@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tau_proto::AgentId;
 
-use super::{DispatchJoin, Inventory};
+use super::{CacheTimeRange, DispatchJoin, Inventory};
 use crate::InspectError;
 use crate::cache::exact_geometry::{self, ExactRequest, ExactResponse};
 use crate::cache::{CacheOptions, CacheReport, CacheScanLimits, CacheScope, append};
@@ -476,12 +476,19 @@ fn exact_request_selected(
     report: &mut CacheReport,
 ) -> bool {
     let selection = &options.selection;
+    let CacheTimeRange::Inclusive { since, until } = selection.time_range else {
+        *report
+            .exclusions
+            .entry("exact_filter_mismatch")
+            .or_default() += 1;
+        return false;
+    };
     let mut unavailable = false;
-    let matched = selection.since_unix_micros.is_none_or(|since| {
+    let matched = since.is_none_or(|since| {
         request
             .recorded_at_unix_micros
             .is_some_and(|recorded| since <= recorded)
-    }) && selection.until_unix_micros.is_none_or(|until| {
+    }) && until.is_none_or(|until| {
         request
             .recorded_at_unix_micros
             .is_some_and(|recorded| recorded <= until)
@@ -495,7 +502,7 @@ fn exact_request_selected(
         && selection
             .attempt
             .is_none_or(|attempt| request.attempt_ordinal == Some(attempt));
-    if selection.since_unix_micros.is_some() || selection.until_unix_micros.is_some() {
+    if since.is_some() || until.is_some() {
         unavailable |= request.recorded_at_unix_micros.is_none();
     }
     unavailable |= selection.model.is_some() && request.model.is_none();

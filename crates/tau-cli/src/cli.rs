@@ -539,11 +539,11 @@ pub struct CacheArgs {
     #[arg(long)]
     pub prompt: Option<tau_proto::AgentPromptId>,
     /// Include observations at or after this absolute RFC3339 timestamp.
-    #[arg(long, value_parser = parse_cache_since)]
-    pub since: Option<u64>,
+    #[arg(long, value_parser = parse_cache_rfc3339)]
+    pub since: Option<time::OffsetDateTime>,
     /// Include observations at or before this absolute RFC3339 timestamp.
-    #[arg(long, value_parser = parse_cache_until)]
-    pub until: Option<u64>,
+    #[arg(long, value_parser = parse_cache_rfc3339)]
+    pub until: Option<time::OffsetDateTime>,
     /// Restrict evidence to this exact configured or effective model.
     #[arg(long)]
     pub model: Option<String>,
@@ -609,32 +609,42 @@ pub enum CacheGroup {
     Controls,
 }
 
-/// Parses an inclusive lower RFC3339 bound, rounding toward later observations.
-pub(crate) fn parse_cache_since(value: &str) -> Result<u64, String> {
-    let nanos = parse_cache_rfc3339_nanos(value)?;
-    u64::try_from((nanos + 999) / 1_000)
-        .map_err(|_| "timestamp exceeds the supported Unix-microsecond range".to_owned())
-}
+/// Validates the original inclusive interval before projecting it to whole
+/// microseconds, the resolution at which cache observations are recorded.
+pub(crate) fn cache_time_range(
+    since: Option<time::OffsetDateTime>,
+    until: Option<time::OffsetDateTime>,
+) -> Result<tau_session_inspect::CacheTimeRange, crate::CliError> {
+    use tau_session_inspect::CacheTimeRange;
 
-/// Parses an inclusive upper RFC3339 bound, rounding toward earlier
-/// observations.
-pub(crate) fn parse_cache_until(value: &str) -> Result<u64, String> {
-    let nanos = parse_cache_rfc3339_nanos(value)?;
-    u64::try_from(nanos / 1_000)
-        .map_err(|_| "timestamp exceeds the supported Unix-microsecond range".to_owned())
+    let since = since.map(time::OffsetDateTime::unix_timestamp_nanos);
+    let until = until.map(time::OffsetDateTime::unix_timestamp_nanos);
+
+    if since.zip(until).is_some_and(|(since, until)| since > until) {
+        return Err(crate::CliError::CacheReversedTimeRange);
+    }
+    let to_micros = |nanos| u64::try_from(nanos).map_err(|_| crate::CliError::CacheInvalid);
+    let since = since
+        .map(|nanos| to_micros((nanos + 999) / 1_000))
+        .transpose()?;
+    let until = until.map(|nanos| to_micros(nanos / 1_000)).transpose()?;
+    if since.zip(until).is_some_and(|(since, until)| since > until) {
+        Ok(CacheTimeRange::Empty)
+    } else {
+        Ok(CacheTimeRange::Inclusive { since, until })
+    }
 }
 
 /// Parses one nonnegative absolute RFC3339 timestamp at nanosecond precision.
-fn parse_cache_rfc3339_nanos(value: &str) -> Result<i128, String> {
+fn parse_cache_rfc3339(value: &str) -> Result<time::OffsetDateTime, String> {
     use time::format_description::well_known::Rfc3339;
 
     let timestamp = time::OffsetDateTime::parse(value, &Rfc3339)
         .map_err(|error| format!("must be an absolute RFC3339 timestamp: {error}"))?;
-    let nanos = timestamp.unix_timestamp_nanos();
-    if nanos < 0 {
+    if timestamp.unix_timestamp_nanos() < 0 {
         return Err("timestamp must not precede the Unix epoch".to_owned());
     }
-    Ok(nanos)
+    Ok(timestamp)
 }
 
 /// Offline cache evidence projection.

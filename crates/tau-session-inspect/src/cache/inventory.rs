@@ -12,7 +12,7 @@ use zstd::stream::read::Decoder;
 use super::exact_geometry::{self, ExactRequest, ExactResponse, FingerprintKey};
 use super::{
     AMBIGUOUS_MULTIPLE_ATTEMPT_END, CacheGroup, CacheOptions, CacheReport, CacheScanLimits,
-    CacheView,
+    CacheTimeRange, CacheView,
 };
 use crate::InspectError;
 
@@ -866,26 +866,17 @@ impl Inventory {
         options: &CacheOptions,
     ) -> Result<bool, &'static str> {
         let selection = &options.selection;
-        if selection.since_unix_micros.is_none()
-            && selection.until_unix_micros.is_none()
-            && selection.model.is_none()
-            && selection.operation.is_none()
-            && selection.attempt.is_none()
-        {
-            return Ok(true);
-        }
-        if selection.since_unix_micros.is_some() || selection.until_unix_micros.is_some() {
+        let CacheTimeRange::Inclusive { since, until } = selection.time_range else {
+            return Ok(false);
+        };
+        if since.is_some() || until.is_some() {
             let recorded = record
                 .value
                 .get("recorded_at_unix_micros")
                 .and_then(Value::as_u64)
                 .ok_or("scalar_time_unavailable")?;
-            if selection
-                .since_unix_micros
-                .is_some_and(|since| recorded < since)
-                || selection
-                    .until_unix_micros
-                    .is_some_and(|until| until < recorded)
+            if since.is_some_and(|since| recorded < since)
+                || until.is_some_and(|until| until < recorded)
             {
                 return Ok(false);
             }

@@ -131,6 +131,8 @@ pub enum CliError {
     CachePartial,
     /// Offline cache invocation or required schema could not be inspected.
     CacheInvalid,
+    /// The requested lower observation-time bound exceeds the upper bound.
+    CacheReversedTimeRange,
     Io(io::Error),
     Encode(tau_proto::EncodeError),
     Harness(tau_harness::HarnessError),
@@ -160,6 +162,7 @@ impl fmt::Display for CliError {
         match self {
             Self::CachePartial => f.write_str("cache analysis is partial; see report coverage"),
             Self::CacheInvalid => f.write_str("cache source unavailable, unsupported, or invalid; use a matching-build inspector and check the selected scope and limits"),
+            Self::CacheReversedTimeRange => f.write_str("--since must not be later than --until"),
             Self::Io(source) => write!(f, "I/O error: {source}"),
             Self::Encode(source) => write!(f, "encode error: {source}"),
             Self::Harness(source) => write!(f, "harness error: {source}"),
@@ -184,7 +187,7 @@ impl CliError {
     fn exit_code(&self) -> ExitCode {
         match self {
             Self::CachePartial => ExitCode::from(3),
-            Self::CacheInvalid => ExitCode::from(2),
+            Self::CacheInvalid | Self::CacheReversedTimeRange => ExitCode::from(2),
             _ => ExitCode::FAILURE,
         }
     }
@@ -692,28 +695,6 @@ where
     overrides
 }
 
-fn parse_harness_config_cli_overrides<I, S>(
-    args: I,
-) -> Result<Vec<tau_config::settings::HarnessConfigCliOverride>, String>
-where
-    I: IntoIterator<Item = S>,
-    S: Into<OsString>,
-{
-    let mut overrides = Vec::new();
-    let mut args = args.into_iter().map(Into::into);
-    let _program = args.next();
-    for arg in args {
-        let arg = arg.to_string_lossy();
-        if arg == "--" {
-            break;
-        }
-        if let Some(value) = arg.strip_prefix("--harness-config=") {
-            overrides.push(value.parse()?);
-        }
-    }
-    Ok(overrides)
-}
-
 /// Describes how a bundled component gets its global tracing subscriber.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ComponentLogging {
@@ -742,6 +723,37 @@ enum DispatchCommand {
         mode: StartupMode,
     },
     Other(cli::Command),
+}
+
+impl DispatchCommand {
+    /// Normalizes startup commands and preserves flags on both sides of
+    /// `run`.
+    fn from_cli(command: Option<cli::Command>, mut run: cli::RunArgs) -> Self {
+        match command {
+            Some(cli::Command::Run(args)) => {
+                run.config = run.config.or(args.config);
+                run.prompt_stdin |= args.prompt_stdin;
+                run.ephemeral |= args.ephemeral;
+                Self::Startup {
+                    args: run,
+                    mode: StartupMode::New,
+                }
+            }
+            Some(cli::Command::Attach { session }) => Self::Startup {
+                args: run,
+                mode: StartupMode::Attach(session),
+            },
+            Some(cli::Command::Resume { session }) => Self::Startup {
+                args: run,
+                mode: StartupMode::Resume(session),
+            },
+            Some(command) => Self::Other(command),
+            None => Self::Startup {
+                args: run,
+                mode: StartupMode::New,
+            },
+        }
+    }
 }
 
 /// Whether dispatch must accept a fresh effective harness settings snapshot.
@@ -957,8 +969,7 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
             }
             other => other,
         };
-        let mut harness_config_overrides = parse_harness_config_cli_overrides(std::env::args_os())
-            .map_err(CliError::Participant)?;
+        let mut harness_config_overrides = std::mem::take(&mut harness.harness_config);
         let isolated = exec.as_ref().is_some_and(exec::ExecRun::isolated);
         let ambient = move |key: &str| {
             if isolated {
@@ -1000,25 +1011,7 @@ pub unsafe fn main_with_args_and_components(components: &[Component]) -> ExitCod
                 "`tau serve` does not accept --ephemeral or --prompt-stdin".to_owned(),
             ));
         }
-        let command = match command {
-            Some(cli::Command::Run(args)) => DispatchCommand::Startup {
-                args,
-                mode: StartupMode::New,
-            },
-            Some(cli::Command::Attach { session }) => DispatchCommand::Startup {
-                args: run,
-                mode: StartupMode::Attach(session),
-            },
-            Some(cli::Command::Resume { session }) => DispatchCommand::Startup {
-                args: run,
-                mode: StartupMode::Resume(session),
-            },
-            Some(command) => DispatchCommand::Other(command),
-            None => DispatchCommand::Startup {
-                args: run,
-                mode: StartupMode::New,
-            },
-        };
+        let command = DispatchCommand::from_cli(command, run);
         check_launch_flags(
             Some(&command),
             profile_was_explicitly_selected,
@@ -1886,8 +1879,7 @@ fn run_cache_report(
         scope,
         prompt: args.prompt,
         selection: tau_session_inspect::CacheSelection {
-            since_unix_micros: args.since,
-            until_unix_micros: args.until,
+            time_range: cli::cache_time_range(args.since, args.until)?,
             model: args.model,
             operation: args.operation.map(|operation| match operation {
                 cli::CacheOperation::Inference => tau_session_inspect::CacheOperation::Inference,

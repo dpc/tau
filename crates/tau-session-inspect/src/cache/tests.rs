@@ -909,8 +909,10 @@ fn scalar_filters_select_observed_time_model_operation_and_attempt() {
         capture_json(root.path(), &format!("{sequence}.json.zst"), &dispatch);
     }
     let mut options = cache_options(root.path(), CacheView::Continuity);
-    options.selection.since_unix_micros = Some(5);
-    options.selection.until_unix_micros = Some(15);
+    options.selection.time_range = CacheTimeRange::Inclusive {
+        since: Some(5),
+        until: Some(15),
+    };
     options.selection.model = Some("keep".into());
     options.selection.operation = Some(CacheOperation::Inference);
     options.selection.attempt = Some(2);

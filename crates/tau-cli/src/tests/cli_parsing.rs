@@ -51,16 +51,62 @@ fn cache_selection_controls_parse_without_provider_or_daemon_state() {
         ])
         .is_err()
     );
-    assert_eq!(
-        super::super::cli::parse_cache_since("1970-01-01T00:00:00.000000001Z")
-            .expect("lower bound"),
-        1
-    );
-    assert_eq!(
-        super::super::cli::parse_cache_until("1970-01-01T00:00:00.000000999Z")
-            .expect("upper bound"),
-        0
-    );
+}
+
+#[test]
+fn cache_time_selection_distinguishes_tickless_and_reversed_ranges() {
+    use tau_session_inspect::CacheTimeRange;
+
+    let below_tick = "1970-01-01T00:00:00.000000001Z";
+    let just_below_tick = "1970-01-01T00:00:00.000000999Z";
+    let tick = "1970-01-01T01:00:00.000001+01:00";
+    for (since, until, expected) in [
+        (below_tick, below_tick, Ok(CacheTimeRange::Empty)),
+        (below_tick, just_below_tick, Ok(CacheTimeRange::Empty)),
+        (
+            just_below_tick,
+            tick,
+            Ok(CacheTimeRange::Inclusive {
+                since: Some(1),
+                until: Some(1),
+            }),
+        ),
+        (
+            tick,
+            tick,
+            Ok(CacheTimeRange::Inclusive {
+                since: Some(1),
+                until: Some(1),
+            }),
+        ),
+        (
+            just_below_tick,
+            below_tick,
+            Err("--since must not be later than --until"),
+        ),
+    ] {
+        let cli = path_super_cli::Cli::parse_from([
+            "tau",
+            "agent",
+            "cache",
+            "agent-root",
+            "--since",
+            since,
+            "--until",
+            until,
+        ]);
+        let Some(CliCommand::Agent {
+            command: path_super_cli::AgentCommand::Cache(args),
+        }) = cli.command
+        else {
+            panic!("expected cache command");
+        };
+        let actual = path_super_cli::cache_time_range(args.options.since, args.options.until);
+        assert_eq!(
+            actual.map_err(|e| e.to_string()),
+            expected.map_err(str::to_owned)
+        );
+    }
 }
 
 #[test]
@@ -253,6 +299,25 @@ fn legacy_config_path_is_rejected() {
             .to_string()
             .contains("--config is no longer supported")
     );
+}
+
+#[test]
+fn explicit_run_dispatch_preserves_flags_in_both_positions() {
+    use super::super::{DispatchCommand, StartupMode};
+
+    for argv in [
+        ["tau", "--ephemeral", "--prompt-stdin", "run"],
+        ["tau", "run", "--ephemeral", "--prompt-stdin"],
+        ["tau", "--ephemeral", "run", "--prompt-stdin"],
+        ["tau", "--prompt-stdin", "run", "--ephemeral"],
+    ] {
+        let cli = path_super_cli::Cli::parse_from(argv);
+        assert!(matches!(
+            DispatchCommand::from_cli(cli.command, cli.run),
+            DispatchCommand::Startup { args, mode: StartupMode::New }
+                if args.ephemeral && args.prompt_stdin
+        ));
+    }
 }
 
 /// Dispatch validation rejects full detail for every noncompact encoding with
@@ -536,18 +601,17 @@ fn session_show_and_stats_reject_invalid_ids_with_missing_roots() {
 }
 
 #[test]
-fn harness_config_flags_parse_repeated_and_global() {
-    let overrides = super::super::parse_harness_config_cli_overrides([
+fn harness_config_flags_parse_repeated_in_order_at_root() {
+    let cli = path_super_cli::Cli::parse_from([
         "tau",
         "--harness-config=extensions.core-shell.config.working_directory=/foo",
+        "--harness-config=session_retention_days=3",
         "dev",
         "print-prompt",
-        "--harness-config=session_retention_days=3",
-    ])
-    .expect("parse overrides");
+    ]);
 
     assert_eq!(
-        overrides,
+        cli.harness.harness_config,
         vec![
             tau_config::settings::HarnessConfigCliOverride {
                 key: "extensions.core-shell.config.working_directory".to_owned(),

@@ -2366,7 +2366,7 @@ fn cache_report_projects_only_canonical_facts_and_preserves_unknowns() {
         }),
         Some(123),
     );
-    let options = crate::CacheOptions {
+    let mut options = crate::CacheOptions {
         state_dir: root.path().into(),
         scope: crate::CacheScope::Agent {
             agent_id: "cache-agent".parse().expect("agent id"),
@@ -2429,6 +2429,41 @@ fn cache_report_projects_only_canonical_facts_and_preserves_unknowns() {
         rows.last().expect("summary")["canonical"]["response_count"],
         1
     );
+
+    for (range, selected) in [
+        (crate::CacheTimeRange::Empty, 0),
+        (
+            crate::CacheTimeRange::Inclusive {
+                since: Some(3),
+                until: Some(3),
+            },
+            1,
+        ),
+    ] {
+        options.selection.time_range = range;
+        let report = crate::read_cache_report(&options).expect("report for valid range");
+        let mut bytes = Vec::new();
+        report.write_jsonl(&mut bytes).expect("write report");
+        let rows = std::str::from_utf8(&bytes)
+            .expect("UTF-8 report")
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSON row"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows[0]["derived"]["selection"]["time_range_empty"],
+            selected == 0
+        );
+        assert_eq!(
+            rows.last().expect("summary")["canonical"]["response_count"],
+            selected
+        );
+    }
+
+    options.selection.time_range = crate::CacheTimeRange::Inclusive {
+        since: Some(4),
+        until: Some(3),
+    };
+    assert!(crate::read_cache_report(&options).is_err());
 }
 
 /// Session membership structural failures report unavailable partial evidence,
