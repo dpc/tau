@@ -1,9 +1,11 @@
 //! The election claim lives on stdin until process exit. Network binding
 //! and all network work are subordinate to local control leases.
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,11 +28,13 @@ pub fn run_sharing_worker() -> io::Result<()> {
     rustix::process::setsid()?;
     let launch = std::env::var(lease::LAUNCH).map_err(|_| io::Error::other("missing launch"))?;
     let (root, runtime, limits, settings): (
-        PathBuf,
-        PathBuf,
+        Vec<u8>,
+        Vec<u8>,
         tau_proto::BlobLimits,
         tau_config::settings::Sharing,
     ) = serde_json::from_str(&launch)?;
+    let root = PathBuf::from(OsString::from_vec(root));
+    let runtime = PathBuf::from(OsString::from_vec(runtime));
     let claim = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let expected = fs::symlink_metadata(root.join(".sharing.lock"))?;
     let actual = claim.metadata()?;

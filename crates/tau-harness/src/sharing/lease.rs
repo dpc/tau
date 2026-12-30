@@ -1,6 +1,7 @@
 //! Cooperative same-UID IPC. Startup waits only for local admission;
 //! the monitor owns recovery, independently of the harness loop.
 use std::fs::{File, OpenOptions, TryLockError};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -141,9 +142,10 @@ impl Plan {
         let s = self.settings;
         // Only public settings and credential paths cross exec. The worker
         // reopens credentials; a rotated snapshot cannot admit this lease.
+        // Use native bytes for the paths that determine local admission.
         let launch = serde_json::to_string(&(
-            &root,
-            runtime,
+            root.as_os_str().as_bytes(),
+            runtime.as_os_str().as_bytes(),
             limits,
             serde_json::json!({
                 "ca_root":s.ca_root,"certificate_file":s.certificate_file,

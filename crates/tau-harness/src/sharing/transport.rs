@@ -67,15 +67,34 @@ pub(super) struct Reference {
     pub secret: [u8; 32],
 }
 
-fn valid(interval: &Range<u64>) -> bool {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .is_ok_and(|now| interval.contains(&now.as_secs()))
+#[derive(Clone, Default)]
+pub(super) struct ValidityClock {
+    /// When set in a test, this endpoint and its links share a simulated Unix
+    /// time.
+    #[cfg(test)]
+    simulated: Option<Arc<std::sync::atomic::AtomicU64>>,
+}
+
+impl ValidityClock {
+    fn now(&self) -> Result<u64> {
+        #[cfg(test)]
+        if let Some(now) = &self.simulated {
+            return Ok(now.load(std::sync::atomic::Ordering::Relaxed));
+        }
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .map_err(|_| ())
+    }
+
+    fn valid(&self, interval: &Range<u64>) -> bool {
+        self.now().is_ok_and(|now| interval.contains(&now))
+    }
 }
 
 // Enforce expiry even for idle controls and long-lived socket streams.
-async fn expire(connection: Connection, interval: Range<u64>) {
-    while valid(&interval) {
+async fn expire(connection: Connection, interval: Range<u64>, clock: ValidityClock) {
+    while clock.valid(&interval) {
         tokio::select! {
             _ = connection.closed() => return,
             _ = sleep(Duration::from_secs(1)) => {}
@@ -87,6 +106,8 @@ async fn expire(connection: Connection, interval: Range<u64>) {
 pub(super) struct Link {
     /// Intersection of the two certified lifetimes.
     validity: Range<u64>,
+    /// Time source shared by authentication and ongoing validity checks.
+    clock: ValidityClock,
     /// Dropping the link cancels its expiry task.
     expiry: JoinSet<()>,
     connection: Connection,
@@ -113,6 +134,10 @@ impl Link {
             connection,
             live: Live::new(SLOTS),
             validity: c.validity.clone(),
+            #[cfg(not(test))]
+            clock: ValidityClock {},
+            #[cfg(test)]
+            clock: c.clock.clone(),
             expiry: JoinSet::new(),
             binding,
         })
@@ -124,7 +149,7 @@ impl Link {
     }
 
     async fn authenticate(&mut self, c: &Credentials, caller: bool) -> Result<()> {
-        if !valid(&self.validity) {
+        if !self.is_valid() {
             return Err(());
         }
         let (mut tx, mut rx) = if caller {
@@ -146,7 +171,13 @@ impl Link {
                 .map_err(|_| ())?;
             let (proof, cert) = bytes.split_at_checked(32).ok_or(())?;
             verify(self.proof(c, u8::from(caller)), proof)?;
-            iroh_ca_dpc::verify(cert, c.ca_root, self.connection.remote_id()).map_err(|_| ())
+            iroh_ca_dpc::verify_at(
+                cert,
+                c.ca_root,
+                self.connection.remote_id(),
+                self.clock.now()?,
+            )
+            .map_err(|_| ())
         };
         let peer = if caller {
             send.await?;
@@ -158,17 +189,24 @@ impl Link {
         };
         self.validity.start = self.validity.start.max(peer.valid_from());
         self.validity.end = self.validity.end.min(peer.expires());
-        if !valid(&self.validity) {
+        if !self.is_valid() {
             return Err(());
         }
-        self.expiry
-            .spawn(expire(self.connection.clone(), self.validity.clone()));
+        self.expiry.spawn(expire(
+            self.connection.clone(),
+            self.validity.clone(),
+            self.clock.clone(),
+        ));
         Ok(())
+    }
+
+    fn is_valid(&self) -> bool {
+        self.clock.valid(&self.validity)
     }
 
     async fn open_bi(&self) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)> {
         let stream = self.connection.open_bi().await.map_err(|_| ())?;
-        valid(&self.validity).then_some(stream).ok_or(())
+        self.is_valid().then_some(stream).ok_or(())
     }
 
     async fn probe(&self, r: Reference) -> std::result::Result<Option<Query>, FetchError> {
@@ -305,7 +343,7 @@ impl Fleet {
         let mut cache = peer.cached.lock().await;
         if let Some(link) = cache
             .as_ref()
-            .filter(|l| l.connection.close_reason().is_none() && valid(&l.validity))
+            .filter(|l| l.connection.close_reason().is_none() && l.is_valid())
         {
             return Ok(link.clone());
         }
@@ -440,7 +478,7 @@ async fn serve(link: Link, server: Server) {
             _ = link.connection.closed() => return,
             opened = link.connection.accept_bi(), if calls.len() < STREAMS as usize => {
                 let Ok((tx, rx)) = opened else { return; };
-                if !valid(&link.validity) {return;}
+                if !link.is_valid() {return;}
                 calls.spawn(server.clone().dispatch(link.binding,link.live.clone(),rx,tx));
             }
         }

@@ -78,6 +78,9 @@ struct Credentials {
     certificate: Vec<u8>,
     /// Verified interval of the local certificate in Unix seconds.
     validity: std::ops::Range<u64>,
+    /// Optional per-fixture transport clock; production always uses wall time.
+    #[cfg(test)]
+    clock: transport::ValidityClock,
     identity: SecretKey,
     group: Zeroizing<[u8; 32]>,
     peers: Vec<EndpointId>,
@@ -123,6 +126,8 @@ fn validate_credentials(sharing: &tau_config::settings::Sharing) -> io::Result<C
         ca_root,
         certificate,
         validity: local.valid_from()..local.expires(),
+        #[cfg(test)]
+        clock: Default::default(),
         identity: SecretKey::from_bytes(&seed),
         group,
         peers,

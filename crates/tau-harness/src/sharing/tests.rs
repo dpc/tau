@@ -133,6 +133,33 @@ fn sharing_child() -> io::Result<()> {
 }
 
 #[test]
+fn sharing_worker_admits_canonical_native_paths() -> io::Result<()> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let tmp = tempfile::tempdir_in("/tmp")?;
+    let state = tmp.path().join(OsStr::from_bytes(b"state-\xff"));
+    let runtime = tmp.path().join(OsStr::from_bytes(b"run-\xfe"));
+    let alias = tmp.path().join("alias");
+    fs::create_dir(&state)?;
+    fs::create_dir(&runtime)?;
+    symlink(&state, &alias)?;
+    certify(tmp.path(), SecretKey::from_bytes(&[1; 32]).public(), "host")?;
+    install(&tmp.path().join("id"), &"01".repeat(32))?;
+    install(&tmp.path().join("group"), &"42".repeat(32))?;
+
+    let join = |root| plan(tmp.path(), 1)?.start(root, &runtime, Default::default());
+    let through_alias = join(&alias)?;
+    let direct = join(&state)?;
+    assert_eq!(through_alias.socket, direct.socket);
+    assert_eq!(direct.socket.parent(), Some(runtime.as_path()));
+    assert!(direct.socket.exists());
+    assert!(through_alias.generation.borrow().is_some());
+    assert!(direct.generation.borrow().is_some());
+    Ok(())
+}
+
+#[test]
 fn sharing_first_parent() -> io::Result<()> {
     let Some(root) = std::env::var_os("TAU_TEST_FIRST_PARENT") else {
         return Ok(());

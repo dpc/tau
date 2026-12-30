@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::*;
 use crate::blob_store::BlobStore;
 
@@ -8,6 +10,7 @@ fn keys(n: u8, group: u8, others: &[u8]) -> Arc<Credentials> {
         certificate: iroh_ca_dpc::issue(&key(77), key(n).public(), "host", 0, u64::MAX)
             .expect("issue"),
         validity: 0..u64::MAX,
+        clock: Default::default(),
         identity: key(n),
         group: zeroize::Zeroizing::new([group; 32]),
         peers: others.iter().map(|&i| key(i).public()).collect(),
@@ -20,11 +23,11 @@ async fn local(c: &Credentials) -> Endpoint {
     endpoint
 }
 
-async fn raw(link: &Link, header: &[u8]) -> Vec<u8> {
+async fn raw(link: &Link, header: &[u8]) -> std::result::Result<Vec<u8>, ReadToEndError> {
     let (mut tx, mut rx) = link.connection.open_bi().await.expect("request");
     tx.write_all(header).await.expect("write");
     tx.finish().expect("finish");
-    rx.read_to_end(33).await.unwrap_or_default()
+    rx.read_to_end(33).await
 }
 
 #[tokio::test]
@@ -83,14 +86,17 @@ async fn sharing_requires_both_endpoint_certificates() {
             let _ = service.await;
         }
     }
-    // An authenticated connection cannot outlive a short peer certificate.
+    // An authenticated connection cannot outlive its peer certificate.
+    // Keep the server on real time; advance only the client's validity clock.
     let mut server = server;
-    let end = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock")
-        .as_secs()
-        + 3;
-    Arc::get_mut(&mut server).expect("unique").certificate = iroh_ca_dpc::issue(
+    let mut client = client;
+    let now = ValidityClock::default().now().expect("clock");
+    let end = now + Duration::from_hours(24).as_secs();
+    let simulated = Arc::new(AtomicU64::new(now));
+    Arc::get_mut(&mut client).expect("unique").clock.simulated = Some(simulated.clone());
+    let server_credentials = Arc::get_mut(&mut server).expect("unique");
+    server_credentials.validity.end = end;
+    server_credentials.certificate = iroh_ca_dpc::issue(
         &iroh::SecretKey::from_bytes(&[77; 32]),
         b.id(),
         "host",
@@ -101,11 +107,24 @@ async fn sharing_requires_both_endpoint_certificates() {
     let service = tokio::spawn(accept(b.clone(), server, catalog, Default::default()));
     let fleet = Arc::new(Fleet::new(a.clone(), client, std::iter::once(b.addr())));
     assert!(matches!(fleet.locate(missing).await, Ok(None)));
-    let link = fleet.connect(&fleet.peers[0]).await.expect("cached link");
-    timeout(Duration::from_secs(6), link.connection.closed())
+    let link = fleet.peers[0]
+        .cached
+        .lock()
         .await
-        .expect("expiry");
-    assert!(fleet.locate(missing).await.is_err());
+        .clone()
+        .expect("cached link after successful lookup");
+    assert!(link.connection.close_reason().is_none());
+    simulated.store(end + 1, Ordering::Relaxed);
+    assert!(matches!(
+        timeout(Duration::from_secs(6), link.connection.closed())
+            .await
+            .expect("expiry"),
+        iroh::endpoint::ConnectionError::LocallyClosed,
+    ));
+    assert!(matches!(
+        fleet.locate(missing).await,
+        Err(FetchError::PeerAuth)
+    ));
     service.abort();
     tokio::join!(a.close(), b.close());
 }
@@ -148,9 +167,22 @@ async fn exercise() {
         .expect("positive proof");
     assert!(matches!(fleet.locate(absent).await, Ok(None)));
     assert!(fleet.locate(Reference { kind: 4, ..r }).await.is_err());
-    assert_eq!(raw(&link, &[0, 99]).await, [UNSUPPORTED]);
-    assert!(raw(&link, &[0, 1, 2]).await.is_empty());
-    assert!(raw(&link, &[0; 100]).await.is_empty());
+    assert_eq!(
+        raw(&link, &[0, 99]).await.expect("unsupported reply"),
+        [UNSUPPORTED]
+    );
+    assert!(
+        raw(&link, &[0, 1, 2])
+            .await
+            .expect("truncated request must reach clean EOF")
+            .is_empty()
+    );
+    assert!(
+        raw(&link, &[0; 100])
+            .await
+            .expect("oversized request must reach clean EOF")
+            .is_empty()
+    );
     let (next, _) = fleet.locate(r).await.expect("known").expect("positive");
     assert!(Arc::ptr_eq(&link, &next));
     // A valid query replayed on another TLS session cannot prove possession.
@@ -162,15 +194,16 @@ async fn exercise() {
     let mut header = vec![0, 1, r.kind];
     header.extend(query.nonce);
     header.extend(query.tag(&r.secret, 0).as_bytes());
-    let response = raw(&link, &header).await;
+    let response = raw(&link, &header).await.expect("proof reply");
+    assert_eq!(response.len(), 33);
     assert_eq!(response[0], HAVE);
     assert_ne!(response[1..], header[35..]);
     // Neither a query nor a proof for another stream authorizes a GET.
     let mut get = header.clone();
     get[..2].copy_from_slice(&GET.to_be_bytes());
-    assert_eq!(raw(&link, &get).await, [MISS]);
+    assert_eq!(raw(&link, &get).await.expect("GET reply"), [MISS]);
     get[35..].copy_from_slice(query.request(&r.secret, GET, 0).as_bytes());
-    assert_eq!(raw(&link, &get).await, [MISS]);
+    assert_eq!(raw(&link, &get).await.expect("GET reply"), [MISS]);
     let target = tempfile::tempdir().expect("target");
     let limited = Catalog::new(
         target.path().to_owned(),
@@ -214,7 +247,7 @@ async fn exercise() {
     link.connection.close(0u32.into(), b"");
     let (fresh, _) = fleet.locate(r).await.expect("reconnect").expect("positive");
     assert_ne!(fresh.binding, link.binding);
-    assert_eq!(raw(&fresh, &header).await, [MISS]);
+    assert_eq!(raw(&fresh, &header).await.expect("replay reply"), [MISS]);
 
     // A failed authentication invalidates a negative, not a verified hit.
     let mixed = group(vec![c.addr(), b.addr()]);
