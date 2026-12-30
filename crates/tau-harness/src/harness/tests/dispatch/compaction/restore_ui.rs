@@ -256,7 +256,7 @@ fn waiting_ui_compaction_replay_uses_discovered_model() {
             catalog,
         )
         .expect("resume with a provider that advertises test/model at Ready");
-        resumed.resume_restored_ui_compactions(); // duplicate readiness must not claim again
+        resumed.resume_restored_manual_compactions(); // duplicate readiness must not claim again
         let events = event_log_events(&resumed);
         let starts: Vec<_> = events
             .iter()

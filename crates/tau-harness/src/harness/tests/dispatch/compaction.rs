@@ -2897,6 +2897,25 @@ fn assert_explicit_compaction_successor_preserves_owner(output_length: bool) {
             ),
             "intermediate failure is not a request terminal: {kind}"
         );
+        if kind == "cross" {
+            // At this cut the predecessor has failed, but its successor
+            // still owns the target even with no caller loaded.
+            let mut restored =
+                quiet_provider_harness(td.path().join("target-only")).expect("restore");
+            let (cid, _) = install_manual_compaction_target(&mut restored, target_id.as_str());
+            let recovery = before_start
+                .manual_compaction_recoveries()
+                .pop()
+                .expect("pending successor");
+            restored.restore_manual_compaction_tools(vec![(cid, recovery)]);
+            assert!(
+                restored
+                    .prompt_coordination
+                    .compaction_runtime
+                    .has_model_tool_start_for_agent(&target_id)
+            );
+            restored.shutdown().expect("shutdown");
+        }
         let cold = tau_core::AgentTree::from_events(target_id.clone(), &records);
         assert!(
             matches!(cold.manual_compaction_recoveries().as_slice(),
@@ -8843,7 +8862,13 @@ fn reactive_context_overflow_compact_success_resumes_one_checkpoint() {
 /// once; cross may finish first and encounter Full again at terminal release.
 #[test]
 fn restored_waiting_request_survives_placeholder_pressure() {
-    for mode in ["self-idle", "self-running", "cross", "cross-off-branch"] {
+    for mode in [
+        "self-idle",
+        "self-running",
+        "self-before-discovery",
+        "cross",
+        "cross-off-branch",
+    ] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
         enable_remote_compaction_for_test_model(&mut h);
@@ -8857,45 +8882,17 @@ fn restored_waiting_request_survives_placeholder_pressure() {
         let id = ToolCallId::from("delayed-ack");
         let off_branch = mode == "cross-off-branch";
         let self_request = !mode.starts_with("cross");
-        let (target, target_id, name, kind) = if self_request {
-            (
-                caller.clone(),
-                caller_id.clone(),
-                "compact",
-                tau_proto::ManualCompactionTool::Compact,
-            )
+        let (target, target_id, name) = if self_request {
+            (caller.clone(), caller_id.clone(), "compact")
         } else {
             let (cid, agent) = install_manual_compaction_target(&mut h, "other-agent");
-            (
-                cid,
-                agent,
-                "agent_compact",
-                tau_proto::ManualCompactionTool::AgentCompact,
-            )
+            (cid, agent, "agent_compact")
         };
         seed_assistant_tool_round(&mut h, &caller, &[(id.as_str(), name)]);
         if mode != "self-running" && !off_branch {
             h.set_agent_turn_state(&caller, AgentTurnState::Idle);
         }
-        let request = tau_proto::AgentManualCompactionRequested {
-            request_id: tau_proto::CompactionRequestId::parse("cr-delayed").expect("request"),
-            target_agent_id: target_id.clone(),
-            source: tau_proto::ManualCompactionSource::Tool(
-                tau_proto::ManualToolCompactionSource {
-                    caller_agent_id: caller_id.clone(),
-                    initiating_agent_prompt_id: test_agent_prompt_id("sp-seeded-tools"),
-                    initiating_tool_call_id: id.clone(),
-                    initiating_tool_name: kind,
-                    visible_tool_name: ToolName::new(name),
-                    resume_inference: self_request,
-                },
-            ),
-            requested_target_head: h.selected_head_for_agent(&target).expect("head"),
-            target_generation: agent_tree_for_conversation(&h, &target)
-                .ordinary_inference_generation(),
-            model: "test/model".into(),
-        };
-        h.publish_for_agent(&target, Event::AgentManualCompactionRequested(request));
+        publish_waiting_compaction(&mut h, &caller, &target, &id);
         let recovery = agent_tree_for_conversation(&h, &target)
             .manual_compaction_recoveries()
             .pop()
@@ -8942,9 +8939,21 @@ fn restored_waiting_request_survives_placeholder_pressure() {
                 })
                 .collect::<Vec<_>>()
         };
-        if self_request {
-            assert!(starts(&h).is_empty());
-        } else {
+        if mode == "self-before-discovery" {
+            h.handle_publication_capacity_ready();
+            assert!(!agent_tree_for_conversation(&h, &caller).has_open_foreground_tool_round());
+        }
+        assert!(starts(&h).is_empty());
+        assert_eq!(
+            event_log_count(&h, |e| matches!(
+                e,
+                Event::AgentManualCompactionRequestFailed(_)
+            )),
+            0
+        );
+        h.resume_restored_manual_compactions();
+        h.resume_restored_manual_compactions();
+        if !self_request {
             let started = starts(&h)
                 .pop()
                 .expect("cross starts before acknowledgment");
@@ -9023,5 +9032,165 @@ fn restored_waiting_request_survives_placeholder_pressure() {
             );
             assert!(h.wait_tool_terminal_observation(&caller, &id).is_some());
         }
+    }
+}
+
+fn publish_waiting_compaction(
+    h: &mut Harness,
+    caller: &AgentId,
+    target: &AgentId,
+    id: &ToolCallId,
+) {
+    let caller_id = durable_agent_id_for_conversation(h, caller);
+    let target_id = durable_agent_id_for_conversation(h, target);
+    let self_request = caller == target;
+    let request = tau_proto::AgentManualCompactionRequested {
+        request_id: tau_proto::CompactionRequestId::parse("cr-delayed").expect("request"),
+        target_agent_id: target_id.clone(),
+        source: tau_proto::ManualCompactionSource::Tool(tau_proto::ManualToolCompactionSource {
+            caller_agent_id: caller_id.clone(),
+            initiating_agent_prompt_id: test_agent_prompt_id("sp-seeded-tools"),
+            initiating_tool_call_id: id.clone(),
+            initiating_tool_name: if self_request {
+                tau_proto::ManualCompactionTool::Compact
+            } else {
+                tau_proto::ManualCompactionTool::AgentCompact
+            },
+            visible_tool_name: ToolName::new(if self_request {
+                "compact"
+            } else {
+                "agent_compact"
+            }),
+            resume_inference: self_request,
+        }),
+        requested_target_head: h.selected_head_for_agent(target).expect("head"),
+        target_generation: agent_tree_for_conversation(h, target).ordinary_inference_generation(),
+        model: "test/model".into(),
+    };
+    h.publish_for_agent(target, Event::AgentManualCompactionRequested(request));
+}
+
+/// Restart at acceptance, then again after cross-agent completion and caller
+/// unload.
+#[test]
+fn cold_manual_tool_waits_for_discovery_and_releases_finished_target() {
+    for mode in ["self", "cross-success", "cross-failure"] {
+        let td = TempDir::new().expect("tempdir");
+        let state = td.path().join("state");
+        let open = |reason| {
+            quiet_standalone_provider_harness_for_with_start_reason_storage_mode_and_hook(
+                "s1",
+                &state,
+                reason,
+                crate::HarnessStorageMode::Durable,
+                None,
+            )
+            .expect("open")
+        };
+        let mut h = open(tau_proto::SessionStartReason::Initial);
+        let caller = ensure_test_user_agent(&mut h);
+        let caller_id = durable_agent_id_for_conversation(&h, &caller);
+        let target = if mode == "self" {
+            caller.clone()
+        } else {
+            h.create_durable_user_agent(test_session_id("s1"), &h.config.selected_role.clone())
+        };
+        let target_id = durable_agent_id_for_conversation(&h, &target);
+        seed_reactive_compaction_prefix(&mut h, &target);
+        seed_assistant_tool_round(
+            &mut h,
+            &caller,
+            &[(
+                "cold-tool",
+                if mode == "self" {
+                    "compact"
+                } else {
+                    "agent_compact"
+                },
+            )],
+        );
+        publish_waiting_compaction(&mut h, &caller, &target, &"cold-tool".into());
+        let restart = |mut h: Harness| {
+            h.shutdown().expect("shutdown");
+            drop(h);
+            wait_for_session_unlock(&state, "s1");
+            open(tau_proto::SessionStartReason::Resume)
+        };
+        let mut h = restart(h);
+        assert_eq!(
+            event_log_count(&h, |e| matches!(
+                e,
+                Event::AgentStandaloneCompactionStarted(_)
+            )),
+            1,
+            "{mode}"
+        );
+        let prompt = read_nth_prompt_created(&h, 0);
+        assert_eq!(
+            prompt.operation,
+            tau_proto::PromptOperation::StandaloneCompaction
+        );
+        if mode == "self" {
+            h.shutdown().expect("shutdown");
+            continue;
+        }
+        let mut response = strict_fake_compact_response(&prompt).expect("valid prompt");
+        if mode == "cross-failure" {
+            response.stop_reason = tau_proto::ProviderStopReason::Error;
+        }
+        h.handle_provider_response_finished(response)
+            .expect("terminal");
+        h.session_runtime
+            .store
+            .append_session_event(
+                "s1",
+                None,
+                Event::SessionAgentUnloaded(tau_proto::SessionAgentUnloaded {
+                    session_id: test_session_id("s1"),
+                    agent_id: caller_id.clone(),
+                }),
+            )
+            .expect("remove caller membership");
+        let mut h = restart(h);
+        assert!(
+            h.runtime_agent_id_for_target_agent(Some(caller_id.as_str()))
+                .is_none()
+        );
+        let requests = h
+            .session_runtime
+            .agent_store
+            .agent(target_id.as_str())
+            .expect("loaded target")
+            .manual_compaction_recoveries();
+        let [
+            tau_core::ManualCompactionRecovery::Started {
+                outcome: Some(outcome),
+                ..
+            },
+        ] = requests.as_slice()
+        else {
+            panic!("expected terminal")
+        };
+        assert_eq!(
+            matches!(
+                outcome.as_ref(),
+                tau_core::ManualCompactionOutcome::Succeeded(_)
+            ),
+            mode == "cross-success"
+        );
+        h.handle_compact_request(
+            crate::harness::harness_connection_id(),
+            test_session_id("s1"),
+            Some(target_id.as_str()),
+        );
+        assert_eq!(
+            event_log_count(
+                &h,
+                |e| matches!(e,Event::AgentManualCompactionRequested(r) if r.is_ui_request())
+            ),
+            1,
+            "{mode}"
+        );
+        h.shutdown().expect("shutdown");
     }
 }

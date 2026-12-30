@@ -1617,9 +1617,8 @@ impl Harness {
         // background-terminal-before-checkpoint crash windows. An outcome-less
         // started transaction is never resent: generic standalone recovery
         // first terminalizes it as interrupted.
-        let mut waiting = Vec::new();
         for (target_cid, recovery) in recoveries {
-            let (request, started) = match recovery {
+            let (request, started, outcome, caller_cid) = match recovery {
                 tau_core::ManualCompactionRecovery::Waiting(request) => {
                     let tool_name = request.tool_source().map_or_else(
                         || ToolName::new("compact"),
@@ -1633,7 +1632,7 @@ impl Harness {
                             AcceptedManualCompactionTool {
                                 request: request.clone(),
                                 visible_tool_name: tool_name,
-                                awaiting_restore_discovery: request.is_ui_request(),
+                                awaiting_restore_discovery: true,
                             },
                         );
                     if request.is_ui_request() {
@@ -1675,10 +1674,6 @@ impl Harness {
                             }
                         }
                     }
-                    waiting.push((
-                        target_cid,
-                        ManualCompactionRequestKey::for_request(&request),
-                    ));
                     continue;
                 }
                 tau_core::ManualCompactionRecovery::Started {
@@ -1694,6 +1689,16 @@ impl Harness {
                                 requested.request_id.clone(),
                             );
                         }
+                        continue;
+                    }
+                    let caller = self.runtime_agent_id_for_target_agent(Some(
+                        requested.required_tool_source().caller_agent_id.as_str(),
+                    ));
+                    // A terminal has no remaining delivery owner if its caller
+                    // was unloaded. An unresolved start (including a pending
+                    // successor) still owns the target independently of
+                    // delivery.
+                    if caller.is_none() && outcome.is_some() {
                         continue;
                     }
                     let pending = PendingManualCompactionTool {
@@ -1713,7 +1718,10 @@ impl Harness {
                             started.transaction_id.clone(),
                             pending,
                         );
-                    (requested, Some((started, outcome)))
+                    let Some(caller_cid) = caller else {
+                        continue;
+                    };
+                    (requested, started, outcome, caller_cid)
                 }
                 tau_core::ManualCompactionRecovery::Failed { requested, failed } => {
                     if requested.is_ui_request() {
@@ -1790,14 +1798,6 @@ impl Harness {
                     }
                     continue;
                 }
-            };
-            let Some((started, outcome)) = started else {
-                continue;
-            };
-            let Some(caller_cid) = self.runtime_agent_id_for_target_agent(Some(
-                request.required_tool_source().caller_agent_id.as_str(),
-            )) else {
-                continue;
             };
             if self.manual_tool_background_completion_exists(
                 &caller_cid,
@@ -1988,22 +1988,6 @@ impl Harness {
                 None => {}
             }
         }
-        for (target_cid, request_key) in waiting {
-            let self_request = self
-                .prompt_coordination
-                .compaction_runtime
-                .accepted_manual_tools
-                .get(&request_key)
-                .is_some_and(|accepted| {
-                    accepted
-                        .request
-                        .tool_source()
-                        .is_some_and(|source| source.resume_inference)
-                });
-            if !self_request || self.manual_request_has_complete_tool_round(&request_key) {
-                self.start_accepted_manual_compaction(&target_cid, &request_key);
-            }
-        }
     }
 
     /// An automatic boundary may have committed immediately before the crash,
@@ -2027,8 +2011,9 @@ impl Harness {
         }
     }
 
-    /// Adjudicate restored UI intents against the models published by startup.
-    pub(super) fn resume_restored_ui_compactions(&mut self) {
+    /// Adjudicate restored manual requests against the models published by
+    /// startup.
+    pub(super) fn resume_restored_manual_compactions(&mut self) {
         let restored: Vec<_> = self
             .prompt_coordination
             .compaction_runtime
@@ -2046,7 +2031,18 @@ impl Harness {
                     .get_mut(&key)
             {
                 accepted.awaiting_restore_discovery = false;
-                self.try_start_queued_ui_compaction(&cid);
+                match accepted.request.tool_source() {
+                    None => {
+                        self.try_start_queued_ui_compaction(&cid);
+                    }
+                    Some(source) => {
+                        if !source.resume_inference
+                            || self.manual_request_has_complete_tool_round(&key)
+                        {
+                            self.start_accepted_manual_compaction(&cid, &key);
+                        }
+                    }
+                }
             }
         }
         self.drain_publish_idle_dispatches();

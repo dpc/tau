@@ -651,7 +651,7 @@ impl Harness {
                 harness.activate_replayed_prompt_occurrences();
                 harness.ensure_selected_role_available_after_required_skill_validation()?;
                 if resumed {
-                    harness.resume_restored_ui_compactions();
+                    harness.resume_restored_manual_compactions();
                     harness.finalize_restored_standalone_costs();
                 }
                 Ok(())
@@ -827,7 +827,7 @@ impl Harness {
             harness.ensure_selected_role_available_after_required_skill_validation()?;
             harness.activate_replayed_prompt_occurrences();
             if resumed {
-                harness.resume_restored_ui_compactions();
+                harness.resume_restored_manual_compactions();
                 harness.finalize_restored_standalone_costs();
             }
             tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "session init complete");
