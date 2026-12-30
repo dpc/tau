@@ -31,7 +31,7 @@ pub(super) fn tool_spec(reject: bool) -> ToolSpec {
     } else {
         parameters["properties"]["allow"] = serde_json::json!({
             "type": "string", "enum": ["message", "direction", "conversation"], "default": "message",
-            "description": "Only this message (default), its exact agent-pair direction, or both directions. Communication permission only; the remote session's gate remains independent."
+            "description": "Only this message (default), its exact agent-pair direction, or both directions. Broader scopes are historical only. Configure current routing separately."
         });
     }
     ToolSpec {

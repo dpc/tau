@@ -402,6 +402,15 @@ impl From<ToolOutputKey> for tau_proto::ToolCallRef {
     }
 }
 
+/// First outbound acceptance retained across retries.
+#[derive(Clone, Debug, PartialEq)]
+struct OutboundReviewReceipt {
+    /// Exact endpoint, including any resolved main alias.
+    recipient_id: AgentId,
+    /// True for remote review rather than worker delivery at acceptance.
+    pending_review: bool,
+}
+
 /// Complete non-persisted query indexes rebuilt by agent-journal replay.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct AgentTreeIndexes {
@@ -431,9 +440,9 @@ struct AgentTreeIndexes {
     /// Immutable decisions retained in the owning main journal.
     peer_review_decisions:
         HashMap<tau_proto::PeerMessageReviewReference, tau_proto::PeerMessageReviewAction>,
-    /// Successful outbound acceptance pins any previously unresolved main
-    /// alias.
-    sent_peer_reviews: HashMap<tau_proto::PeerMessageReviewReference, AgentId>,
+    /// First acceptance pins the endpoint and whether it was held for remote
+    /// review.
+    sent_peer_reviews: HashMap<tau_proto::PeerMessageReviewReference, OutboundReviewReceipt>,
     /// Separately delivered local guidance, independent of active branch.
     peer_review_notices: HashSet<tau_proto::PeerMessageReviewReference>,
     /// Exact local/remote pairs and directions approved by this main.
@@ -3448,7 +3457,23 @@ impl AgentTree {
         &self,
         source: &tau_proto::PeerMessageReviewReference,
     ) -> Option<&AgentId> {
-        self.indexes.sent_peer_reviews.get(source)
+        self.indexes
+            .sent_peer_reviews
+            .get(source)
+            .map(|receipt| &receipt.recipient_id)
+    }
+
+    /// Whether the first outbound acceptance recorded remote review rather than
+    /// delivery.
+    #[must_use]
+    pub fn peer_review_sent_pending_review(
+        &self,
+        source: &tau_proto::PeerMessageReviewReference,
+    ) -> Option<bool> {
+        self.indexes
+            .sent_peer_reviews
+            .get(source)
+            .map(|receipt| receipt.pending_review)
     }
 
     /// Whether local guidance for this review has already committed.
@@ -3498,7 +3523,8 @@ impl AgentTree {
         session: &tau_proto::SessionId,
     ) -> Option<&AgentId> {
         let mut resolved = None;
-        for (source, remote) in &self.indexes.sent_peer_reviews {
+        for (source, receipt) in &self.indexes.sent_peer_reviews {
+            let remote = &receipt.recipient_id;
             if let Some(AgentEntry::AgentMessage {
                 sender_id,
                 peer_review:
@@ -3583,7 +3609,7 @@ impl AgentTree {
                 let remote = match recipient {
                     tau_proto::ExternalAgentMessageRecipient::Exact(remote) => remote,
                     tau_proto::ExternalAgentMessageRecipient::BareEntrypoint => {
-                        resolved.or_else(|| self.indexes.sent_peer_reviews.get(source))?
+                        resolved.or_else(|| self.peer_review_sent(source))?
                     }
                 };
                 Some((sender_id, recipient_session_id, remote, true))
@@ -4735,11 +4761,17 @@ impl AgentTree {
         match event {
             Event::PeerMessageReviewUpdated(update) => {
                 match &update.action {
-                    tau_proto::PeerMessageReviewAction::Sent { recipient_id, .. } => {
+                    tau_proto::PeerMessageReviewAction::Sent {
+                        recipient_id,
+                        pending_review,
+                    } => {
                         self.indexes
                             .sent_peer_reviews
                             .entry(update.source.clone())
-                            .or_insert_with(|| recipient_id.clone());
+                            .or_insert_with(|| OutboundReviewReceipt {
+                                recipient_id: recipient_id.clone(),
+                                pending_review: *pending_review,
+                            });
                     }
                     decision => {
                         self.indexes

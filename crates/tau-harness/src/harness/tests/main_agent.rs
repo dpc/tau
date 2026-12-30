@@ -1424,7 +1424,22 @@ fn peer_review_legacy_outbound_rejection_does_not_send_remote_message() {
 /// hold can be released, and mismatched completions cannot consume its attempt.
 #[test]
 fn peer_review_legacy_outbound_requires_exact_target_and_matching_completion() {
-    for bare in [false, true] {
+    use crate::event::ExternalMessageDeliveryError;
+    enum Case {
+        Bare,
+        Direct,
+        Held,
+        Rejected,
+        Uncertain,
+    }
+    for case in [
+        Case::Bare,
+        Case::Direct,
+        Case::Held,
+        Case::Rejected,
+        Case::Uncertain,
+    ] {
+        let bare = matches!(case, Case::Bare);
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("harness");
         let worker_cid = ensure_test_user_agent(&mut h);
@@ -1563,68 +1578,135 @@ fn peer_review_legacy_outbound_requires_exact_target_and_matching_completion() {
             sender_notice: original_notice.clone(),
             message: original_message.clone(),
         };
-        for mismatch in [
-            "generation",
-            "capability",
-            "message-id",
-            "sender",
-            "session",
-            "body",
-            "content-metadata",
-            "delivery-advice",
-            "notice",
-        ] {
-            let mut stale = completion();
-            match mismatch {
-                "generation" => stale.session_generation = generation.saturating_next(),
-                "capability" => stale.auth_capability = "previous-attempt-capability".to_owned(),
-                "message-id" => {
-                    stale.auth_message_id = "previous-message".parse().expect("message")
+        if matches!(case, Case::Held) {
+            for mismatch in [
+                "generation",
+                "capability",
+                "message-id",
+                "sender",
+                "session",
+                "body",
+                "content-metadata",
+                "delivery-advice",
+                "notice",
+            ] {
+                let mut stale = completion();
+                match mismatch {
+                    "generation" => stale.session_generation = generation.saturating_next(),
+                    "capability" => {
+                        stale.auth_capability = "previous-attempt-capability".to_owned()
+                    }
+                    "message-id" => {
+                        stale.auth_message_id = "previous-message".parse().expect("message")
+                    }
+                    "sender" => stale.sender_id = "previous-worker".parse().expect("worker"),
+                    "session" => {
+                        stale.recipient_session_id =
+                            "previous-peer-session".parse().expect("session")
+                    }
+                    "body" => stale.message = "Previous retained body.".to_owned().into(),
+                    "content-metadata" => {
+                        stale.message = tau_proto::ContextMessage::builder(stale.message.body())
+                            .custom_attribute("task", "different")
+                            .expect("attribute")
+                            .build()
+                            .expect("message");
+                    }
+                    "notice" => stale.sender_notice = None,
+                    "delivery-advice" => stale.delivery_delay = Some(Duration::ZERO),
+                    _ => unreachable!(),
                 }
-                "sender" => stale.sender_id = "previous-worker".parse().expect("worker"),
-                "session" => {
-                    stale.recipient_session_id = "previous-peer-session".parse().expect("session")
-                }
-                "body" => stale.message = "Previous retained body.".to_owned().into(),
-                "content-metadata" => {
-                    stale.message = tau_proto::ContextMessage::builder(stale.message.body())
-                        .custom_attribute("task", "different")
-                        .expect("attribute")
-                        .build()
-                        .expect("message");
-                }
-                "notice" => stale.sender_notice = None,
-                "delivery-advice" => stale.delivery_delay = Some(Duration::ZERO),
-                _ => unreachable!(),
+                h.handle_harness_command(HarnessCommand::ExternalMessageToolCompleted(Box::new(
+                    stale,
+                )))
+                .expect("ignore stale completion");
+                assert_eq!(
+                    h.peer_messaging.pending_external_message_auth[&message_id].capability,
+                    auth.capability,
+                    "{mismatch}"
+                );
+                assert!(h.peer_messaging.reviews.contains_key(&source), "{mismatch}");
+                assert!(
+                    h.session_runtime
+                        .agent_store
+                        .agent(source.main_agent_id.as_str())
+                        .expect("main")
+                        .peer_review_sent(&source)
+                        .is_none(),
+                    "{mismatch}"
+                );
+                assert!(
+                    !event_log_events(&h)
+                        .iter()
+                        .any(|event| matches!(event, Event::AgentMessageSent(_))),
+                    "{mismatch}"
+                );
             }
-            h.handle_harness_command(HarnessCommand::ExternalMessageToolCompleted(Box::new(
-                stale,
-            )))
-            .expect("ignore stale completion");
-            assert_eq!(
-                h.peer_messaging.pending_external_message_auth[&message_id].capability,
-                auth.capability,
-                "{mismatch}"
-            );
-            assert!(h.peer_messaging.reviews.contains_key(&source), "{mismatch}");
-            assert!(
-                h.session_runtime
-                    .agent_store
-                    .agent(source.main_agent_id.as_str())
-                    .expect("main")
-                    .peer_review_sent(&source)
-                    .is_none(),
-                "{mismatch}"
-            );
-            assert!(
-                !event_log_events(&h)
-                    .iter()
-                    .any(|event| matches!(event, Event::AgentMessageSent(_))),
-                "{mismatch}"
-            );
         }
+        let mut command = completion();
+        let disposition = match case {
+            Case::Direct => {
+                command.result = Ok(crate::event::ExternalMessageAcceptance {
+                    recipient_id: remote.clone(),
+                    review_recipient: None,
+                });
+                "delivered"
+            }
+            Case::Held => "accepted_for_remote_review",
+            Case::Rejected | Case::Uncertain => {
+                let uncertain = matches!(case, Case::Uncertain);
+                command.result = Err(if uncertain {
+                    ExternalMessageDeliveryError::Local("timeout".to_owned())
+                } else {
+                    ExternalMessageDeliveryError::Target(
+                        tau_proto::ExternalAgentMessageFailure::RecipientStopped,
+                    )
+                });
+                h.handle_harness_command(HarnessCommand::ExternalMessageToolCompleted(Box::new(
+                    command,
+                )))
+                .expect("failed attempt");
+                let events = event_log_events(&h);
+                let error = events
+                    .iter()
+                    .find_map(|event| match event {
+                        Event::ToolError(error) if error.call_id.as_str() == "release-outbound" => {
+                            Some(error)
+                        }
+                        _ => None,
+                    })
+                    .expect("failed release");
+                let display = error.display.as_ref().expect("review display");
+                assert_eq!(
+                    display.args,
+                    crate::peer_review_release_display(&source).args
+                );
+                assert_eq!(display.status, tau_proto::ToolUseStatus::Error);
+                let details =
+                    tau_proto::ToolResponse::from_cbor(error.details.as_ref().expect("details"))
+                        .render();
+                assert!(details.contains("historical_only"), "{details}");
+                assert!(details.contains(&display.status_text), "{details}");
+                assert_eq!(display.status_text.contains("may duplicate"), uncertain);
+                if !uncertain {
+                    assert!(
+                        display
+                            .status_text
+                            .contains("attempt rejected: recipient stopped")
+                    );
+                }
+                assert!(
+                    !events
+                        .iter()
+                        .any(|event| matches!(event, Event::AgentMessageSent(_)))
+                );
+                h.shutdown().expect("shutdown");
+                continue;
+            }
+            Case::Bare => unreachable!(),
+        };
         h.handle_harness_command(HarnessCommand::ExternalMessageToolCompleted(Box::new(
-            completion(),
+            command,
         )))
         .expect("authenticated completion");
         let main_tree = h
@@ -1640,19 +1722,6 @@ fn peer_review_legacy_outbound_requires_exact_target_and_matching_completion() {
                 .peer_review_bound_main(&worker, &session)
                 .is_none()
         );
-        let sent_before = event_log_events(&h)
-            .iter()
-            .filter(|event| matches!(event, Event::AgentMessageSent(_)))
-            .count();
-        decide_review(&mut h, &source, "retry-outbound", action).expect("retained retry");
-        assert_eq!(
-            event_log_events(&h)
-                .iter()
-                .filter(|event| matches!(event, Event::AgentMessageSent(_)))
-                .count(),
-            sent_before
-        );
-        assert!(h.peer_messaging.pending_external_message_auth.is_empty());
         let result = event_log_events(&h)
             .iter()
             .find_map(|event| match event {
@@ -1662,7 +1731,58 @@ fn peer_review_legacy_outbound_requires_exact_target_and_matching_completion() {
                 _ => None,
             })
             .expect("completed main tool");
-        assert!(result.contains("accepted_for_remote_review"), "{result}");
+        assert!(result.contains(disposition), "{result}");
+        assert!(result.contains("historical_only"), "{result}");
+        for call in ["retry-outbound", "restart-outbound"] {
+            if call == "restart-outbound" {
+                h.shutdown().expect("shutdown after acceptance");
+                drop(h);
+                h = quiet_provider_harness_with_start_reason(
+                    td.path(),
+                    tau_proto::SessionStartReason::Resume,
+                )
+                .expect("resume outbound receipt");
+            }
+            let sent_before = event_log_events(&h)
+                .iter()
+                .filter(|event| matches!(event, Event::AgentMessageSent(_)))
+                .count();
+            decide_review(&mut h, &source, call, action.clone()).expect("retained retry");
+            assert_eq!(
+                event_log_events(&h)
+                    .iter()
+                    .filter(|event| matches!(event, Event::AgentMessageSent(_)))
+                    .count(),
+                sent_before
+            );
+            assert!(h.peer_messaging.pending_external_message_auth.is_empty());
+            assert!(h.peer_messaging.selecting.is_empty());
+            let events = event_log_events(&h);
+            let retry = events
+                .iter()
+                .find_map(|event| match event {
+                    Event::ToolResult(result) if result.call_id.as_str() == call => {
+                        Some(&result.result)
+                    }
+                    _ => None,
+                })
+                .expect("retry receipt");
+            for (key, value) in [
+                ("status", "already_accepted"),
+                ("receipt", "retained"),
+                ("recorded_disposition", disposition),
+            ] {
+                assert_eq!(
+                    tau_proto::cbor_text_field(retry, key).as_deref(),
+                    Some(value),
+                    "{retry:?}"
+                );
+            }
+            assert_eq!(
+                tau_proto::cbor_bool_field(retry, "new_message"),
+                Some(false)
+            );
+        }
         h.shutdown().expect("shutdown");
     }
 }

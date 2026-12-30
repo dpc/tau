@@ -27,6 +27,14 @@ pub(super) struct PendingReview {
     notice_message_id: Option<tau_proto::AgentMessageId>,
 }
 
+fn outbound_disposition(pending_review: bool) -> &'static str {
+    if pending_review {
+        "accepted_for_remote_review"
+    } else {
+        "delivered"
+    }
+}
+
 impl Harness {
     /// Find the immutable review that owns a still-live release tool.
     pub(super) fn peer_review_for_call(&self, call: &ToolCallId) -> Option<Reference> {
@@ -366,15 +374,7 @@ impl Harness {
         };
         pending.expected_update = None;
         if let Action::Sent { pending_review, .. } = &update.action {
-            self.finish_peer_review(
-                &update.source,
-                if *pending_review {
-                    "accepted_for_remote_review"
-                } else {
-                    "delivered"
-                },
-                true,
-            );
+            self.finish_peer_review(&update.source, outbound_disposition(*pending_review), true);
         } else {
             self.advance_peer_review(&update.source);
         }
@@ -413,14 +413,23 @@ impl Harness {
             "allowance".into(),
             self.review_allowance_status(source, &pending.action).into(),
         ));
-        if !new_message {
-            fields.push(("receipt".into(), "retained".into()));
-        }
-        if let Some(tau_core::AgentEntry::AgentMessage { message_id, .. }) = self
+        let main = self
             .session_runtime
             .agent_store
-            .agent(source.main_agent_id.as_str())
-            .and_then(|tree| tree.peer_review_entry(source))
+            .agent(source.main_agent_id.as_str());
+        if !new_message {
+            fields.push(("receipt".into(), "retained".into()));
+            if let Some(pending_review) =
+                main.and_then(|tree| tree.peer_review_sent_pending_review(source))
+            {
+                fields.push((
+                    "recorded_disposition".into(),
+                    outbound_disposition(pending_review).into(),
+                ));
+            }
+        }
+        if let Some(tau_core::AgentEntry::AgentMessage { message_id, .. }) =
+            main.and_then(|tree| tree.peer_review_entry(source))
         {
             fields.push(("msg_id".into(), message_id.to_string().into()));
         }
@@ -484,12 +493,15 @@ impl Harness {
             pending.tool_type,
             "review-decision-incomplete".to_owned(),
             Some(details),
-            Some(crate::peer_review_release_display(source)),
+            Some(tau_proto::ToolUseState {
+                status: tau_proto::ToolUseStatus::Error,
+                status_text: error.to_owned(),
+                ..crate::peer_review_release_display(source)
+            }),
         );
     }
 
-    /// Makes failed bare-target binding distinguishable from an installed
-    /// grant.
+    /// Reports historical scope without implying a current routing grant.
     fn review_allowance_status(&self, source: &Reference, action: &Action) -> &'static str {
         let Some(main) = self
             .session_runtime
@@ -520,7 +532,7 @@ impl Harness {
                 {
                     "pending_resolution"
                 } else {
-                    "installed"
+                    "historical_only"
                 }
             }
             _ => "rejected",
@@ -752,25 +764,63 @@ impl Harness {
             self.fail_peer_review(&source, "review authority changed during remote delivery");
             return true;
         }
+        use tau_proto::ExternalAgentMessageFailure as Failure;
+
+        use crate::event::ExternalMessageDeliveryError;
         match &command.result {
             Ok(accepted) => {
-                let recipient_id = accepted.review_recipient.as_ref().unwrap_or(&accepted.recipient_id).clone();
-                self.publish_event(Some(harness_connection_id()), Event::AgentMessageSent(tau_proto::AgentMessageSent {
-                    peer_address: None,
-                    review_recipient: accepted.review_recipient.clone(),
-                    message_id: command.auth_message_id.clone(), sender_id: command.sender_id.clone(),
-                    recipient: tau_proto::AgentMessageRecipient::ExternalAgent {
-                        session_id: command.recipient_session_id.clone(), agent_id: accepted.recipient_id.clone(),
-                    },
-                    kind: command.kind, sender_notice: command.sender_notice.clone(), message: command.message.clone(),
-                }));
-                let action = Action::Sent { recipient_id, pending_review: accepted.review_recipient.is_some() };
-                self.peer_messaging.reviews.get_mut(&source).expect("live review").expected_update = Some(action.clone());
-                self.publish_event(Some(harness_connection_id()), Event::PeerMessageReviewUpdated(
-                    tau_proto::PeerMessageReviewUpdated { source, action },
-                ));
+                let recipient_id = accepted
+                    .review_recipient
+                    .as_ref()
+                    .unwrap_or(&accepted.recipient_id)
+                    .clone();
+                self.publish_event(
+                    Some(harness_connection_id()),
+                    Event::AgentMessageSent(tau_proto::AgentMessageSent {
+                        peer_address: None,
+                        review_recipient: accepted.review_recipient.clone(),
+                        message_id: command.auth_message_id.clone(),
+                        sender_id: command.sender_id.clone(),
+                        recipient: tau_proto::AgentMessageRecipient::ExternalAgent {
+                            session_id: command.recipient_session_id.clone(),
+                            agent_id: accepted.recipient_id.clone(),
+                        },
+                        kind: command.kind,
+                        sender_notice: command.sender_notice.clone(),
+                        message: command.message.clone(),
+                    }),
+                );
+                let action = Action::Sent {
+                    recipient_id,
+                    pending_review: accepted.review_recipient.is_some(),
+                };
+                self.peer_messaging
+                    .reviews
+                    .get_mut(&source)
+                    .expect("live review")
+                    .expected_update = Some(action.clone());
+                self.publish_event(
+                    Some(harness_connection_id()),
+                    Event::PeerMessageReviewUpdated(tau_proto::PeerMessageReviewUpdated {
+                        source,
+                        action,
+                    }),
+                );
             }
-            Err(_) => self.fail_peer_review(&source, "remote delivery failed or is uncertain; an explicit retry may duplicate remote delivery"),
+            Err(ExternalMessageDeliveryError::Target(failure)) => {
+                let reason = match failure {
+                    Failure::TargetSessionChanged => "session changed",
+                    Failure::NoInterSessionReceiver => "no session main",
+                    Failure::RecipientStopped => "recipient stopped",
+                    Failure::RecipientRestoredUnavailable => "delegation unavailable",
+                    Failure::RecipientUnknown => "unknown recipient",
+                    Failure::Rejected => "message rejected",
+                };
+                self.fail_peer_review(&source, &format!("attempt rejected: {reason}"));
+            }
+            Err(ExternalMessageDeliveryError::Local(_)) => {
+                self.fail_peer_review(&source, "delivery uncertain; retry may duplicate")
+            }
         }
         true
     }

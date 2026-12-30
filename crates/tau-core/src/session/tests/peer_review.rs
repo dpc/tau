@@ -149,6 +149,12 @@ fn peer_review_scopes_are_exact_side_state_and_replayable() {
 /// replacement.
 #[test]
 fn peer_review_bare_scope_binds_once_only_after_acceptance() {
+    for pending_review in [false, true] {
+        check_bare_acceptance(pending_review);
+    }
+}
+
+fn check_bare_acceptance(pending_review: bool) {
     use tau_proto::{PeerMessageReviewAction as Action, PeerMessageReviewAllow as Allow};
     let (mut live, mut records, source) = review_source(Some(
         tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
@@ -178,7 +184,7 @@ fn peer_review_bare_scope_binds_once_only_after_acceptance() {
             source: source.clone(),
             action: Action::Sent {
                 recipient_id: remote.clone(),
-                pending_review: false,
+                pending_review,
             },
         }),
     );
@@ -186,6 +192,10 @@ fn peer_review_bare_scope_binds_once_only_after_acceptance() {
     records.push(receipt);
     let cold = AgentTree::try_from_events(agent_id(), &records).expect("replay");
     for tree in [&live, &cold] {
+        assert_eq!(
+            tree.peer_review_sent_pending_review(&source),
+            Some(pending_review)
+        );
         assert!(tree.peer_review_permits(&other_agent_id(), &session, &remote, false));
         assert!(tree.peer_review_permits(&other_agent_id(), &session, &remote, true));
         assert_eq!(
@@ -224,10 +234,14 @@ fn peer_review_rejection_and_separate_notice_survive_replay() {
     main.apply_persisted_record(&decision).expect("rejection");
     records.push(decision);
     let cold = AgentTree::try_from_events(agent_id(), &records).expect("replay");
-    assert_eq!(
-        main.peer_review_decision(&source),
-        cold.peer_review_decision(&source)
-    );
+    for tree in [&main, &cold] {
+        assert_eq!(
+            tree.peer_review_decision(&source),
+            Some(&tau_proto::PeerMessageReviewAction::Reject {
+                notice: "Not permitted.".to_owned()
+            })
+        );
+    }
     assert!(!cold.peer_review_permits(
         &other_agent_id(),
         &"remote-session".parse().expect("session"),

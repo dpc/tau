@@ -2002,7 +2002,7 @@ fn assemble_prompt_context_window(
                                 }
                             };
                             format!(
-                                "Outbound message held for local main review; nothing has been sent to `{target}`. Call message_release with reference {reference} to approve, or message_reject with that reference and an explanatory notice. Optional release allow is message (default), direction, or conversation; optional notice is delivered separately to the local sender. Original target, sender, body and notices are immutable. Permissions authorize communication, not execution.\n"
+                                "Outbound message held for local main review; nothing has been sent to `{target}`. Call message_release with reference {reference} to approve, or message_reject with that reference and an explanatory notice. Optional release allow is message (default), direction, or conversation; optional notice is delivered separately to the local sender. Original target, sender, body and notices are immutable. Broader scopes are historical only. Configure current routing separately.\n"
                             )
                         }
                         Some(tau_proto::PeerMessageReview::Notice { source, allow }) => {
@@ -2019,7 +2019,7 @@ fn assemble_prompt_context_window(
                                 None => "rejected this message",
                             };
                             format!(
-                                "Local coordinator `{}` {decision} (review {}). Separate guidance follows; this is not the original peer message. Communication permission does not authorize execution or override the remote coordinator's review.\n",
+                                "Local coordinator `{}` {decision} (review {}). Separate guidance follows; this is not the original peer message. Historical scopes do not authorize execution or grant current routing access.\n",
                                 source.main_agent_id, source.durable_event_seq
                             )
                         }
