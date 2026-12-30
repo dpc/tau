@@ -1433,6 +1433,7 @@ b = tools.streamed()
 c = tools.streamed()
 d = tools.streamed()
 large = tools.streamed()
+ordinary = tools.streamed()
 assert (await next_update(a.handle))['update'] == {'text': 'first', 'sequence': 0, 'omitted_bytes': 2}
 assert await a == 'bounded aggregate'
 assert await b == {'count': 9}
@@ -1440,15 +1441,16 @@ assert await next_update(c.handle) is None
 assert await c == 'complete'
 assert 'missing aggregate' in (await d).message
 assert 'retention limit' in (await large).message
+assert await ordinary == {'kind': 'tool_output', 'body': 'preview', 'payload': 42}
 'independent terminals'
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
-    for _ in 0..6 {
+    for _ in 0..7 {
         callback(&mut h);
     }
-    let [a, b, c, d, large]: [ToolCallId; 5] = nested_calls(&h, "outer", "streamed")
+    let [a, b, c, d, large, ordinary]: [ToolCallId; 6] = nested_calls(&h, "outer", "streamed")
         .try_into()
-        .expect("five starts");
+        .expect("six starts");
     let owner = crate::test_connection_id("nested-owner");
     let update = |call: &ToolCallId, sequence, text: &str| {
         Event::ToolOutputReported(tau_proto::ToolOutputReport {
@@ -1464,7 +1466,7 @@ assert 'retention limit' in (await large).message
     h.handle_extension_event_inner(&owner, update(&a, 0, "first"))
         .expect("update");
     callback(&mut h);
-    for call in [&b, &d] {
+    for call in [&b, &d, &ordinary] {
         h.handle_extension_event_inner(&owner, update(call, 0, "unconsumed"))
             .expect("update");
     }
@@ -1496,6 +1498,12 @@ assert 'retention limit' in (await large).message
         h.handle_extension_event_inner(&owner, Event::ToolResultReported(result))
             .expect("terminal");
     }
+    let mut result = final_tool_result(ordinary.as_str(), "streamed", "");
+    result.result = tau_proto::json_to_cbor(
+        &serde_json::json!({"kind":"tool_output","body":"preview","payload":42}),
+    );
+    h.handle_extension_event_inner(&owner, Event::ToolResultReported(result))
+        .expect("ordinary terminal");
     assert_snippet_result(&mut h, "independent terminals");
     assert!(!session_debug(&td).contains("unconsumed"));
     h.shutdown().expect("shutdown");

@@ -11,7 +11,7 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 use crate::watchdog::FeedBudget;
-use crate::wire::{self, Failure};
+use crate::wire::{self, Failure, ReplyBudget};
 
 mod terminal;
 
@@ -374,23 +374,30 @@ fn exchange(
         Ok(bytes) => bytes,
         Err(error) => return Ok(Err(type_error(error))),
     };
-    request_value(bytes, input, output, budget)
+    // Recall returns the same retained event as await, rather than a control
+    // value. Charge it before decoding, even though it needs no resolver
+    // header.
+    let mut replies = matches!(request, Request::Recall { .. }).then(ReplyBudget::new);
+    request_value(bytes, replies.as_mut(), input, output, budget)
 }
 
 fn request_value(
     bytes: Vec<u8>,
+    replies: Option<&mut ReplyBudget>,
     input: &mut impl Read,
     output: &mut impl Write,
     budget: &mut FeedBudget<'_>,
 ) -> io::Result<Result<Value, MontyException>> {
-    Ok(match wire::exchange(bytes, None, input, output, budget)? {
-        Ok(value) => Ok(value),
-        Err(Failure::Memory) => Err(memory_error()),
-        Err(Failure::Interrupt) => Err(MontyException::new(ExcType::KeyboardInterrupt, None)),
-        Err(Failure::Host(message)) => {
-            Err(MontyException::new(ExcType::RuntimeError, Some(message)))
-        }
-    })
+    Ok(
+        match wire::exchange(bytes, replies, input, output, budget)? {
+            Ok(value) => Ok(value),
+            Err(Failure::Memory) => Err(memory_error()),
+            Err(Failure::Interrupt) => Err(MontyException::new(ExcType::KeyboardInterrupt, None)),
+            Err(Failure::Host(message)) => {
+                Err(MontyException::new(ExcType::RuntimeError, Some(message)))
+            }
+        },
+    )
 }
 
 fn memory_error() -> MontyException {
@@ -615,7 +622,7 @@ pub(super) fn resolve(
         return Ok(Err(value_error("no interested futures")));
     }
     let bytes = resolver_window(tokens)?;
-    let header = match request_value(bytes, input, output, budget)? {
+    let header = match request_value(bytes, None, input, output, budget)? {
         Ok(value) => value,
         Err(error) => return Ok(Err(error)),
     };
@@ -626,7 +633,7 @@ pub(super) fn resolve(
         .find(|(_, token)| *token == key)
         .ok_or_else(|| io::Error::other("unexpected host resolution"))?;
     budget.pause()?;
-    let result = match wire::receive(Some(&mut wire::ReplyBudget::new()), input, budget)? {
+    let result = match wire::receive(Some(&mut ReplyBudget::new()), input, budget)? {
         Err(Failure::Memory) => memory_error().into(),
         Err(_) => return Err(io::Error::other("invalid resolution body")),
         Ok(event) => {

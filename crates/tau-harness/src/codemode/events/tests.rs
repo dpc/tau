@@ -516,7 +516,7 @@ fn recall_keeps_consumed_results_across_handoffs_until_entry_pressure() {
         ev.arrive(h, Some(value.clone()), true);
         assert_eq!(
             resolve(&mut ev, &[h], &[])
-                .recv()
+                .try_recv()
                 .expect("terminal fixture")["ok"][2],
             value
         );

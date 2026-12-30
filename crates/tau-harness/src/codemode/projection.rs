@@ -274,7 +274,8 @@ fn project(event: &Event, source: super::RoutedSource) -> Option<Value> {
                 && matches!(
                     tau_proto::cbor_field(&r.result, "data"),
                     None | Some(CborValue::Null)
-                ) =>
+                )
+                && explicit_output(&r.result).is_some() =>
         {
             json!({"error": "missing aggregate tool output"})
         }

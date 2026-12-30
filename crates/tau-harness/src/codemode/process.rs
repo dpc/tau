@@ -127,6 +127,7 @@ impl Process {
                             super::bridge::Request::Wait { .. }
                                 | super::bridge::Request::Peek { .. }
                                 | super::bridge::Request::Select { .. }
+                                | super::bridge::Request::Recall { .. }
                         );
                     let mut value = exchange(host, &mut self.child)?;
                     // Correlate the result before the worker must decide
