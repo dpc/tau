@@ -279,6 +279,12 @@ fn chat_completions_event_snapshot(
     model: ChatCompletionsModel,
     provider_name: &str,
 ) -> Vec<Event> {
+    const BODY: &str = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"compatibility text\"},",
+        "\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,",
+        "\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":4}}}\n\n",
+        "data: [DONE]\n\n"
+    );
     let listener =
         path_std_net::TcpListener::bind("127.0.0.1:0").expect("bind compatibility server");
     let address = listener.local_addr().expect("compatibility server address");
@@ -287,15 +293,9 @@ fn chat_completions_event_snapshot(
         let mut request = [0_u8; 8192];
         let _ =
             path_std_io::Read::read(&mut socket, &mut request).expect("read compatibility request");
-        let body = concat!(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"compatibility text\"},",
-            "\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,",
-            "\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":4}}}\n\n",
-            "data: [DONE]\n\n"
-        );
         let response = format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{BODY}",
+            BODY.len()
         );
         path_std_io::Write::write_all(&mut socket, response.as_bytes())
             .expect("write compatibility response");
@@ -344,27 +344,92 @@ fn chat_completions_event_snapshot(
         assert!(retry.is_none(), "compatibility success must be terminal");
     }
     server.join().expect("join compatibility server");
-    decode_frames(&bytes)
-        .into_iter()
-        .filter_map(|message| match message {
-            tau_proto::HarnessInputMessage::Emit(mut emit) => {
-                if let Event::ProviderResponseUpdatedReported(update) = emit.event.as_mut()
-                    && let Some(stats) = update.response_stats.as_mut()
-                {
-                    stats.previous.elapsed_micros = 0;
-                    stats.current.elapsed_micros = 0;
-                    stats.first_semantic_output_elapsed_micros = Some(0);
+    let mut events = Vec::new();
+    let mut text = String::new();
+    let mut first_semantic = None;
+    let mut previous = tau_proto::ProviderResponseStatsSample::default();
+    for message in decode_frames(&bytes) {
+        let tau_proto::HarnessInputMessage::Emit(emit) = message else {
+            continue;
+        };
+        match *emit.event {
+            Event::ProviderResponseUpdatedReported(update) => {
+                assert!(events.is_empty(), "progress must precede terminal events");
+                assert_eq!(update.agent_prompt_id, prompt.agent_prompt_id);
+                assert_eq!(update.agent_id, prompt.agent_id);
+                assert_eq!(update.originator, prompt.originator);
+                assert!(update.compaction.is_none());
+                assert!(update.status.is_none());
+
+                let stats = update
+                    .response_stats
+                    .expect("Chat Completions response stats");
+                assert_eq!(stats.previous, previous);
+                assert!(stats.current.response_bytes_received >= previous.response_bytes_received);
+                assert!(stats.current.elapsed_micros >= previous.elapsed_micros);
+                if first_semantic.is_some() {
+                    assert_eq!(stats.first_semantic_output_elapsed_micros, first_semantic);
                 }
-                if let Event::ProviderResponseFinishedReported(finished) = emit.event.as_mut()
-                    && let Some(backend) = finished.backend.as_mut()
-                {
+                if let Some(elapsed) = stats.first_semantic_output_elapsed_micros {
+                    assert!(elapsed <= stats.current.elapsed_micros);
+                    assert!(elapsed >= previous.elapsed_micros || first_semantic.is_some());
+                    first_semantic = Some(elapsed);
+                }
+                previous = stats.current;
+
+                for delta in update.deltas {
+                    assert!(first_semantic.is_some(), "text must carry semantic timing");
+                    let tau_proto::ProviderResponseTextDelta::Message {
+                        output_index: 0,
+                        text: part,
+                        phase: None,
+                    } = delta
+                    else {
+                        panic!("unexpected compatibility delta: {delta:?}");
+                    };
+                    text.push_str(&part);
+                }
+            }
+            Event::ProviderResponseFinishedReported(mut finished) => {
+                if let Some(backend) = finished.backend.as_mut() {
                     backend.base_url = "<loopback-fixture>".to_owned();
                 }
-                Some(*emit.event)
+                events.push(Event::ProviderResponseFinishedReported(finished));
             }
-            _ => None,
-        })
-        .collect()
+            other => events.push(other),
+        }
+    }
+
+    // TCP can split or coalesce reads, and [DONE] can be parsed without
+    // reading the last blank newline. Snapshot one canonical progress report
+    // after validating the real sample chain; keep terminal events unchanged.
+    let body_bytes = BODY.len() as u64;
+    assert!((body_bytes - 1..=body_bytes).contains(&previous.response_bytes_received));
+    assert!(first_semantic.is_some(), "semantic timing was not reported");
+    events.insert(
+        0,
+        Event::ProviderResponseUpdatedReported(tau_proto::ProviderResponseUpdated {
+            agent_prompt_id: prompt.agent_prompt_id,
+            agent_id: prompt.agent_id,
+            originator: prompt.originator,
+            deltas: vec![tau_proto::ProviderResponseTextDelta::Message {
+                output_index: 0,
+                text,
+                phase: None,
+            }],
+            compaction: None,
+            status: None,
+            response_stats: Some(ProviderResponseStats {
+                previous: tau_proto::ProviderResponseStatsSample::default(),
+                current: tau_proto::ProviderResponseStatsSample {
+                    response_bytes_received: body_bytes,
+                    elapsed_micros: 0,
+                },
+                first_semantic_output_elapsed_micros: Some(0),
+            }),
+        }),
+    );
+    events
 }
 
 fn compatibility_event_snapshot() -> serde_json::Value {

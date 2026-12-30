@@ -30,27 +30,6 @@
         }
       },
       {
-        "event": "provider.response_updated_reported",
-        "payload": {
-          "agent_id": "compat-agent",
-          "agent_prompt_id": "local-compat-prompt",
-          "originator": {
-            "kind": "user"
-          },
-          "response_stats": {
-            "current": {
-              "elapsed_micros": 0,
-              "response_bytes_received": 196
-            },
-            "first_semantic_output_elapsed_micros": 0,
-            "previous": {
-              "elapsed_micros": 0,
-              "response_bytes_received": 196
-            }
-          }
-        }
-      },
-      {
         "event": "provider.response_finished_reported",
         "payload": {
           "agent_id": "compat-agent",
@@ -111,27 +90,6 @@
             "previous": {
               "elapsed_micros": 0,
               "response_bytes_received": 0
-            }
-          }
-        }
-      },
-      {
-        "event": "provider.response_updated_reported",
-        "payload": {
-          "agent_id": "compat-agent",
-          "agent_prompt_id": "router-compat-prompt",
-          "originator": {
-            "kind": "user"
-          },
-          "response_stats": {
-            "current": {
-              "elapsed_micros": 0,
-              "response_bytes_received": 196
-            },
-            "first_semantic_output_elapsed_micros": 0,
-            "previous": {
-              "elapsed_micros": 0,
-              "response_bytes_received": 196
             }
           }
         }

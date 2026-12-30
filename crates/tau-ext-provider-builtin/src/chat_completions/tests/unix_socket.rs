@@ -1,10 +1,12 @@
 //! Offline Unix-socket HTTP/SSE tests through the built-in attempt path.
 
 use std::collections::BTreeMap;
+use std::fs::Permissions;
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +25,38 @@ use crate::chat_completions::{ChatCompletionsCompat, ChatCompletionsProvider};
 use crate::{BuiltinProviderProfile, ProviderCredential, parse_settings_profile};
 
 const SOCKET_RESPONSE: &str = "Goal:\nverify socket transport";
+
+/// Keep fixtures private while allowing for a long Nix TMPDIR.
+fn fixture_socket() -> (tempfile::TempDir, PathBuf) {
+    // Leave room for the terminating NUL on Unix systems with 104-byte
+    // sun_path.
+    const MAX_SOCKET_PATH_BYTES: usize = 103;
+    let configured = tempfile::env::temp_dir();
+    let parents = [
+        configured.as_path(),
+        Path::new("/tmp"),
+        Path::new("/dev/shm"),
+        configured.parent().unwrap_or(configured.as_path()),
+    ];
+    for parent in parents {
+        let Ok(directory) = tempfile::Builder::new()
+            .prefix("t")
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir_in(parent)
+        else {
+            continue;
+        };
+        let socket = directory.path().join("s");
+        if socket.is_absolute()
+            && socket.as_os_str().as_encoded_bytes().len() <= MAX_SOCKET_PATH_BYTES
+        {
+            return (directory, socket);
+        }
+    }
+    panic!(
+        "no writable fixture directory yields a Unix socket path within {MAX_SOCKET_PATH_BYTES} bytes"
+    );
+}
 
 /// Build the same credential-free profile accepted from Nix, even when the
 /// socket file does not exist yet.
@@ -160,8 +194,7 @@ fn serve_one(listener: UnixListener, status: &str, headers: &str, body: &str) ->
 fn qwen4_family_selects_supported_efforts_and_honors_route_overrides() {
     use NativeReasoningEffort::{High, Low, Medium, XHigh};
 
-    let directory = tempfile::tempdir().expect("fixture directory");
-    let socket = directory.path().join("llama.sock");
+    let (_directory, socket) = fixture_socket();
     let mut config = settings(&socket, "http://socket-only.invalid/prefix/v1/");
     config["compat"] = json!({
         "stream_options": true,
@@ -275,8 +308,7 @@ fn qwen4_family_selects_supported_efforts_and_honors_route_overrides() {
 fn glimmer_local_profile_publishes_and_sends_native_efforts() {
     use NativeReasoningEffort::{High, Low, Medium, XHigh};
 
-    let directory = tempfile::tempdir().expect("fixture directory");
-    let socket = directory.path().join("renference.sock");
+    let (_directory, socket) = fixture_socket();
     let mut config = settings(&socket, "http://socket-only.invalid/prefix/v1");
     config["compat"] = json!({
         "stream_options": true,
@@ -381,8 +413,7 @@ fn glimmer_local_profile_publishes_and_sends_native_efforts() {
 /// Profile, model and selected tier shape only the intended inference request.
 #[test]
 fn unix_socket_resolves_chat_generation_policy() {
-    let directory = tempfile::tempdir().expect("fixture directory");
-    let socket = directory.path().join("llama.sock");
+    let (_directory, socket) = fixture_socket();
     let mut config = settings(&socket, "http://socket-only.invalid/prefix/v1");
     config["max_output_tokens"] = json!(30_000);
     config["extra_body"] = json!({"temperature": 0, "top_k": 20});
@@ -487,8 +518,7 @@ fn unix_socket_resolves_chat_generation_policy() {
 /// Only a wire length stop with reasoning and no visible output may continue.
 #[test]
 fn unix_socket_length_retains_partial_output_for_continuation_policy() {
-    let directory = tempfile::tempdir().expect("fixture directory");
-    let socket = directory.path().join("llama.sock");
+    let (_directory, socket) = fixture_socket();
     let profile = parse_profile(&settings(&socket, "http://socket-only.invalid/prefix/v1"));
     let listener = UnixListener::bind(&socket).expect("bind fixture socket");
     for (mut delta, reasoning_only, unfinished_tool) in [
@@ -566,8 +596,7 @@ fn unix_socket_length_retains_partial_output_for_continuation_policy() {
 /// client even if startup network policy could not be prepared.
 #[test]
 fn unix_socket_streams_inference_and_local_summary() {
-    let directory = tempfile::tempdir().expect("fixture directory");
-    let socket = directory.path().join("llama.sock");
+    let (_directory, socket) = fixture_socket();
     let profile = parse_profile(&settings(&socket, "http://socket-only.invalid/prefix/v1/"));
     let network = OutboundNetworkPolicy::from_environment(
         BTreeMap::from([("http_proxy".into(), "socks5://invalid.invalid:1234".into())]),
@@ -632,8 +661,7 @@ fn unix_socket_streams_inference_and_local_summary() {
 /// proxy. TCP listeners are local test canaries, not provider services.
 #[test]
 fn unix_socket_missing_does_not_contact_tcp_or_proxy() {
-    let directory = tempfile::tempdir().expect("fixture directory");
-    let socket = directory.path().join("absent.sock");
+    let (_directory, socket) = fixture_socket();
     let origin = TcpListener::bind("127.0.0.1:0").expect("origin canary");
     let proxy = TcpListener::bind("127.0.0.1:0").expect("proxy canary");
     let profile = parse_profile(&settings(
@@ -675,8 +703,7 @@ fn unix_socket_missing_does_not_contact_tcp_or_proxy() {
 /// A server redirect cannot trigger a second request over the socket.
 #[test]
 fn unix_socket_does_not_follow_redirects() {
-    let directory = tempfile::tempdir().expect("fixture directory");
-    let socket = directory.path().join("llama.sock");
+    let (_directory, socket) = fixture_socket();
     let profile = parse_profile(&settings(&socket, "http://socket-only.invalid/prefix/v1"));
     let listener = UnixListener::bind(&socket).expect("bind fixture socket");
     let server_listener = listener.try_clone().expect("clone fixture listener");

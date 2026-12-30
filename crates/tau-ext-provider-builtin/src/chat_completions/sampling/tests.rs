@@ -20,7 +20,7 @@ impl SamplingProgress for FakeProgress<'_> {
     }
 
     fn has_timed_semantic_output(&self) -> bool {
-        true
+        !self.message.is_empty() || !self.reasoning.is_empty()
     }
 
     fn visit_display_output(
@@ -52,11 +52,13 @@ impl SamplingProgress for FakeProgress<'_> {
 #[test]
 fn due_borrowed_projection_publishes_initial_and_unicode_suffix_deltas() {
     let prompt = crate::openai_tests::prompt();
+    let start = path_std_time::Instant::now();
     let mut sampler = ResponseSampler::new();
+    sampler.mark_dispatched(start);
     let mut bytes = Vec::new();
     {
         let mut writer = tau_proto::PeerOutputWriter::new(&mut bytes);
-        sampler.emit_if_due_from(
+        sampler.emit_if_due_at(
             &prompt.agent_prompt_id,
             &prompt,
             &FakeProgress {
@@ -65,9 +67,9 @@ fn due_borrowed_projection_publishes_initial_and_unicode_suffix_deltas() {
                 reasoning: "r",
             },
             &mut writer,
+            start,
         );
-        sampler.last_emitted_at = Some(path_std_time::Instant::now() - RESPONSE_UPDATE_INTERVAL);
-        sampler.emit_if_due_from(
+        sampler.emit_if_due_at(
             &prompt.agent_prompt_id,
             &prompt,
             &FakeProgress {
@@ -76,10 +78,22 @@ fn due_borrowed_projection_publishes_initial_and_unicode_suffix_deltas() {
                 reasoning: "rλ",
             },
             &mut writer,
+            start + RESPONSE_UPDATE_INTERVAL,
+        );
+        sampler.emit_if_due_at(
+            &prompt.agent_prompt_id,
+            &prompt,
+            &FakeProgress {
+                bytes: 9,
+                message: "a雪x",
+                reasoning: "rλy",
+            },
+            &mut writer,
+            start + RESPONSE_UPDATE_INTERVAL * 2,
         );
     }
     let updates = decode_updates(&bytes);
-    assert_eq!(updates.len(), 2);
+    assert_eq!(updates.len(), 3);
     assert_eq!(updates[0].deltas.len(), 2);
     assert_eq!(
         updates[1].deltas,
@@ -93,6 +107,21 @@ fn due_borrowed_projection_publishes_initial_and_unicode_suffix_deltas() {
                 output_index: 1,
                 kind: tau_proto::ReasoningTextKind::Full,
                 text: "λ".to_owned(),
+            },
+        ]
+    );
+    assert_eq!(
+        updates[2].deltas,
+        vec![
+            tau_proto::ProviderResponseTextDelta::Message {
+                output_index: 0,
+                text: "x".to_owned(),
+                phase: None,
+            },
+            tau_proto::ProviderResponseTextDelta::ReasoningText {
+                output_index: 1,
+                kind: tau_proto::ReasoningTextKind::Full,
+                text: "y".to_owned(),
             },
         ]
     );
@@ -161,36 +190,60 @@ fn first_semantic_output_timing_precedes_batching_and_repeats() {
     let start = path_std_time::Instant::now();
     let mut sampler = ResponseSampler::new();
     sampler.mark_dispatched(start);
-    sampler.observe_progress(start + RESPONSE_UPDATE_INTERVAL / 2, true);
-    sampler.observe_progress(start + RESPONSE_UPDATE_INTERVAL, true);
+    let semantic = FakeProgress {
+        bytes: 8,
+        message: "hello",
+        reasoning: "",
+    };
     let mut bytes = Vec::new();
     {
         let mut writer = tau_proto::PeerOutputWriter::new(&mut bytes);
-        sampler.emit_at(
+        sampler.emit_if_due_at(
             &prompt.agent_prompt_id,
             &prompt,
+            &FakeProgress {
+                bytes: 2,
+                message: "",
+                reasoning: "",
+            },
+            &mut writer,
+            start,
+        );
+        sampler.emit_if_due_at(
+            &prompt.agent_prompt_id,
+            &prompt,
+            &semantic,
+            &mut writer,
+            start + RESPONSE_UPDATE_INTERVAL / 2,
+        );
+        sampler.emit_if_due_at(
+            &prompt.agent_prompt_id,
+            &prompt,
+            &semantic,
             &mut writer,
             start + RESPONSE_UPDATE_INTERVAL,
-            false,
         );
         sampler.emit_at(
             &prompt.agent_prompt_id,
             &prompt,
             &mut writer,
-            start + RESPONSE_UPDATE_INTERVAL * 2,
+            start + RESPONSE_UPDATE_INTERVAL + path_std_time::Duration::from_millis(1),
             true,
         );
     }
     let updates = decode_updates(&bytes);
-    assert_eq!(updates.len(), 2);
-    for update in updates {
-        assert_eq!(
-            update
-                .response_stats
-                .expect("stats")
-                .first_semantic_output_elapsed_micros,
-            Some(500_000)
-        );
+    assert_eq!(updates.len(), 3);
+    assert!(updates[0].deltas.is_empty());
+    assert_eq!(updates[1].deltas.len(), 1);
+    assert!(updates[2].deltas.is_empty());
+    for (update, (elapsed, first_semantic)) in updates.into_iter().zip([
+        (0, None),
+        (1_000_000, Some(500_000)),
+        (1_001_000, Some(500_000)),
+    ]) {
+        let stats = update.response_stats.expect("stats");
+        assert_eq!(stats.first_semantic_output_elapsed_micros, first_semantic);
+        assert_eq!(stats.current.elapsed_micros, elapsed);
     }
 }
 

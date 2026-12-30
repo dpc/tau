@@ -151,7 +151,23 @@ impl ResponseSampler {
         progress: &impl SamplingProgress,
         writer: &mut S,
     ) {
-        let now = path_std_time::Instant::now();
+        self.emit_if_due_at(
+            apid,
+            prompt,
+            progress,
+            writer,
+            path_std_time::Instant::now(),
+        );
+    }
+
+    fn emit_if_due_at(
+        &mut self,
+        apid: &tau_proto::AgentPromptId,
+        prompt: &tau_proto::AgentPromptCreated,
+        progress: &impl SamplingProgress,
+        writer: &mut impl ProviderReportSink,
+        now: path_std_time::Instant,
+    ) {
         self.observe_sample(now, prompt, progress, writer);
         let bytes = progress.response_bytes_received();
         if !self.is_due(now, bytes, false) {
