@@ -68,7 +68,7 @@ changes cwd, and executes `prefix ++ command ++ suffix`. It removes
 is not sanitized.
 
 Both modes mask the entire secret root. Only persistent Providers also receive
-`<state>/providers/<instance>` as a recursive read-only bind of credential-free
+`<state>/provider-state/<instance>` as a recursive read-only bind of credential-free
 settings; tool extensions receive neither this mount nor a settings snapshot.
 Providers send debug captures through a bounded non-journaled protocol message
 for the harness to write, not through a writable mount.

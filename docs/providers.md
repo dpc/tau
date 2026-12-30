@@ -1514,9 +1514,14 @@ into dotfiles while publishing any required host-local Secret record:
 
 ```text
 $XDG_CONFIG_HOME/tau/providers/<extension>/<provider>.json
-$XDG_STATE_HOME/tau/providers/<extension>/<provider>.json
+$XDG_STATE_HOME/tau/provider-state/<extension>/<provider>.json
 $XDG_STATE_HOME/tau/secrets/ext/<extension>/providers/<credential-id>/{oauth,api-key}.json  # authenticated only
 ```
+
+If an instance still has files in `$XDG_STATE_HOME/tau/providers/<extension>/`,
+Tau warns and keeps reading and writing there unless that directory is config.
+Stop Tau and move the profiles to `provider-state/<extension>/` under the state
+root. Leave credentials in place. Tau rejects two populated state directories.
 
 Config and state names form a disjoint union. A duplicate fails startup even when
 both files are identical; neither source overrides the other. Config symlinks and
@@ -1644,7 +1649,7 @@ replayable, redacted configuration warning. Re-register the invalid profile;
 startup does not rewrite or migrate persisted settings.
 
 The old `$XDG_STATE_HOME/tau/provider-settings/` location is not inspected at all.
-Move only its credential-free JSON manually into one new `providers/` location;
+Move only its credential-free JSON manually into one current profile location;
 leave the existing Secret records in place.
 
 `tau provider add [KIND]` accepts exactly `chatgpt`, `chat-completions`,
@@ -2269,8 +2274,8 @@ for delayed model output, add this top-level setting to the existing credential-
 ```
 
 The profile lives at
-`$XDG_CONFIG_HOME/tau/providers/<extension>/<provider>.json` or its XDG state
-counterpart. Edit the existing source; do not create a duplicate config/state
+`$XDG_CONFIG_HOME/tau/providers/<extension>/<provider>.json` or
+`$XDG_STATE_HOME/tau/provider-state/<extension>/<provider>.json`. Edit the existing source; do not create a duplicate config/state
 profile. Nix-managed, read-only config profiles are supported. This is a provider
 profile setting, not a `harness.yaml` key. It is captured at startup; changing it
 requires a Tau restart. Omission keeps 300 seconds. Values must be integer seconds

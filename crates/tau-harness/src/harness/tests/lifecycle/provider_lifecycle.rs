@@ -989,7 +989,7 @@ fn provider_startup_rejects_config_state_alias_without_deadlock() {
 
     let temp = TempDir::new().expect("tempdir");
     let state = temp.path().join("state");
-    let state_profiles = state.join("providers/provider-work");
+    let state_profiles = state.join("provider-state/provider-work");
     std::fs::create_dir_all(&state_profiles).expect("state profiles");
     std::fs::write(state_profiles.join("alias.json"), b"{}").expect("profile");
     let config = temp.path().join("config");
@@ -1003,11 +1003,7 @@ fn provider_startup_rejects_config_state_alias_without_deadlock() {
     )
     .expect_err("alias duplicate");
 
-    assert!(
-        error
-            .to_string()
-            .contains("duplicated across config and state")
-    );
+    assert!(error.to_string().contains("aliases provider config"));
 }
 
 /// Proves identical cross-layer bytes remain an ownership error rather than
@@ -1017,8 +1013,10 @@ fn provider_startup_rejects_cross_layer_duplicate_profiles() {
     let temp = TempDir::new().expect("tempdir");
     let state = temp.path().join("state");
     let config = temp.path().join("config");
-    for root in [&state, &config] {
-        let profiles = root.join("providers/provider-work");
+    for profiles in [
+        state.join("provider-state/provider-work"),
+        config.join("providers/provider-work"),
+    ] {
         std::fs::create_dir_all(&profiles).expect("profile root");
         std::fs::write(profiles.join("duplicate.json"), b"{}").expect("profile");
     }
@@ -1045,8 +1043,10 @@ fn optional_provider_duplicate_diagnostic_is_source_aware() {
     let temp = TempDir::new().expect("tempdir");
     let state = temp.path().join("state");
     let config = temp.path().join("config");
-    for root in [&state, &config] {
-        let profiles = root.join("providers/provider-work");
+    for profiles in [
+        state.join("provider-state/provider-work"),
+        config.join("providers/provider-work"),
+    ] {
         std::fs::create_dir_all(&profiles).expect("profile root");
         std::fs::write(profiles.join("duplicate.json"), b"{}").expect("profile");
     }
@@ -1093,7 +1093,7 @@ fn provider_startup_ignores_retired_provider_settings_tree() {
 #[test]
 fn provider_startup_applies_file_bound_across_merged_sources() {
     let temp = TempDir::new().expect("tempdir");
-    let state = temp.path().join("state/providers/provider-work");
+    let state = temp.path().join("state/provider-state/provider-work");
     let config = temp.path().join("config/providers/provider-work");
     std::fs::create_dir_all(&state).expect("state root");
     std::fs::create_dir_all(&config).expect("config root");
@@ -1118,7 +1118,7 @@ fn provider_startup_applies_file_bound_across_merged_sources() {
 #[test]
 fn provider_startup_applies_byte_bound_across_merged_sources() {
     let temp = TempDir::new().expect("tempdir");
-    let state = temp.path().join("state/providers/provider-work");
+    let state = temp.path().join("state/provider-state/provider-work");
     let config = temp.path().join("config/providers/provider-work");
     std::fs::create_dir_all(&state).expect("state root");
     std::fs::create_dir_all(&config).expect("config root");
@@ -1246,7 +1246,7 @@ fn provider_startup_settings_failure_skips_optional_but_rejects_required() {
     let temp = TempDir::new().expect("tempdir");
     let state = temp.path().join("state");
     std::fs::create_dir_all(&state).expect("state");
-    symlink(temp.path(), state.join("providers")).expect("settings symlink");
+    symlink(temp.path(), state.join("provider-state")).expect("settings symlink");
     let mut optional = builtin_provider_startup_config(None);
     optional
         .extensions
@@ -1430,7 +1430,7 @@ fn provider_startup_rejects_conflicting_api_key_bindings_before_publication() {
         let state = temp.path().join("state");
         let config_root = temp.path().join("config");
         let config_profiles = config_root.join("providers/provider-work");
-        let state_profiles = state.join("providers/provider-work");
+        let state_profiles = state.join("provider-state/provider-work");
         write_api_key_profile(
             &config_profiles.join("b.json"),
             SHARED_API_KEY_IDENTITY,
@@ -1558,7 +1558,7 @@ fn provider_startup_rejects_conflicting_api_key_bindings_before_publication() {
 fn provider_startup_allows_matching_api_key_bindings_and_distinct_slots() {
     let temp = TempDir::new().expect("tempdir");
     let state = temp.path().join("state");
-    let profiles = state.join("providers/provider-work");
+    let profiles = state.join("provider-state/provider-work");
     for name in ["named-a.json", "named-b.json"] {
         write_api_key_profile(
             &profiles.join(name),
@@ -1724,4 +1724,104 @@ fn provider_startup_prepares_private_secret_tree_before_spawn()
         }
     }
     Ok(())
+}
+
+/// An aliased legacy root belongs to config, even with different spellings.
+#[test]
+fn provider_startup_shared_roots_preserve_portable_profiles_and_modes() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let temp = TempDir::new().expect("tempdir");
+    let state = temp.path();
+    let config = state.join("config-link");
+    symlink(state, &config).expect("config alias");
+    let profiles = state.join("providers/provider-work");
+    let startup = builtin_provider_startup_config(None);
+    let start = |config| {
+        provider_startup::snapshot_and_materialize_named_provider_credentials(
+            &startup,
+            Some(config),
+            state,
+            &SecretSources::default(),
+        )
+        .expect("persistent startup")
+    };
+    start(state);
+    assert!(!state.join("providers").exists());
+    assert!(state.join("provider-state/provider-work").is_dir());
+    std::fs::create_dir_all(&profiles).expect("config");
+    std::fs::write(profiles.join("portable.json"), b"{}").expect("profile");
+    let dirs = [profiles.parent().expect("parent"), profiles.as_path()];
+    for dir in dirs {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
+            .expect("profile fixture");
+    }
+    for root in [state, config.as_path()] {
+        let snapshot = start(root);
+        assert_eq!(snapshot.settings["provider-work"]["portable.json"], b"{}");
+        assert!(snapshot.diagnostics.is_empty());
+    }
+    for dir in dirs {
+        assert_eq!(
+            std::fs::metadata(dir).expect("mode").permissions().mode() & 0o777,
+            0o755
+        );
+    }
+}
+
+/// Legacy discovery warns without migrating or creating preview state.
+#[test]
+fn provider_startup_legacy_state_fallback_and_conflict() {
+    let temp = TempDir::new().expect("tempdir");
+    let state = temp.path();
+    let legacy = state.join("providers/provider-work");
+    let current = state.join("provider-state/provider-work");
+    std::fs::create_dir_all(&legacy).expect("profile fixture");
+    std::fs::write(legacy.join("local.json"), b"{}").expect("profile fixture");
+    let startup = builtin_provider_startup_config(None);
+    let preview =
+        || provider_startup::snapshot_memory_only_provider_settings(&startup, None, state);
+    let snapshot = preview().expect("preview");
+    assert_eq!(snapshot.settings["provider-work"]["local.json"], b"{}");
+    assert!(
+        snapshot.diagnostics[0]
+            .message
+            .contains("provider-state/provider-work")
+    );
+    assert!(!current.exists());
+    std::fs::create_dir_all(&current).expect("profile fixture");
+    let snapshot = provider_startup::snapshot_and_materialize_named_provider_credentials(
+        &startup,
+        None,
+        state,
+        &SecretSources::default(),
+    )
+    .expect("legacy startup");
+    assert!(snapshot.diagnostics[0].message.contains("move"));
+    std::fs::write(current.join("other.json"), b"{}").expect("profile fixture");
+    assert!(
+        preview()
+            .expect_err("invalid state")
+            .to_string()
+            .contains("both providers")
+    );
+
+    let mut optional = builtin_provider_startup_config(None);
+    optional
+        .extensions
+        .get_mut("provider-work")
+        .expect("instance")
+        .require = false;
+    let skipped = provider_startup::snapshot_memory_only_provider_settings(&optional, None, state)
+        .expect("skip conflict");
+    assert!(skipped.diagnostics[0].message.contains("consolidate"));
+    std::fs::remove_file(legacy.join("local.json")).expect("profile fixture");
+    assert!(preview().expect("empty legacy").diagnostics.is_empty());
+    std::fs::remove_file(current.join("other.json")).expect("profile fixture");
+    std::fs::write(legacy.join("bad"), b"").expect("profile fixture");
+    assert!(
+        preview()
+            .expect_err("invalid state")
+            .to_string()
+            .contains("not a valid")
+    );
 }

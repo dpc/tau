@@ -216,7 +216,9 @@ fn declaration_cli_provider_omits_state_profiles_and_credentials() {
         r#"{"kind":"chat_completions","models":[{"id":"candidate"}],"credential":{"kind":"api_key","identity":"0123456789abcdef0123456789abcdef"}}"#,
     )
     .expect("config profile");
-    let state = root.path().join("state/tau/providers/provider-builtin");
+    let state = root
+        .path()
+        .join("state/tau/provider-state/provider-builtin");
     std::fs::create_dir_all(&state).expect("state canary root");
     let canary = state.join("fixture.json");
     std::fs::write(&canary, "STATE_PROFILE_MUST_NOT_BE_READ").expect("state canary");

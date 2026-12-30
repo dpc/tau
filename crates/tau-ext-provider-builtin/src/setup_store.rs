@@ -291,6 +291,7 @@ impl SetupStore {
     ) -> path_std_io::Result<Option<ProviderSettingsInstanceLock>> {
         let lock = match ProviderSettingsInstanceLock::try_acquire_existing(
             &self.state_dir,
+            Some(&self.config_dir),
             extension_instance.as_str(),
         )? {
             ProviderSettingsLockAttempt::Missing => None,
@@ -302,6 +303,7 @@ impl SetupStore {
                 }
                 ProviderSettingsInstanceLock::acquire_existing(
                     &self.state_dir,
+                    Some(&self.config_dir),
                     extension_instance.as_str(),
                 )?
             }
@@ -313,7 +315,39 @@ impl SetupStore {
             entered.wait();
             release.wait();
         }
+        if let Some(warning) = lock.as_ref().and_then(|lock| {
+            tau_config::provider_settings::legacy_provider_warning(
+                lock.root(),
+                extension_instance.as_str(),
+            )
+        }) {
+            eprintln!("warning: {warning}");
+        }
         Ok(lock)
+    }
+
+    /// Ensure lifecycle metadata before mutation, then use only the locked
+    /// root.
+    fn prepare_instance_lock(
+        &self,
+        instance: &tau_proto::ExtensionName,
+    ) -> path_std_io::Result<ProviderSettingsInstanceLock> {
+        let root = tau_config::provider_settings::resolve_provider_state(
+            &self.state_dir,
+            Some(&self.config_dir),
+            instance.as_str(),
+        )?;
+        ensure_private_directory_tree(
+            &self.state_dir,
+            root.strip_prefix(&self.state_dir)
+                .expect("instance below state"),
+        )?;
+        self.acquire_instance_lock(instance)?.ok_or_else(|| {
+            path_std_io::Error::new(
+                path_std_io::ErrorKind::NotFound,
+                "provider settings directory disappeared before locking",
+            )
+        })
     }
 
     /// Applies secret-first and settings-last, making the settings write the
@@ -351,28 +385,11 @@ impl SetupStore {
         target: ProfileTarget,
         expected: Option<&SetupSnapshot>,
     ) -> path_std_io::Result<Option<PathBuf>> {
-        let settings_root = tau_config::settings::extension_provider_settings_dir_of(
-            &self.state_dir,
-            plan.extension_instance.as_str(),
-        )
-        .map_err(path_std_io::Error::other)?;
-        ensure_private_directory_tree(
-            &self.state_dir,
-            &PathBuf::from("providers").join(plan.extension_instance.as_str()),
-        )?;
-        // Serialize setup with harness startup: settings generation decides
-        // which named source may materialize, so this lock must precede
-        // Secret scope.
-        let _settings_lock = self
-            .acquire_instance_lock(&plan.extension_instance)?
-            .ok_or_else(|| {
-                path_std_io::Error::new(
-                    path_std_io::ErrorKind::NotFound,
-                    "provider settings directory disappeared before locking",
-                )
-            })?;
+        let settings_lock = self.prepare_instance_lock(&plan.extension_instance)?;
+        let settings_root = settings_lock.root();
         if let Some(expected) = expected {
-            let current = self.settings_files_unlocked(&plan.extension_instance)?;
+            let current =
+                self.settings_files_unlocked(&plan.extension_instance, Some(settings_root))?;
             let previous = expected
                 .profiles
                 .iter()
@@ -477,7 +494,7 @@ impl SetupStore {
         }
         let path = match target {
             ProfileTarget::State => {
-                reject_existing_symlink_components(&settings_root, &settings_rel)?;
+                reject_existing_symlink_components(settings_root, &settings_rel)?;
                 atomic_private_write(&state_path, &plan.settings)?;
                 Some(state_path)
             }
@@ -566,16 +583,9 @@ impl SetupStore {
         expected_settings: (&[u8], &[u8]),
         reference: &tau_config::provider_settings::ProviderCredentialReference,
     ) -> path_std_io::Result<()> {
-        let _settings_lock = self
-            .acquire_instance_lock(extension_instance)?
-            .ok_or_else(|| {
-                path_std_io::Error::new(
-                    path_std_io::ErrorKind::NotFound,
-                    "provider settings directory is unavailable",
-                )
-            })?;
+        let settings_lock = self.prepare_instance_lock(extension_instance)?;
         let matching = self
-            .settings_files_unlocked(extension_instance)?
+            .settings_files_unlocked(extension_instance, Some(settings_lock.root()))?
             .into_iter()
             .filter(|profile| profile.provider == *provider)
             .collect::<Vec<_>>();
@@ -603,20 +613,9 @@ impl SetupStore {
         secret: &SecretWrite,
         named_source: Option<&NamedSecretSource>,
     ) -> path_std_io::Result<()> {
-        ensure_private_directory_tree(
-            &self.state_dir,
-            &PathBuf::from("providers").join(extension_instance.as_str()),
-        )?;
-        let _settings_lock = self
-            .acquire_instance_lock(extension_instance)?
-            .ok_or_else(|| {
-                path_std_io::Error::new(
-                    path_std_io::ErrorKind::NotFound,
-                    "provider settings directory disappeared before locking",
-                )
-            })?;
+        let settings_lock = self.prepare_instance_lock(extension_instance)?;
         let matching = self
-            .settings_files_unlocked(extension_instance)?
+            .settings_files_unlocked(extension_instance, Some(settings_lock.root()))?
             .into_iter()
             .filter(|profile| profile.provider == *provider)
             .collect::<Vec<_>>();
@@ -729,23 +728,8 @@ impl SetupStore {
     ) -> path_std_io::Result<bool> {
         use fs2::FileExt as _;
 
-        let settings_root = tau_config::settings::extension_provider_settings_dir_of(
-            &self.state_dir,
-            extension_instance.as_str(),
-        )
-        .map_err(path_std_io::Error::other)?;
-        ensure_private_directory_tree(
-            &self.state_dir,
-            &PathBuf::from("providers").join(extension_instance.as_str()),
-        )?;
-        let settings_lock = self
-            .acquire_instance_lock(extension_instance)?
-            .ok_or_else(|| {
-                path_std_io::Error::new(
-                    path_std_io::ErrorKind::NotFound,
-                    "provider settings directory disappeared before locking",
-                )
-            })?;
+        let settings_lock = self.prepare_instance_lock(extension_instance)?;
+        let settings_root = settings_lock.root();
         let settings_rel = PathBuf::from(format!("{provider}.json"));
         let config_root = tau_config::settings::extension_provider_config_dir_of(
             &self.config_dir,
@@ -753,7 +737,7 @@ impl SetupStore {
         )
         .map_err(path_std_io::Error::other)?;
         let config_path = config_root.join(&settings_rel);
-        reject_existing_symlink_components(&settings_root, &settings_rel)?;
+        reject_existing_symlink_components(settings_root, &settings_rel)?;
         let state_path = settings_root.join(&settings_rel);
         let config_exists = config_path.exists();
         let state_exists = state_path.exists();
@@ -797,6 +781,28 @@ impl SetupStore {
             contents,
             resolved: None,
         })?;
+
+        // Deleting the last legacy profile switches discovery to the new
+        // directory immediately. Hold its lock too until Secret cleanup
+        // completes, so a new registration cannot overtake this removal.
+        let current = tau_config::settings::extension_provider_settings_dir_of(
+            &self.state_dir,
+            extension_instance.as_str(),
+        )
+        .map_err(path_std_io::Error::other)?;
+        let _successor_lock = if source == ProfileSource::State && settings_root != current {
+            ensure_private_directory_tree(
+                &self.state_dir,
+                current
+                    .strip_prefix(&self.state_dir)
+                    .expect("instance below state"),
+            )?;
+            let directory = open_directory_no_follow(&current)?;
+            directory.lock_exclusive()?;
+            Some(directory)
+        } else {
+            None
+        };
         let removed = remove_file_sync(&settings_path)?;
         let secret_root = tau_config::settings::extension_secret_dir_of(
             &self.state_dir,
@@ -837,23 +843,8 @@ impl SetupStore {
                 "provider rename requires distinct names",
             ));
         }
-        let state_root = tau_config::settings::extension_provider_settings_dir_of(
-            &self.state_dir,
-            extension_instance.as_str(),
-        )
-        .map_err(path_std_io::Error::other)?;
-        ensure_private_directory_tree(
-            &self.state_dir,
-            &PathBuf::from("providers").join(extension_instance.as_str()),
-        )?;
-        let _settings_lock = self
-            .acquire_instance_lock(extension_instance)?
-            .ok_or_else(|| {
-                path_std_io::Error::new(
-                    path_std_io::ErrorKind::NotFound,
-                    "provider settings directory disappeared before locking",
-                )
-            })?;
+        let settings_lock = self.prepare_instance_lock(extension_instance)?;
+        let state_root = settings_lock.root();
         let config_root = tau_config::settings::extension_provider_config_dir_of(
             &self.config_dir,
             extension_instance.as_str(),
@@ -861,8 +852,8 @@ impl SetupStore {
         .map_err(path_std_io::Error::other)?;
         let old_relative = PathBuf::from(format!("{old}.json"));
         let new_relative = PathBuf::from(format!("{new}.json"));
-        reject_existing_symlink_components(&state_root, &old_relative)?;
-        reject_existing_symlink_components(&state_root, &new_relative)?;
+        reject_existing_symlink_components(state_root, &old_relative)?;
+        reject_existing_symlink_components(state_root, &new_relative)?;
         let config_old = config_root.join(&old_relative);
         let state_old = state_root.join(&old_relative);
         let config_new = config_root.join(&new_relative);
@@ -908,7 +899,7 @@ impl SetupStore {
         extension_instance: &tau_proto::ExtensionName,
         parent: &tau_proto::ProviderName,
     ) -> path_std_io::Result<()> {
-        for profile in self.read_settings_files(extension_instance, &[ProfileSource::Config])? {
+        for profile in self.read_settings_files(extension_instance, None)? {
             if profile.source == ProfileSource::Config
                 && profile.provider != *parent
                 && declared_provider_profile_parent(&profile.contents).as_ref() == Some(parent)
@@ -926,11 +917,9 @@ impl SetupStore {
     fn settings_files_unlocked(
         &self,
         extension_instance: &tau_proto::ExtensionName,
+        state_root: Option<&Path>,
     ) -> path_std_io::Result<Vec<SetupProfile>> {
-        let mut files = self.read_settings_files(
-            extension_instance,
-            &[ProfileSource::Config, ProfileSource::State],
-        )?;
+        let mut files = self.read_settings_files(extension_instance, state_root)?;
         resolve_settings_inheritance(&mut files);
         Ok(files)
     }
@@ -940,14 +929,8 @@ impl SetupStore {
     fn read_settings_files(
         &self,
         extension_instance: &tau_proto::ExtensionName,
-        sources: &[ProfileSource],
+        state_root: Option<&Path>,
     ) -> path_std_io::Result<Vec<SetupProfile>> {
-        let state_root = tau_config::settings::extension_provider_settings_dir_of(
-            &self.state_dir,
-            extension_instance.as_str(),
-        )
-        .map_err(path_std_io::Error::other)?;
-        reject_existing_symlink_components(&state_root, Path::new(""))?;
         let config_root = tau_config::settings::extension_provider_config_dir_of(
             &self.config_dir,
             extension_instance.as_str(),
@@ -956,13 +939,13 @@ impl SetupStore {
         let mut files = Vec::new();
         let mut total_bytes = 0_u64;
         for (source, root) in [
-            (ProfileSource::Config, config_root),
+            (ProfileSource::Config, Some(config_root.as_path())),
             (ProfileSource::State, state_root),
         ] {
-            if !sources.contains(&source) {
+            let Some(root) = root else {
                 continue;
-            }
-            let entries = match path_std_fs::read_dir(&root) {
+            };
+            let entries = match path_std_fs::read_dir(root) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == path_std_io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
@@ -1088,8 +1071,12 @@ impl SetupStore {
         use fs2::FileExt as _;
 
         let settings_lock = self.acquire_instance_lock(extension_instance)?;
-        let _settings_lock = settings_lock;
-        let settings = self.settings_files_unlocked(extension_instance)?;
+        let settings = self.settings_files_unlocked(
+            extension_instance,
+            settings_lock
+                .as_ref()
+                .map(ProviderSettingsInstanceLock::root),
+        )?;
         check_profiles(&settings)?;
         let secret_root = tau_config::settings::extension_secret_dir_of(
             &self.state_dir,

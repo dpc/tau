@@ -11,7 +11,10 @@ use tau_proto::ExtensionDataPath;
 
 mod instance_lock;
 
-pub use instance_lock::{ProviderSettingsInstanceLock, ProviderSettingsLockAttempt};
+pub use instance_lock::{
+    ProviderSettingsInstanceLock, ProviderSettingsLockAttempt, legacy_provider_warning,
+    resolve_provider_state,
+};
 
 /// Maximum provider profiles accepted for one extension instance.
 pub const MAX_PROVIDER_PROFILE_FILES: usize = 4_096;

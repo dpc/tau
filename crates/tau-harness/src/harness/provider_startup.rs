@@ -285,23 +285,19 @@ pub(super) fn snapshot_and_materialize_named_provider_credentials(
         .values()
         .filter(|extension| extension.role.as_deref() == Some("provider"))
     {
-        let settings_lock =
-            match ProviderSettingsInstanceLock::acquire_or_create(state_dir, &extension.name) {
-                Ok(lock) => Some(lock),
-                Err(error) if extension.require => return Err(error.into()),
-                Err(_) => {
-                    diagnostics.push(ExtensionStartupDiagnostic {
-                        extension: extension.name.clone(),
-                        message: format!(
-                            "optional provider extension '{}' did not initialize",
-                            extension.name
-                        ),
-                        kind: ExtensionStartupDiagnosticKind::OptionalSkip,
-                    });
-                    skipped_extensions.insert(extension.name.clone());
-                    continue;
-                }
-            };
+        let settings_lock = match ProviderSettingsInstanceLock::acquire_or_create(
+            state_dir,
+            config_dir,
+            &extension.name,
+        ) {
+            Ok(lock) => Some(lock),
+            Err(error) if extension.require => return Err(error.into()),
+            Err(error) => {
+                diagnostics.push(lock_failure(&extension.name, &error));
+                skipped_extensions.insert(extension.name.clone());
+                continue;
+            }
+        };
         let config_root = config_dir
             .map(|root| {
                 tau_config::settings::extension_provider_config_dir_of(root, &extension.name)
@@ -336,6 +332,7 @@ pub(super) fn snapshot_and_materialize_named_provider_credentials(
             }
         };
         if extension.component != Some(BuiltinComponentIdentity::Provider) {
+            diagnostics.extend(migration_warning(settings_lock.as_ref(), &extension.name));
             snapshots.insert(extension.name.clone(), settings_files);
             continue;
         }
@@ -476,6 +473,7 @@ pub(super) fn snapshot_and_materialize_named_provider_credentials(
                 }
             }
         }
+        diagnostics.extend(migration_warning(settings_lock.as_ref(), &extension.name));
         snapshots.insert(extension.name.clone(), settings_files);
     }
     Ok(ProviderStartupSnapshot {
@@ -510,23 +508,21 @@ pub(super) fn snapshot_memory_only_provider_settings(
                 extension.secrets.keys().cloned().collect(),
             );
         }
-        let settings_lock =
-            match ProviderSettingsInstanceLock::acquire_existing(state_dir, &extension.name) {
-                Ok(lock) => lock,
-                Err(error) if extension.require => return Err(error.into()),
-                Err(_) => {
-                    snapshot.diagnostics.push(ExtensionStartupDiagnostic {
-                        extension: extension.name.clone(),
-                        message: format!(
-                            "optional provider extension '{}' did not initialize",
-                            extension.name
-                        ),
-                        kind: ExtensionStartupDiagnosticKind::OptionalSkip,
-                    });
-                    snapshot.skipped_extensions.insert(extension.name.clone());
-                    continue;
-                }
-            };
+        let settings_lock = match ProviderSettingsInstanceLock::acquire_existing(
+            state_dir,
+            config_dir,
+            &extension.name,
+        ) {
+            Ok(lock) => lock,
+            Err(error) if extension.require => return Err(error.into()),
+            Err(error) => {
+                snapshot
+                    .diagnostics
+                    .push(lock_failure(&extension.name, &error));
+                snapshot.skipped_extensions.insert(extension.name.clone());
+                continue;
+            }
+        };
         let config_root = config_dir
             .map(|root| {
                 tau_config::settings::extension_provider_config_dir_of(root, &extension.name)
@@ -542,6 +538,9 @@ pub(super) fn snapshot_memory_only_provider_settings(
         );
         match settings_files {
             Ok(settings_files) => {
+                snapshot
+                    .diagnostics
+                    .extend(migration_warning(settings_lock.as_ref(), &extension.name));
                 snapshot
                     .settings
                     .insert(extension.name.clone(), settings_files);
@@ -566,4 +565,30 @@ pub(super) fn snapshot_memory_only_provider_settings(
         }
     }
     Ok(snapshot)
+}
+
+fn migration_warning(
+    lock: Option<&ProviderSettingsInstanceLock>,
+    instance: &str,
+) -> Option<ExtensionStartupDiagnostic> {
+    Some(ExtensionStartupDiagnostic {
+        extension: instance.to_owned(),
+        message: tau_config::provider_settings::legacy_provider_warning(lock?.root(), instance)?,
+        kind: ExtensionStartupDiagnosticKind::LegacyProviderState,
+    })
+}
+
+fn lock_failure(instance: &str, error: &io::Error) -> ExtensionStartupDiagnostic {
+    let message = if error.kind() == io::ErrorKind::AlreadyExists {
+        format!(
+            "optional provider extension '{instance}' skipped: consolidate profiles from state providers/{instance} and provider-state/{instance} into provider-state/{instance}"
+        )
+    } else {
+        format!("optional provider extension '{instance}' did not initialize")
+    };
+    ExtensionStartupDiagnostic {
+        extension: instance.to_owned(),
+        message,
+        kind: ExtensionStartupDiagnosticKind::OptionalSkip,
+    }
 }

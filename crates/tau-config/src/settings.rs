@@ -4473,14 +4473,14 @@ pub fn extension_secret_dir_of(
     Ok(state_dir.join("secrets").join("ext").join(extension_name))
 }
 
-/// Returns the CLI-owned provider settings root for one configured extension
-/// instance.
+/// Returns the default mutable provider settings root for one configured
+/// extension instance.
 pub fn extension_provider_settings_dir_of(
     state_dir: &Path,
     extension_name: &str,
 ) -> Result<PathBuf, InvalidExtensionName> {
     validate_extension_name(extension_name)?;
-    Ok(state_dir.join("providers").join(extension_name))
+    Ok(state_dir.join("provider-state").join(extension_name))
 }
 
 /// Returns the read-only portable provider profile root for one configured

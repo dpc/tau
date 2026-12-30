@@ -63,13 +63,18 @@ This mount mask is defense in depth under Tau's trusted configured same-UID exec
 
 Credential-free provider profiles come from the disjoint union of read-only
 `$XDG_CONFIG_HOME/tau/providers/<instance>/<provider>.json` and mutable
-`$XDG_STATE_HOME/tau/providers/<instance>/<provider>.json`. Every profile has
+`$XDG_STATE_HOME/tau/provider-state/<instance>/<provider>.json`. Every profile has
 exactly one source; a cross-layer duplicate is an error even when its bytes are
 identical. Startup follows configuration leaf symlinks that resolve to bounded
 regular files, including targets outside the canonical config instance root in a
 read-only Nix store. Broken links, directories, special files, invalid names, and
 oversized files fail closed. Mutable state retains no-symlink and
 private-directory restrictions.
+
+For each instance, a populated state `providers/<instance>` directory remains
+the mutable source with a migration warning unless it aliases config, in which
+case it is config only. Empty directories do not select legacy state. Two
+populated state locations are an error. Tau moves no files.
 
 Each configured Provider instance receives one immutable, bounded merged
 `Configure.settings_files` startup snapshot. In `harness` mode a persistent Provider also receives
@@ -185,7 +190,7 @@ declaration values owned by the typed built-in provider component.
 
 The retired `$XDG_STATE_HOME/tau/provider-settings/` tree is completely
 undiscovered: there is no detection, fallback, migration, or warning. Users
-manually move only credential-free profile JSON into one new `providers/` source
+manually move only credential-free profile JSON into one current profile source
 and leave Secret records untouched. Legacy `auth.d`, `ProviderStore`, `AuthFile`,
 inline API keys, and mixed settings/credential records likewise have no runtime
 reader or migration.

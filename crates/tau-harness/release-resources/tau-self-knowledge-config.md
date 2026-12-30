@@ -50,7 +50,7 @@ or `--profile` to use discovery instead of the file named by
   - `sessions/<session_id>/` — durable session membership, metadata, logs, and debug captures.
   - `agents/<agent_id>/` — durable agent transcripts and metadata.
   - `cli.json` — persisted CLI runtime toggles.
-  - `providers/<extension>/<provider>.json` — mutable credential-free provider settings.
+  - `provider-state/<extension>/<provider>.json` — mutable credential-free provider settings.
   - `secrets/ext/<extension>/providers/<provider>/` — typed provider credentials.
 - Cache: `~/.cache/tau/` — extension caches and the OpenRouter model list.
 - Runtime: `${XDG_RUNTIME_DIR}/tau/harnesses/` or `/tmp/tau-<uid>/harnesses/`.

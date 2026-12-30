@@ -14,7 +14,7 @@ Tau follows XDG directories. Linux defaults:
 - State: `~/.local/state/tau/`; inspection may fall back to `.tau/state` without
   an XDG state directory.
   - `cli.json`: persisted UI toggles.
-  - `providers/<extension>/<provider>.json`: provider settings.
+  - `provider-state/<extension>/<provider>.json`: provider settings.
   - `secrets/ext/<extension>/providers/<provider>/`: typed credentials.
 - Sessions: `~/.local/state/tau/sessions/<session_id>/`
   - `events.cbor`: durable membership (`session.agent_loaded` /

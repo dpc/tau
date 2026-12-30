@@ -130,13 +130,17 @@ fn instance_lock_rejects_symlink_components() {
     let temp = tempfile::tempdir().expect("tempdir");
     let outside = temp.path().join("outside");
     std::fs::create_dir(&outside).expect("outside");
-    symlink(&outside, temp.path().join("providers")).expect("root symlink");
-    assert!(ProviderSettingsInstanceLock::acquire_existing(temp.path(), "provider-work").is_err());
+    symlink(&outside, temp.path().join("provider-state")).expect("root symlink");
+    assert!(
+        ProviderSettingsInstanceLock::acquire_existing(temp.path(), None, "provider-work").is_err()
+    );
 
-    std::fs::remove_file(temp.path().join("providers")).expect("remove symlink");
-    std::fs::create_dir(temp.path().join("providers")).expect("settings root");
-    symlink(&outside, temp.path().join("providers/provider-work")).expect("instance symlink");
-    assert!(ProviderSettingsInstanceLock::acquire_existing(temp.path(), "provider-work").is_err());
+    std::fs::remove_file(temp.path().join("provider-state")).expect("remove symlink");
+    std::fs::create_dir(temp.path().join("provider-state")).expect("settings root");
+    symlink(&outside, temp.path().join("provider-state/provider-work")).expect("instance symlink");
+    assert!(
+        ProviderSettingsInstanceLock::acquire_existing(temp.path(), None, "provider-work").is_err()
+    );
 }
 
 /// Proves persistent config-only startup can create one private lifecycle
@@ -146,10 +150,13 @@ fn persistent_instance_lock_creates_private_state_authority() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let lock = ProviderSettingsInstanceLock::acquire_or_create(temp.path(), "provider-work")
+    let lock = ProviderSettingsInstanceLock::acquire_or_create(temp.path(), None, "provider-work")
         .expect("private lock");
 
-    assert_eq!(lock.root(), temp.path().join("providers/provider-work"));
+    assert_eq!(
+        lock.root(),
+        temp.path().join("provider-state/provider-work")
+    );
     assert_eq!(
         std::fs::metadata(lock.root())
             .expect("metadata")
@@ -209,4 +216,50 @@ fn bounded_profile_reader_rejects_fifo_without_blocking() {
 
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     assert!(error.to_string().contains("regular file"));
+}
+
+/// A waiter must follow the last legacy profile removal onto the new lock.
+#[test]
+fn instance_lock_waiter_follows_final_legacy_removal() {
+    use fs2::FileExt as _;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let state = temp.path();
+    let legacy = state.join("providers/provider-work");
+    let current = state.join("provider-state/provider-work");
+    std::fs::create_dir_all(&legacy).expect("legacy");
+    std::fs::create_dir_all(&current).expect("current");
+    let profile = legacy.join("last.json");
+    std::fs::write(&profile, b"{}").expect("last profile");
+    let owner = ProviderSettingsInstanceLock::acquire_existing(state, None, "provider-work")
+        .expect("lock")
+        .expect("legacy");
+    let successor = std::fs::File::open(&current).expect("successor");
+    successor.lock_exclusive().expect("lock successor");
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = scope.spawn(move || {
+            instance_lock::acquire_with(state, None, "provider-work", |file| {
+                assert_eq!(
+                    file.try_lock_exclusive().expect_err("owner").kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                tx.send(()).expect("signal contention");
+                file.lock_exclusive()
+            })
+            .expect("wait")
+        });
+        let wait = || {
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("contention")
+        };
+        wait();
+        std::fs::remove_file(profile).expect("remove");
+        drop(owner);
+        wait();
+        drop(successor);
+        let ProviderSettingsLockAttempt::Acquired(lock) = waiter.join().expect("waiter") else {
+            panic!("waiter failed to acquire successor");
+        };
+        assert_eq!(lock.root(), current);
+    });
 }

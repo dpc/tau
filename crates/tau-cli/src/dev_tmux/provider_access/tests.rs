@@ -27,8 +27,9 @@ fn provider_allowlist_copies_exact_instance_registration() {
     let allowed = target("provider-builtin", "chatgpt");
     let denied = target("provider-builtin", "openrouter");
     for entry in [&allowed, &denied] {
-        let settings = extension_provider_settings_dir_of(&source, entry.extension.as_str())
-            .expect("settings root")
+        let settings = source
+            .join("providers")
+            .join(entry.extension.as_str())
             .join(format!("{}.json", entry.provider));
         std::fs::create_dir_all(settings.parent().expect("parent")).expect("settings dir");
         std::fs::write(
@@ -132,7 +133,7 @@ fn provider_allowlist_copies_external_config_profile_symlink() {
     access.copy_allowed_profiles().expect("copy registration");
 
     assert_eq!(
-        std::fs::read_to_string(scratch.join("providers/provider-builtin/chatgpt.json"))
+        std::fs::read_to_string(scratch.join("provider-state/provider-builtin/chatgpt.json"))
             .expect("copied profile"),
         r#"{"kind":"chatgpt","credential":{"kind":"oauth","identity":"0123456789abcdef0123456789abcdef"}}"#
     );
@@ -174,7 +175,7 @@ fn provider_allowlist_flattens_inheritance_without_copying_parent_profile() {
         }),
     );
     access.copy_allowed_profiles().expect("copy child");
-    let scratch_profiles = scratch.join("providers/provider-builtin");
+    let scratch_profiles = scratch.join("provider-state/provider-builtin");
     let copied: serde_json::Value = serde_json::from_slice(
         &std::fs::read(scratch_profiles.join("ren-local.json")).expect("copied settings"),
     )
@@ -253,8 +254,9 @@ fn assert_named_source_becomes_scratch_snapshot(config_owned: bool) {
         std::fs::read(&credential).expect("real credential"),
         original_credential
     );
-    let scratch_settings = std::fs::read(scratch.join("providers/provider-builtin/deepseek.json"))
-        .expect("scratch settings");
+    let scratch_settings =
+        std::fs::read(scratch.join("provider-state/provider-builtin/deepseek.json"))
+            .expect("scratch settings");
     let scratch_value: serde_json::Value =
         serde_json::from_slice(&scratch_settings).expect("scratch JSON");
     assert_eq!(scratch_value["kind"], "chat_completions");
@@ -316,12 +318,12 @@ fn provider_allowlist_preserves_direct_entry_and_keyless_profiles() {
     access.copy_allowed_profiles().expect("copy profiles");
 
     assert_eq!(
-        std::fs::read_to_string(scratch.join("providers/provider-builtin/deepseek.json"))
+        std::fs::read_to_string(scratch.join("provider-state/provider-builtin/deepseek.json"))
             .expect("direct scratch settings"),
         direct_settings
     );
     assert_eq!(
-        std::fs::read_to_string(scratch.join("providers/provider-builtin/local.json"))
+        std::fs::read_to_string(scratch.join("provider-state/provider-builtin/local.json"))
             .expect("keyless scratch settings"),
         keyless_settings
     );
@@ -450,6 +452,8 @@ fn empty_allowlist_removes_stale_settings_and_secrets() {
         .join("stale/providers/p/oauth.json");
     std::fs::create_dir_all(settings.parent().expect("parent")).expect("settings dir");
     std::fs::create_dir_all(secret.parent().expect("parent")).expect("secret dir");
+    std::fs::create_dir_all(scratch.join("providers/stale")).expect("profile fixture");
+    std::fs::write(scratch.join("providers/stale/file.json"), "stale").expect("profile fixture");
     std::fs::write(settings, "stale").expect("settings");
     std::fs::write(secret, "stale").expect("secret");
     let access = provider_access_from_settings(
@@ -461,6 +465,7 @@ fn empty_allowlist_removes_stale_settings_and_secrets() {
     );
 
     access.copy_allowed_profiles().expect("reconcile");
+    assert!(!scratch.join("providers").exists());
 
     assert!(!scratch.join(PROVIDER_SETTINGS_DIR).exists());
     assert!(!scratch.join(EXTENSION_SECRETS_DIR).exists());

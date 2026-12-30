@@ -64,6 +64,8 @@ pub struct ExtensionStartupDiagnostic {
 pub enum ExtensionStartupDiagnosticKind {
     /// An optional extension could not start and was skipped.
     OptionalSkip,
+    /// Mutable profiles still live under the legacy state directory.
+    LegacyProviderState,
 }
 
 /// One configured extension process, after merging built-in defaults

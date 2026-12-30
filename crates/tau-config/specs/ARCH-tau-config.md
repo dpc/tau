@@ -94,7 +94,8 @@ Unreadable, unstatable, or non-regular `testing.yaml` paths are explicit config
 errors rather than missing files.
 
 Provider profile path helpers keep portable read-only config and mutable state
-under the same instance-qualified `providers/<instance>/<provider>.json` shape.
+under `providers/<instance>/` and `provider-state/<instance>/`, respectively.
+See [SPEC-extension-secret-storage](../../../specs/SPEC-extension-secret-storage.md) for legacy state selection.
 Authenticated profile settings carry one validated opaque credential identity;
 the closed credential-slot mapping resolves it only under that extension's
 Secret scope. The identity survives a profile namespace rename, so renaming

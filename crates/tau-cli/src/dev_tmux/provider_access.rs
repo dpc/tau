@@ -21,7 +21,7 @@ use super::{ensure_private_directory, reject_symlink};
 use crate::CliError;
 
 const TESTING_CONFIG_FILE: &str = "testing.yaml";
-const PROVIDER_SETTINGS_DIR: &str = "providers";
+const PROVIDER_SETTINGS_DIR: &str = "provider-state";
 const EXTENSION_SECRETS_DIR: &str = "secrets/ext";
 
 /// Provider-access plan for one `tau dev tmux start` invocation.
@@ -65,6 +65,7 @@ impl TestingProviderAccess {
 
     /// Reconciles scratch state, then copies each exact instance/provider pair.
     pub(super) fn copy_allowed_profiles(&self) -> Result<(), CliError> {
+        reconcile_scratch_tree(&self.scratch_state_dir.join("providers"))?;
         reconcile_scratch_tree(&self.scratch_state_dir.join(PROVIDER_SETTINGS_DIR))?;
         reconcile_scratch_tree(&self.scratch_state_dir.join(EXTENSION_SECRETS_DIR))?;
         let allowed = self.allowed_profiles();
@@ -208,10 +209,19 @@ fn copy_provider_target(
     target: &TestingProvider,
     profile_bytes: &mut BTreeMap<tau_proto::ExtensionName, u64>,
 ) -> Result<(), CliError> {
-    let state_settings =
-        extension_provider_settings_dir_of(source_state, target.extension.as_str())
-            .map_err(|error| CliError::Participant(error.to_string()))?
-            .join(format!("{}.json", target.provider));
+    let instance = target.extension.as_str();
+    let source_root = tau_config::provider_settings::resolve_provider_state(
+        source_state,
+        source_config,
+        instance,
+    )
+    .map_err(CliError::Io)?;
+    if let Some(message) =
+        tau_config::provider_settings::legacy_provider_warning(&source_root, instance)
+    {
+        eprintln!("warning: {message}");
+    }
+    let state_settings = source_root.join(format!("{}.json", target.provider));
     let destination_settings =
         extension_provider_settings_dir_of(scratch_state, target.extension.as_str())
             .map_err(|error| CliError::Participant(error.to_string()))?

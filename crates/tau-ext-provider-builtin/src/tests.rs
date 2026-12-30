@@ -599,14 +599,16 @@ fn provider_add_chatgpt_noninteractive_preflight_preserves_collision_safety() {
     assert!(
         !temp
             .path()
-            .join("providers/provider-builtin/chatgpt.json")
+            .join("provider-state/provider-builtin/chatgpt.json")
             .exists()
     );
 
     let config = temp
         .path()
         .join("config/providers/provider-builtin/chatgpt.json");
-    let state = temp.path().join("providers/provider-builtin/chatgpt.json");
+    let state = temp
+        .path()
+        .join("provider-state/provider-builtin/chatgpt.json");
     std::fs::write(&state, std::fs::read(config).expect("config settings"))
         .expect("duplicate state profile");
     let collision = cmd_add_chatgpt_in(
@@ -719,7 +721,7 @@ fn provider_list_rejects_too_many_profiles() {
     let temp = tempfile::tempdir().expect("tempdir");
     let store = setup_store::SetupStore::open_in(temp.path()).with_max_profile_files(4);
     let config_profiles = temp.path().join("config/providers/provider-builtin");
-    let state_profiles = temp.path().join("providers/provider-builtin");
+    let state_profiles = temp.path().join("provider-state/provider-builtin");
     std::fs::create_dir_all(&config_profiles).expect("config root");
     std::fs::create_dir_all(&state_profiles).expect("state root");
     for index in 0..2 {
@@ -747,7 +749,7 @@ fn provider_list_rejects_merged_aggregate_profile_bytes() {
     let store = setup_store::SetupStore::open_in(temp.path());
     for (prefix, root) in [
         ("c", temp.path().join("config/providers/provider-builtin")),
-        ("s", temp.path().join("providers/provider-builtin")),
+        ("s", temp.path().join("provider-state/provider-builtin")),
     ] {
         std::fs::create_dir_all(&root).expect("profile root");
         for index in 0..8 {

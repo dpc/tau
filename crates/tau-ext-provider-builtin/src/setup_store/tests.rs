@@ -425,7 +425,7 @@ fn remove_rejects_cross_source_ambiguity() {
     assert!(config.exists());
     assert!(
         temp.path()
-            .join("providers/provider-work/chatgpt.json")
+            .join("provider-state/provider-work/chatgpt.json")
             .exists()
     );
     assert!(
@@ -896,7 +896,9 @@ fn apply_and_remove_use_scoped_private_layout() {
     let settings = plan.settings.clone();
     store.apply(&plan).expect("apply");
 
-    let settings_path = temp.path().join("providers/provider-work/chatgpt.json");
+    let settings_path = temp
+        .path()
+        .join("provider-state/provider-work/chatgpt.json");
     let secret_path = temp
         .path()
         .join("secrets/ext/provider-work/providers/0123456789abcdef0123456789abcdef/oauth.json");
@@ -973,8 +975,11 @@ fn snapshot_pairs_active_settings_with_matching_credentials_only() {
             .all(|(provider, _)| provider.as_str() != "orphan")
     );
 
-    std::fs::remove_file(temp.path().join("providers/provider-work/chatgpt.json"))
-        .expect("remove settings");
+    std::fs::remove_file(
+        temp.path()
+            .join("provider-state/provider-work/chatgpt.json"),
+    )
+    .expect("remove settings");
     let empty = store.snapshot(&extension()).expect("empty snapshot");
     assert!(empty.profiles.is_empty());
     assert!(empty.credentials.is_empty());
@@ -1050,7 +1055,7 @@ fn snapshot_rejects_non_regular_slots_and_releases_lifecycle_locks() {
         assert!(!diagnostic.contains(temp.path().to_string_lossy().as_ref()));
 
         let settings_lock =
-            ProviderSettingsInstanceLock::try_acquire_existing(temp.path(), "provider-work")
+            ProviderSettingsInstanceLock::try_acquire_existing(temp.path(), None, "provider-work")
                 .expect("instance lock attempt");
         assert!(matches!(
             settings_lock,
@@ -1248,7 +1253,7 @@ fn publish_credential_preserves_config_profile_without_state_shadow() {
     assert!(
         !temp
             .path()
-            .join("providers/provider-work/chatgpt.json")
+            .join("provider-state/provider-work/chatgpt.json")
             .exists()
     );
     assert_eq!(
@@ -1296,7 +1301,8 @@ fn publish_credential_rejects_every_stale_profile_identity() {
         if label == "moved source" {
             std::fs::remove_file(&config_path).expect("remove config profile");
             std::fs::write(
-                temp.path().join("providers/provider-work/chatgpt.json"),
+                temp.path()
+                    .join("provider-state/provider-work/chatgpt.json"),
                 &settings_before,
             )
             .expect("state profile");
@@ -1579,9 +1585,12 @@ fn snapshot_cannot_mix_concurrent_replacement_generations() {
         Some(&b"old-secret".to_vec())
     );
     assert!(
-        std::fs::read_to_string(temp.path().join("providers/provider-work/chatgpt.json"),)
-            .expect("new settings")
-            .contains("\"marker\":\"new\"")
+        std::fs::read_to_string(
+            temp.path()
+                .join("provider-state/provider-work/chatgpt.json"),
+        )
+        .expect("new settings")
+        .contains("\"marker\":\"new\"")
     );
     assert_eq!(
         std::fs::read(temp.path().join(
@@ -1605,7 +1614,7 @@ fn secret_bytes_debug_redacts_payload() {
 #[test]
 fn named_apply_blocks_on_instance_lock_and_publishes_coherent_pair() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings_root = temp.path().join("providers/provider-work");
+    let settings_root = temp.path().join("provider-state/provider-work");
     std::fs::create_dir_all(&settings_root).expect("settings root");
     std::fs::create_dir_all(temp.path().join("secrets")).expect("source root");
     std::fs::write(
@@ -1613,7 +1622,7 @@ fn named_apply_blocks_on_instance_lock_and_publishes_coherent_pair() {
         " named-value \n",
     )
     .expect("source");
-    let lock = ProviderSettingsInstanceLock::acquire_existing(temp.path(), "provider-work")
+    let lock = ProviderSettingsInstanceLock::acquire_existing(temp.path(), None, "provider-work")
         .expect("lock")
         .expect("existing root");
     let (sender, receiver) = mpsc::channel();
@@ -1647,7 +1656,7 @@ fn named_apply_blocks_on_instance_lock_and_publishes_coherent_pair() {
     assert_eq!(credential.into_value(), "named-value");
     assert!(
         temp.path()
-            .join("providers/provider-work/chatgpt.json")
+            .join("provider-state/provider-work/chatgpt.json")
             .is_file()
     );
 }
@@ -1667,7 +1676,7 @@ fn missing_named_source_does_not_activate_settings_or_write_placeholder() {
     assert!(
         !temp
             .path()
-            .join("providers/provider-work/chatgpt.json")
+            .join("provider-state/provider-work/chatgpt.json")
             .exists()
     );
     assert!(
@@ -1685,7 +1694,7 @@ fn missing_named_source_does_not_activate_settings_or_write_placeholder() {
 #[test]
 fn orphan_removal_racing_first_setup_leaves_one_complete_generation() {
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings_root = temp.path().join("providers/provider-work");
+    let settings_root = temp.path().join("provider-state/provider-work");
     let secret = temp
         .path()
         .join("secrets/ext/provider-work/providers/0123456789abcdef0123456789abcdef/oauth.json");
@@ -1735,7 +1744,7 @@ fn remove_blocks_on_instance_lock_and_removes_complete_registration() {
     let temp = tempfile::tempdir().expect("tempdir");
     let store = SetupStore::open_in(temp.path());
     store.apply(&plan()).expect("apply");
-    let lock = ProviderSettingsInstanceLock::acquire_existing(temp.path(), "provider-work")
+    let lock = ProviderSettingsInstanceLock::acquire_existing(temp.path(), None, "provider-work")
         .expect("lock")
         .expect("existing root");
     let (sender, receiver) = mpsc::channel();
@@ -1763,7 +1772,7 @@ fn remove_blocks_on_instance_lock_and_removes_complete_registration() {
     assert!(
         !temp
             .path()
-            .join("providers/provider-work/chatgpt.json")
+            .join("provider-state/provider-work/chatgpt.json")
             .exists()
     );
     assert!(
@@ -1784,7 +1793,7 @@ fn setup_replacement_cannot_split_startup_generation() {
     store
         .apply(&direct_plan_with("old", "old-secret"))
         .expect("old apply");
-    let lock = ProviderSettingsInstanceLock::acquire_existing(temp.path(), "provider-work")
+    let lock = ProviderSettingsInstanceLock::acquire_existing(temp.path(), None, "provider-work")
         .expect("lock")
         .expect("existing root");
     let old_settings = std::fs::read(lock.root().join("chatgpt.json")).expect("old settings");
@@ -1821,9 +1830,12 @@ fn setup_replacement_cannot_split_startup_generation() {
     worker.join().expect("setup thread").expect("send result");
 
     assert!(
-        std::fs::read_to_string(temp.path().join("providers/provider-work/chatgpt.json"),)
-            .expect("new settings")
-            .contains("\"marker\":\"new\"")
+        std::fs::read_to_string(
+            temp.path()
+                .join("provider-state/provider-work/chatgpt.json"),
+        )
+        .expect("new settings")
+        .contains("\"marker\":\"new\"")
     );
     assert_eq!(
         std::fs::read(temp.path().join(
@@ -1842,7 +1854,7 @@ fn removal_cannot_split_startup_generation() {
     let temp = tempfile::tempdir().expect("tempdir");
     let store = SetupStore::open_in(temp.path());
     store.apply(&plan()).expect("apply");
-    let lock = ProviderSettingsInstanceLock::acquire_existing(temp.path(), "provider-work")
+    let lock = ProviderSettingsInstanceLock::acquire_existing(temp.path(), None, "provider-work")
         .expect("lock")
         .expect("existing root");
     assert!(lock.root().join("chatgpt.json").is_file());
@@ -1876,7 +1888,7 @@ fn removal_cannot_split_startup_generation() {
     assert!(
         !temp
             .path()
-            .join("providers/provider-work/chatgpt.json")
+            .join("provider-state/provider-work/chatgpt.json")
             .exists()
     );
 }
@@ -1890,7 +1902,7 @@ fn apply_failure_preserves_secret_first_boundary() {
     use std::os::unix::fs::symlink;
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let settings_root = temp.path().join("providers/provider-work");
+    let settings_root = temp.path().join("provider-state/provider-work");
     std::fs::create_dir_all(&settings_root).expect("settings root");
     let outside = temp.path().join("outside.json");
     std::fs::write(&outside, "outside").expect("outside");
@@ -1940,11 +1952,38 @@ fn remove_failure_preserves_settings_first_boundary() {
     assert!(
         !temp
             .path()
-            .join("providers/provider-work/chatgpt.json")
+            .join("provider-state/provider-work/chatgpt.json")
             .exists()
     );
     assert_eq!(
         std::fs::read(outside.join("oauth.json")).expect("outside secret"),
         b"outside-secret"
     );
+}
+
+/// While old profiles exist, setup must read and mutate that same generation.
+#[test]
+fn legacy_state_setup_writes_in_place_until_last_removal() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let store = SetupStore::open_in(temp.path());
+    let legacy = temp.path().join("providers/provider-work");
+    let current = temp.path().join("provider-state/provider-work");
+    std::fs::create_dir_all(&legacy).expect("profile fixture");
+    std::fs::write(legacy.join("other.json"), plan().settings).expect("profile fixture");
+    store.apply(&plan()).expect("add beside legacy profile");
+    assert_eq!(
+        store
+            .snapshot(&extension())
+            .expect("snapshot")
+            .profiles
+            .len(),
+        2
+    );
+    assert!(legacy.join("chatgpt.json").is_file());
+    assert!(!current.exists());
+    std::fs::remove_file(legacy.join("other.json")).expect("profile fixture");
+    assert!(store.remove(&extension(), &provider()).expect("remove"));
+    assert!(!legacy.join("chatgpt.json").exists());
+    store.apply(&plan()).expect("fresh add");
+    assert!(current.join("chatgpt.json").is_file());
 }

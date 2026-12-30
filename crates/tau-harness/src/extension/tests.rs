@@ -928,13 +928,13 @@ fn persistent_launch_prepares_settings_mount_only_for_provider() {
             .expect("prepare tool launch"),
         None
     );
-    assert!(!state.join("providers").exists());
+    assert!(!state.join("provider-state").exists());
 
     let provider_root =
         prepare_provider_settings_mount(&state, "provider-work", &ClientKind::Provider, false)
             .expect("prepare provider launch")
             .expect("provider settings root");
-    assert_eq!(provider_root, state.join("providers/provider-work"));
+    assert_eq!(provider_root, state.join("provider-state/provider-work"));
     assert!(provider_root.is_dir());
     assert_eq!(
         std::fs::symlink_metadata(&provider_root)
@@ -957,7 +957,7 @@ fn persistent_launch_prepares_settings_mount_only_for_provider() {
         .expect("prepare memory-only provider launch"),
         None
     );
-    assert!(!memory_state.join("providers").exists());
+    assert!(!memory_state.join("provider-state").exists());
 }
 
 /// Ensures a built-in instance's failed executable is actionable without

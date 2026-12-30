@@ -96,7 +96,8 @@ publication racing cancellation may leave a shared original. See
 [SPEC-tool-declarations-and-canonical-state](../../../specs/SPEC-tool-declarations-and-canonical-state.md).
 
 Tau loads credential-free profiles as a disjoint union from XDG config and state
-at `providers/<extension>/<namespace>.json`; each profile's serialized kind
+at `providers/<extension>/` and `provider-state/<extension>/`, respectively.
+Each `<namespace>.json` profile's serialized kind
 selects its backend family. Typed credentials live separately in the selected
 extension instance's Secret scope under a stable opaque profile credential
 identity. A profile namespace rename changes only its filename, preserving the

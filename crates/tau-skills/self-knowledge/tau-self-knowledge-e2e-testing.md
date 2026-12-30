@@ -42,7 +42,7 @@ tau provider list
 An authenticated registration has credential-free settings and typed credentials:
 
 ```text
-~/.local/state/tau/providers/<extension>/<provider>.json
+~/.local/state/tau/provider-state/<extension>/<provider>.json
 ~/.local/state/tau/secrets/ext/<extension>/providers/<provider>/
 ```
 

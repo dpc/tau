@@ -51,7 +51,7 @@ On Linux with the default XDG paths:
 ```
 
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME` override those roots. Provider settings
-are credential-free records under `providers/`; OAuth tokens and API keys use
+are credential-free records under config `providers/` or state `provider-state/`; OAuth tokens and API keys use
 typed owner-private Secret records under `secrets/`.
 
 Durable session and agent cleanup is disabled by default. Diagnostic cleanup

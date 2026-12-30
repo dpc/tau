@@ -502,7 +502,14 @@ fn prepare_provider_settings_mount(
     let settings_root =
         tau_config::settings::extension_provider_settings_dir_of(state_dir, extension_name)
             .map_err(|error| HarnessError::Participant(error.to_string()))?;
-    create_private_state_tree(state_dir, &PathBuf::from("providers").join(extension_name))?;
+    // This is a mount point for the frozen snapshot, not a new discovery.
+    // Even legacy profiles are presented at the same stable location.
+    create_private_state_tree(
+        state_dir,
+        settings_root
+            .strip_prefix(state_dir)
+            .expect("instance below state"),
+    )?;
     Ok(Some(settings_root))
 }
 

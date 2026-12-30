@@ -1947,6 +1947,9 @@ impl Harness {
     ) {
         for diagnostic in diagnostics {
             match diagnostic.kind {
+                ExtensionStartupDiagnosticKind::LegacyProviderState => {
+                    self.emit_info_with_level(&diagnostic.message, tau_proto::NoticeLevel::Warning)
+                }
                 ExtensionStartupDiagnosticKind::OptionalSkip => {
                     self.emit_optional_extension_skipped(&diagnostic.message);
                 }

@@ -1230,7 +1230,7 @@ fn print_prompt_renders_python_tool_contracts() {
     let home = TempDir::new().expect("temporary home");
     let config = home.path().join(".config/tau");
     let state = home.path().join(".state/tau");
-    let settings = state.join("providers/provider-builtin");
+    let settings = state.join("provider-state/provider-builtin");
     let credentials =
         state.join("secrets/ext/provider-builtin/providers/0123456789abcdef0123456789abcdef");
     for dir in [&config, &settings, &credentials] {
@@ -1342,7 +1342,9 @@ agents:
 fn print_tools_requires_usable_exact_route_metadata() {
     let home = TempDir::new().expect("temporary home");
     let config_dir = home.path().join(".config/tau");
-    let settings_dir = home.path().join(".state/tau/providers/provider-builtin");
+    let settings_dir = home
+        .path()
+        .join(".state/tau/provider-state/provider-builtin");
     std::fs::create_dir_all(&config_dir).expect("create config directory");
     std::fs::create_dir_all(&settings_dir).expect("create provider settings directory");
     std::fs::create_dir_all(home.path().join("work")).expect("create work directory");

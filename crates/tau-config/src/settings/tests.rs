@@ -772,7 +772,7 @@ fn provider_profile_roots_are_disjoint_and_instance_qualified() {
     );
     assert_eq!(
         extension_provider_settings_dir_of(state, "provider-work").expect("state path"),
-        state.join("providers/provider-work")
+        state.join("provider-state/provider-work")
     );
 }
 
