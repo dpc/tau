@@ -2936,6 +2936,7 @@ mod compaction_threshold;
 mod compaction_turn_start;
 mod compaction_unusable_summary;
 mod configuration;
+mod coordination_tools;
 mod delayed_user_prompt;
 mod extension_rewrite;
 mod extension_routing;

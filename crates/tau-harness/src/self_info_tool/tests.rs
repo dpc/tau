@@ -10,11 +10,11 @@ use crate::internal_tools::{
     InternalSelfProviderQuota, InternalSelfProviderQuotaWindow,
 };
 
-/// The intrinsic tool stays enabled by default and accepts no arguments.
+/// The intrinsic tool requires a grant and accepts no arguments.
 #[test]
-fn contract_is_default_and_input_free() {
+fn contract_is_opt_in_and_input_free() {
     let spec = SelfInfoTool::tool_spec();
-    assert!(spec.enabled_by_default);
+    assert!(!spec.enabled_by_default);
     assert_eq!(spec.background_support, Some(BackgroundSupport::Never));
     assert_eq!(
         spec.parameters,

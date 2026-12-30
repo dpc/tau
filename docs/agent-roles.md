@@ -74,8 +74,8 @@ in the current session. Grant it sparingly, only to roles that should decide
 when the session ends. You can reopen durable sessions as usual.
 
 System prompt templates receive `agent_id` when Tau dispatches a prompt for a
-concrete agent. Tau's built-in template intentionally omits it because agents
-can query authoritative runtime identity with `self_info`; custom templates
+concrete agent. Tau's built-in template omits it. Agents with the `self_info`
+grant can query their runtime identity; custom templates
 selected with `prompt_override` can still place or word `{{agent_id}}` however
 they want. `tau dev print-prompt` and `tau dev print-system-prompt` use the
 stable fake `dev-preview-agent` input when rendering custom templates.
@@ -761,8 +761,14 @@ compaction and reactive-overflow recovery. Named `compactions` are independent.
 
 ## Runtime self information
 
-`self_info({})` is enabled by default and returns the calling agent's
-authoritative runtime metadata as deterministic `key: value` lines. It accepts
+Tau grants `self_info`, `timer`, and the `agent_tracing` tool group to roles in
+the `coordinator` group. Tau does not create a coordinator role. For other roles,
+grant `self_info` or `timer` with `enable_tools`, or grant `agent_tracing` with
+`enable_tool_groups`. The `timer` grant governs model calls, not configured
+timer presets.
+
+`self_info({})` returns the calling agent's authoritative runtime metadata as
+deterministic `key: value` lines. It accepts
 no input fields and reports `agent_id`, `session_id`, `session_dir`, the exact
 running-harness `tau` version/build, prompt-owned `model`, `effort_requested`,
 `effort_effective`, `status`, and `status_task_name`. When available, it adds one

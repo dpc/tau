@@ -272,6 +272,10 @@ agents:
         researcher:
           description: Default researcher. Good for delegating separate research.
 
+        retrospector:
+          description: Inspects agent traces to identify improvements after a task.
+          enable_tool_groups: [agent_tracing]
+
         researcher-senior:
           effort: increase:0.20
           description: Deep-thinking researcher. Best for complex and larger scope tasks.
@@ -503,7 +507,8 @@ agents:
       # Other agents cannot start this role directly.
       visible: false
 
-      # Give it coordination and external-service tools.
+      # Add task and external-service tools to the built-in coordinator
+      # defaults (timer, self_info, and agent_tracing).
       enable_tools:
         - task_info
         - task_update
@@ -662,9 +667,9 @@ agents:
 
                 ### Retrospective (optional)
 
-                If a task was more challenging than anticipated, ran into complications, or required user-requested rework or corrections, start a researcher to inspect the involved agents' traces for problems and ways to improve future work.
+                If a task was more challenging than anticipated, ran into complications, or required user-requested rework or corrections, start a retrospector to inspect the involved agents' traces for problems and ways to improve future work.
 
-                Pass the relevant task context, agent IDs, session ID if known, and reason for the retrospective. Ask the researcher to apply the `task-retrospective` skill.
+                Pass the relevant task context, agent IDs, session ID if known, and reason for the retrospective. Ask the retrospector to apply the `task-retrospective` skill.
 
                 The retrospective is read-only, independent of the worktree, and can proceed in parallel without blocking normal work or other tasks.
 

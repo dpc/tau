@@ -8095,3 +8095,58 @@ fn cli_marker_overrides_preserve_unspecified_defaults() {
     assert_eq!(s.symbols.status_update_symbol, "▤");
     assert_eq!(s.symbols.notice_symbol, "□");
 }
+
+/// The defaults attach to the group, not to a role named coordinator.
+#[test]
+fn configured_coordinator_group_inherits_optional_tool_defaults() {
+    let td = TempDir::new().expect("tempdir");
+    std::fs::write(
+        td.path().join("harness.yaml"),
+        r#"
+default_profile: extra-tools
+agents:
+  role_groups:
+    support:
+      roles:
+        coordinator: {}
+    coordinator:
+      roles:
+        lead: {}
+profiles:
+  extra-tools:
+    agents:
+      role_groups:
+        coordinator:
+          enable_tools: [timer, custom]
+          enable_tool_groups: [agent_tracing, custom]
+          roles:
+            deputy: {}
+"#,
+    )
+    .expect("write config");
+
+    let settings = load_harness_settings_in(&dirs_with_config(td.path())).expect("load");
+    for name in ["lead", "deputy"] {
+        let role = &settings.roles[name];
+        assert_eq!(
+            role.enable_tools,
+            ["timer", "self_info", "custom"].map(tau_proto::ToolName::new)
+        );
+        assert_eq!(
+            role.enable_tool_groups,
+            ["agent_tracing", "custom"].map(tau_proto::ToolGroupName::new)
+        );
+    }
+    for name in ["engineer", "coordinator"] {
+        assert!(settings.roles[name].enable_tools.is_empty());
+        assert!(settings.roles[name].enable_tool_groups.is_empty());
+    }
+    assert_eq!(
+        settings
+            .role_groups
+            .iter()
+            .map(|group| group.name.as_str())
+            .collect::<Vec<_>>(),
+        ["engineer", "coordinator", "support"]
+    );
+}

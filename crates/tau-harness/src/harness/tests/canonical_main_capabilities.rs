@@ -1046,6 +1046,7 @@ fn parked_status_eager_decision_commits_only_for_admitted_success() {
     for canceled in [false, true] {
         let tmp = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+        enable_test_role_tools(&mut h, &["self_info"]);
         let main = trailer_main(&mut h, Some("status"));
         done_only_trailer_compaction(&mut h);
         h.dispatch_prompt_for_agent(&main, PendingPrompt::user("finish".into()))

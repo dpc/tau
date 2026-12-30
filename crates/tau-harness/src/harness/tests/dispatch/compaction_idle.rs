@@ -339,6 +339,7 @@ fn idle_compaction_cancellation_requires_an_exact_observation() {
     for post_tool in [false, true] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+        enable_test_role_tools(&mut h, &["self_info"]);
         let cid = setup(&mut h);
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("task".into()))
             .expect("dispatch");

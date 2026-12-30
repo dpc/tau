@@ -116,7 +116,7 @@ name.
 
 The stock template's reusable prefix ends before `epilogue`. Custom templates
 control their layout and have no stock breakpoint. The built-in template omits
-`agent_id`; agents can use `self_info({})`.
+`agent_id`; agents whose roles grant `self_info` can query their identity with it.
 The built-in template includes one compact envelope rule in its reusable prefix.
 Custom templates can render the detailed guidance through
 `payload_envelope_provenance_notice` when it is present.

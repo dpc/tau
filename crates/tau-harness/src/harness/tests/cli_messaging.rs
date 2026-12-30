@@ -827,6 +827,7 @@ fn cli_message_missing_reply_with_empty_tool_stop() {
 fn check_missing_reply(stop: tau_proto::ProviderStopReason) {
     let temp = TempDir::new().expect("temp");
     let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    enable_test_role_tools(&mut h, &["self_info"]);
     let cid = ensure_test_user_agent(&mut h);
     let agent = durable_agent_id_for_conversation(&h, &cid);
     let (connection, mut reader) = caller(&mut h);

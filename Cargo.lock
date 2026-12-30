@@ -1616,6 +1616,7 @@ dependencies = [
  "dpc-tau-core",
  "dpc-tau-delivery-memory",
  "dpc-tau-ext-shell",
+ "dpc-tau-ext-utils",
  "dpc-tau-harness-tools",
  "dpc-tau-proto",
  "dpc-tau-provider",

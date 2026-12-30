@@ -949,6 +949,7 @@ fn readiness_deferred_activation_is_branch_owned_below_compaction_threshold() {
 fn outer_turn_finished_done_policy_persists_and_starts_one_compaction() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
     enable_remote_compaction_for_test_model(&mut h);
     let info = h
         .provider_runtime

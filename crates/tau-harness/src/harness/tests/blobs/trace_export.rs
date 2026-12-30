@@ -109,6 +109,7 @@ fn trace_export_case(local: bool, success: bool, policy: impl FnOnce(&Path) -> s
     .expect("configure trace reader");
     crate::retention_cleanup::finish_next_cleanup_during_startup();
     let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_test_role_tools(&mut h, &["agent_trace_export", "agent_trace_summary"]);
     let sink = connect_activated_blob_extension(&mut h);
     let cid = ensure_test_user_agent(&mut h);
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inspect".into()))
@@ -296,6 +297,13 @@ fn await_trace_summary(h: &mut Harness, call_id: &str) -> (String, ToolUseState)
 fn trace_summary_returns_outer_turns_directly() {
     let td = TempDir::new().expect("state");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_test_role_tools(&mut h, &["self_info"]);
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("role")
+        .enable_tool_groups
+        .push(tau_proto::ToolGroupName::new("agent_tracing"));
     h.install_internal_tool_handlers(vec![Arc::new(dispatch::RejectingStatusTool)]);
     let cid = ensure_test_user_agent(&mut h);
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::human_ui("fixture input".into()))

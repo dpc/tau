@@ -528,6 +528,7 @@ fn assert_tool_result(h: &Harness) {
 fn check_before_checkpoint(tool: bool) {
     let temp = TempDir::new().expect("temp");
     let mut h = quiet_provider_harness(temp.path()).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
     let cid = ensure_test_user_agent(&mut h);
     let agent = durable_agent_id_for_conversation(&h, &cid);
     let watcher = h.create_durable_user_agent(
@@ -656,6 +657,7 @@ fn check_checkpoint_attempt(tool: bool) {
     for rejected in [false, true] {
         let temp = TempDir::new().expect("temp");
         let mut h = quiet_provider_harness(temp.path()).expect("start");
+        enable_test_role_tools(&mut h, &["self_info"]);
         let cid = ensure_test_user_agent(&mut h);
         let agent = durable_agent_id_for_conversation(&h, &cid);
         let (connection, mut reader) = cli_messaging::caller(&mut h);
@@ -750,6 +752,7 @@ fn deferred_tool_navigation_to_descendant() {
 fn check_descendant(tool: bool) {
     let temp = TempDir::new().expect("temp");
     let mut h = quiet_provider_harness(temp.path()).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
     let cid = ensure_test_user_agent(&mut h);
     let agent = durable_agent_id_for_conversation(&h, &cid);
     user(&mut h, &agent, "original");
@@ -806,6 +809,7 @@ fn deferred_tool_reselection_before_new_input() {
     for leave in [false, true] {
         let temp = TempDir::new().expect("temp");
         let mut h = quiet_provider_harness(temp.path()).expect("start");
+        enable_test_role_tools(&mut h, &["self_info"]);
         let cid = ensure_test_user_agent(&mut h);
         let agent = durable_agent_id_for_conversation(&h, &cid);
         user(&mut h, &agent, "original");
@@ -887,6 +891,7 @@ fn start_with_continues(h: &mut Harness, count: usize) -> AgentId {
 /// before its successor checkpoint. Crash between the move and the finish.
 fn rewind_exhausted_turn(temp: &TempDir) -> (Harness, AgentId, tau_core::NodeId) {
     let mut h = quiet_provider_harness(temp.path()).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
     let agent = start_with_continues(&mut h, 16);
     let ancestor = h
         .session_runtime

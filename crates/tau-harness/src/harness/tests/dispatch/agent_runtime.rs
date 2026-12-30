@@ -196,7 +196,7 @@ fn self_info_reserved_handler_claim_is_excluded() {
         .filter(|tool| tool.name.as_str() == "self_info")
         .collect::<Vec<_>>();
     assert_eq!(self_info_specs.len(), 1);
-    assert!(self_info_specs[0].enabled_by_default);
+    assert!(!self_info_specs[0].enabled_by_default);
     assert_eq!(
         self_info_specs[0].parameters,
         Some(serde_json::json!({

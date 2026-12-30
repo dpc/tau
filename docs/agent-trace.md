@@ -43,17 +43,17 @@ The result keeps up to 128 of the newest complete lines within 24 KiB and marks 
 
 ## Configure trace tools for a role
 
-`agent_trace_export` and `agent_trace_summary` are both on by default. If you
-restrict the coordinator role's tools, add `agent_tracing` to its role group's
-`enable_tool_groups` list to enable both together:
+`agent_trace_export` and `agent_trace_summary` are opt-in. Tau grants both to
+roles in the `coordinator` group, if you define any. To grant both to another
+role, add `agent_tracing` to its `enable_tool_groups` list:
 
 ```yaml
 agents:
   role_groups:
-    coordination:
-      enable_tool_groups: [agent_tracing]
+    support:
       roles:
-        coordinator: {}
+        retrospector:
+          enable_tool_groups: [agent_tracing]
 ```
 
 Canonical-main restrictions and project grants stay the same when you enable

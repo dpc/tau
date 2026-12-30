@@ -83,6 +83,7 @@ fn compaction_growth_policy_terminal_uses_real_usage_and_finishes_once() {
         for after in [None, Some(100), Some(101)] {
             let td = TempDir::new().expect("tempdir");
             let mut h = quiet_provider_harness(td.path()).expect("harness");
+            enable_test_role_tools(&mut h, &["self_info"]);
             enable_measured_policy(&mut h);
             let cid = ensure_test_user_agent(&mut h);
             h.config

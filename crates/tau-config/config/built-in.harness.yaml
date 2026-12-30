@@ -146,3 +146,7 @@ agents:
           order: 30
           effort: increase:0.25
           description: Slow and expensive individual contributor using higher reasoning. Use only for the hardest tasks without prior planning, or when specifically requested.
+    # These defaults apply only when configuration adds members to this group.
+    coordinator:
+      enable_tools: [timer, self_info]
+      enable_tool_groups: [agent_tracing]

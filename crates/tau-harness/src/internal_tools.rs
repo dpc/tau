@@ -1687,10 +1687,10 @@ impl Harness {
     /// Install the reserved intrinsic handlers before all supplied handlers,
     /// then register every internal tool spec in that order.
     ///
-    /// `self_info` and both trace tools are enabled by default but remain
-    /// subject to ordinary effective role/tool policy. `shutdown` is opt-in. A
-    /// supplied handler that claims any reserved name is excluded completely,
-    /// so it cannot register other specs or observe committed events.
+    /// Registration reserves names independently of tool visibility; role
+    /// grants determine which agents can use opt-in tools. A supplied handler
+    /// that claims any reserved name is excluded completely, so it cannot
+    /// register other specs or observe committed events.
     pub fn install_internal_tool_handlers(&mut self, mut handlers: InternalToolHandlers) {
         let mut reserved_names = vec![
             ToolName::new(crate::trace_export::NAME),

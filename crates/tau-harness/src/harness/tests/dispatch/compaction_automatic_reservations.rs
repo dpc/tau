@@ -269,6 +269,7 @@ pub(super) fn reservation_fixture(
     threshold: u64,
 ) -> (Harness, AgentId) {
     let mut h = quiet_provider_harness(state).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
     enable_remote_compaction_for_test_model(&mut h);
     let info = h
         .provider_runtime

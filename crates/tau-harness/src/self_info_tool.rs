@@ -21,13 +21,13 @@ impl SelfInfoTool {
     /// Build the model-visible self-information tool contract.
     fn tool_spec() -> ToolSpec {
         ToolSpec {
-        exec_signature: Some("() -> str; authoritative caller, session, model, effort and context".into()),
-        cancellable: false,
+            exec_signature: Some("() -> str; agent and session identity, model, effort, context and provider quota usage".into()),
+            cancellable: false,
             provider_scope: None,
             name: ToolName::new(SELF_INFO_TOOL_NAME),
             model_visible_name: None,
             description: Some(
-                "Return authoritative runtime information about Tau harness, model, inference backend, and other self agent information."
+                "Report your agent and session identity, Tau version, current model, effort, context usage, and any available provider quota for that model."
                     .to_owned(),
             ),
             tool_type: ToolType::Function,
@@ -38,7 +38,7 @@ impl SelfInfoTool {
             })),
             format: None,
             tags: Vec::new(),
-            enabled_by_default: true,
+            enabled_by_default: false,
             background_support: Some(BackgroundSupport::Never),
             examples: Vec::new(),
         }

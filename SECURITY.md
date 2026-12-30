@@ -1814,7 +1814,7 @@ and the `tau-harness` extension and lifecycle tests.
 
 ### Model self-information disclosure
 
-The default-enabled, policy-authorized `self_info` tool exposes the calling
+The opt-in, policy-authorized `self_info` tool exposes the calling
 model agent's agent/session identifiers, exact prompt-owned model and effort,
 call-time work status, and—only in durable mode—the local session path. It also
 exposes current provider model metadata, the latest selected-branch

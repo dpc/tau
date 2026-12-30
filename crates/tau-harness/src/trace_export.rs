@@ -261,7 +261,7 @@ impl InternalToolHandler for Handler {
             })),
             format: None,
             tags: vec![],
-            enabled_by_default: true,
+            enabled_by_default: false,
             background_support: Some(BackgroundSupport::Never),
             cancellable: false,
             provider_scope: None,

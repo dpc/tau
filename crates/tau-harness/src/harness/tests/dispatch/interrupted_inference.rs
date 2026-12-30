@@ -131,6 +131,7 @@ fn completed_tool_round_cut(
     state: &Path,
 ) -> (AgentPromptCreated, Vec<tau_core::PersistedAgentEvent>) {
     let mut h = quiet_provider_harness(state).expect("harness");
+    enable_test_role_tools(&mut h, &["self_info"]);
     let cid = ensure_test_user_agent(&mut h);
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("answer".to_owned()))
         .expect("dispatch");
@@ -399,6 +400,7 @@ fn partially_completed_tool_round_coalesces_queued_input() {
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
     let mut h = quiet_provider_harness(&state).expect("harness");
+    enable_test_role_tools(&mut h, &["self_info"]);
     let cid = ensure_test_user_agent(&mut h);
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("answer".to_owned()))
         .expect("dispatch");

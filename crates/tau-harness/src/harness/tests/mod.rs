@@ -1915,6 +1915,16 @@ agents:
     harness.shutdown().expect("shutdown");
 }
 
+/// Grant opt-in tools used by a fixture without changing the startup defaults.
+fn enable_test_role_tools(h: &mut Harness, names: &[&str]) {
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("fixture role")
+        .enable_tools
+        .extend(names.iter().map(|name| ToolName::new(*name)));
+}
+
 fn quiet_provider_harness(state_dir: impl Into<PathBuf>) -> Result<Harness, HarnessError> {
     quiet_provider_harness_with_start_reason_and_storage_mode(
         state_dir,

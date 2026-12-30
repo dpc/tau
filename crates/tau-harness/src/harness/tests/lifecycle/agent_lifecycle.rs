@@ -3248,6 +3248,7 @@ fn frozen_tool_declaration_owns_id_until_commit_or_cancel() {
     for cancel in [false, true] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("start");
+        enable_test_role_tools(&mut h, &["self_info"]);
         let first = ensure_test_user_agent(&mut h);
         let second = h.create_durable_user_agent(
             h.session_runtime.current_session_id.clone(),
@@ -3383,6 +3384,7 @@ fn ordinary_terminal_admission_rejection_retains_completion_until_commit() {
     for (post_tool, cancel) in [(false, false), (true, false), (false, true), (true, true)] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("start");
+        enable_test_role_tools(&mut h, &["self_info"]);
         let live = connect_test_tool(&mut h, "retained-terminal-stats");
         h.complete_subscription(
             &crate::test_connection_id("retained-terminal-stats"),
@@ -3562,6 +3564,7 @@ fn canceled_retained_tool_terminal_never_dispatches_calls() {
     for reject_before_cancel in [false, true] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("start");
+        enable_test_role_tools(&mut h, &["self_info"]);
         h.install_internal_tool_handlers(vec![Arc::new(
             super::super::dispatch::RejectingStatusTool,
         )]);
@@ -3760,6 +3763,7 @@ fn parked_provider_terminal_cancellation_arbitrates_once() {
             .path()
             .join(if post_tool { "post-tool" } else { "initial" });
         let mut h = quiet_provider_harness(&state).expect("start");
+        enable_test_role_tools(&mut h, &["self_info"]);
         if has_status {
             h.install_internal_tool_handlers(vec![std::sync::Arc::new(
                 super::super::dispatch::RejectingStatusTool,

@@ -38,6 +38,7 @@ fn explicit_response_continuation_preserves_outer_turn_and_accounting() {
     for post_tool in [false, true] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("harness");
+        enable_test_role_tools(&mut h, &["self_info"]);
         let cid = ensure_test_user_agent(&mut h);
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("answer".to_owned()))
             .expect("dispatch");
@@ -219,6 +220,7 @@ fn explicit_response_continuation_waits_for_commit_and_cancellation() {
     for (post_tool, cancel) in [(false, false), (true, false), (false, true), (true, true)] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("harness");
+        enable_test_role_tools(&mut h, &["self_info"]);
         let cid = ensure_test_user_agent(&mut h);
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("answer".to_owned()))
             .expect("dispatch");

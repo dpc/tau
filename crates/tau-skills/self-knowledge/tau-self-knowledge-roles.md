@@ -46,9 +46,10 @@ model without changing its role; `:effort 0.7` changes its effort for later
 prompts. With no selected agent after `:new`, model and effort commands stage
 one-shot next-agent overrides. They do not change a running prompt or persist
 as role configuration. Edit `harness.yaml` for changes that must survive a
-restart. Call `self_info({})` for authoritative current agent/session IDs,
-model, effective effort, status, and available usage estimates rather than
-inferring identity from a role name or a preview.
+restart. If your role grants `self_info`, use it for current agent/session IDs,
+model, effective effort, status, and available usage estimates. The
+`coordinator` role group grants it by default. Do not infer identity from a
+role name or a preview.
 
 `self_info` also returns a snapshot of `Ready` extensions with their configured
 names, instance IDs, `restart_attempt` values, and self-reported package releases

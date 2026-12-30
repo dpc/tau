@@ -201,6 +201,7 @@ fn selected(h: &Harness, cid: &AgentId) -> ModelId {
 fn provider_alias_preview_without_routes_remains_provisional() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
+    enable_test_role_tools(&mut h, &["self_info"]);
     configure_alias(&mut h, &td.path().join("config"));
     h.provider_runtime.model_routes.clear();
     h.provider_runtime.model_info.clear();
@@ -266,6 +267,7 @@ fn provider_alias_preview_without_routes_remains_provisional() {
 fn provider_alias_preview_uses_pinned_context_model() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
+    enable_test_role_tools(&mut h, &["self_info"]);
     configure_alias(&mut h, &td.path().join("config"));
     let role = h.config.selected_role.clone();
     let advisory = h
@@ -353,6 +355,7 @@ fn provider_alias_compaction_continuation_uses_new_destination() {
 fn provider_alias_admission_uses_selected_model_not_startup_preview() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness_memory_only(td.path()).expect("harness");
+    enable_test_role_tools(&mut h, &["self_info"]);
     configure_alias(&mut h, &td.path().join("config"));
     let alias: ModelId = "current/model".into();
     let preview = h

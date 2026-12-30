@@ -1664,6 +1664,7 @@ fn status_reminder_counts_substantive_rounds_per_wake() {
     const ADVISORY: &str = "Reminder: if you’re doing sustained work, report `working` now.";
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
     h.install_internal_tool_handlers(vec![path_std_sync::Arc::new(RejectingStatusTool)]);
     let cid = ensure_test_user_agent(&mut h);
     let id = durable_agent_id_for_conversation(&h, &cid);
@@ -2015,6 +2016,7 @@ fn housekeeping_tool_admission_does_not_request_working_reminder() {
 fn cancelled_tool_round_does_not_leak_working_reminder() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
     h.install_internal_tool_handlers(vec![path_std_sync::Arc::new(RejectingStatusTool)]);
     let cid = ensure_test_user_agent(&mut h);
     let status = &mut h
@@ -2417,6 +2419,7 @@ fn unreported_final_without_substantive_work_finishes_unchallenged() {
 fn unreported_final_after_tool_work_finishes_unchallenged() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
     h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
     let cid = ensure_test_user_agent(&mut h);
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
@@ -2725,6 +2728,7 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
     let mut h = echo_harness(&state).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
     h.config.selected_model = Some("test/model".into());
     h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
     let source = if harness_owned {
@@ -3128,6 +3132,7 @@ fn foreground_settlement_follows_current_working_status() {
 fn self_info_production_dispatch_reports_memory_only_current_status() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness_memory_only(td.path().join("state")).expect("start memory-only");
+    enable_test_role_tools(&mut h, &["self_info"]);
     let cid = ensure_test_user_agent(&mut h);
     h.report_agent_work_status(
         &cid,

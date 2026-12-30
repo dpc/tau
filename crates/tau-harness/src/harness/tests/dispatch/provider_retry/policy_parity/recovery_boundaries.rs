@@ -375,6 +375,7 @@ fn retained_standalone_retry_boundary_gates_resumed_admission() {
 fn immediate_internal_tool_continuation_reacquires_admission_after_restart() {
     let temp = TempDir::new().expect("temp");
     let mut f = PolicyHarness::new(temp.path());
+    enable_test_role_tools(&mut f.h, &["self_info"]);
     let cid = f.ordinary();
     let first = f.request(&cid);
     f.admit(&first);

@@ -6029,6 +6029,7 @@ fn finished_response_stats_show_active_manipulator() {
 fn finished_response_stats_preserve_synchronous_successor() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
     let live = connect_test_tool(&mut h, "successor-stats");
     h.complete_subscription(
         &crate::test_connection_id("successor-stats"),
@@ -7676,6 +7677,7 @@ fn assert_post_tool_automatic_policy_crash_cut_repairs_owed_suffix_once(cut_name
     let (agent_id, transaction_id, records, cut);
     {
         let mut h = quiet_provider_harness(&state).expect("start");
+        enable_test_role_tools(&mut h, &["self_info"]);
         enable_remote_compaction_for_test_model(&mut h);
         let info = h
             .provider_runtime
@@ -8000,6 +8002,7 @@ fn disconnect_settles_each_committed_agent_before_unrelated_retry() {
 fn scoped_alias_keeps_internal_self_info_callable() {
     let td = TempDir::new().expect("directory");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_test_role_tools(&mut h, &["self_info"]);
     h.config.accepted_harness_settings.startup.codemode =
         path_tau_config_settings::Codemode::Disabled.into();
     let mut off_route = shared_test_tool_spec("other_self_info");

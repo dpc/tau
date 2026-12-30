@@ -1447,6 +1447,7 @@ fn output_length_reactive_descendant_tool_round_rearms_budget() {
 fn check_reactive_descendant(tool_round: bool, manual: bool, reopen: bool) {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
     enable_remote_compaction_for_test_model(&mut h);
     h.provider_runtime
         .model_info

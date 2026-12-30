@@ -7,12 +7,15 @@ fn setup_info(td: &TempDir) -> (Harness, AgentPromptCreated) {
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     enable_worker(&mut h, Codemode::ExecOnly);
     h.install_internal_tool_handlers(crate::worker_builtins::builtin_handlers());
-    h.config
-        .available_roles
-        .get_mut(&h.config.selected_role)
-        .expect("role")
-        .enable_tools
-        .push(ToolName::new("session_list"));
+    enable_test_role_tools(
+        &mut h,
+        &[
+            "session_list",
+            "self_info",
+            "agent_trace_summary",
+            "agent_trace_export",
+        ],
+    );
     let prompt = start_exec_prompt(&mut h, true);
     assert_exclusive_tools(&prompt, ["exec", "wait"]);
     (h, prompt)

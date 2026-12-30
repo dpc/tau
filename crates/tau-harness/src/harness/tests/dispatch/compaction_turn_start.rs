@@ -48,6 +48,7 @@ fn outer_turn_starting_is_lazy_after_normal_and_canceled_terminals() {
         for canceled in [false, true] {
             let td = TempDir::new().expect("tempdir");
             let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+            enable_test_role_tools(&mut h, &["self_info"]);
             enable_remote_compaction_for_test_model(&mut h);
             let cid = ensure_test_user_agent(&mut h);
             install_policy(&mut h, ContextPolicyPoint::OuterTurnStarting, None);
@@ -214,6 +215,7 @@ fn outer_turn_starting_preserves_prior_done_and_coalesces_safety() {
 fn outer_turn_starting_keeps_before_inference_safety_midturn() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
     enable_remote_compaction_for_test_model(&mut h);
     let cid = ensure_test_user_agent(&mut h);
     install_policy(&mut h, ContextPolicyPoint::OuterTurnStarting, None);

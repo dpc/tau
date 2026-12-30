@@ -131,7 +131,8 @@ requests cancellation of an owned call; it does not undo external operations.
 Background results, watches, and messages are separate channels; correlate
 them by IDs and explicit responses.
 
-For an actual future reminder rather than waiting on a tool, schedule
+If your role grants `timer`, use it for an actual future reminder rather than
+waiting on a tool. For example, schedule
 `timer({"action":"schedule","timer_id":"follow-up","delay_seconds":600,
 "message":"Check the external result"})`. For fixed recurrence, set
 `interval_seconds`; the first wake uses that interval unless you also set
