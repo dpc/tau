@@ -760,9 +760,9 @@ impl EventBus {
     /// unchanged so the caller can reuse its ownership. The builder runs at
     /// most once and only after selector and kind filtering find a candidate.
     /// Its result must be another event delivery with the same event name,
-    /// replay marker, and timestamp; otherwise nothing is delivered. Visibility
-    /// and the final target set are frozen against that constructed projection,
-    /// which is the exact frame delivered to eligible sinks.
+    /// replay marker, and timestamp; otherwise nothing is delivered. Protocol
+    /// compatibility and visibility are checked against the constructed
+    /// projection, which is the exact frame delivered to eligible sinks.
     pub fn publish_event_from_excluding_kinds_lazy_without_report<F>(
         &mut self,
         source_id: Option<&ConnectionId>,
@@ -788,7 +788,6 @@ impl EventBus {
             .iter()
             .filter(|(_, entry)| {
                 !excluded_kinds.contains(&entry.metadata.kind)
-                    && entry.can_decode_message(&admission_message)
                     && entry.subscriptions.matches(&admission_message)
             })
             .map(|(connection_id, _)| connection_id.clone())
@@ -811,9 +810,10 @@ impl EventBus {
         let eligible = candidates
             .into_iter()
             .filter(|connection_id| {
-                self.connections
-                    .get(connection_id)
-                    .is_some_and(|entry| entry.visibility_filter.allows(&routed))
+                self.connections.get(connection_id).is_some_and(|entry| {
+                    entry.can_decode_message(&routed.frame)
+                        && entry.visibility_filter.allows(&routed)
+                })
             })
             .collect::<Vec<_>>();
         if eligible.is_empty() {
@@ -973,9 +973,14 @@ impl EventBus {
     }
 
     fn allocate_connection_id(&mut self) -> ConnectionId {
-        self.next_connection_id += 1;
-        ConnectionId::parse(format!("conn-{}", self.next_connection_id))
-            .expect("generated connection id must satisfy the connection identifier grammar")
+        loop {
+            self.next_connection_id += 1;
+            let id = ConnectionId::parse(format!("conn-{}", self.next_connection_id))
+                .expect("generated connection id must satisfy the connection identifier grammar");
+            if !self.connections.contains_key(&id) {
+                return id;
+            }
+        }
     }
 }
 

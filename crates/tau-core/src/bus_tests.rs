@@ -67,6 +67,10 @@ impl ConnectionSink for ModelSink {
         self.shared_target
     }
 
+    fn retire(&mut self) {
+        self.trace.record(format!("retired:{}", self.label));
+    }
+
     fn send_shared(
         &mut self,
         _frame: RoutedFrame,
@@ -613,11 +617,27 @@ fn lazy_event_broadcast_rejects_mismatched_recorded_at() {
     assert!(trace.normalized().is_empty());
 }
 
+fn tool_started(storage: tau_proto::PreparedImageStorage) -> Event {
+    Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
+        call_id: tau_proto::ToolCallId::new("call"),
+        tool_name: tau_proto::ToolName::new("read_image"),
+        arguments: tau_proto::CborValue::Null,
+        agent_id: "agent".parse().expect("id"),
+        originator: Default::default(),
+        parent_call_id: None,
+        invocation_policy: tau_proto::ToolInvocationPolicy {
+            prepared_image_storage: storage,
+            ..Default::default()
+        },
+    })
+}
+
 /// A skewed UI still sees ordinary invocations but never receives a policy
 /// variant it cannot decode, on either a live subscription or directed replay.
 #[test]
 fn ui_tool_started_blob_policy_requires_matching_major_live_and_on_replay() {
-    use tau_proto::{PreparedImageStorage, ProtocolVersion, ToolInvocationPolicy};
+    use tau_proto::{PreparedImageStorage, ProtocolVersion};
 
     let mut bus = EventBus::new();
     let id = test_connection_id("ui");
@@ -655,19 +675,7 @@ fn ui_tool_started_blob_policy_requires_matching_major_live_and_on_replay() {
         ),
     ] {
         bus.set_protocol_version(&id, version);
-        let event = Event::ToolStarted(tau_proto::ToolStarted {
-            model_visible_name: None,
-            call_id: tau_proto::ToolCallId::new("call"),
-            tool_name: tau_proto::ToolName::new("read_image"),
-            arguments: tau_proto::CborValue::Null,
-            agent_id: "agent".parse().expect("id"),
-            originator: Default::default(),
-            parent_call_id: None,
-            invocation_policy: ToolInvocationPolicy {
-                prepared_image_storage: storage,
-                ..Default::default()
-            },
-        });
+        let event = tool_started(storage);
         let live = bus.publish(HarnessOutputMessage::deliver(event.clone()));
         let replay = bus
             .send_to(
@@ -678,5 +686,110 @@ fn ui_tool_started_blob_policy_requires_matching_major_live_and_on_replay() {
             .expect("replay");
         assert_eq!(live.delivered_to.contains(&id), delivered);
         assert_eq!(replay.delivered_to.contains(&id), delivered);
+    }
+}
+
+/// Lazy broadcasts must not admit an incompatible projection or reject a
+/// compatible one merely because the admission payload would decode
+/// differently.
+#[test]
+fn lazy_broadcast_checks_projected_tool_policy() {
+    use tau_proto::PreparedImageStorage::{Blob, Inline};
+
+    for (admission, projected, expected) in [(Inline, Blob, false), (Blob, Inline, true)] {
+        let mut bus = EventBus::new();
+        let trace = DeliveryTrace::default();
+        connect_model(
+            &mut bus,
+            &trace,
+            Default::default(),
+            ModelConnection {
+                label: "older-ui",
+                kind: ClientKind::Ui,
+                shared_target: None,
+                fail_call: false,
+                subscribed: false,
+                visible: true,
+            },
+        );
+        bus.set_protocol_version(
+            &test_connection_id("older-ui"),
+            tau_proto::ProtocolVersion::new(28, 5),
+        );
+        let deliver = |storage| HarnessOutputMessage::deliver(tool_started(storage));
+        bus.publish_event_from_excluding_kinds_lazy_without_report(
+            None,
+            deliver(admission),
+            &[],
+            || deliver(projected),
+        );
+        let deliveries = if expected {
+            &["direct:older-ui"][..]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            trace.normalized(),
+            deliveries,
+            "{admission:?} → {projected:?}"
+        );
+    }
+}
+
+/// Both generated-ID paths must leave a live explicit registration intact.
+/// Supplying that same ID explicitly still replaces and retires its sink.
+#[test]
+fn generated_ids_preserve_explicit_subscriber_until_explicit_replacement() {
+    for reserve in [false, true] {
+        let mut bus = EventBus::new();
+        let trace = DeliveryTrace::default();
+        let id = test_connection_id("conn-1");
+        let connection = |id, label: &str| {
+            Connection::new(
+                PendingConnectionMetadata {
+                    id,
+                    name: test_extension_name(label),
+                    kind: ClientKind::Ui,
+                    origin: ConnectionOrigin::InMemory,
+                },
+                Box::new(ModelSink {
+                    label: label.to_owned(),
+                    shared_target: None,
+                    admitted_consumers: Default::default(),
+                    fail_call: false,
+                    trace: trace.clone(),
+                }),
+            )
+        };
+        bus.connect(connection(Some(id.clone()), "original"));
+        bus.set_subscriptions(
+            &id,
+            Vec::new(),
+            vec![EventSelector::Exact(EventName::HARNESS_NOTICE)],
+        )
+        .expect("subscribe original");
+
+        let generated_id = if reserve {
+            let reserved = bus.reserve_connection_id();
+            bus.connect(connection(Some(reserved), "generated"))
+        } else {
+            bus.connect(connection(None, "generated"))
+        };
+        assert_ne!(generated_id, id, "reserve={reserve}");
+        bus.publish(notice());
+        assert_eq!(trace.normalized(), ["direct:original"]);
+
+        bus.connect(connection(Some(id.clone()), "replacement"));
+        bus.set_subscriptions(
+            &id,
+            Vec::new(),
+            vec![EventSelector::Exact(EventName::HARNESS_NOTICE)],
+        )
+        .expect("subscribe replacement");
+        bus.publish(notice());
+        assert_eq!(
+            trace.normalized(),
+            ["direct:original", "direct:replacement", "retired:original"],
+        );
     }
 }
