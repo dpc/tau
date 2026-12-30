@@ -266,18 +266,13 @@ impl InternalToolHandler for BuiltinTools {
             "agent.work-status",
             tau_proto::PromptPriority::new(0),
              "### Reporting work status\n\n\
-             Start substantive work with `working` once. \
-             {{#if capabilities.tools.exec_status}}\
-             If using `exec`, include \
-             {{#if capabilities.tools.exec_scheme}}`(wait ((import-tool \"functions\" \"status\") 'state \"working\" 'description \"Reviewing the change\"))`\
-             {{else}}`await tools.status(state='working', description='Reviewing the change')`{{/if}} \
-             in your first snippet, adapting the description. Otherwise use a commentary trailer. \
-             {{else}}Use a commentary trailer. {{/if}}\
-             Skip for very short tasks.\n\n\
+             Start substantive work with one `working` trailer; skip it for very short tasks. \
+             The trailer can be the only commentary alongside a tool call, without a separate status call.\n\n\
              `tau-status: <state> - <description>`\n\n\
-             Report only meaningful changes: `waiting` for an event, `blocked` for help, `working` when resuming, `done` only when work is complete. \
-             {{#if capabilities.tools.exec_status}}When already calling `exec`, prefer its `status` tool to a separate status message. {{/if}}\
-             Before yielding from `working`, report the actual transition. Otherwise, for updates needing no reply or change, end silently. Use short standalone descriptions and no trailing whitespace.",
+             Keep descriptions short, with no trailing whitespace. Don't narrate routine plans, steps, or expected test failures. \
+             Speak up for blockers, decisions, surprises, or updates the user asks for. End silently if no reply or status change is needed. \
+             Before yielding from `working`, report `waiting` for an event or `blocked` for help; report `working` again on resuming. \
+             If you reported `working`, put a `done` trailer on its own line at the end of your completed answer.",
         ))
     }
 

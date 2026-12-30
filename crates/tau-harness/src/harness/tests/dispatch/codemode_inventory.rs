@@ -312,7 +312,9 @@ fn scheme_prompt_uses_granted_shell_alias_and_status() {
             "missing Scheme example for {alias}"
         );
         assert!(text.contains(&format!("(run '{argument} ")));
-        assert!(text.contains(r#"(import-tool "functions" "status")"#));
+        assert!(text.contains("status: ("));
+        assert!(text.contains("The trailer can be the only commentary alongside a tool call"));
+        assert!(!text.contains(r#"(import-tool "functions" "status")"#));
         assert!(text.contains("request_attention: ("));
         assert!(text.contains("dir_lock: ("));
         assert!(!text.contains("Python") && !text.contains("tools.status("));
@@ -462,7 +464,11 @@ fn function_prompt_matches_mode_and_grants() {
             ("Use the `skill` tool", native),
             ("### Shell workdirs", native && !denied.contains(&"workdir")),
             ("`tau-status:", status),
-            ("await tools.status(", status && python),
+            (
+                "The trailer can be the only commentary alongside a tool call",
+                status,
+            ),
+            ("await tools.status(", false),
             (
                 "save the `update` future",
                 python && !denied.contains(&"dir_lock"),

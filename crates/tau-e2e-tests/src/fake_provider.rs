@@ -40,10 +40,7 @@ const STATUS_REMINDER: &str = "Reminder: if you’re doing sustained work, repor
 const WORKING_FINAL_STATUS_REMINDER: &str = "Your status is still working. Report waiting, blocked, or done. Your previous reply was not accepted as final; include the full intended answer in your next final reply, not just the status.";
 const ATTENTION_GUIDANCE: &str = "### Requesting user attention\n\n\
     When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.";
-const STATUS_GUIDANCE: &str = "### Reporting work status\n\n\
-    Start substantive work with `working` once. Use a commentary trailer. Skip for very short tasks.\n\n\
-    `tau-status: <state> - <description>`\n\n\
-    Report only meaningful changes: `waiting` for an event, `blocked` for help, `working` when resuming, `done` only when work is complete. Before yielding from `working`, report the actual transition. Otherwise, for updates needing no reply or change, end silently. Use short standalone descriptions and no trailing whitespace.";
+const STATUS_GUIDANCE: &str = "### Reporting work status";
 const STATUS_TASK: &str = "Exercise current status policy";
 const INVALID_WORKING_TRAILER: &str = "tau-status: working - bad\u{7}label";
 const WORKING_PROSE: &str = "Starting the status policy exercise.";

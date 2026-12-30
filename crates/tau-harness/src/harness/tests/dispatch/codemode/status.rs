@@ -148,10 +148,11 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
             );
             for guidance in [
                 "### Reporting work status",
-                "When already calling `exec`, prefer its `status` tool to a separate status message.",
-                "Before yielding from `working`, report the actual transition.",
-                "for updates needing no reply or change, end silently.",
-                "no trailing whitespace.",
+                "The trailer can be the only commentary alongside a tool call",
+                "Don't narrate routine plans, steps, or expected test failures.",
+                "End silently if no reply or status change is needed.",
+                "Before yielding from `working`, report `waiting`",
+                "put a `done` trailer on its own line",
             ] {
                 assert_eq!(
                     prompt.system_prompt.contains(guidance),
