@@ -3,13 +3,15 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use tau_e2e_tests::{DurableSnapshot, ScenarioActionV2, ScenarioLaneV2, ScenarioV2};
-use tau_proto::{Event, ToolCallId};
+use tau_e2e_tests::{
+    DurableSessionSnapshot, DurableSnapshot, ScenarioActionV2, ScenarioLaneV2, ScenarioV2,
+};
+use tau_proto::{AgentId, ContextItem, Event, ToolCallId};
 
 use super::{
-    DEADLINE, DUMMY_ROLE, FAKE_PROVIDER, GateFixture, PtyArtifacts, PtyProcess, SideObserver,
-    assert_durable_tool, assert_exact_ready_set, assert_tool_admission, discover_daemon,
-    provider_finished_contains, unique_tool_row, wait_extensions, wait_for_agent,
+    DEADLINE, DUMMY_ROLE, DUMMY_TOOL, FAKE_PROVIDER, GateFixture, PtyArtifacts, PtyProcess,
+    SideObserver, assert_durable_tool, assert_exact_ready_set, assert_tool_admission,
+    discover_daemon, provider_finished_contains, unique_tool_row, wait_extensions, wait_for_agent,
     wait_for_dummy_role_selection, wait_for_terminal_turn,
 };
 
@@ -78,11 +80,13 @@ fn attach_during_dummy_round_preserves_pending_and_terminal_parity()
                             == Some("hold_until_success_release ready")
             )
     })?;
-    let pending_snapshot =
-        wait_for_durable_snapshot(&fixture, &session_id, deadline, |snapshot| {
-            pending_durable_counts(snapshot, &ids.call_id) == (1, 0)
-        })?;
-    assert_pending_durable(&pending_snapshot, &ids.call_id)?;
+    let state = fixture.tau_state();
+    let pending_snapshot = wait_for_durable_snapshot(
+        deadline,
+        || DurableSessionSnapshot::load(&state, &session_id),
+        |snapshot| assert_pending_durable(snapshot, &agent_id, &ids.call_id).is_ok(),
+    )?;
+    assert_pending_durable(&pending_snapshot, &agent_id, &ids.call_id)?;
 
     let attached = PtyProcess::spawn(
         fixture.attach_command(session_id.as_str()),
@@ -92,13 +96,13 @@ fn attach_during_dummy_round_preserves_pending_and_terminal_parity()
             fixture.artifact_path("attach-tool-pending-second.normalized.txt"),
         )),
     )?;
-    let original_pending = original.wait_for("restart_test_dummy", deadline)?;
-    let attached_pending = attached.wait_for("restart_test_dummy", deadline)?;
-    let original_pending_row = unique_tool_row(&original_pending)?.to_owned();
-    let attached_pending_row = unique_tool_row(&attached_pending)?.to_owned();
+    let original_pending = wait_for_pending_row(&original, deadline)?;
+    let attached_pending = wait_for_pending_row(&attached, deadline)?;
+    let original_pending_row = unique_tool_row(&original_pending)?;
+    let attached_pending_row = unique_tool_row(&attached_pending)?;
     assert_eq!(
-        normalized_tool_row(&original_pending_row),
-        normalized_tool_row(&attached_pending_row)
+        normalized_tool_row(original_pending_row),
+        normalized_tool_row(attached_pending_row)
     );
     assert!(!original_pending_row.contains("ok"));
 
@@ -123,6 +127,17 @@ fn attach_during_dummy_round_preserves_pending_and_terminal_parity()
 
     assert_round_facts(&fixture, &observer, &session_id, &agent_id, &ids, deadline)?;
     finish_pair(fixture, observer, attached, original, &session_id)
+}
+
+/// Waits for the unique dummy row to show a pending status chip.
+fn wait_for_pending_row(
+    pty: &PtyProcess,
+    deadline: Instant,
+) -> Result<String, Box<dyn std::error::Error>> {
+    pty.wait_for_matching("unique pending dummy tool row", deadline, |frame| {
+        unique_tool_row(frame)
+            .is_ok_and(|row| row.split_whitespace().any(|token| token == "pending"))
+    })
 }
 
 /// Removes only the volatile whole-second duration chip from an otherwise exact
@@ -226,59 +241,69 @@ fn start_tool_round(
     Ok((original, observer, session_id, agent_id, deadline))
 }
 
-/// Proves the durable pending cut contains the call but no result or provider
-/// continuation before the external release.
+/// Requires one durable provider call and one restore-journal admission, but
+/// no canonical tool result before the external release.
 fn assert_pending_durable(
-    snapshot: &DurableSnapshot,
+    snapshot: &DurableSessionSnapshot,
+    agent_id: &AgentId,
     call_id: &ToolCallId,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (calls, results) = pending_durable_counts(snapshot, call_id);
-    if (calls, results) != (1, 0) {
-        return Err(
-            format!("unexpected durable pending cut: calls={calls}, results={results}").into(),
-        );
-    }
-    Ok(())
-}
-
-/// Counts the exact durable provider call and result at the pending cut.
-fn pending_durable_counts(snapshot: &DurableSnapshot, call_id: &ToolCallId) -> (usize, usize) {
-    let calls = snapshot
+    let events = snapshot
         .agent_events
+        .get(agent_id)
+        .ok_or_else(|| format!("missing durable journal for pending tool owner {agent_id}"))?;
+    let calls = events
         .iter()
-        .filter(|record| {
-            matches!(&record.event, Event::ProviderResponseFinished(finished)
-            if finished.output_items.iter().any(|item| {
-                matches!(item, tau_proto::ContextItem::ToolCall(call)
-                    if &call.call_id == call_id)
-            }))
+        .filter_map(|record| match &record.event {
+            Event::ProviderResponseFinished(finished) => Some(&finished.output_items),
+            _ => None,
+        })
+        .flatten()
+        .filter(|item| {
+            matches!(item, ContextItem::ToolCall(call)
+                if &call.call_id == call_id && call.name.as_str() == DUMMY_TOOL)
         })
         .count();
-    let results = snapshot
-        .agent_events
+    let requests = snapshot
+        .restore_events
+        .iter()
+        .filter(|record| {
+            matches!(&record.event, Event::ToolRequest(request)
+                if &request.agent_id == agent_id
+                    && &request.call_id == call_id
+                    && request.tool_name.as_str() == DUMMY_TOOL)
+        })
+        .count();
+    let results = events
         .iter()
         .filter(|record| {
             matches!(&record.event, Event::ProviderToolResult(result)
                 if &result.call_id == call_id)
         })
         .count();
-    (calls, results)
+    if (calls, requests, results) != (1, 1, 0) {
+        return Err(format!(
+            "unexpected durable pending cut for {call_id}: \
+             calls={calls}, requests={requests}, results={results}"
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// Polls the bounded semantic snapshot until the expected durable cut appears.
 ///
 /// On deadline this returns the last complete snapshot so the caller's exact
 /// content assertion reports the missing or duplicate facts.
-fn wait_for_durable_snapshot(
-    fixture: &GateFixture,
-    session_id: &tau_proto::SessionId,
+fn wait_for_durable_snapshot<T>(
     deadline: Instant,
-    ready: impl Fn(&DurableSnapshot) -> bool,
-) -> Result<DurableSnapshot, Box<dyn std::error::Error>> {
+    load: impl Fn() -> Result<T, Box<dyn std::error::Error>>,
+    ready: impl Fn(&T) -> bool,
+) -> Result<T, Box<dyn std::error::Error>> {
     let mut last_snapshot = None;
     let mut last_error = None;
     loop {
-        match DurableSnapshot::load(&fixture.tau_state(), session_id) {
+        match load() {
             Ok(snapshot) if ready(&snapshot) => return Ok(snapshot),
             Ok(snapshot) => last_snapshot = Some(snapshot),
             Err(error) => last_error = Some(error),
@@ -299,7 +324,7 @@ fn wait_for_durable_snapshot(
 }
 
 /// Checks exact typed live facts, durable result sequence, extension readiness,
-/// and the provider's two-action trace.
+/// and exactly two provider dispatches and matched actions.
 fn assert_round_facts(
     fixture: &GateFixture,
     observer: &SideObserver,
@@ -310,10 +335,26 @@ fn assert_round_facts(
 ) -> Result<(), Box<dyn std::error::Error>> {
     assert_exact_ready_set(&observer.events)?;
     assert_tool_admission(&observer.events, agent_id, &ids.call_id, false)?;
-    let snapshot = wait_for_durable_snapshot(fixture, session_id, deadline, |snapshot| {
-        assert_durable_tool(snapshot, &ids.prompt, &ids.call_id, &ids.completion).is_ok()
-    })?;
+    let state = fixture.tau_state();
+    let snapshot = wait_for_durable_snapshot(
+        deadline,
+        || DurableSnapshot::load(&state, session_id),
+        |snapshot| {
+            assert_durable_tool(snapshot, &ids.prompt, &ids.call_id, &ids.completion).is_ok()
+        },
+    )?;
     assert_durable_tool(&snapshot, &ids.prompt, &ids.call_id, &ids.completion)?;
+    // A request rejected by the exhausted fake-provider lane leaves no match
+    // in the trace, but still has a durable dispatch checkpoint.
+    assert_eq!(
+        snapshot
+            .agent_events
+            .iter()
+            .filter(|record| matches!(&record.event, Event::AgentInferenceDispatchStarted(_)))
+            .count(),
+        2,
+        "expected only the initial provider dispatch and the tool continuation"
+    );
     let completions = observer
         .events
         .iter()

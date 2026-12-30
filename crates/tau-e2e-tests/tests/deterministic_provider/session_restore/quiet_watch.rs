@@ -141,8 +141,6 @@ fn waiting_coordinator_yields_quietly_on_routine_watch_update()
     observer.wait_for_agent_idle_after(&main, before_completion)?;
     disconnect_ui(&mut observer.peer)?;
     daemon.finish()?;
-    fixture.assert_consumed()?;
-
     let snapshot = DurableSessionSnapshot::load(fixture.harness_state_dir(), &SESSION.parse()?)?;
     let main_events = &snapshot.agent_events[&main];
     let watched_responses = main_events
@@ -170,5 +168,6 @@ fn waiting_coordinator_yields_quietly_on_routine_watch_update()
         .map(|status| status.work_status.phase())
         .collect::<Vec<_>>();
     assert_eq!(status_reports, [AgentWorkStatusPhase::Waiting]);
+    fixture.assert_consumed()?;
     Ok(())
 }
