@@ -24,7 +24,7 @@ not arguments, shell syntax, secrets, or extension config.
 
 ## Request pacing
 
-Use `min_turn_time_ms` to set how long each live agent must wait between a provider response and its next request. The default is 1000 milliseconds (1 second). Set it to `0` to disable the wait. Each agent sends its first request immediately. On ordinary turns, the agent includes eligible inputs that arrive during the wait, including zero-delay messages, in its next request. New inputs do not extend the wait.
+Use `min_turn_time_ms` to set the minimum time each live agent waits between a provider response and its next request. The default is 300 ms to reduce partial prompt-cache misses seen in production on Codex after fast follow-up requests. Our rough recollection is that some requests followed the previous response by about 200 ms. That figure is not a measured threshold, and the wait does not guarantee a cache hit. Set `min_turn_time_ms` to `0` to disable the wait. Each agent sends its first request immediately. On ordinary turns, the agent includes eligible inputs that arrive during the wait, including zero-delay messages, in its next request. New inputs do not extend the wait.
 
 ## Files and retention
 
