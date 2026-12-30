@@ -8,24 +8,17 @@ use super::*;
 use crate::decoded_event::{reset_test_counts, test_counts};
 
 /// Borrowed WebSocket lowering must preserve the exact bytes produced by the
-/// former typed-body-to-`Value` transformation, including member order,
-/// Unicode, cache controls, tools, and omission of the SSE-only stream flag.
+/// former typed-body-to-`Value` transformation for ordinary input, including
+/// member order, Unicode, cache controls, tools, and omission of the SSE-only
+/// stream flag. Opaque input bytes are tested against the actual socket frame.
 #[test]
 fn borrowed_request_envelope_matches_value_reference_bytes() {
     let mut body = RequestBody {
         model: "模型-🦀".to_owned(),
-        input: vec![
-            super::super::ResponsesInputItem::Json(serde_json::json!({
-                "role": "user",
-                "content": [{"type": "input_text", "text": "héllo"}],
-            })),
-            super::super::ResponsesInputItem::Raw(
-                serde_json::value::RawValue::from_string(
-                    r#"{"type":"reasoning","summary":[]}"#.to_owned(),
-                )
-                .expect("raw fixture"),
-            ),
-        ],
+        input: vec![super::super::ResponsesInputItem::Json(serde_json::json!({
+            "role": "user",
+            "content": [{"type": "input_text", "text": "héllo"}],
+        }))],
         stream: true,
         reasoning: super::super::Reasoning {
             effort: Some("high"),
@@ -49,8 +42,7 @@ fn borrowed_request_envelope_matches_value_reference_bytes() {
             Value::String("response.create".to_owned()),
         );
         assert_eq!(
-            serde_json::to_vec(&WebSocketRequestBody::try_from(body).expect("borrowed envelope"),)
-                .expect("borrowed envelope JSON"),
+            serde_json::to_vec(&WebSocketRequestBody::new(body)).expect("borrowed envelope JSON"),
             serde_json::to_vec(&reference).expect("reference envelope"),
         );
     };
@@ -330,6 +322,15 @@ fn websocket_preparser_decodes_event_once() {
         Ok(DecodedWebSocketEvent::Apply(_))
     ));
     assert_eq!(test_counts(), (1, 0));
+
+    reset_test_counts();
+    let item = r#"{ "type": "reasoning", "summary": [], "id": "rs_done" }"#;
+    let raw = format!(r#"{{"type":"response.output_item.done","output_index":0,"item":{item}}}"#);
+    let Ok(DecodedWebSocketEvent::Apply(event)) = decode_websocket_event(&raw) else {
+        panic!("completed output item must reach assembly");
+    };
+    assert_eq!(test_counts(), (1, 1));
+    assert_eq!(event.raw_item(), Some(item));
 }
 
 /// The WebSocket pre-parser must bypass only the exact nested max-output

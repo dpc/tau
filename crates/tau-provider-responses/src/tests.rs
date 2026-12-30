@@ -3227,6 +3227,7 @@ fn sse_capture_cancellation_skips_final_dispatch_observation() {
 #[test]
 #[allow(clippy::result_large_err)]
 fn websocket_attempt_uses_response_create_protocol() {
+    const RAW_REPLAY: &str = r#"{ "type": "reasoning", "summary": [], "id": "rs_replay", "encrypted_content": "sealed-replay" }"#;
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind WebSocket server");
     let address = listener.local_addr().expect("WebSocket server address");
     let server = std::thread::spawn(move || {
@@ -3262,6 +3263,10 @@ fn websocket_attempt_uses_response_create_protocol() {
             "explicit"
         );
         assert!(envelope.get("previous_response_id").is_none());
+        assert!(
+            text.as_str().contains(RAW_REPLAY),
+            "opaque reasoning must reach the socket byte for byte"
+        );
         assert_eq!(
             request_path.lock().expect("path lock").as_str(),
             "/responses"
@@ -3279,8 +3284,23 @@ fn websocket_attempt_uses_response_create_protocol() {
         true,
         Arc::new(move |capture| captured.lock().expect("capture lock").push(capture)),
     );
+    let mut prompt = cache_prefix_prompt();
+    prompt
+        .context
+        .blocks
+        .push(tau_proto::ContextBlock::AssistantResponse(
+            tau_proto::AssistantResponseBlock {
+                provider_response_id: None,
+                backend: None,
+                output_items: vec![ContextItem::Reasoning(
+                    tau_proto::OpaqueProviderItem::from_raw_json(RAW_REPLAY)
+                        .expect("valid reasoning replay item"),
+                )],
+                usage: None,
+            },
+        ));
     let outcome = run_attempt_with_capture(
-        &cache_prefix_prompt(),
+        &prompt,
         &AttemptConfig {
             base_url: format!("http://{address}"),
             api_key: "test-key".to_owned(),
@@ -3320,6 +3340,9 @@ fn websocket_attempt_uses_response_create_protocol() {
     let request: Value = serde_json::from_slice(captures[0].json()).expect("request capture");
     assert_eq!(request["body"]["type"], "response.create");
     assert!(request["body"].get("stream").is_none());
+    // Debug capture keeps its existing parsed, sanitized JSON representation.
+    let replay: Value = serde_json::from_str(RAW_REPLAY).expect("replay JSON");
+    assert_eq!(request["body"]["input"][1], replay);
     assert_eq!(
         captures[1].class(),
         ProviderDebugCaptureClass::WebsocketResponse

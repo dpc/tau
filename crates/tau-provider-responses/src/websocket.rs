@@ -16,8 +16,8 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use super::decoded_event::DecodedEvent;
 use super::{
     AttemptConfig, AttemptModel, AttemptProgress, AttemptUpdate, CANCELLATION_POLL_INTERVAL,
-    DebugCapture, Error, MAX_EVENT_BYTES, MAX_RESPONSE_BYTES, RequestBody, State, deadlines,
-    read_capped_error_body,
+    DebugCapture, Error, MAX_EVENT_BYTES, MAX_RESPONSE_BYTES, RequestBody, ResponsesInputItem,
+    State, deadlines, read_capped_error_body,
 };
 
 /// One semantically decoded WebSocket event after legacy error precedence.
@@ -30,8 +30,9 @@ enum DecodedWebSocketEvent<'a> {
 
 /// Borrowed WebSocket `response.create` envelope.
 ///
-/// Field order matches the former `RequestBody -> Value` transformation so
-/// request bytes and debug captures remain stable.
+/// Envelope member order matches the former `RequestBody -> Value`
+/// transformation. Input items serialize directly, keeping admitted opaque JSON
+/// byte for byte.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum WebSocketRequestBody<'a> {
@@ -45,8 +46,6 @@ enum WebSocketRequestBody<'a> {
 struct WebSocketRequestInsertionOrder<'a> {
     /// Original typed body borrowed for member serialization.
     body: &'a RequestBody,
-    /// Complete typed transcript.
-    input: Vec<WebSocketInputItem<'a>>,
 }
 
 impl Serialize for WebSocketRequestInsertionOrder<'_> {
@@ -59,7 +58,7 @@ impl Serialize for WebSocketRequestInsertionOrder<'_> {
         let body = self.body;
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("model", &body.model)?;
-        map.serialize_entry("input", &self.input)?;
+        map.serialize_entry("input", &body.input)?;
 
         // `Value::as_object_mut().remove("stream")` uses swap removal when
         // serde_json preserves insertion order, moving the final present
@@ -138,7 +137,7 @@ where
 #[derive(Serialize)]
 struct WebSocketRequestSortedOrder<'a> {
     /// Complete typed transcript.
-    input: Vec<WebSocketInputItem<'a>>,
+    input: &'a [ResponsesInputItem],
     /// Optional provider instructions.
     #[serde(skip_serializing_if = "Option::is_none")]
     instructions: &'a Option<String>,
@@ -166,46 +165,18 @@ struct WebSocketRequestSortedOrder<'a> {
     ty: &'static str,
 }
 
-/// One WebSocket input item preserving the former `Value` canonicalization.
-#[derive(Serialize)]
-#[serde(untagged)]
-enum WebSocketInputItem<'a> {
-    /// Parsed raw replay item; `Value` retains the former object-key order.
-    Raw(Value),
-    /// Borrowed Tau-constructed JSON item.
-    Json(&'a Value),
-}
-
 impl<'a> WebSocketRequestBody<'a> {
-    /// Builds a borrowed envelope, parsing only opaque raw replay items that
-    /// the former whole-request `Value` conversion canonicalized.
-    fn try_from(body: &'a RequestBody) -> serde_json::Result<Self> {
-        let input = body
-            .input
-            .iter()
-            .map(|item| match item {
-                super::ResponsesInputItem::Raw(raw) => {
-                    serde_json::from_str(raw.get()).map(WebSocketInputItem::Raw)
-                }
-                super::ResponsesInputItem::Json(value)
-                | super::ResponsesInputItem::TauStandaloneOutput(value)
-                | super::ResponsesInputItem::TauInputMessage(value) => {
-                    Ok(WebSocketInputItem::Json(value))
-                }
-            })
-            .collect::<serde_json::Result<Vec<_>>>()?;
+    /// Builds a borrowed envelope without reinterpreting validated raw input.
+    fn new(body: &'a RequestBody) -> Self {
         let mut ordering_probe = serde_json::Map::new();
         ordering_probe.insert("z".to_owned(), Value::Null);
         ordering_probe.insert("a".to_owned(), Value::Null);
         let preserves_insertion = ordering_probe.keys().next().is_some_and(|key| key == "z");
         if preserves_insertion {
-            return Ok(Self::Insertion(WebSocketRequestInsertionOrder {
-                body,
-                input,
-            }));
+            return Self::Insertion(WebSocketRequestInsertionOrder { body });
         }
-        Ok(Self::Sorted(WebSocketRequestSortedOrder {
-            input,
+        Self::Sorted(WebSocketRequestSortedOrder {
+            input: &body.input,
             instructions: &body.instructions,
             max_output_tokens: &body.max_output_tokens,
             model: &body.model,
@@ -215,7 +186,7 @@ impl<'a> WebSocketRequestBody<'a> {
             tool_choice: &body.tool_choice,
             tools: &body.tools,
             ty: "response.create",
-        }))
+        })
     }
 }
 
@@ -380,8 +351,7 @@ pub(super) async fn stream(
     if let Some(trace) = private_trace.as_mut() {
         trace.connect_upgrade_closed();
     }
-    let envelope = WebSocketRequestBody::try_from(body)
-        .map_err(|_| (Error::Json, State::default().progress()))?;
+    let envelope = WebSocketRequestBody::new(body);
     let serialization_started = private_trace::started(private_trace);
     let serialized =
         serde_json::to_string(&envelope).map_err(|_| (Error::Json, State::default().progress()))?;
