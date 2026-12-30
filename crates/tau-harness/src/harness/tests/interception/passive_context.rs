@@ -63,16 +63,52 @@ fn passive_context_publication_failures_are_not_execution_retries() {
     }
 }
 
-/// Interceptors cannot forge canonical publisher, target, or output, and
-/// configured peers cannot bypass the generic request's attribution.
+/// A configured peer cannot bypass request attribution by emitting a canonical
+/// fact.
 #[test]
-fn passive_context_canonical_output_is_immutable_and_harness_owned() {
+fn passive_context_canonical_output_is_harness_owned() {
     let tmp = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
     let cid = ensure_test_user_agent(&mut h);
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
     connect_ready_configured_extension(&mut h, "writer", "writer", tau_proto::ClientKind::Core);
-    connect_test_tool(&mut h, "passive-interceptor");
+    let operation_id = "peer-canonical-append";
+    h.handle_extension_event(
+        "writer",
+        TestProtocolItem::Event(Event::AgentPassiveContextAppended(
+            tau_proto::AgentPassiveContextAppended {
+                kind: tau_proto::PassiveContextKind::ExtensionOutput,
+                inference_activation: false,
+                session_id: h.session_runtime.current_session_id.clone(),
+                agent_id: agent_id.clone(),
+                publisher: "writer".parse().expect("publisher"),
+                operation_id: operation_id.to_owned(),
+                text: "unsolicited canonical output".to_owned(),
+                body_identity: None,
+            },
+        )),
+    )
+    .expect("reject peer fact");
+    let is_peer_append = |event: &Event| matches!(event, Event::AgentPassiveContextAppended(fact) if fact.operation_id == operation_id);
+    assert!(!event_log_events(&h).iter().any(is_peer_append));
+    let history = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent_id.as_str())
+        .expect("accepted agent history");
+    assert!(!history.iter().any(|record| is_peer_append(&record.event)));
+    h.shutdown().expect("shutdown");
+}
+
+/// An interceptor sees the genuine canonical append but cannot rewrite it.
+#[test]
+fn passive_context_canonical_output_is_immutable() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    connect_ready_configured_extension(&mut h, "writer", "writer", tau_proto::ClientKind::Core);
+    let interceptor = connect_test_tool(&mut h, "passive-interceptor");
     h.handle_extension_event(
         "passive-interceptor",
         TestProtocolItem::Message(TestMessage::Intercept(Intercept {
@@ -95,18 +131,20 @@ fn passive_context_canonical_output_is_immutable_and_harness_owned() {
         }),
     )
     .expect("request");
+    let (Event::AgentPassiveContextAppended(original), _) = intercepted_payload(&interceptor)
+    else {
+        panic!("expected canonical append interception");
+    };
+    assert_eq!(original.publisher.as_str(), "writer");
+    assert_eq!(original.agent_id, agent_id);
+    assert_eq!(original.operation_id, "immutable-1");
+    assert!(original.text.contains("original output"));
     let forged = Event::AgentPassiveContextAppended(tau_proto::AgentPassiveContextAppended {
-        kind: tau_proto::PassiveContextKind::ExtensionOutput,
-        inference_activation: false,
-        session_id: h.session_runtime.current_session_id.clone(),
-        agent_id,
         publisher: "pretend".parse().expect("publisher"),
         operation_id: "forged".to_owned(),
         text: "forged output".to_owned(),
-        body_identity: None,
+        ..original.clone()
     });
-    h.handle_extension_event_inner(&crate::test_connection_id("writer"), forged.clone())
-        .expect("forbidden peer fact");
     h.handle_extension_event(
         "passive-interceptor",
         TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
@@ -114,14 +152,14 @@ fn passive_context_canonical_output_is_immutable_and_harness_owned() {
         })),
     )
     .expect("replace");
-    let events = event_log_events(&h);
-    assert!(events.iter().any(|event| matches!(
-        event, Event::AgentPassiveContextAppended(appended)
-            if appended.publisher.as_str() == "writer" && appended.text.contains("original output")
-    )));
-    assert!(!events.iter().any(|event| matches!(
-        event, Event::AgentPassiveContextAppended(appended) if appended.text == "forged output"
-    )));
+    let committed = event_log_events(&h)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::AgentPassiveContextAppended(fact) => Some(fact),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(committed, [original]);
     h.shutdown().expect("shutdown");
 }
 
@@ -199,6 +237,8 @@ fn passive_context_interception_preserves_request_identity_and_privacy() {
         "private-passive-agent",
         "private-passive-session",
         "private-passive-operation",
+        "private-passive-kind",
+        "private-passive-activation",
         "private-passive-body",
     ];
     for operation_id in operation_ids {
@@ -217,6 +257,10 @@ fn passive_context_interception_preserves_request_identity_and_privacy() {
             "private-passive-operation" => {
                 replacement.operation_id = "private-passive-rewritten-id".to_owned();
             }
+            "private-passive-kind" => {
+                replacement.kind = tau_proto::PassiveContextKind::UserCommandOutput;
+            }
+            "private-passive-activation" => replacement.inference_activation = true,
             "private-passive-body" => replacement.body = edited_body.to_owned(),
             _ => unreachable!(),
         }
@@ -261,6 +305,8 @@ fn passive_context_interception_preserves_request_identity_and_privacy() {
         assert_eq!(fact.session_id, session_id);
         assert_eq!(fact.agent_id, ephemeral);
         assert_eq!(fact.publisher.as_str(), "publisher");
+        assert_eq!(fact.kind, tau_proto::PassiveContextKind::ExtensionOutput);
+        assert!(!fact.inference_activation, "{fact:?}");
         let expected_body = if fact.operation_id == "private-passive-body" {
             edited_body
         } else {
@@ -302,6 +348,10 @@ fn passive_context_interception_preserves_request_identity_and_privacy() {
     assert!(!debug.contains("private-passive-"));
 
     h.shutdown().expect("shutdown");
+    assert!(
+        !tmp.path().join("agents").join(ephemeral.as_str()).exists(),
+        "ephemeral agent must not create an agent directory"
+    );
     let durable_journal = tau_core::AgentStore::open(tmp.path().join("agents"))
         .expect("cold agent store")
         .snapshot_agent_events_for_test(durable.as_str())

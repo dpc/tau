@@ -367,14 +367,31 @@ fn retry_worker_notice_after_assignment_and_restart() {
     let mut h =
         quiet_provider_harness_with_start_reason(dir.path(), tau_proto::SessionStartReason::Resume)
             .expect("resume session");
+    assert!(
+        !h.session_runtime
+            .agent_store
+            .agent(worker.as_str())
+            .expect("loaded worker after resume")
+            .has_route_notice(generation)
+    );
+    let history = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(worker.as_str())
+        .expect("worker records after resume");
+    assert!(!history.iter().any(|record| matches!(
+        &record.event,
+        Event::AgentMessageReceived(message)
+            if message.kind == tau_proto::AgentMessageKind::RouteAssignment(generation)
+    )));
     for _ in 0..2 {
         control(
             &mut h,
             &main,
             serde_json::json!({"operation":"notify","generation":generation}),
         );
+        assert_worker_receipt(&h, &worker, &main, generation, channel.locator.as_str());
     }
-    assert_worker_receipt(&h, &worker, &main, generation, channel.locator.as_str());
     h.shutdown().expect("shutdown");
 }
 

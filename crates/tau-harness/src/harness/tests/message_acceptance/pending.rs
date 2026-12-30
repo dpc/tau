@@ -1,6 +1,6 @@
 //! Current scheduler ownership through the configured bridge protocol.
 
-use tau_proto::{MessagePendingOutcome as Pending, MessagePendingRequest};
+use tau_proto::{MessagePendingOutcome as Pending, MessagePendingRequest, QueuedContextItem};
 
 use super::*;
 use crate::agent::PendingCancel;
@@ -23,12 +23,11 @@ fn ui_stats(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
 
 /// Checks delivered UI state against current scheduler ownership, not just an
 /// intermediate snapshot that a subscriber may never receive.
-fn assert_ui_queue(
+fn ui_queue(
     h: &Harness,
     frames: &Arc<Mutex<Vec<RoutedFrame>>>,
     target: &AgentId,
-    expected: &[&str],
-) {
+) -> Option<Vec<QueuedContextItem>> {
     let cid = &h.agent_runtime.agent_registry.agent_routes[target];
     let current = h.agent_stats_snapshot(cid).expect("loaded snapshot");
     let delivered = frames
@@ -44,12 +43,21 @@ fn assert_ui_queue(
         })
         .expect("delivered UI snapshot");
     assert_eq!(delivered.queued_context_items, current.queued_context_items);
-    let mut actual = current
-        .queued_context_items
+    current.queued_context_items
+}
+
+/// Checks the publisher and IDs of all external messages in the UI queue.
+fn assert_ui_queue(
+    h: &Harness,
+    frames: &Arc<Mutex<Vec<RoutedFrame>>>,
+    target: &AgentId,
+    expected: &[&str],
+) {
+    let mut actual = ui_queue(h, frames, target)
         .expect("authoritative scheduler")
         .into_iter()
         .filter_map(|item| match item {
-            tau_proto::QueuedContextItem::ExternalMessage {
+            QueuedContextItem::ExternalMessage {
                 publisher,
                 message_id,
             } => {
@@ -70,25 +78,31 @@ fn query(
     source: &str,
     target: &AgentId,
 ) -> Pending {
+    let start = frames.lock().expect("frames").len();
+    let request_id = format!("snapshot-{start}");
     h.handle_extension_message(
         &crate::test_connection_id(source),
         HarnessInputMessage::MessagePendingRequest(MessagePendingRequest {
-            request_id: "snapshot".to_owned(),
+            request_id: request_id.clone(),
             session_id: h.session_runtime.current_session_id.clone(),
             agent_id: target.clone(),
         }),
     )
     .expect("query ingress");
-    frames
-        .lock()
-        .expect("frames")
+    let frames = frames.lock().expect("frames");
+    let mut replies = frames[start..]
         .iter()
-        .rev()
-        .find_map(|frame| match &frame.frame {
-            HarnessOutputMessage::MessagePendingResult(result) => Some(result.outcome.clone()),
+        .filter_map(|frame| match &frame.frame {
+            HarnessOutputMessage::MessagePendingResult(result)
+                if result.request_id == request_id =>
+            {
+                Some(result.outcome.clone())
+            }
             _ => None,
-        })
-        .expect("directed snapshot")
+        });
+    let outcome = replies.next().expect("fresh directed snapshot");
+    assert!(replies.next().is_none(), "duplicate reply for {request_id}");
+    outcome
 }
 
 /// Build the expected stable ID set without implying provider consumption.
@@ -135,19 +149,15 @@ fn queued_context_snapshot_tracks_received_agent_message() {
         }),
     );
     assert_eq!(
-        h.agent_stats_snapshot(&cid)
-            .expect("stats")
-            .queued_context_items,
-        Some(vec![tau_proto::QueuedContextItem::AgentMessage {
-            message_id
-        }])
+        ui_queue(&h, &ui, &target),
+        Some(vec![QueuedContextItem::AgentMessage { message_id }])
     );
     let head = h.agent_runtime.agent_registry.agents[&cid]
         .identity
         .head
         .expect("message head");
     h.acknowledge_message_wakes_through(&cid, tau_proto::AgentHead::Node(head));
-    assert_ui_queue(&h, &ui, &target, &[]);
+    assert_eq!(ui_queue(&h, &ui, &target), Some(vec![]));
     assert_eq!(
         event_log_count(&h, |event| matches!(event, Event::AgentPromptCreated(_))),
         0
