@@ -563,6 +563,62 @@ fn pty_job_control_restore_child() {
         || nix::unistd::tcgetpgrp(std::io::stdin().as_fd()),
     )
     .expect("already-restored Tau foreground group is confirmed");
+
+    for captured in [false, true] {
+        for (script, success) in [
+            ("kill -TSTP 0", true),
+            ("kill -STOP 0", false),
+            ("for i in 1 2 3 4; do kill -TSTP 0; done", false),
+        ] {
+            check_stopped_pty_action(captured, script, success);
+            assert_eq!(
+                nix::unistd::tcgetpgrp(std::io::stdin().as_fd()).expect("restored after stop"),
+                tau_pgid
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_stopped_pty_action(captured: bool, script: &str, success: bool) {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    // Gate the stop on completed foreground transfer, including the initial
+    // SIGCONT that covers an early tty read before tcsetpgrp.
+    let (gate, mut release) = UnixStream::pair().expect("action gate");
+    let mut command = path_std_process::Command::new("sh");
+    command.stdin(OwnedFd::from(gate)).args([
+        "-c",
+        &format!("read -r ready || exit 1; {script}; printf resumed"),
+    ]);
+    let go = || {
+        release
+            .write_all(b"go\n")
+            .map_err(|error| error.to_string())
+    };
+    let ownership = ProcessOwnership::ForegroundProcessGroup;
+    let result = if captured {
+        command.stdout(path_std_process::Stdio::piped());
+        run_with_bounded_stdout_after_spawn(&mut command, None, 128, None, ownership, go).map(
+            |output| {
+                assert_eq!(output.stdout, b"resumed");
+                output.status
+            },
+        )
+    } else {
+        run_with_inherited_stdio_after_spawn(&mut command, ownership, go)
+            .map(|output| output.status)
+    };
+    if success {
+        assert!(result.expect("resume stopped action").success());
+    } else {
+        let error = result.expect_err("unsafe or repeated stop must abort");
+        assert!(
+            matches!(error, BoundedCommandError::Command(ref message) if message.contains("command stopped")),
+            "{error:?}"
+        );
+    }
 }
 
 /// Checked restoration preserves successful, nonzero, and waiter-error child

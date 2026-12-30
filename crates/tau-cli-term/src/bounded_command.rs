@@ -376,7 +376,7 @@ impl BoundedStdoutRun {
             StdinWriterState::Done => true,
             StdinWriterState::Running => false,
         };
-        spawn_bounded_stdout_child_waiter(child, event_tx);
+        spawn_bounded_stdout_child_waiter(child, process_group.claimed_foreground(), event_tx);
         Ok(Self {
             process_group,
             event_rx,
@@ -615,12 +615,85 @@ fn spawn_stdin_writer(
     StdinWriterState::Running
 }
 
-fn spawn_bounded_stdout_child_waiter(
+/// Like Child::wait, but a stopped foreground action must not strand Tau in
+/// the background. The caller still owns group cleanup and tty restoration.
+#[cfg(unix)]
+fn wait_for_action(
     mut child: std::process::Child,
+    claimed: bool,
+) -> io::Result<std::process::ExitStatus> {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    // Close any remaining piped stdin, as Child::wait would.
+    drop(child.stdin.take());
+    let pid = ChildProcessGroupId::from_child_id(child.id()).as_nix_pid();
+    // Allow occasional accidental Ctrl-Z without sacrificing editor state,
+    // but don't spin forever if an application repeatedly suspends itself.
+    let mut resumes = 3;
+    loop {
+        let mut raw = 0;
+        // SAFETY: this waiter owns the direct child; raw is writable for one
+        // status. Preserve the platform's native exit and signal encoding.
+        #[allow(unsafe_code)]
+        let result = unsafe { nix::libc::waitpid(pid.as_raw(), &mut raw, nix::libc::WUNTRACED) };
+        if result == -1 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        let status = path_std_process::ExitStatus::from_raw(raw);
+        let Some(signal) = status.stopped_signal() else {
+            return Ok(status);
+        };
+        if claimed && signal == nix::libc::SIGTSTP && resumes > 0 && resume_foreground(pid).is_ok()
+        {
+            resumes -= 1;
+            continue;
+        }
+
+        // A stopped child cannot service SIGTERM. Reap it before reporting
+        // failure to the owner, which terminates the rest of the group.
+        child.kill()?;
+        child.wait()?;
+        return Err(io::Error::other(format!(
+            "command stopped by signal {signal}; could not safely resume"
+        )));
+    }
+}
+
+#[cfg(unix)]
+fn resume_foreground(pid: nix::unistd::Pid) -> nix::Result<()> {
+    let foreground = match path_std_fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+    {
+        Ok(tty) => path_nix_unistd::tcgetpgrp(tty.as_fd())?,
+        Err(_) => path_nix_unistd::tcgetpgrp(std::io::stdin().as_fd())?,
+    };
+    if foreground != pid || path_nix_unistd::getpgid(Some(pid))? != pid {
+        return Err(path_nix_errno::Errno::EPERM);
+    }
+    path_nix_sys_signal::killpg(pid, path_nix_sys_signal::Signal::SIGCONT)
+}
+
+#[cfg(not(unix))]
+fn wait_for_action(
+    mut child: std::process::Child,
+    _claimed: bool,
+) -> io::Result<std::process::ExitStatus> {
+    child.wait()
+}
+
+fn spawn_bounded_stdout_child_waiter(
+    child: std::process::Child,
+    claimed: bool,
     event_tx: path_std_sync::mpsc::Sender<BoundedStdoutEvent>,
 ) {
     std::thread::spawn(move || {
-        let _ = event_tx.send(BoundedStdoutEvent::Child(child.wait()));
+        let _ = event_tx.send(BoundedStdoutEvent::Child(wait_for_action(child, claimed)));
     });
 }
 
@@ -673,7 +746,7 @@ fn run_with_inherited_stdio_after_spawn(
         });
     }
 
-    let result = match child.wait() {
+    let result = match wait_for_action(child, process_group.claimed_foreground()) {
         Ok(status) => Ok(BoundedCommandStatus { status }),
         Err(error) => {
             terminate_process_group_if_owned(process_group.child_pgid());
@@ -841,6 +914,17 @@ impl ProcessGroupHandle {
                 parent_pgid: None,
             }),
             ProcessOwnership::ForegroundProcessGroup => Self::claim_foreground(child_id),
+        }
+    }
+
+    fn claimed_foreground(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.parent_pgid.is_some()
+        }
+        #[cfg(not(unix))]
+        {
+            false
         }
     }
 

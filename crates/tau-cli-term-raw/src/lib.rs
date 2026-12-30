@@ -719,7 +719,7 @@ impl SharedState {
     /// Insertion can join a following mark. Continue typing after the new
     /// cluster.
     fn write_after_insertion(&mut self, end: usize) {
-        let cursor = if self.editor.modal.enabled() && 0 < end && end < self.editor.buffer.len() {
+        let cursor = if 0 < end && end < self.editor.buffer.len() {
             next_grapheme_boundary(&self.editor.buffer, end - 1)
         } else {
             end
@@ -3932,6 +3932,20 @@ impl Term {
         // check has finished writing before releasing the terminal to an
         // external program.
         self.handle.redraw_sync();
+        {
+            // Failure wakes redraw waiters too. Keep Drop cleanup enabled,
+            // but never authorize the callback or a session shutdown.
+            let mut st = self.handle.lock();
+            if let Some(error) = st
+                .terminal
+                .output_failure
+                .as_ref()
+                .map(OutputFailure::io_error)
+            {
+                st.terminal.external_paused = false;
+                return Err(error);
+            }
+        }
 
         if self.owns_raw_mode
             && let Err(error) = self.quiesce_input()
@@ -7129,7 +7143,8 @@ fn advance_prompt_cursor_position(
     }
 
     *pending_exact_wrap = false;
-    let grapheme_width = display_width(grapheme);
+    // Layout substitutes one cell for a glyph wider than the pane.
+    let grapheme_width = display_width(grapheme).min(width);
     if 0 < *col && width < *col + grapheme_width {
         *row += 1;
         *col = 0;

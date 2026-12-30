@@ -57,9 +57,7 @@ impl PromptEditorState {
 
     pub(super) fn prompt_width(&self, width: usize) -> usize {
         let prompt = self.active_left_prompt();
-        if !self.modal.enabled() {
-            return prompt.char_count();
-        }
+
         // A wide grapheme may leave an unused cell before wrapping. Carry
         // that gap into the buffer origin, including an exact marker wrap.
         let prefix: String = prompt.spans().iter().map(|s| s.text.as_str()).collect();

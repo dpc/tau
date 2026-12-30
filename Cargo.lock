@@ -1343,6 +1343,7 @@ dependencies = [
  "dpc-tau-term-screen",
  "nix 0.29.0",
  "tracing",
+ "unicode-general-category",
  "unicode-segmentation",
  "vt100",
 ]

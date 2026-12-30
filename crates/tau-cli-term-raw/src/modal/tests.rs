@@ -92,6 +92,51 @@ fn runtime_editing_mode_cannot_yank_a_draft_protected_in_nonmodal_mode() {
 }
 
 #[test]
+fn word_motions_preserve_the_forks_symbol_boundaries() {
+    for keys in ["wd", "Wd"] {
+        for symbol in ["😀", "👩‍🚀"] {
+            let (term, handle, _tx) = terminal(32);
+            handle.set_buffer(format!("{symbol}!next"), 0);
+            type_keys(&term, "\x1b");
+            type_keys(&term, keys);
+            assert_eq!(handle.get_buffer(), "!next");
+            type_keys(&term, keys);
+            assert_eq!(handle.get_buffer(), if keys == "wd" { "next" } else { "" });
+        }
+    }
+}
+
+#[test]
+fn ordinary_insertion_joins_a_following_mark_before_completion() {
+    let (mut term, handle, tx) = terminal(32);
+    handle.set_helix_dpc(false);
+    tx.send(RawEvent::Paste("\u{301}".into())).expect("paste");
+    assert!(matches!(
+        term.get_next_event().expect("paste"),
+        Event::BufferChanged
+    ));
+    term.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE))
+        .expect("home");
+    type_keys(&term, "a");
+    let (send, recv) = path_std_sync::mpsc::channel();
+    term.set_completion_source(Some(Box::new(move |buffer: &str, cursor: usize| {
+        send.send((buffer.to_owned(), cursor))
+            .expect("record cursor");
+        vec![]
+    })));
+    term.refresh_completion();
+    assert_eq!(
+        recv.try_recv().expect("completion position"),
+        ("a\u{301}".into(), 3)
+    );
+    let layout = layout_tail(&handle.lock(), 0);
+    assert_eq!((layout.cursor_row, layout.cursor_col), (0, 3));
+    term.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE))
+        .expect("backspace");
+    assert_eq!(handle.get_buffer(), "");
+}
+
+#[test]
 fn modal_directional_ranges_follow_the_beam() {
     let (term, handle, _tx) = terminal(32);
     for (initial, steps) in [
@@ -443,4 +488,32 @@ fn modal_prompt_markers_reflow_the_input_on_mode_changes() {
     handle.set_left_prompt("> ");
     type_keys(&term, "\x1bv");
     check((0, 2), '>', Style::default().underline());
+    handle.set_helix_dpc(false);
+    handle.set_left_prompt(Span::new("abc🐋 ", role));
+    check((1, 3), 'a', role);
+}
+
+#[test]
+fn ordinary_wrapped_marker_sets_the_vertical_motion_column() {
+    let (term, handle, _tx) = terminal(10);
+    handle.set_helix_dpc(false);
+    handle.set_left_prompt("123456789界 ");
+    handle.set_buffer("x\nabcdef".into(), 1);
+    let layout = layout_tail(&handle.lock(), 0);
+    assert_eq!(
+        layout.lines[1].to_cells().last().expect("input cell").ch,
+        'x'
+    );
+    assert_eq!((layout.cursor_row, layout.cursor_col), (1, 4));
+    term.move_cursor_vertical_event(1);
+    assert_eq!(handle.lock().editor.cursor, 6);
+
+    let (_term, handle, _tx) = terminal(1);
+    handle.set_helix_dpc(false);
+    handle.set_left_prompt("界 ");
+    handle.set_buffer("🐋".into(), 4);
+    let layout = layout_tail(&handle.lock(), 0);
+    assert_eq!(layout.lines[0].to_cells()[0].ch, '�');
+    assert_eq!(layout.lines[2].to_cells()[0].ch, '�');
+    assert_eq!((layout.cursor_row, layout.cursor_col), (3, 0));
 }

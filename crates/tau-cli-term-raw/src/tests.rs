@@ -4353,6 +4353,12 @@ fn output_failure_fail_stops_attachment_and_releases_all_waiters() {
     assert!(error.to_string().contains("first flush failed"));
 
     let counts_after_failure = writer.counts();
+    let error = term
+        .pause_for_external_with_release(|| panic!("must not release terminal"))
+        .expect_err("failed redraw cannot authorize handoff");
+    assert!(is_output_failure(&error));
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert!(!handle.lock().terminal.external_paused);
     handle.redraw();
     handle.redraw_sync();
     assert_eq!(writer.counts(), counts_after_failure);

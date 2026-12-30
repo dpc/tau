@@ -91,6 +91,7 @@ enum Class {
     Space,
     Word,
     Punctuation,
+    Unknown,
 }
 
 fn classify(g: &str, long: bool) -> Class {
@@ -98,10 +99,35 @@ fn classify(g: &str, long: bool) -> Class {
         Class::Break
     } else if g.starts_with(char::is_whitespace) {
         Class::Space
-    } else if long || g.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
-        Class::Word
     } else {
-        Class::Punctuation
+        use unicode_general_category::{GeneralCategory as Category, get_general_category};
+
+        // Apply the fork's categories to the first scalar without splitting
+        // the grapheme. Long motions merge punctuation, not emoji, into words.
+        let ch = g.chars().next().expect("nonempty grapheme");
+        if ch.is_alphanumeric() || ch == '_' {
+            Class::Word
+        } else if matches!(
+            get_general_category(ch),
+            Category::OtherPunctuation
+                | Category::OpenPunctuation
+                | Category::ClosePunctuation
+                | Category::InitialPunctuation
+                | Category::FinalPunctuation
+                | Category::ConnectorPunctuation
+                | Category::DashPunctuation
+                | Category::MathSymbol
+                | Category::CurrencySymbol
+                | Category::ModifierSymbol
+        ) {
+            if long {
+                Class::Word
+            } else {
+                Class::Punctuation
+            }
+        } else {
+            Class::Unknown
+        }
     }
 }
 
