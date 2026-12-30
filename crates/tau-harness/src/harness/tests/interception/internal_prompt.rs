@@ -245,7 +245,14 @@ fn source_delivery_coalesced_rejection_retains_selected_successor() {
 /// advice.
 #[test]
 fn source_delivery_internal_receipt_and_default_passivity() {
-    for delay in [None, Some(Duration::MAX), Some(Duration::from_secs(30))] {
+    use tau_proto::InternalPromptActivationKind::Timer;
+
+    for (activation_kind, delay, activating) in [
+        (None, None, false),
+        (Some(Timer), None, false),
+        (Some(Timer), Some(Duration::MAX), false),
+        (Some(Timer), Some(Duration::from_secs(30)), true),
+    ] {
         let tmp = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(tmp.path()).expect("harness");
         let cid = ensure_test_user_agent(&mut h);
@@ -265,7 +272,7 @@ fn source_delivery_internal_receipt_and_default_passivity() {
                     tau_proto::ContextNotice::builder("receipt-reminder"),
                 ),
                 ctx_id: Some("receipt-reminder".to_owned()),
-                activation_kind: Some(tau_proto::InternalPromptActivationKind::Timer),
+                activation_kind,
             },
         ));
         let frame_bytes = tau_proto::ProtocolMessageBytes::new(
@@ -295,7 +302,6 @@ fn source_delivery_internal_receipt_and_default_passivity() {
             })),
         )
         .expect("release original occurrence");
-        let activating = delay == Some(Duration::from_secs(30));
         assert_eq!(
             event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
             usize::from(activating)
@@ -819,16 +825,17 @@ fn prompt_audio_survives_only_unchanged_request_interception() {
         let Event::ExtInternalPromptSubmitRequest(prompt) = &mut original else {
             unreachable!()
         };
+        let audio = tau_proto::AudioReference {
+            blob: tau_proto::BlobDescriptor::from_bytes(
+                b"OggS...",
+                tau_proto::BlobIdentity::anonymous(),
+            )
+            .expect("descriptor"),
+        };
         prompt.content = prompt
             .content
             .clone()
-            .with_audio(tau_proto::AudioReference {
-                blob: tau_proto::BlobDescriptor::from_bytes(
-                    b"OggS...",
-                    tau_proto::BlobIdentity::anonymous(),
-                )
-                .expect("descriptor"),
-            })
+            .with_audio(audio.clone())
             .expect("bounded");
         h.handle_extension_event_inner(&crate::test_connection_id("requester"), original)
             .expect("park");
@@ -846,9 +853,17 @@ fn prompt_audio_survives_only_unchanged_request_interception() {
             })),
         )
         .expect("settle");
-        assert!(event_log_contains_any_source(&h, |event| matches!(event,
-            Event::AgentPromptSubmitted(prompt) if prompt.internal_content.as_ref()
-                .is_some_and(|content| content.audio().is_some() != rewrite)
-        )));
+        let submitted = event_log_events(&h)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::AgentPromptSubmitted(prompt) => Some(prompt),
+                _ => None,
+            })
+            .expect("canonical submitted prompt");
+        let expected_text = if rewrite { "rewritten" } else { "original" };
+        assert_eq!(submitted.text, expected_text);
+        let content = submitted.internal_content.expect("semantic content");
+        assert_eq!(content.body(), expected_text);
+        assert_eq!(content.audio(), (!rewrite).then_some(&audio));
     }
 }

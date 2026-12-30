@@ -155,6 +155,16 @@ fn dropped_progress_report_has_no_downstream_effect() {
             TestProtocolItem::Event(progress_report("call-dropped", "drop me")),
         )
         .expect("park report");
+    assert_eq!(
+        harness
+            .runtime_io
+            .publication
+            .pending_intercept
+            .as_ref()
+            .map(|pending| &pending.event),
+        Some(&progress_report("call-dropped", "drop me"))
+    );
+    assert!(committed_progress(&harness, "call-dropped").is_empty());
     harness
         .handle_extension_event(
             "interceptor",
@@ -164,6 +174,8 @@ fn dropped_progress_report_has_no_downstream_effect() {
         )
         .expect("drop report");
 
+    assert!(harness.runtime_io.publication.pending_intercept.is_none());
+    assert!(harness.runtime_io.publication.deferred.is_empty());
     assert!(committed_progress(&harness, "call-dropped").is_empty());
     assert_eq!(
         harness

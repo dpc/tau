@@ -1,7 +1,7 @@
 //! Canonical discovery delivery without independent model activation.
 
 use super::workdir_refresh::{
-    commit_cwd, initialize_source, refresh_reply, refresh_reply_with_agents,
+    commit_cwd, commit_cwd_at, initialize_source, refresh_reply, refresh_reply_with_agents,
 };
 use super::*;
 use crate::harness::tests::dispatch::{
@@ -411,7 +411,25 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
     let mut edited = old.clone();
     edited.description = "edited advertisement at the same identity".to_owned();
     initialize_source(&mut h, &agent, "one", user.clone(), old.clone());
-    let declare_workdir = |h: &mut Harness, path: &str| {
+    // Simulate the scanner consuming the path from the correlated refresh,
+    // rather than independently giving it the setter's requested path.
+    let commit_and_declare_workdir = |h: &mut Harness, mutation: &str, path: &str| {
+        let revision = commit_cwd_at(h, &agent, "one", mutation, path);
+        let committed_path = event_log_events(h)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::HarnessAgentDiscoveryRefreshRequested(request)
+                    if request.agent_id == agent && request.refresh_id == revision =>
+                {
+                    Some(request.metadata_value)
+                }
+                _ => None,
+            })
+            .expect("correlated discovery refresh request");
+        let Some(CborValue::Text(committed_path)) = committed_path else {
+            panic!("expected a committed directory path, got {committed_path:?}");
+        };
+        assert_eq!(committed_path, path);
         h.prompt_coordination
             .context_discovery
             .agent_context
@@ -421,11 +439,25 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
                 crate::test_connection_id("one"),
                 "one".into(),
                 tau_proto::AgentContextValue(
-                    serde_json::json!({"path": path, "status": "available"}),
+                    serde_json::json!({"path": committed_path, "status": "available"}),
                 ),
             );
+        revision
     };
-    declare_workdir(&mut h, "/project-a");
+    let revision = commit_and_declare_workdir(&mut h, "initial-workdir", "/project-a");
+    refresh_reply_with_agents(
+        &mut h,
+        &agent,
+        "one",
+        revision,
+        vec![user.clone(), old.clone()],
+        vec![tau_proto::DiscoveryAgentsFile {
+            scope: tau_proto::DiscoveryScope::Other,
+            display_path: None,
+            file_path: old.file_path.with_file_name("AGENTS.project.md"),
+            content: "old project instructions one".to_owned(),
+        }],
+    );
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("move directories".to_owned()))
         .expect("initial");
     let mut prompt = read_nth_prompt_created(&h, 0);
@@ -498,8 +530,7 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
         } else {
             "/project-a"
         };
-        let revision = commit_cwd(&mut h, &agent, "one", path);
-        declare_workdir(&mut h, path);
+        let revision = commit_and_declare_workdir(&mut h, &call_id, path);
         refresh_reply(&mut h, &agent, "one", revision, vec![user.clone(), project]);
         assert_eq!(
             prompt_created_count(&h),

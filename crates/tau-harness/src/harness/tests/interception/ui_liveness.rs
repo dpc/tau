@@ -337,18 +337,14 @@ fn liveness_events_are_no_store_for_both_persistence_values() {
     )
     .expect("request liveness history");
     drive_harness_until_history_complete(&mut h);
-    assert!(
-        historical
-            .lock()
-            .expect("historical")
-            .iter()
-            .all(|routed| !matches!(
-                &routed.frame,
-                HarnessOutputMessage::Deliver(delivery)
-                    if matches!(
-                        delivery.event.as_ref(),
-                        Event::UiPromptDraft(_) | Event::UiFocusChanged(_)
-                    )
-            ))
-    );
+    let historical = historical.lock().expect("historical");
+    assert!(historical.iter().any(|routed| matches!(
+        peel_inner_event(&routed.frame),
+        Some(Event::SessionReplayComplete(complete))
+            if complete.session_id.as_str() == "s1" && complete.error.is_none()
+    )));
+    assert!(historical.iter().all(|routed| !matches!(
+        peel_inner_event(&routed.frame),
+        Some(Event::UiPromptDraft(_) | Event::UiFocusChanged(_))
+    )));
 }

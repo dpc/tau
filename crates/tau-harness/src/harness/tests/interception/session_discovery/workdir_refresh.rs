@@ -832,12 +832,23 @@ pub(super) fn commit_cwd(
     source: &str,
     mutation: &str,
 ) -> u64 {
+    commit_cwd_at(h, agent, source, mutation, "/committed/path")
+}
+
+/// Commit the given path with a separate setter correlation.
+pub(super) fn commit_cwd_at(
+    h: &mut Harness,
+    agent: &tau_proto::AgentId,
+    source: &str,
+    mutation: &str,
+    path: &str,
+) -> u64 {
     h.publish_event(
         Some(crate::harness::harness_connection_id()),
         Event::AgentMetadataSet(tau_proto::AgentMetadataSet {
             agent_id: agent.clone(),
             key: tau_proto::AgentMetadataKey::new(format!("ext_{source}_cwd")),
-            value: tau_proto::CborValue::Text("/committed/path".to_owned()),
+            value: tau_proto::CborValue::Text(path.to_owned()),
             mutation_id: Some(
                 tau_proto::AgentMetadataMutationId::parse(mutation).expect("mutation"),
             ),
