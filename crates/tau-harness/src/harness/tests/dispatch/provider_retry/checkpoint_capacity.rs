@@ -7,15 +7,26 @@ use super::*;
 
 #[test]
 fn capacity_rejected_retry_checkpoint_resumes_exact_attempt() {
-    check_held_retry(false);
+    check_held_retry(Cancel::Never);
 }
 
 #[test]
 fn capacity_rejected_retry_checkpoint_remains_cancellable() {
-    check_held_retry(true);
+    check_held_retry(Cancel::AfterParking);
 }
 
-fn check_held_retry(cancel: bool) {
+#[test]
+fn capacity_rejected_retry_checkpoint_settles_intercepted_cancel() {
+    check_held_retry(Cancel::DuringCheckpoint);
+}
+
+enum Cancel {
+    Never,
+    DuringCheckpoint,
+    AfterParking,
+}
+
+fn check_held_retry(cancel: Cancel) {
     let temp = TempDir::new().expect("temp");
     let mut h = quiet_provider_harness(temp.path()).expect("harness");
     let frames = connect_ready_configured_extension(
@@ -83,8 +94,49 @@ fn check_held_retry(cancel: bool) {
         }),
     );
     assert_eq!(request(&h), reserved);
-    reject_next_semantic_admission(&h);
-    report_admission(&mut h, &source, &reserved, 1, Ready);
+    if matches!(cancel, Cancel::DuringCheckpoint) {
+        connect_test_tool(&mut h, "checkpoint-interceptor");
+        h.handle_extension_event(
+            "checkpoint-interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::AGENT_INFERENCE_DISPATCH_STARTED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("intercept");
+        report_admission(&mut h, &source, &reserved, 1, Ready);
+        h.handle_cancel_prompt(
+            crate::harness::harness_connection_id(),
+            &tau_proto::UiCancelPrompt {
+                session_id: h.session_runtime.current_session_id.clone(),
+                target_agent_id: Some(first.agent_id.clone()),
+                agent_prompt_id: Some(reserved.agent_prompt_id.clone()),
+            },
+        );
+        assert!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .pending_cancel
+                .is_some()
+        );
+        reject_next_semantic_admission(&h);
+        h.handle_extension_event(
+            "checkpoint-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("checkpoint");
+    } else {
+        reject_next_semantic_admission(&h);
+        report_admission(&mut h, &source, &reserved, 1, Ready);
+        assert_eq!(
+            h.prompt_coordination.provider_admission.retries[&cid].failed,
+            failed
+        );
+    }
     let executions = || {
         frames
             .lock()
@@ -100,24 +152,27 @@ fn check_held_retry(cancel: bool) {
             .collect::<Vec<_>>()
     };
     assert_eq!(executions().len(), 1);
-    assert_eq!(
-        h.prompt_coordination.provider_admission.retries[&cid].failed,
-        failed
-    );
     assert!(frames.lock().expect("provider frames").iter().any(|frame|
         matches!(peel_inner_event(&frame.frame), Some(Event::AgentProviderAttemptReleaseRequested(release)) if release.admission_id == reserved.admission_id)
     ));
-    h.checkpoint_or_send_prompt(&cid, None);
-    assert_eq!(
+    if !matches!(cancel, Cancel::DuringCheckpoint) {
+        h.checkpoint_or_send_prompt(&cid, None);
+    }
+    let preparations = || {
         frames
             .lock()
             .expect("provider frames")
             .iter()
-            .filter(|frame| matches!(
-                peel_inner_event(&frame.frame),
-                Some(Event::AgentProviderAttemptPrepareRequested(_))
-            ))
-            .count(),
+            .filter(|frame| {
+                matches!(
+                    peel_inner_event(&frame.frame),
+                    Some(Event::AgentProviderAttemptPrepareRequested(_))
+                )
+            })
+            .count()
+    };
+    assert_eq!(
+        preparations(),
         2,
         "only the initial and rejected preparations before capacity returns"
     );
@@ -127,13 +182,34 @@ fn check_held_retry(cancel: bool) {
             .pending
             .contains_key(&cid)
     );
-    if cancel {
+    if matches!(cancel, Cancel::AfterParking) {
         assert!(h.cancel_provider_retry(&cid, Some(&reserved.agent_prompt_id)));
     }
     h.process_provider_retry_deadlines(Instant::now() + Duration::from_secs(3600));
     report_admission(&mut h, &source, &reserved, 1, Ready);
     h.handle_publication_capacity_ready();
-    if cancel {
+    if !matches!(cancel, Cancel::Never) {
+        assert!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .pending_cancel
+                .is_none()
+        );
+        assert_eq!(
+            event_log_count(
+                &h,
+                |event| matches!(event, Event::UiCancelPrompt(stop) if stop.agent_prompt_id.as_ref() == Some(&first.agent_prompt_id))
+            ),
+            1
+        );
+        assert_eq!(
+            event_log_count(
+                &h,
+                |event| matches!(event, Event::AgentPromptTerminated(term) if term.agent_prompt_id == first.agent_prompt_id && term.reason == tau_proto::AgentPromptTerminationReason::Canceled)
+            ),
+            1
+        );
+        assert_eq!(preparations(), 2);
         assert!(
             h.session_runtime
                 .agent_store

@@ -1616,6 +1616,72 @@ fn cancellation_settles_working_across_parked_failure() {
     h.shutdown().expect("shutdown");
 }
 
+#[test]
+fn standalone_route_loss_during_backoff_retires_retry() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    enable_remote_compaction_for_test_model(&mut h);
+    let key = "test/model".into();
+    let model = h.provider_runtime.model_info.get_mut(&key).expect("model");
+    model.supports_compaction = false;
+    model.supports_standalone_compaction = true;
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let compact = |h: &mut Harness| {
+        h.handle_compact_request(
+            crate::harness::harness_connection_id(),
+            test_session_id("s1"),
+            Some(&id),
+        )
+    };
+    compact(&mut h);
+    let first = read_nth_prompt_created(&h, 0);
+    fail_transport(&mut h, id.clone(), &first.agent_prompt_id);
+    let stale = h.prompt_coordination.provider_admission.retries[&cid]
+        .failed
+        .retry
+        .successor_agent_prompt_id
+        .clone();
+    let source = h.provider_runtime.model_routes.remove(&key).expect("route");
+    make_retry_due(&mut h, &cid);
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentStandaloneCompactionFailed(f) if f.reason == tau_proto::StandaloneCompactionFailureReason::RouteFailed)
+        ),
+        1
+    );
+    assert!(!h.retry_provider_attempt_now(&cid, Some(&stale)));
+    assert!(h.next_provider_retry_deadline().is_none());
+    assert!(
+        !h.agent_runtime
+            .agent_watch
+            .provider_status
+            .get(id.as_str())
+            .is_some_and(|status| matches!(
+                status.state,
+                tau_proto::AgentWatchProviderState::Retrying { .. }
+            ))
+    );
+    h.extensions
+        .entries
+        .get_mut(&source)
+        .expect("provider")
+        .peer_capabilities
+        .insert(tau_proto::PeerCapability::ProviderAttemptAdmission);
+    h.provider_runtime.model_routes.insert(key, source);
+    compact(&mut h);
+    let second = &h.prompt_coordination.provider_admission.pending[&cid].request;
+    assert_eq!(second.episode_id, second.agent_prompt_id);
+    assert_eq!(second.attempt, tau_proto::ProviderAttempt::ONE);
+    assert_ne!(second.agent_prompt_id, stale);
+    assert_eq!(
+        second.operation,
+        tau_proto::PromptOperation::StandaloneCompaction
+    );
+    h.shutdown().expect("shutdown");
+}
+
 /// A standalone retry settles through the transaction instead of prompt
 /// termination.
 #[test]

@@ -39,6 +39,7 @@ impl Harness {
         failed: &tau_proto::AgentStandaloneCompactionFailed,
         source: Option<&tau_proto::ConnectionId>,
     ) {
+        self.retire_failed_compaction_retry(failed);
         if let Some(successor) = local_summary_continuation::reserved_successor(failed) {
             self.prompt_coordination
                 .compaction_runtime

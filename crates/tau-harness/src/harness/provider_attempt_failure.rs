@@ -55,17 +55,27 @@ impl Harness {
         let Some(mut retry) = retry.take() else {
             return false;
         };
+        // Cancellation while intercepted had no routed prompt. Since the
+        // checkpoint did not commit, the original attempt still owns the stop.
+        let cancelled = agent
+            .dispatch
+            .pending_cancel
+            .take_if(|cancel| cancel.agent_prompt_id.is_none())
+            .is_some();
         retry.waiting_for_capacity = true;
         agent.dispatch.activation_dispatch = path_crate_agent::ActivationDispatchState::None;
         self.prompt_coordination
             .provider_admission
             .retries
-            .insert(cid, *retry);
+            .insert(cid.clone(), *retry);
         self.prompt_coordination
             .prompt_runtime
             .pending_materialization_timings
             .remove(&started.agent_prompt_id);
         self.release_provider_attempt_tracking(&started.agent_prompt_id);
+        if cancelled {
+            self.cancel_provider_retry(&cid, None);
+        }
         true
     }
 
@@ -205,8 +215,38 @@ impl Harness {
         }
     }
 
-    fn retire_provider_retry(&mut self, cid: &AgentId, abandoned_retry: bool) {
-        self.release_provider_attempt_for_agent(cid);
+    /// Route loss can settle a transaction before the scheduler delivers
+    /// its successor. The committed failure is already the terminal fact.
+    pub(super) fn retire_failed_compaction_retry(
+        &mut self,
+        failed: &tau_proto::AgentStandaloneCompactionFailed,
+    ) {
+        let Some(cid) = self.runtime_agent_id_for_target_agent(Some(failed.agent_id.as_str()))
+        else {
+            return;
+        };
+        let Some(retry) = self
+            .prompt_coordination
+            .provider_admission
+            .retries
+            .get(&cid)
+        else {
+            return;
+        };
+        if retry.checkpoint.is_none()
+            && self
+                .session_runtime
+                .agent_store
+                .agent(failed.agent_id.as_str())
+                .and_then(|tree| tree.standalone_compaction_start(&failed.transaction_id))
+                .is_some_and(|start| start.compact_prompt_id == retry.failed.retry.episode_id)
+        {
+            let retry = self.take_provider_retry(&cid);
+            self.release_provider_attempt_tracking(&retry.failed.retry.successor_agent_prompt_id);
+        }
+    }
+
+    fn take_provider_retry(&mut self, cid: &AgentId) -> provider_retry_work::ProviderRetryWork {
         let retry = self
             .prompt_coordination
             .provider_admission
@@ -217,9 +257,6 @@ impl Harness {
             .provider_admission
             .deadlines
             .remove(&(retry.due, cid.clone()));
-        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
-            agent.dispatch.invalidate_inline_compaction();
-        }
         let snapshots = &mut self.agent_runtime.agent_watch.provider_status;
         let id = retry.failed.agent_id.as_str();
         if snapshots.get(id).is_some_and(|status| {
@@ -230,6 +267,15 @@ impl Harness {
                 )
         }) {
             snapshots.remove(id);
+        }
+        retry
+    }
+
+    fn retire_provider_retry(&mut self, cid: &AgentId, abandoned_retry: bool) {
+        self.release_provider_attempt_for_agent(cid);
+        let retry = self.take_provider_retry(cid);
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+            agent.dispatch.invalidate_inline_compaction();
         }
         // Escape already queued the stop if it arrived during failure
         // publication.
