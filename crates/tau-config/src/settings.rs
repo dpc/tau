@@ -55,7 +55,7 @@ pub const DEFAULT_WAIT_TIMEOUT_MAXIMUM_MINUTES: u64 = 1_440;
 const BUILT_IN_HARNESS_YAML: &str = include_str!("../config/built-in.harness.yaml");
 /// Default model-visible instruction for a context-size alert.
 const DEFAULT_CONTEXT_SIZE_ALERT_MESSAGE: &str =
-    "Use the `compact` tool after finishing your current task.";
+    "Context usage has crossed the configured alert threshold.";
 
 /// One positive retention duration written as an ASCII decimal plus one unit.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

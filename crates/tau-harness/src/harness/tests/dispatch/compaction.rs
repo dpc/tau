@@ -1650,6 +1650,12 @@ fn scheduler_self_compaction_remains_eligible_after_cold_ordinary_turn() {
         .expect("echo model")
         .supports_standalone_compaction = true;
     install_scheduler_compaction_tools(&mut h);
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("selected role")
+        .enable_tools
+        .push(ToolName::new("compact"));
     h.submit_user_prompt(test_session_id("s1"), "first ordinary turn".to_owned())
         .expect("submit first ordinary turn");
     let caller_cid = test_user_agent(&h);
@@ -1872,6 +1878,13 @@ fn scheduler_self_compaction_remains_eligible_after_cold_ordinary_turn() {
         .expect("echo model")
         .supports_standalone_compaction = true;
     install_scheduler_compaction_tools(&mut resumed);
+    resumed
+        .config
+        .available_roles
+        .get_mut(&resumed.config.selected_role)
+        .expect("selected role")
+        .enable_tools
+        .push(ToolName::new("compact"));
     let resumed_cid = resumed
         .agent_runtime
         .agent_registry
@@ -2072,6 +2085,12 @@ fn scheduler_compact_publishes_one_placeholder_and_keeps_publication_live() {
         .expect("echo model")
         .supports_standalone_compaction = true;
     install_scheduler_compaction_tools(&mut h);
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("selected role")
+        .enable_tools
+        .push(ToolName::new("compact"));
     let _interceptor = connect_test_tool(&mut h, "compact-placeholder-interceptor");
     h.handle_extension_event(
         "compact-placeholder-interceptor",

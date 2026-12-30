@@ -1842,7 +1842,7 @@ impl crate::internal_tools::InternalToolHandler for SchedulerCompactionTools {
                 tool_type: tau_proto::ToolType::Function,
                 format: None,
                 tags: Vec::new(),
-                enabled_by_default: name == "compact",
+                enabled_by_default: false,
                 background_support: Some(tau_proto::BackgroundSupport::Instant),
                 examples: Vec::new(),
             })

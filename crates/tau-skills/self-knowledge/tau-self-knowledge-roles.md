@@ -24,10 +24,11 @@ also depends on extension defaults and harness `tool_policy.rules` before role
 overrides. A role's `tools` is an explicit allow-list base when present;
 `disable_tool_tags`, `enable_tool_tags`, `disable_tool_groups`,
 `enable_tool_groups`, `disable_tools`, then `enable_tools` apply in that order.
-For example, disabling the `compaction` group removes the `compact` tool,
-whereas `inference_compaction: disabled` only changes provider-inline and
-reactive-overflow behavior, not the named standalone policies or the tool.
-Cross-agent compaction is separately opt-in.
+Use `enable_tools: [compact]` or `enable_tool_groups: [compaction]` for roles
+that need to compact their own context. Cross-agent compaction is a separate
+opt-in. `inference_compaction: disabled` affects provider-inline compaction and
+reactive-overflow recovery. It leaves named standalone policies and tool grants
+unchanged.
 
 Roles that need `session_list` or `agent_list` must enable
 `session_discovery` or `agent_discovery` respectively; the lists alone

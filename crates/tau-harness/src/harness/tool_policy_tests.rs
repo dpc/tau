@@ -503,35 +503,21 @@ fn policy_harness_for_model(
             },
         );
     }
-    for (name, enabled_by_default, group, tags) in [
-        (
-            "compact",
-            true,
-            "compaction",
-            &["harness:compaction", "harness:compaction:self"][..],
-        ),
-        (
-            "agent_compact",
-            false,
-            "cross_agent_compaction",
-            &[
-                "harness:compaction",
-                "harness:compaction:cross-agent",
-                "harness:agent-control",
-            ][..],
-        ),
-    ] {
-        harness.tool_routing.registry.register_with_prompt_fragment(
-            &crate::test_connection_id("harness"),
-            ToolRegistration {
-                tool: tagged_tool(name, enabled_by_default, tags),
-                tool_group: Some(ToolGroup {
-                    name: ToolGroupName::new(group),
+    for handler in tau_harness_tools::builtin_handlers() {
+        for tool in handler
+            .tool_specs()
+            .into_iter()
+            .filter(|tool| matches!(tool.name.as_str(), "compact" | "agent_compact"))
+        {
+            harness.tool_routing.registry.register_with_prompt_fragment(
+                &crate::test_connection_id("harness"),
+                ToolRegistration {
+                    tool_group: handler.tool_group(&tool.name),
+                    tool,
                     prompt_fragment: None,
-                }),
-                prompt_fragment: None,
-            },
-        );
+                },
+            );
+        }
     }
     PolicyHarness {
         harness,
@@ -881,36 +867,45 @@ fn duplicate_identical_shell_style_tags_select_one_surface() {
     );
 }
 
-/// Self-compaction is present by default, can be disabled independently, and
-/// enabling cross-agent compaction does not alter either default.
+/// Neither compaction tool is present by default. A role can opt in to
+/// self-compaction by group or exact name without granting cross-agent access.
 #[test]
-fn compaction_defaults_and_groups_are_independent() {
-    let default = policy_harness(&[], AgentRole::default());
-    let tools = effective_tool_names(&default.harness);
-    assert!(tools.contains(&"compact".to_owned()));
-    assert!(!tools.contains(&"agent_compact".to_owned()));
-
-    let self_disabled = policy_harness(
-        &[],
-        AgentRole {
-            disable_tool_groups: vec![ToolGroupName::new("compaction")],
-            ..AgentRole::default()
-        },
-    );
-    let tools = effective_tool_names(&self_disabled.harness);
-    assert!(!tools.contains(&"compact".to_owned()));
-    assert!(!tools.contains(&"agent_compact".to_owned()));
-
-    let cross_only = policy_harness(
-        &[],
-        AgentRole {
-            enable_tool_groups: vec![ToolGroupName::new("cross_agent_compaction")],
-            ..AgentRole::default()
-        },
-    );
-    let tools = effective_tool_names(&cross_only.harness);
-    assert!(tools.contains(&"compact".to_owned()));
-    assert!(tools.contains(&"agent_compact".to_owned()));
+fn compaction_tools_require_independent_role_opt_ins() {
+    for (role, expected) in [
+        (AgentRole::default(), None),
+        (
+            AgentRole {
+                enable_tool_groups: vec![ToolGroupName::new("compaction")],
+                ..AgentRole::default()
+            },
+            Some("compact"),
+        ),
+        (
+            AgentRole {
+                enable_tools: vec![ToolName::new("compact")],
+                ..AgentRole::default()
+            },
+            Some("compact"),
+        ),
+        (
+            AgentRole {
+                enable_tool_groups: vec![ToolGroupName::new("cross_agent_compaction")],
+                ..AgentRole::default()
+            },
+            Some("agent_compact"),
+        ),
+    ] {
+        let policy = policy_harness(&[], role);
+        let tools = effective_tool_names(&policy.harness);
+        assert_eq!(
+            tools.iter().any(|tool| tool == "compact"),
+            expected == Some("compact")
+        );
+        assert_eq!(
+            tools.iter().any(|tool| tool == "agent_compact"),
+            expected == Some("agent_compact")
+        );
+    }
 }
 
 /// Ensures disabled-by-default Swarm tools stay absent unless a role enables
@@ -1405,7 +1400,7 @@ fn disable_tool_groups_runs_before_enable_tools() {
     let policy = policy_harness(&["shell:chatgpt"], role);
     let tools = effective_tool_names(&policy.harness);
 
-    assert_eq!(tools, vec!["apply_patch".to_owned(), "compact".to_owned()]);
+    assert_eq!(tools, vec!["apply_patch".to_owned()]);
 }
 
 /// Ensures a keyed user override can disable the built-in ChatGPT shell policy
@@ -1450,7 +1445,7 @@ fn custom_policy_rule_disables_and_enables_tool_tags() {
 
     let tools = effective_tool_names(&policy.harness);
 
-    assert_eq!(tools, vec!["compact".to_owned(), "workdir".to_owned()]);
+    assert_eq!(tools, vec!["workdir".to_owned()]);
 }
 
 /// Ensures role-level tag operations run after global policy and before
@@ -1467,7 +1462,7 @@ fn role_tool_tags_run_after_policy_before_groups_and_tools() {
     let policy = policy_harness(&["shell:chatgpt"], role);
     let tools = effective_tool_names(&policy.harness);
 
-    assert_eq!(tools, vec!["compact".to_owned(), "workdir".to_owned()]);
+    assert_eq!(tools, vec!["workdir".to_owned()]);
 }
 
 /// Ensures prompt-owned tool lookup uses the advertised snapshot rather than

@@ -41,14 +41,15 @@
 #   # Optional named internal prompts fired after provider-reported input usage
 #   # strictly exceeds the threshold. Committed deliveries appear in UI history
 #   # as `□ <configured message>` in the dedicated internal-notice style. `enable`
-#   # defaults true; `message` defaults to asking the agent to use `compact` after
-#   # its current task. Every new alert requires a positive threshold, and an
-#   # explicit message cannot be empty.
+#   # defaults to `true`. The default `message` is:
+#   # Context usage has crossed the configured alert threshold.
+#   # If your message asks the agent to use `compact`, grant the tool to its role
+#   # with `enable_tools: [compact]`. Each new alert needs a positive threshold.
+#   # If you set `message`, it cannot be empty.
 #   context_size_alerts:
 #     compact-soon:
 #       threshold: 160000
 #       enable: true
-#       message: "Use the `compact` tool after finishing your current task."
 
 # Optional session main: set role-only `main_priority` below; lower numbers win.
 # For example, use priority 100 for a coordinator and 10 for a bot overlay.

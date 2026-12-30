@@ -167,11 +167,11 @@ message phase and does not give standalone compact responses continuation
 authority.
 
 The CLI `:compact` command is human/UI authority. The model-callable `compact`
-tool is a separate, enabled-by-default self-compaction authority, while
-`agent_compact` is an independently opted-in authority over any *other loaded
-agent in the same harness session*. Enabling either tool never enables the
-other. Agent ancestry, watches, message capability, role names, and knowledge
-of an id do not grant compaction authority; conversely, the binding
+tool is a separate self-compaction authority that roles can opt in to.
+`agent_compact` is an independent role opt-in for any *other loaded agent in
+the same harness session*. Enabling either tool leaves the other unchanged.
+Agent ancestry, watches, message capability, role names, and knowledge of an ID
+do not grant compaction authority; conversely, the binding
 `agent_compact` capability does not require ancestry. Unknown, unloaded,
 stopped, and cross-session targets share a non-enumerating error.
 
@@ -451,11 +451,11 @@ chosen action (`terminal` or `reactive_compaction_planned`).
 ## Tool and telemetry trust boundary
 
 Internal registration places `compact` in `compaction` and `agent_compact` in
-`cross_agent_compaction`; self-compaction is enabled by default and cross-agent
-compaction is disabled by default. Runtime caller identity comes from committed
-tool ownership, never arguments. Cross-agent possession authorizes any other
-loaded agent, but self, unavailable, stopped, unloaded, and cross-session targets
-are rejected without state enumeration. Watches, messages, ancestry, and
+`cross_agent_compaction`. Neither tool is enabled by default. The harness
+identifies the caller from committed tool ownership, never from arguments.
+Cross-agent possession authorizes any other loaded agent, but the harness
+rejects self, unavailable, stopped, unloaded, and cross-session targets without
+state enumeration. Watches, messages, ancestry, and
 automatic-compaction role settings are not substitutes for explicit tool
 presence.
 
@@ -830,10 +830,9 @@ inference that did not itself install an inline compaction boundary. Failed and
 compaction responses do not create alert work, and any compaction boundary resets
 runtime crossing eligibility with the rest of context accounting. Their
 configured internal prompt does not itself authorize or initiate compaction. The
-default text asks the agent to use the separately authorized `compact` tool after
-finishing its current task. When the prompt actually reaches the agent, its
-existing durable submitted or steered fact carries the
-`context_size_alert` internal kind. UIs render that fact in journal order as
+default text is “Context usage has crossed the configured alert threshold.”
+When the prompt reaches the agent, its existing durable submitted or steered
+fact carries the `context_size_alert` internal kind. UIs render that fact in journal order as
 a `□ <exact configured text>` notice in the dedicated internal-notice style
 during live delivery and replay.
 Crossing, queued-delivery, and one-shot suppression state remains runtime-only;

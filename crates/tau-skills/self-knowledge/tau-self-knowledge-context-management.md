@@ -47,9 +47,9 @@ this checkpoint matches `working`. It coalesces with `before_inference` at the
 lowest threshold.
 Keep a `before_inference` safety rule for mid-turn pressure.
 
-Manual UI `:compact`, the model's `compact` tool, optional same-session
-`agent_compact` tool, and scheduled standalone compaction are separate
-entrypoints. Standalone work prefers provider-native compaction when available;
+Manual UI `:compact`, the opt-in `compact` and same-session `agent_compact`
+tools, and scheduled standalone compaction are separate entry points.
+Standalone work prefers provider-native compaction when available;
 other routes use Tau's local summary fallback where supported. The singular
 `inference_compaction` role setting instead controls provider-inline compaction
 and reactive recovery from a canonical no-output context overflow; disabling
@@ -66,13 +66,14 @@ agents:
       threshold: 160000
       when:
         at: after_response
-      message: "Context is large. Finish the current task, then use the compact tool."
+      message: "Context usage crossed the alert threshold. Finish your current task, then note any open questions."
 ```
 
 Input usage **strictly above** the threshold queues a notice after the response
 and its tools. Alerts also support `outer_turn_finished`. Each fires once until
 usage falls to/below threshold or accounting resets. Restart loses queued alert
-state, not committed deliveries. Alerts do not grant disabled tools.
+state, not committed deliveries. If the message asks agents to use `compact`,
+grant the tool to their roles or change the message.
 Override named policies/alerts at group or role scope.
 
 See `docs/agent-roles.md` for the full merge rules, accepted conditions,

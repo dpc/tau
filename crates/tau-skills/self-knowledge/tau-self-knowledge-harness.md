@@ -125,11 +125,11 @@ to the model.
 
 ## Manual compaction tools
 
-The default-enabled `compact {}` durably compacts the caller after its complete
-tool round; role policy can disable it. Separately enabled
-`agent_compact {agent_id}` can compact another loaded agent. Both return
-background acceptance; use `wait` for completion. Watches, messages, and ancestry
-do not grant these tools.
+Enable `compact {}` for a role to let agents compact their own context after
+the tool round ends. The caller resumes after compaction without calling
+`wait`. Enable `agent_compact {agent_id}` separately to let agents compact
+another loaded agent. Use `wait` for that result. Watches, messages,
+and ancestry do not grant these tools.
 
 The human/UI `:compact` normally rejects busy targets. The exception is a target
 whose sole remaining foreground call is the same still-installed harness-owned

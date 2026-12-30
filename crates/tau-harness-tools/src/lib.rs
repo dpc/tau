@@ -2448,7 +2448,7 @@ fn compact_tool_spec() -> ToolSpec {
             tau_proto::ToolTag::new("harness:compaction"),
             tau_proto::ToolTag::new("harness:compaction:self"),
         ],
-        enabled_by_default: true,
+        enabled_by_default: false,
         background_support: Some(BackgroundSupport::Instant),
         examples: Vec::new(),
     }

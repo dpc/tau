@@ -356,9 +356,9 @@ Migration: if an existing launcher relied on group ordering despite a configured
 
 Named context-size alerts can be set globally, on a role group, or on one role.
 Their fields merge from broad to specific scope, so a role can customize or
-disable an inherited alert. `enable` defaults to `true`, and `message` defaults
-to `Use the \`compact\` tool after finishing your current task.`. Every new alert
-requires a positive `threshold`; an explicitly configured `message` cannot be
+disable an inherited alert. `enable` defaults to `true`. The default `message`
+is “Context usage has crossed the configured alert threshold.”
+Each new alert needs a positive `threshold`. If you set `message`, it cannot be
 empty:
 
 ```yaml
@@ -393,7 +393,7 @@ agents:
       threshold: 160000
       message: >-
         {{role.name}} is using {{session.cwd}}.
-        Use the `compact` tool after finishing your current task.
+        Finish your current task, then note any open questions.
 ```
 
 Named automatic-compaction policies use the same broad-to-specific named merge:
@@ -510,8 +510,8 @@ During one running Tau daemon, each alert fires once until usage falls back to
 or below its threshold or context accounting resets. Alert crossing and
 queued-delivery state is advisory runtime state and is not reconstructed after
 a restart; only a delivery that already committed remains in history. Alerts
-only advise the model; they do not grant `compact` if role policy disables the
-tool.
+only advise the model. If the message asks agents to use `compact`, grant the
+tool to their roles or change the message.
 
 ### Optional session main
 
@@ -742,21 +742,22 @@ control their own ordering.
 
 ## Compaction tool policy
 
-Self-compaction is enabled by default. Disable it for a role by group or exact
-tool name:
+To let agents in a role compact their own context, grant the tool by group or
+exact name:
 
 ```yaml
-disable_tool_groups: [compaction]
-# or: disable_tools: [compact]
+enable_tool_groups: [compaction]
+# or: enable_tools: [compact]
 ```
 
-Cross-agent compaction remains disabled by default and requires an explicit
+Cross-agent compaction is a separate opt-in:
 `enable_tool_groups: [cross_agent_compaction]` or
-`enable_tools: [agent_compact]`. `inference_compaction: disabled` disables only
-provider-inline compaction and reactive-overflow recovery; named `compactions`
-remain independent. Neither setting disables the model-callable `compact` tool. The
-cross-agent tool authorizes any other loaded same-session agent; ancestry,
-watching, and messaging are irrelevant to that explicit capability.
+`enable_tools: [agent_compact]`. It authorizes compaction of any other loaded
+agent in the same session, independent of ancestry, watching, or messaging.
+
+These tool grants do not affect the user's `:compact` command or automatic
+compaction. `inference_compaction: disabled` disables only provider-inline
+compaction and reactive-overflow recovery. Named `compactions` are independent.
 
 ## Runtime self information
 

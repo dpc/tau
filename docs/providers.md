@@ -2329,9 +2329,9 @@ repair and retry classification.
 Provider retries carry closed structured categories, saturating attempt counts, and approximate bounded delays independently of human UI prose. After validating prompt ownership, the harness owns the current per-agent/turn/prompt snapshot and session-local watcher fanout. Live delivery is limited to first category, category/phase changes, and terminal failure; same-category storms only refresh the late-watch snapshot. Enabling or re-enabling returns current sanitized state and emits an initial client snapshot without prompting the model. Durable live facts replay as transcript context without re-fanout; disable, prune, and session change stop delivery. Raw provider bodies, status text, errors, headers, account data, secrets, and prompt content never cross this boundary.
 ### Model-callable standalone compaction
 
-The enabled-by-default `compact` tool and disabled-by-default `agent_compact`
-tool require the exact selected model and live route to advertise standalone
-compaction. They never fall back to provider-inline compaction. Self `compact`
+The `compact` and `agent_compact` tools are separate opt-ins. Both require the
+exact selected model and live route to advertise standalone compaction. Neither
+falls back to provider-inline compaction. Self `compact`
 internally uses an asynchronous transaction, but suspends ordinary inference
 until it directly delivers and consumes one correlated terminal; that call is
 not subsequently waitable. Cross-agent `agent_compact` remains asynchronous and

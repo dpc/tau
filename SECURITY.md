@@ -1462,12 +1462,9 @@ activation reservations. Process-global tool/prompt-fragment/model declarations
 and provider-quota current-state reports may finish only while exact captured
 connection-generation identity remains current.
 
-The model-callable self `compact` capability is enabled by default and can act
-only on the calling agent. Effective role policy may revoke it by exact tool
-name, compaction group, or matching tag. The cross-agent `agent_compact`
-capability remains independently disabled by default; explicitly granting it
-authorizes compaction of another loaded same-session agent but does not alter
-self-compaction policy.
+Roles can opt in to `compact` to let a model compact only its own agent's
+context. The separate `agent_compact` opt-in lets a model compact another
+loaded agent in the same session without granting self-compaction.
 
 V1-marked ordinary-inference cancellation journals the exact matching
 `AgentPromptTerminated(Canceled)` before it releases placement ownership. Cold

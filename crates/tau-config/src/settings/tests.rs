@@ -3407,7 +3407,7 @@ fn harness_role_required_skills_accumulate_across_layers() {
 }
 /// Ensures named context-size alerts merge field-by-field from agent globals
 /// through group defaults and role overrides, including default enablement and
-/// the default compaction reminder.
+/// the default threshold notice.
 #[test]
 fn harness_settings_merge_named_context_size_alerts() {
     let td = TempDir::new().expect("tempdir");
@@ -3455,7 +3455,7 @@ fn harness_settings_merge_named_context_size_alerts() {
     assert_eq!(implementer["final-warning"].message, "Finish immediately.");
     assert_eq!(
         implementer["default-message"].message,
-        DEFAULT_CONTEXT_SIZE_ALERT_MESSAGE
+        "Context usage has crossed the configured alert threshold."
     );
 }
 /// Ensures a newly declared named alert cannot omit the threshold that defines

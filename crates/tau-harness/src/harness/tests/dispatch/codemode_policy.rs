@@ -342,7 +342,7 @@ fn check_child_reply_wait(exclusive: bool) {
 }
 
 /// The native call reaches the existing self-compaction scheduler without an
-/// exec grant, while denying compact removes it from the prompt's authority.
+/// exec grant, but only if the role opts in.
 #[test]
 fn exec_only_routes_native_compact_only_when_granted() {
     for granted in [true, false] {
@@ -359,11 +359,10 @@ fn exec_only_routes_native_compact_only_when_granted() {
         let policy = h.config.available_roles.get_mut(&role).expect("role");
         policy.disable_tools.push(ToolName::new("exec"));
         if granted {
+            policy.enable_tools.push(ToolName::new("compact"));
             policy.required_tools.push(ToolName::new("compact"));
             h.validate_required_tools_for_role(&role)
                 .expect("compact satisfies its requirement without exec");
-        } else {
-            policy.disable_tools.push(ToolName::new("compact"));
         }
 
         h.submit_user_prompt(test_session_id("s1"), "compact this context".to_owned())
