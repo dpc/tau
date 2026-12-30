@@ -219,8 +219,8 @@ fn operation_compression_preserves_non_prompt_attribution() {
     assert!(!format!("{capture:?}").contains(&id.to_hex()));
 }
 
-/// Proves the raw payload bound is inclusive at the established protocol
-/// ceiling and rejects the next byte before queue admission.
+/// Proves the raw diagnostic budget is inclusive and rejects the next byte
+/// before queue admission.
 #[test]
 fn raw_payload_bound_precedes_queue_admission() {
     let exact = job("exact", &vec![0; MAX_CAPTURE_BYTES as usize]);
@@ -237,8 +237,8 @@ fn worker_spawn_failure_is_nonfatal() {
     assert!(queue.is_none());
 }
 
-/// Proves the complete encoded frame bound is inclusive at the shared ceiling
-/// and rejects the next byte through a deterministic size seam.
+/// Proves the encoded diagnostic budget is inclusive and rejects the next byte,
+/// independently of client admission.
 #[test]
 fn encoded_complete_frame_bound_is_enforced() {
     let message = compressed_message(&job("frame", b"small")).expect("message");

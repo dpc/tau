@@ -28,6 +28,7 @@ impl Write for LogWriter {
 /// not turn compatibility logging into an unbounded payload sink.
 #[test]
 fn ignored_elements_log_once_with_bounded_private_free_labels() {
+    const PRIVATE_LABEL_CANARY: &str = "PRIVATE_LABEL_CANARY";
     let writer = LogWriter::default();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
@@ -46,7 +47,10 @@ fn ignored_elements_log_once_with_bounded_private_free_labels() {
                 &[],
             );
         }
-        diagnostics.observe("test.kind", Some("private\nlabel"));
+        diagnostics.observe(
+            "test.kind",
+            Some(&format!("private\n{PRIVATE_LABEL_CANARY}")),
+        );
         for index in 0..100 {
             diagnostics.observe("test.kind", Some(&format!("future_kind_{index}")));
         }
@@ -57,5 +61,5 @@ fn ignored_elements_log_once_with_bounded_private_free_labels() {
     assert_eq!(log.matches("unknown_kind_limit").count(), 1);
     assert!(log.contains("<unknown>"));
     assert!(!log.contains("PRIVATE_VALUE_CANARY"));
-    assert!(!log.contains("private\nlabel"));
+    assert!(!log.contains(PRIVATE_LABEL_CANARY));
 }

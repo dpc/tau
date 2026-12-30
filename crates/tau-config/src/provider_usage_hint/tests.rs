@@ -122,7 +122,16 @@ fn sidecar_roundtrip_and_corruption_are_best_effort() {
         std::fs::write(&path, content).expect("corrupt sidecar");
         assert!(ProviderUsageHint::read(temp.path(), &provider("a")).is_none());
     }
-    std::fs::write(&path, vec![b' '; MAX_BYTES as usize + 1]).expect("oversized sidecar");
+    let oversized =
+        ProviderUsageHint::from_windows(provider("a"), &vec![window(200, 18_000); 2048])
+            .expect("nonempty windows");
+    let bytes = tau_proto::encode_message_to_vec(&oversized).expect("encode oversized sidecar");
+    assert!(bytes.len() as u64 > MAX_BYTES);
+    let decoded: ProviderUsageHint =
+        tau_proto::decode_message_from_slice(&bytes).expect("oversized sidecar is valid CBOR");
+    assert_eq!(decoded.version, 1);
+    assert_eq!(decoded.provider, provider("a"));
+    std::fs::write(&path, bytes).expect("oversized sidecar");
     assert!(ProviderUsageHint::read(temp.path(), &provider("a")).is_none());
     assert_eq!(
         ProviderUsageHint::read(temp.path(), &provider("b"))

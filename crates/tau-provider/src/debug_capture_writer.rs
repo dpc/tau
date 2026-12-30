@@ -224,7 +224,7 @@ pub fn submit_provider_debug_capture(capture: ProviderDebugCapture) {
             target: "tau_provider::debug_capture_writer",
             attribution = ?capture.attribution,
             json_bytes = capture.json.len(),
-            "provider debug capture exceeds the protocol bound; dropping capture"
+            "provider debug capture exceeds the raw diagnostic budget; dropping capture"
         );
         return;
     }
@@ -252,7 +252,7 @@ fn cache_capture_fits_bound(capture: &ProviderDebugCapture) -> bool {
         && capture.json.len() <= crate::cache_diagnostic::MAX_RECORD_BYTES
 }
 
-/// Return whether one uncompressed job fits the established protocol bound
+/// Return whether one uncompressed job fits the raw diagnostic budget
 /// before it can consume a queue slot.
 fn capture_fits_raw_bound(capture: &ProviderDebugCapture) -> bool {
     capture.json.len() as u64 <= MAX_CAPTURE_BYTES
@@ -285,7 +285,8 @@ fn send_capture(handle: &tau_client::ClientHandle, job: &CaptureJob) -> io::Resu
         .map_err(|error| io::Error::new(io::ErrorKind::BrokenPipe, error))
 }
 
-/// Compress one job and enforce the complete encoded protocol-frame bound.
+/// Compress one job and check the encoded diagnostic budget before client
+/// admission.
 fn compressed_message(job: &CaptureJob) -> io::Result<tau_proto::HarnessInputMessage> {
     let zstd = zstd::stream::encode_all(&job.capture.json[..], ZSTD_COMPRESSION_LEVEL)?;
     let message =
@@ -300,7 +301,8 @@ fn compressed_message(job: &CaptureJob) -> io::Result<tau_proto::HarnessInputMes
     enforce_encoded_bound(message, encoded.len() as u64)
 }
 
-/// Enforce the complete encoded-frame ceiling after compression.
+/// Enforce the diagnostic budget on the complete encoded frame after
+/// compression.
 fn enforce_encoded_bound(
     message: tau_proto::HarnessInputMessage,
     encoded_len: u64,
@@ -308,7 +310,7 @@ fn enforce_encoded_bound(
     if MAX_CAPTURE_BYTES < encoded_len {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "compressed provider debug capture exceeds the protocol bound",
+            "compressed provider debug capture exceeds the encoded diagnostic budget",
         ));
     }
     Ok(message)

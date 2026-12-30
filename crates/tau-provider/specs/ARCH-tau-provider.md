@@ -17,11 +17,14 @@ selection constructs no carrier and takes no observation clock.
 The shared provider debug-capture writer accepts already-serialized request and
 response metadata through one bounded process-wide nonblocking FIFO. Its
 detached worker zstd-compresses records and synchronously flushes a dedicated
-non-journaled protocol message containing typed session and closed prompt/operation attribution and
-opaque bytes. The complete encoded message uses the shared 16 MiB protocol
-ceiling. Overload, compression/protocol failure, and process exit may omit
-captures. Capture compression and harness filesystem work remain detached from
-provider request execution and terminal generation. Capture and terminal frames
+non-journaled protocol message with typed session and closed prompt/operation
+attribution and opaque bytes. Separate diagnostic limits cap raw JSON and the
+complete encoded frame at 16 MiB each. The client admits frames up to 8 MiB,
+below the 32 MiB outer protocol ceiling. The client can therefore drop a
+capture that fits both diagnostic limits, even when the queue is empty.
+Overload, compression or protocol failures, and process exit can also lead to
+capture loss. Capture compression and harness filesystem work remain detached
+from provider request execution and terminal generation. Capture and terminal frames
 share the ordinary non-preemptive extension IPC writer: a terminal queued after
 an already-started capture frame waits for that frame, with no capture-specific
 terminal gate, priority scheduler, or second stream.
