@@ -101,6 +101,8 @@ pub(crate) struct BoundedCommandStatus {
 pub(crate) enum BoundedCommandError {
     /// The command failed while Tau's foreground ownership was confirmed.
     Command(String),
+    /// Foreground ownership was confirmed but terminal mode restoration failed.
+    Resume(String),
     /// Tau could not confirm foreground ownership after settling the child.
     ForegroundOwnershipUnconfirmed {
         /// Child outcome or command error observed before restoration.
@@ -111,6 +113,11 @@ pub(crate) enum BoundedCommandError {
 }
 
 impl BoundedCommandError {
+    /// Only ordinary subprocess failures allow continued interactive input.
+    pub(crate) fn is_attachment_fatal(&self) -> bool {
+        !matches!(self, Self::Command(_))
+    }
+
     /// Returns whether terminal input and redraw must remain paused.
     pub(crate) fn is_foreground_ownership_unconfirmed(&self) -> bool {
         matches!(self, Self::ForegroundOwnershipUnconfirmed { .. })
@@ -124,7 +131,7 @@ impl BoundedCommandError {
             Self::ForegroundOwnershipUnconfirmed { restoration, .. } => {
                 Some(restoration.diagnostic())
             }
-            Self::Command(_) => None,
+            Self::Command(_) | Self::Resume(_) => None,
         }
     }
 }
@@ -132,7 +139,7 @@ impl BoundedCommandError {
 impl std::fmt::Display for BoundedCommandError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Command(error) => formatter.write_str(error),
+            Self::Command(error) | Self::Resume(error) => formatter.write_str(error),
             Self::ForegroundOwnershipUnconfirmed {
                 primary,
                 restoration,

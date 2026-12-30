@@ -106,9 +106,9 @@ Subprocess ownership lives in `src/bounded_command.rs`.
 
 Prompt edit actions write the current prompt to `$TAU_PROMPT_PATH` and, when
 context exists, append an exact `TAU trailer` marker line followed by read-only
-conversation context. On editor exit, only text before an exact marker line is
-used as the prompt. If the marker line is deleted, the whole file is treated as
-prompt text.
+conversation context. Only when Tau appended a trailer does an exact marker
+line end the prompt on editor exit. Without a generated trailer, or if the
+marker line is deleted, the whole file is treated as prompt text.
 
 The shared `EditorContext` mutex is consumed by `tau-cli-term` when constructing
 the editor file, but `tau-cli` owns choosing which currently viewed/no-agent

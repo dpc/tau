@@ -38,13 +38,146 @@ fn ownership_failure_does_not_resume_external_terminal() {
         restoration: bounded_command::ForegroundRestorationError::tcsetpgrp_unconfirmed(Errno::EIO),
     };
 
-    let returned = preserve_pause_on_unconfirmed_foreground(guard, Err::<(), _>(error))
-        .expect_err("ownership failure remains fatal");
+    let returned =
+        finish_prompt_command(guard, Err(error)).expect_err("ownership failure remains fatal");
 
     assert!(returned.is_foreground_ownership_unconfirmed());
     assert!(returned.to_string().contains("injected waiter failure"));
     assert!(returned.to_string().contains("tcsetpgrp-unconfirmed"));
     assert_eq!(resume_calls.get(), 0);
+}
+
+#[test]
+fn resume_failure_is_fatal_and_preserves_command_failure() {
+    let calls = path_std_cell::Cell::new(0);
+    let guard = ExternalResumeGuard::new(|| {
+        calls.set(calls.get() + 1);
+        Err(io::Error::other("raw mode failed"))
+    });
+    let error = finish_prompt_command(guard, Err("spawn failed".to_owned().into()))
+        .expect_err("failed resume");
+    assert_eq!(calls.get(), 1);
+    assert!(error.is_attachment_fatal());
+    assert!(error.to_string().contains("raw mode failed"));
+    assert!(error.to_string().contains("spawn failed"));
+    let input = fatal_terminal_ownership(error);
+    assert!(is_resume_failure(&input));
+    assert!(!is_foreground_ownership_unconfirmed(&input));
+}
+
+#[test]
+fn editor_without_context_keeps_literal_marker_and_following_text() {
+    let (mut term, handle, _tx) = new_test_term(Vec::new());
+    let draft = format!("before\n{PROMPT_TRAILER_MARKER}\nafter");
+    handle.set_buffer(draft.clone(), draft.len());
+    term.run_binding("shell-prompt-edit:raw:true");
+    assert_eq!(handle.get_buffer(), draft);
+    assert_eq!(handle.output_snapshot().block_count(), 0);
+    assert!(
+        term.editor_context
+            .lock()
+            .expect("editor context")
+            .edited_trailer_recovery
+            .is_none()
+    );
+}
+
+fn shell_completion(script: &str) -> CompletionRules {
+    CompletionRules::new(vec![CompletionRule {
+        prefix: "#/".into(),
+        kind: CompletionRuleKind::Command(vec!["sh".into(), "-c".into(), script.into()]),
+    }])
+}
+
+#[test]
+fn capture_failures_are_local_but_cancellation_and_empty_success_are_quiet() {
+    for (command, notices) in [
+        ("exit 2", 1),
+        ("exit 127", 1),
+        ("kill -TERM $$", 1),
+        ("kill -INT $$", 0),
+        ("exit 1", 0),
+        ("exit 130", 0),
+        ("true", 0),
+    ] {
+        let (mut term, handle, _tx) =
+            new_test_term_with_completion_rules(shell_completion(command));
+        handle.set_buffer("#/".to_owned(), 2);
+        term.maybe_run_command_completion().expect("local result");
+        assert_eq!(handle.output_snapshot().block_count(), notices, "{command}");
+        assert_eq!(handle.get_buffer(), "#/");
+        assert!(matches!(
+            term.run_binding(&format!("shell-prompt-insert:raw:{command}")),
+            PromptActionOutcome::BufferChanged
+        ));
+        assert_eq!(
+            handle.output_snapshot().block_count(),
+            2 * notices,
+            "{command}"
+        );
+        assert_eq!(handle.get_buffer(), "#/");
+    }
+}
+
+#[test]
+fn bound_backspace_runs_command_and_retyping_after_deletion_rearms_it() {
+    let (mut term, handle, tx) = new_test_term_with_completion_rules(shell_completion("exit 2"));
+    tx.send(TestRawEvent::Paste("#/x".into()))
+        .expect("send paste");
+    term.get_next_event().expect("process edit");
+    assert_eq!(handle.output_snapshot().block_count(), 0);
+    term.handle_binding_event("delete-backward");
+    assert_eq!(handle.get_buffer(), "#/");
+    assert_eq!(handle.output_snapshot().block_count(), 1);
+    term.handle_binding_event("delete-backward");
+    send_key(&tx, KeyCode::Char('/'));
+    term.get_next_event().expect("process edit");
+    assert_eq!(handle.output_snapshot().block_count(), 2);
+}
+
+#[test]
+fn command_dedup_ends_at_raw_and_bound_submission() {
+    for bound in [false, true] {
+        let log = tempfile::NamedTempFile::new().expect("command log");
+        let script = format!("printf x >> '{}'; exit 1", log.path().display());
+        let (mut term, handle, tx) = new_test_term_with_completion_rules(shell_completion(&script));
+        tx.send(TestRawEvent::Paste("#/".into()))
+            .expect("send paste");
+        term.get_next_event().expect("process edit");
+        term.handle_buffer_changed_event();
+        assert_eq!(log.as_file().metadata().expect("command log").len(), 1);
+        assert_eq!(handle.get_buffer(), "#/");
+        let step = if bound {
+            term.handle_binding_event("submit-prompt")
+        } else {
+            term.handle_next_raw_event(term.term.trigger_submit_or_accept_completion())
+        };
+        assert!(matches!(step, NextEventStep::Return(Event::Line(_, _))));
+        tx.send(TestRawEvent::Paste("#/".into()))
+            .expect("send paste");
+        term.get_next_event().expect("process edit");
+        assert_eq!(log.as_file().metadata().expect("command log").len(), 2);
+    }
+}
+
+#[test]
+fn canceled_or_failed_history_search_preserves_undo_and_redo() {
+    for status in [1, 2] {
+        let (mut term, handle, _tx) = new_test_term(Vec::new());
+        term.prompt_history = vec!["old".into()];
+        handle.set_buffer("abc".into(), 3);
+        term.run_binding("delete-backward");
+        term.run_binding("delete-backward");
+        term.run_binding("prompt-undo");
+        assert_eq!(handle.get_buffer(), "ab");
+        let search = format!("prompt-history-search:trim:cat >/dev/null; exit {status}");
+        term.run_binding(&search);
+        term.run_binding("prompt-redo");
+        assert_eq!(handle.get_buffer(), "a");
+        term.run_binding(&search);
+        term.run_binding("prompt-undo");
+        assert_eq!(handle.get_buffer(), "ab");
+    }
 }
 
 /// An in-process interactive callback runs only while terminal ownership is

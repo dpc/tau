@@ -2568,8 +2568,7 @@ impl TermHandle {
     /// Replaces the input buffer and cursor position without clearing
     /// prompt undo history.
     ///
-    /// Use this after the caller has explicitly recorded the current
-    /// prompt as an undo snapshot before launching an external picker.
+    /// Record the previous draft only when the replacement can be applied.
     /// Active history navigation and completion are still closed because
     /// the replacement becomes the new editable draft.
     pub fn set_buffer_preserving_undo(&self, text: String, cursor: usize) {
@@ -2577,13 +2576,13 @@ impl TermHandle {
         if st.editor.pending_paste.is_some() || st.editor.clipboard.busy() {
             return;
         }
+        st.record_undo();
         st.editor.revision = st.editor.revision.wrapping_add(1);
         st.advance_completion_generation();
         let new_cursor = clamp_cursor_to_grapheme_boundary(&text, cursor);
         st.editor.buffer = text;
         let abandoned_history_nav = st.editor.history_nav.take().is_some();
         st.editor.completion = None;
-        st.editor.current_redo.clear();
         st.write_cursor(new_cursor);
         if abandoned_history_nav {
             st.limit_input_history();
@@ -4176,17 +4175,6 @@ impl Term {
             st.terminal.invalidate_screen = true;
         }
         self.handle.redraw();
-    }
-
-    /// Records the current prompt as an undo snapshot without changing
-    /// the visible buffer.
-    ///
-    /// External pickers call this before releasing the terminal so that
-    /// a later undo restores the draft that was on screen when the
-    /// picker opened.
-    pub fn record_prompt_undo(&self) {
-        let mut st = self.handle.lock();
-        st.record_undo();
     }
 
     /// Programmatically inserts a newline into the prompt.

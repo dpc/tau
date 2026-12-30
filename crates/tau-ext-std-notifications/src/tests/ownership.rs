@@ -182,7 +182,7 @@ fn creation_replayed_at_live_load_and_failure_without_unload() {
 fn shutdown_and_unload_retire_only_owned_deadlines_and_ignore_late_results() {
     for shutdown in [true, false] {
         let mut script = Script::new(serde_json::json!({
-            "agent_idle": [hook(true),{"delay_seconds":60,"osc1337":{"key":"later","value":"later"}}],
+            "agent_idle": [hook(true),{"delay_seconds":60,"osc1337":{"key":"later","value":"later:{{agent.name}}"}}],
             "agent_idle_all":[hook(false)]
         }));
         script.live([
@@ -232,7 +232,7 @@ fn shutdown_and_unload_retire_only_owned_deadlines_and_ignore_late_results() {
                 summary_instruction("", "fresh"),
                 "agent_idle_all:worker::old".into(),
                 "agent_idle:main::fresh".into(),
-                "later".into(),
+                "later:main".into(),
             ]);
         }
         assert_eq!(script.finish(), expected);
@@ -329,8 +329,8 @@ fn canceled_text_and_rejected_finals_cannot_contaminate_next_answer() {
             agent_state("main", Running),
             internal_submit(),
             agent_prompt_started_for_agent("main", "p2"),
-            answer("main", "p2", "fresh"),
             answer("main", "p1", "stale"),
+            answer("main", "p2", "fresh"),
             agent_state("main", Idle),
         ]);
         assert_eq!(

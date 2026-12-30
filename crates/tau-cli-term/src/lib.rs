@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 
 pub use bounded_command::ForegroundRestorationDiagnostic;
 use bounded_command::{
-    BoundedCommandError, ProcessOwnership, run_with_bounded_stdout,
+    BoundedCommandError, BoundedCommandOutput, ProcessOwnership, run_with_bounded_stdout,
     run_with_bounded_stdout_after_spawn, run_with_inherited_stdio,
 };
 pub use completion::{
@@ -177,18 +177,47 @@ impl<F: FnMut() -> io::Result<()>> Drop for ExternalResumeGuard<F> {
     }
 }
 
-/// Applies the fail-stop cut before an armed terminal-resume guard is dropped.
-fn preserve_pause_on_unconfirmed_foreground<T, F: FnMut() -> io::Result<()>>(
-    guard: ExternalResumeGuard<F>,
-    result: Result<T, BoundedCommandError>,
-) -> Result<T, BoundedCommandError> {
+/// Confirm foreground ownership before resuming. Never apply child output
+/// if the terminal cannot be returned to interactive input mode.
+fn finish_prompt_command(
+    guard: ExternalResumeGuard<impl FnMut() -> io::Result<()>>,
+    result: Result<BoundedCommandOutput, BoundedCommandError>,
+) -> Result<BoundedCommandOutput, BoundedCommandError> {
     if result
         .as_ref()
         .is_err_and(BoundedCommandError::is_foreground_ownership_unconfirmed)
     {
         guard.disarm();
+        return result;
     }
+    guard.finish().map_err(|error| {
+        let outcome = match &result {
+            Ok(output) => output.status.to_string(),
+            Err(error) => error.to_string(),
+        };
+        BoundedCommandError::Resume(format!(
+            "could not resume terminal after command ({outcome}): {error}"
+        ))
+    })?;
     result
+}
+
+/// Capturing pickers use 1 for no match and 130 or SIGINT for cancellation.
+fn captured_stdout(output: BoundedCommandOutput) -> Result<Option<Vec<u8>>, BoundedCommandError> {
+    if output.status.success() {
+        return Ok(Some(output.stdout));
+    }
+    if matches!(output.status.code(), Some(1 | 130)) {
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if output.status.signal() == Some(nix::libc::SIGINT) {
+            return Ok(None);
+        }
+    }
+    Err(format!("command failed with {}; draft unchanged", output.status).into())
 }
 
 /// High-level events surfaced to the caller.
@@ -309,6 +338,18 @@ impl From<String> for ExternalProgramError {
 #[must_use]
 pub fn is_foreground_ownership_unconfirmed(error: &io::Error) -> bool {
     foreground_restoration_diagnostic(error).is_some()
+}
+
+/// Returns whether a prompt command failed to restore interactive terminal
+/// mode.
+#[must_use]
+pub fn is_resume_failure(error: &io::Error) -> bool {
+    matches!(
+        error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<BoundedCommandError>()),
+        Some(BoundedCommandError::Resume(_))
+    )
 }
 
 /// Returns the bounded restoration diagnostic from an input I/O fail-stop.
@@ -983,12 +1024,21 @@ impl HighTerm {
     fn run_binding(&mut self, action: &str) -> PromptActionOutcome {
         tracing::trace!(target: "tau_cli::input", action, "running prompt binding");
         if tau_cli_term_raw::Term::is_named_action(action) {
-            return self
-                .term
-                .trigger_named_action(action)
-                .map_or(PromptActionOutcome::Continue, |raw| {
-                    self.apply_raw_prompt_event(raw)
-                });
+            return self.term.trigger_named_action(action).map_or(
+                PromptActionOutcome::Continue,
+                |raw| {
+                    let text_edit = matches!(
+                        action,
+                        "delete-backward"
+                            | "delete-forward"
+                            | "kill-to-start"
+                            | "kill-word-left"
+                            | "clear-prompt"
+                            | "clear-or-cancel-prompt"
+                    );
+                    self.apply_raw_prompt_event(raw, text_edit)
+                },
+            );
         }
         let Some(action) = PromptShellAction::parse(action) else {
             self.print_local(&format!("binding: unknown action `{action}`"));
@@ -1010,6 +1060,7 @@ impl HighTerm {
         action: PromptShellAction,
         editor_context: Arc<Mutex<EditorContext>>,
     ) -> PromptActionOutcome {
+        let text_edit = matches!(action, PromptShellAction::InsertNewline);
         match run_prompt_shell_action(
             &self.term,
             &self.handle,
@@ -1051,10 +1102,10 @@ impl HighTerm {
                 self.sync_menu_block();
             }
             Ok(Some(PromptShellResult::RawEvent(raw))) => {
-                return self.apply_raw_prompt_event(raw);
+                return self.apply_raw_prompt_event(raw, text_edit);
             }
             Ok(None) => {} // The action produced no applicable output.
-            Err(error) if error.is_foreground_ownership_unconfirmed() => {
+            Err(error) if error.is_attachment_fatal() => {
                 return PromptActionOutcome::Fatal(fatal_terminal_ownership(error));
             }
             Err(error) => self.print_local(&format!("prompt action: {error}")),
@@ -1062,7 +1113,7 @@ impl HighTerm {
         PromptActionOutcome::BufferChanged
     }
 
-    fn apply_raw_prompt_event(&mut self, raw: RawEvent) -> PromptActionOutcome {
+    fn apply_raw_prompt_event(&mut self, raw: RawEvent, text_edit: bool) -> PromptActionOutcome {
         match raw {
             RawEvent::PastePngUpload { id, bytes } => {
                 PromptActionOutcome::Return(Event::PastePngUpload { id, bytes })
@@ -1077,6 +1128,9 @@ impl HighTerm {
                 PromptActionOutcome::Return(Event::PasteCancelled { id })
             }
             RawEvent::BufferChanged => {
+                if text_edit && let Err(error) = self.maybe_run_command_completion() {
+                    return PromptActionOutcome::Fatal(error);
+                }
                 self.sync_menu_block();
                 PromptActionOutcome::BufferChanged
             }
@@ -1130,6 +1184,7 @@ impl HighTerm {
     /// Records one submitted prompt using the canonical literal-escape
     /// spelling.
     fn record_submitted_prompt(&mut self, line: &str) {
+        self.last_command_completion_token = None;
         if line.is_empty() {
             return;
         }
@@ -1241,9 +1296,7 @@ impl HighTerm {
                 Ok(true)
             }
             Ok(None) => Ok(false),
-            Err(error) if error.is_foreground_ownership_unconfirmed() => {
-                Err(fatal_terminal_ownership(error))
-            }
+            Err(error) if error.is_attachment_fatal() => Err(fatal_terminal_ownership(error)),
             Err(error) => {
                 self.print_local(&format!("completion command: {error}"));
                 Ok(true)
@@ -1316,7 +1369,7 @@ fn run_agent_fzf_command_with_ownership(
         BoundedCommandError::Command(error) => {
             BoundedCommandError::Command(format!("fzf failed: {error}"))
         }
-        error @ BoundedCommandError::ForegroundOwnershipUnconfirmed { .. } => error,
+        error => error,
     })?;
     match output.status.code() {
         Some(1 | 130) => Ok(None),
@@ -1484,7 +1537,7 @@ fn run_completion_command(
         .stdin(path_std_process::Stdio::null())
         .stdout(path_std_process::Stdio::piped())
         .stderr(path_std_process::Stdio::null());
-    let output = preserve_pause_on_unconfirmed_foreground(
+    let output = finish_prompt_command(
         guard,
         run_with_bounded_stdout(
             &mut command_builder,
@@ -1494,11 +1547,11 @@ fn run_completion_command(
             ProcessOwnership::ForegroundProcessGroup,
         ),
     )?;
-    if !output.status.success() {
+    let Some(stdout) = captured_stdout(output)? else {
         return Ok(None);
-    }
-    let text = String::from_utf8(output.stdout)
-        .map_err(|e| format!("command output was not utf-8: {e}"))?;
+    };
+    let text =
+        String::from_utf8(stdout).map_err(|e| format!("command output was not utf-8: {e}"))?;
     let text = text.trim().to_owned();
     if text.is_empty() {
         Ok(None)
@@ -1597,11 +1650,6 @@ enum PromptShellDispatch {
 struct PromptHistoryPicker {
     rows: String,
     prompt_dir: tempfile::TempDir,
-}
-
-enum PromptShellCommandOutput {
-    Edited,
-    Captured(Vec<u8>),
 }
 
 enum PromptActionOutcome {
@@ -1742,12 +1790,10 @@ fn run_prompt_shell_action(
         .map_err(|e| format!("could not write tempfile: {e}"))?;
 
     let history_picker = match external_action.kind {
-        PromptShellExternalKind::HistorySearch => {
-            match prepare_history_picker(term, prompt_history)? {
-                Some(history_picker) => Some(history_picker),
-                None => return Ok(None),
-            }
-        }
+        PromptShellExternalKind::HistorySearch => match prepare_history_picker(prompt_history)? {
+            Some(history_picker) => Some(history_picker),
+            None => return Ok(None),
+        },
         PromptShellExternalKind::Insert | PromptShellExternalKind::Edit => None,
     };
 
@@ -1775,36 +1821,47 @@ fn run_prompt_shell_action(
         external_editor,
         history_picker.as_ref(),
     );
-    let command_result = preserve_pause_on_unconfirmed_foreground(
+    let output = finish_prompt_command(
         guard,
         run_external_prompt_shell_command(
             &mut command_builder,
             external_action.kind,
             history_picker.as_ref(),
         ),
-    );
-    let Some(output) = command_result? else {
-        return Ok(None);
-    };
-    match output {
-        PromptShellCommandOutput::Captured(stdout) => {
-            return Ok(prompt_shell_captured_result(
-                external_action.kind,
-                external_action.shell.trim,
-                stdout,
-                prompt_history,
-            )?);
-        }
-        PromptShellCommandOutput::Edited => {}
+    )?;
+    if !matches!(external_action.kind, PromptShellExternalKind::Edit) {
+        let Some(stdout) = captured_stdout(output)? else {
+            return Ok(None);
+        };
+        return Ok(prompt_shell_captured_result(
+            external_action.kind,
+            external_action.shell.trim,
+            stdout,
+            prompt_history,
+        )?);
     }
-
+    match output.status.code() {
+        Some(0) => {}
+        Some(code) => {
+            return Err(
+                format!("editor command exited with status {code}; draft unchanged").into(),
+            );
+        }
+        None => return Ok(None),
+    }
     let new_text =
         std::fs::read_to_string(tmp.path()).map_err(|e| format!("could not read tempfile: {e}"))?;
-    editor_context
-        .lock()
-        .expect("editor context mutex poisoned")
-        .update_edited_trailer_recovery(&file_text, &new_text);
-    let new_text = strip_prompt_trailer(&new_text);
+    // A marker in the draft itself has no special meaning without a generated
+    // trailer.
+    let new_text = if file_text != current {
+        editor_context
+            .lock()
+            .expect("editor context mutex poisoned")
+            .update_edited_trailer_recovery(&file_text, &new_text);
+        strip_prompt_trailer(&new_text)
+    } else {
+        &new_text
+    };
     let new_text = trim_prompt_newlines(new_text).to_owned();
     Ok(Some(PromptShellResult::Replace(new_text)))
 }
@@ -1823,7 +1880,6 @@ fn prompt_shell_file_text(
 }
 
 fn prepare_history_picker(
-    term: &tau_cli_term_raw::Term,
     prompt_history: &[String],
 ) -> Result<Option<PromptHistoryPicker>, String> {
     let rows = prompt_history_search_rows(prompt_history);
@@ -1831,7 +1887,6 @@ fn prepare_history_picker(
         return Ok(None);
     }
     let prompt_dir = prompt_history_preview_dir(prompt_history)?;
-    term.record_prompt_undo();
     Ok(Some(PromptHistoryPicker { rows, prompt_dir }))
 }
 
@@ -1860,24 +1915,15 @@ fn run_external_prompt_shell_command(
     command_builder: &mut std::process::Command,
     kind: PromptShellExternalKind,
     history_picker: Option<&PromptHistoryPicker>,
-) -> Result<Option<PromptShellCommandOutput>, BoundedCommandError> {
+) -> Result<BoundedCommandOutput, BoundedCommandError> {
     match kind {
-        PromptShellExternalKind::Edit => run_foreground_editor(command_builder),
+        PromptShellExternalKind::Edit => Ok(BoundedCommandOutput {
+            status: run_foreground_editor_status(command_builder)?,
+            stdout: Vec::new(),
+        }),
         PromptShellExternalKind::Insert | PromptShellExternalKind::HistorySearch => {
             run_prompt_capture_command(command_builder, history_picker)
         }
-    }
-}
-
-fn run_foreground_editor(
-    command_builder: &mut std::process::Command,
-) -> Result<Option<PromptShellCommandOutput>, BoundedCommandError> {
-    match run_foreground_editor_status(command_builder)?.code() {
-        Some(0) => Ok(Some(PromptShellCommandOutput::Edited)),
-        Some(code) => {
-            Err(format!("editor command exited with status {code}; draft unchanged").into())
-        }
-        None => Ok(None), // The directly waited-on shell was terminated by a signal.
     }
 }
 
@@ -1894,7 +1940,7 @@ fn run_foreground_editor_status(
 fn run_prompt_capture_command(
     command_builder: &mut std::process::Command,
     history_picker: Option<&PromptHistoryPicker>,
-) -> Result<Option<PromptShellCommandOutput>, BoundedCommandError> {
+) -> Result<BoundedCommandOutput, BoundedCommandError> {
     command_builder.stdin(if history_picker.is_some() {
         path_std_process::Stdio::piped()
     } else {
@@ -1904,17 +1950,13 @@ fn run_prompt_capture_command(
         .stdout(path_std_process::Stdio::piped())
         .stderr(path_std_process::Stdio::null());
     let stdin_input = history_picker.map(|history_picker| history_picker.rows.as_bytes());
-    let output = run_with_bounded_stdout(
+    run_with_bounded_stdout(
         command_builder,
         stdin_input,
         PROMPT_COMMAND_OUTPUT_LIMIT_BYTES,
         None,
         ProcessOwnership::ForegroundProcessGroup,
-    )?;
-    Ok(output
-        .status
-        .success()
-        .then_some(PromptShellCommandOutput::Captured(output.stdout)))
+    )
 }
 
 fn prompt_shell_captured_result(

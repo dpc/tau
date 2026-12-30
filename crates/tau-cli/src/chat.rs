@@ -2594,6 +2594,8 @@ enum InputLoopExit {
     QuitSession,
     /// Foreground ownership is unconfirmed, so only this attachment may exit.
     ForegroundOwnershipUnconfirmed,
+    /// A prompt command could not restore interactive terminal mode.
+    TerminalResumeFailed,
     /// Terminal output failed, so only this attachment may exit.
     TerminalOutputFailed,
 }
@@ -2603,6 +2605,9 @@ impl InputLoopExit {
     fn from_error(error: &CliError) -> Self {
         match error {
             CliError::ForegroundOwnershipUnconfirmed { .. } => Self::ForegroundOwnershipUnconfirmed,
+            CliError::Io(error) if tau_cli_term::is_resume_failure(error) => {
+                Self::TerminalResumeFailed
+            }
             CliError::TerminalOutputFailed(_) => Self::TerminalOutputFailed,
             _ => Self::Quit,
         }
@@ -2614,6 +2619,7 @@ impl InputLoopExit {
             Self::Detach => "detach",
             Self::QuitSession => "quit-session",
             Self::ForegroundOwnershipUnconfirmed => "foreground-ownership-unconfirmed",
+            Self::TerminalResumeFailed => "terminal-resume-failed",
             Self::TerminalOutputFailed => "terminal-output-failed",
         }
     }
@@ -2621,7 +2627,10 @@ impl InputLoopExit {
     fn detaches(self) -> bool {
         matches!(
             self,
-            Self::Detach | Self::ForegroundOwnershipUnconfirmed | Self::TerminalOutputFailed
+            Self::Detach
+                | Self::ForegroundOwnershipUnconfirmed
+                | Self::TerminalOutputFailed
+                | Self::TerminalResumeFailed
         )
     }
 }

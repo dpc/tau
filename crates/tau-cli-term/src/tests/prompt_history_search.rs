@@ -114,7 +114,7 @@ fn empty_history_search_returns_none_without_spawning_picker() {
 
 #[test]
 fn selected_history_prompt_replaces_buffer_and_can_be_undone() {
-    // Ctrl-R must record the draft before launching the picker, expose
+    // Ctrl-R must expose
     // original history prompts through TAU_PROMPT_HISTORY_DIR for fzf
     // previews, then replace the buffer with the original history entry
     // (including embedded newlines). Undo should restore the draft the

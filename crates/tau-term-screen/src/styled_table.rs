@@ -373,7 +373,9 @@ fn wrap_ranges<T>(
         }
         let mut next = end;
         if end < graphemes.len() {
-            end = word_break.unwrap_or(end);
+            if !graphemes[end].2 {
+                end = word_break.unwrap_or(end);
+            }
             next = end;
             while start < end && graphemes[end - 1].2 {
                 end -= 1;
@@ -423,7 +425,7 @@ pub(crate) fn project_tables(content: &StyledText, width: usize) -> StyledText {
             .as_ref()
             .map_or_else(|| std::slice::from_ref(span), StyledText::spans);
         for span in spans {
-            if let Some((_, tail)) = span.text.rsplit_once('\n') {
+            if let Some((_, tail)) = span.text.rsplit_once(['\r', '\n']) {
                 current_line.clear();
                 current_line.push_str(tail);
             } else {

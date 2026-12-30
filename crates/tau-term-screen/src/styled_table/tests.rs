@@ -238,6 +238,8 @@ fn cell_wrap_uses_words_then_graphemes() {
         lines.iter().map(text).collect::<Vec<_>>(),
         ["hello", "world"]
     );
+    let lines = wrap_cell(&"a bb cc".into(), 4).expect("word fits exactly");
+    assert_eq!(lines.iter().map(text).collect::<Vec<_>>(), ["a bb", "cc"]);
     let lines = wrap_cell(&"a  b".into(), 8).expect("interior whitespace fits");
     assert_eq!(text(&lines[0]), "a  b");
     let source = "中👨‍👩‍👧‍👦e\u{301}abcdef";
@@ -312,6 +314,24 @@ fn invalid_or_over_budget_tables_fall_back() {
     table.delimiter_widths = vec![3, 4, 5];
     table.rows[1].pop();
     assert!(table.project(80, 0).is_none());
+}
+
+#[test]
+fn carriage_return_resets_table_indent_like_line_feed() {
+    let mut grid = table();
+    grid.rows = vec![vec!["one".into(), "two".into()]];
+    grid.alignments = vec![TableColumnAlignment::Left; 2];
+    grid.delimiter_widths = vec![3; 2];
+    grid.indents = vec![String::new(); 2];
+    let mut span = Span::plain("raw fallback");
+    span.table = Some(Arc::new(grid));
+    let project = |prefix: &str| {
+        let input = StyledText::from(vec![Span::plain(prefix), span.clone()]);
+        text(&project_tables(&input, 13))[prefix.len()..].to_owned()
+    };
+    let expected = project("lead\n");
+    assert!(expected.contains("one"));
+    assert_eq!(project("lead\r"), expected);
 }
 
 /// Responsive spans reflow after margins and a prefix, survive cloning, and
