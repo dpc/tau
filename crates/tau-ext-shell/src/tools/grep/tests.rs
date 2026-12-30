@@ -2,6 +2,7 @@ use std::path::Path;
 
 use super::*;
 use crate::tools::TextMode;
+use crate::truncate::MAX_OUTPUT_BYTES;
 
 fn search_file(
     bytes: &[u8],
@@ -413,17 +414,74 @@ fn grep_heading_caps_overlong_path() {
     assert!(heading.len() <= GREP_MAX_LINE_LENGTH);
 }
 
-/// Ensures grep notices are included without exceeding the documented 10
-/// KiB output budget.
+/// The result-limit notice alone can force a native output omission. Preserve
+/// complete preview records and make the selected matches recoverable.
 #[test]
-fn grep_notices_stay_within_output_cap() {
-    let notice = "10 KiB visible output limit reached.".to_owned();
-    let suffix_len = format!("\n\n[{notice}]").len();
-    let output = append_notices_within_cap(
-        format!("{}étail", "x".repeat(MAX_OUTPUT_BYTES - suffix_len - 1)),
-        std::slice::from_ref(&notice),
-    );
+fn grep_notice_overflow_preserves_whole_records_and_saved_output() {
+    use crate::test_output::{boolean, int, text};
 
-    assert!(output.len() <= MAX_OUTPUT_BYTES);
-    assert!(output.contains(&notice));
+    let td = tempfile::TempDir::new().expect("tempdir");
+    let path = td.path().join("input.txt");
+    let heading = crate::tools::find::render_path(&path);
+    let target_bytes = 10_200;
+    let number_bytes: usize = (1..=100).map(|i| format!("\n{i}:").len()).sum();
+    let text_bytes = target_bytes - heading.len() - number_bytes;
+    let matches: Vec<_> = (0..100)
+        .map(|i| {
+            let len = text_bytes / 100 + usize::from(i < text_bytes % 100);
+            format!("hit {}", "x".repeat(len - "hit ".len()))
+        })
+        .collect();
+    let selected = std::iter::once(heading)
+        .chain(
+            matches
+                .iter()
+                .enumerate()
+                .map(|(i, line)| format!("{}:{line}", i + 1)),
+        )
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(selected.len(), target_bytes);
+    let args = [("limit", CborValue::Integer(100.into()))];
+    let content = matches.join("\n");
+    std::fs::write(&path, &content).expect("write selected matches");
+
+    let exact = search_dir(&path, "hit", &args).expect("no extra match");
+    assert_eq!(result_text(&exact), selected);
+    assert_eq!(boolean(&exact.result, "truncated"), None);
+
+    std::fs::write(&path, format!("{content}\nhit sentinel\n")).expect("add sentinel");
+    let output = search_dir(&path, "hit", &args).expect("extra match");
+    let body = result_text(&output);
+    let (records, notices) = body.split_once("\n\n[").expect("notices");
+    let expected_prefix = selected.rsplit_once('\n').expect("last match").0;
+    assert_eq!(records, format!("{expected_prefix}\n(truncated)"));
+    assert!(body.len() <= MAX_OUTPUT_BYTES);
+    assert!(notices.contains("100 matches limit reached"));
+    assert!(notices.contains("10 KiB visible output limit reached."));
+    assert_eq!(boolean(&output.result, "truncated"), Some(true));
+    assert_eq!(int(&output.result, "total_lines"), Some(101));
+    assert_eq!(
+        int(&output.result, "total_bytes"),
+        Some(target_bytes as i128)
+    );
+    assert_eq!(output.display.stats.matches, Some(100));
+    assert!(
+        output
+            .display
+            .info_chips
+            .iter()
+            .any(|chip| chip == "truncated")
+    );
+    if let Some(path) = text(&output.result, "full_output_path") {
+        assert_eq!(
+            std::fs::read_to_string(path).expect("saved grep output"),
+            selected
+        );
+    } else {
+        assert_eq!(
+            boolean(&output.result, "saved_output_unavailable"),
+            Some(true)
+        );
+    }
 }

@@ -2,6 +2,7 @@ use std::sync as path_std_sync;
 
 use super::*;
 use crate::tools::TextMode;
+use crate::truncate::MAX_OUTPUT_BYTES;
 
 fn args(limit: CborValue) -> CborValue {
     CborValue::Map(vec![
@@ -305,6 +306,30 @@ fn find_native_output_at_notice_boundary_fits_without_sentinel() {
     assert_eq!(map_bool(&rendered, "limit_reached"), None);
     assert_eq!(map_bool(&rendered, "truncated"), None);
     assert_eq!(map_text(&rendered, "full_output_path"), None);
+}
+
+/// A space in an omitted pathname must not turn its first word into a prefix.
+#[test]
+fn find_overflow_marks_spaced_path_without_partial_name() {
+    let mut matches = fixed_width_paths(99, &"x".repeat(98));
+    let visible_paths = matches.join("\n");
+    matches.push(format!("z {}", "y".repeat(198)));
+    let expected = matches.join("\n");
+    assert!(MAX_OUTPUT_BYTES < expected.len());
+
+    let rendered = render_find_output(TextMode::Direct, find_request(100), matches).result;
+    let output = map_text(&rendered, "output").expect("output");
+    let (records, _) = output.split_once("\n\n[").expect("visible limit notice");
+    assert_eq!(records, format!("{visible_paths}\n(truncated)"));
+    assert_eq!(map_bool(&rendered, "truncated"), Some(true));
+    if let Some(path) = map_text(&rendered, "full_output_path") {
+        assert_eq!(
+            std::fs::read_to_string(path).expect("saved find output"),
+            expected
+        );
+    } else {
+        assert_eq!(map_bool(&rendered, "saved_output_unavailable"), Some(true));
+    }
 }
 
 /// Ensures records that already exceed the native cap are rerendered from the

@@ -384,7 +384,13 @@ body must stay within 10 KiB, preserve each visible pathname as a whole record
 or an explicit truncation marker, include both result-limit and visible-limit
 notices, report exact native totals, and save exactly the selected 100-record
 native rendering (not the sentinel or notices). Also verify the neighboring
-no-sentinel, already-over-budget, and multibyte-path cases.
+no-sentinel, already-over-budget, and multibyte-path cases. A pathname containing
+a space must appear whole or as a standalone \`(truncated)\` marker.
+
+Apply the same notice-only overflow check to direct \`grep\`: use 100 matches
+that render just under 10 KiB before adding the limit notice, then add a 101st
+match. Verify the visible-limit notice, whole records or a standalone marker,
+and recovery metadata for the exact selected heading and match rendering.
 
 Check that native `apply_patch` declares the single-environment Lark grammar
 and accepts raw patch text without a JSON wrapper. Verify that an update can

@@ -45,6 +45,56 @@ pub(crate) fn truncate_line_oriented_lines_with_byte_limit<'a>(
     total_bytes: usize,
     max_output_bytes: usize,
 ) -> Truncated {
+    truncate_records(lines, total_lines, total_bytes, max_output_bytes, |line| {
+        mark_line(line, "truncated")
+    })
+}
+
+/// Fit direct search records and their notices into a single visible budget.
+///
+/// Search records carry their own syntax, not a space-delimited display
+/// prefix. A record that does not fit becomes a standalone marker.
+pub(crate) fn truncate_search_preview<'a>(
+    records: impl Iterator<Item = &'a str> + Clone,
+    total_lines: usize,
+    total_bytes: usize,
+    notices: &mut Vec<String>,
+    visible_limit_notice: &str,
+) -> Truncated {
+    let render = |notice: &str| {
+        let budget = MAX_OUTPUT_BYTES
+            .checked_sub(notice.len())
+            .expect("search notices fit the visible output budget");
+        truncate_records(records.clone(), total_lines, total_bytes, budget, |_| {
+            "(truncated)".to_owned()
+        })
+    };
+    let format_notices = |notices: &[String]| {
+        if notices.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n[{}]", notices.join(" "))
+        }
+    };
+
+    let mut suffix = format_notices(notices);
+    let mut preview = render(&suffix);
+    if preview.was_truncated {
+        notices.push(visible_limit_notice.to_owned());
+        suffix = format_notices(notices);
+        preview = render(&suffix);
+    }
+    preview.content.push_str(&suffix);
+    preview
+}
+
+fn truncate_records<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+    total_lines: usize,
+    total_bytes: usize,
+    max_output_bytes: usize,
+    truncation_marker: impl Fn(&str) -> String,
+) -> Truncated {
     let all_lines: Vec<&str> = lines.into_iter().collect();
     let line_count_truncated = MAX_OUTPUT_LINES < total_lines;
     if line_count_truncated {
@@ -52,7 +102,7 @@ pub(crate) fn truncate_line_oriented_lines_with_byte_limit<'a>(
         let mut head_bytes = 0usize;
         for line in all_lines.iter().take(TRUNCATED_OUTPUT_HEAD_LINES) {
             let rendered = if max_output_bytes < line.len() {
-                mark_line(line, "truncated")
+                truncation_marker(line)
             } else {
                 (*line).to_owned()
             };
@@ -60,7 +110,7 @@ pub(crate) fn truncate_line_oriented_lines_with_byte_limit<'a>(
                 < head_bytes.saturating_add(usize::from(!head.is_empty()) + rendered.len())
             {
                 if head.is_empty() {
-                    let marker = mark_line(line, "truncated");
+                    let marker = truncation_marker(line);
                     let _ =
                         push_budgeted_line(&mut head, &mut head_bytes, &marker, max_output_bytes);
                 }
@@ -73,14 +123,14 @@ pub(crate) fn truncate_line_oriented_lines_with_byte_limit<'a>(
         let mut remaining = max_output_bytes.saturating_sub(head_bytes);
         for line in all_lines.iter().rev().take(TRUNCATED_OUTPUT_TAIL_LINES) {
             let rendered = if max_output_bytes < line.len() {
-                mark_line(line, "truncated")
+                truncation_marker(line)
             } else {
                 (*line).to_owned()
             };
             let needed = rendered.len() + 1;
             if remaining < needed {
                 if tail.is_empty() {
-                    let marker = mark_line(line, "truncated");
+                    let marker = truncation_marker(line);
                     if marker.len() < remaining {
                         tail.push(marker);
                     }
@@ -120,7 +170,8 @@ pub(crate) fn truncate_line_oriented_lines_with_byte_limit<'a>(
         if max_output_bytes < line.len()
             || max_output_bytes < rendered_bytes.saturating_add(separator_bytes + line.len())
         {
-            let marker = mark_line(line, "truncated");
+            was_truncated = true;
+            let marker = truncation_marker(line);
             if !push_budgeted_line(
                 &mut rendered,
                 &mut rendered_bytes,
@@ -129,7 +180,6 @@ pub(crate) fn truncate_line_oriented_lines_with_byte_limit<'a>(
             ) {
                 break;
             }
-            was_truncated = true;
         } else if !push_budgeted_line(&mut rendered, &mut rendered_bytes, line, max_output_bytes) {
             was_truncated = true;
             break;
@@ -190,6 +240,7 @@ pub(crate) fn mark_line(line: &str, marker: &str) -> String {
 }
 
 /// Truncate from the head (keep first and last lines with a separator).
+#[cfg(test)]
 pub(crate) fn truncate_head(input: &str) -> Truncated {
     truncate_line_oriented(input)
 }

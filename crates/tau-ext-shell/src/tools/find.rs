@@ -14,9 +14,7 @@ use super::exec_text::Listing;
 use crate::argument::{argument_text, optional_argument_int_strict, optional_argument_text};
 use crate::display::{ToolFailure, ToolOutput, text_stats};
 use crate::tools::CancellableToolRun;
-use crate::truncate::{
-    MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, Truncated, truncate_line_oriented_lines_with_byte_limit,
-};
+use crate::truncate::{MAX_OUTPUT_LINES, truncate_search_preview};
 
 pub(crate) const DEFAULT_FIND_LIMIT: usize = 1000;
 const MAX_FIND_LIMIT: usize = MAX_OUTPUT_LINES;
@@ -221,12 +219,14 @@ fn render_find_output(
     if limit_reached {
         notices.push(limit_reached_notice(request.limit));
     }
-    let mut truncated = truncate_find_records(&displayed, full_output_text.len(), &notices);
-    if truncated.was_truncated {
-        notices.push("10 KiB/2000 line visible output limit reached.".to_owned());
-        truncated = truncate_find_records(&displayed, full_output_text.len(), &notices);
-    }
-    let output_text = append_notices(truncated.content, &notices);
+    let truncated = truncate_search_preview(
+        displayed.iter().map(String::as_str),
+        displayed.len(),
+        full_output_text.len(),
+        &mut notices,
+        "10 KiB/2000 line visible output limit reached.",
+    );
+    let output_text = truncated.content;
 
     let mut display = crate::display::ok_display(request.display_args);
     display.stats = text_stats(&output_text);
@@ -261,36 +261,6 @@ fn limit_reached_notice(limit: usize) -> String {
             (limit * 2).min(MAX_FIND_LIMIT)
         )
     }
-}
-
-fn truncate_find_records(
-    displayed: &[String],
-    total_bytes: usize,
-    notices: &[String],
-) -> Truncated {
-    let notice_bytes = rendered_notices(notices).len();
-    let record_budget = MAX_OUTPUT_BYTES
-        .checked_sub(notice_bytes)
-        .expect("find notices fit the visible output budget");
-    truncate_line_oriented_lines_with_byte_limit(
-        displayed.iter().map(String::as_str),
-        displayed.len(),
-        total_bytes,
-        record_budget,
-    )
-}
-
-fn rendered_notices(notices: &[String]) -> String {
-    if notices.is_empty() {
-        return String::new();
-    }
-
-    format!("\n\n[{}]", notices.join(" "))
-}
-
-fn append_notices(mut output_text: String, notices: &[String]) -> String {
-    output_text.push_str(&rendered_notices(notices));
-    output_text
 }
 
 fn compile_find_glob(pattern: &str) -> Result<GlobSet, String> {

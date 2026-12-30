@@ -14,7 +14,7 @@ use crate::argument::{
 };
 use crate::display::{ToolFailure, ToolOutput, text_stats};
 use crate::tools::CancellableToolRun;
-use crate::truncate::{MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, truncate_head};
+use crate::truncate::{MAX_OUTPUT_LINES, truncate_search_preview};
 
 pub(crate) const DEFAULT_GREP_LIMIT: usize = 100;
 pub(crate) const GREP_MAX_LINE_LENGTH: usize = 500;
@@ -226,21 +226,9 @@ fn render_grep_output(
     }
     let full_output_text = prefix;
 
-    // Apply byte-level truncation to the assembled output.
-    let byte_truncated = truncate_head(&full_output_text);
-    let mut output_text = if byte_truncated.was_truncated {
-        byte_truncated.content
-    } else {
-        full_output_text.clone()
-    };
-
-    // Build notices.
     let mut notices = Vec::new();
     if match_limit_reached {
         notices.push(limit_reached_notice(limit));
-    }
-    if byte_truncated.was_truncated {
-        notices.push("10 KiB visible output limit reached.".to_owned());
     }
     if lines_truncated {
         notices.push(format!(
@@ -248,13 +236,20 @@ fn render_grep_output(
         ));
     }
 
-    output_text = append_notices_within_cap(output_text, &notices);
+    let truncated = truncate_search_preview(
+        full_output_text.split('\n'),
+        total_output_lines,
+        total_bytes,
+        &mut notices,
+        "10 KiB visible output limit reached.",
+    );
+    let output_text = truncated.content;
 
     let mut display = crate::display::ok_display(display_args);
     display.stats = text_stats(&output_text);
     display.stats.matches = Some(match_count as u64);
     let mut result = grep_result_map(status, match_count, output_text);
-    if byte_truncated.was_truncated {
+    if truncated.was_truncated {
         let output = tau_proto::ToolOutput::from_cbor(&result)
             .expect("explicit grep output")
             .custom_header("total_lines", total_output_lines.to_string())
@@ -265,7 +260,7 @@ fn render_grep_output(
     }
     crate::display::describe_output_limits(&mut display, &result);
     if match_limit_reached || lines_truncated {
-        if !byte_truncated.was_truncated {
+        if !truncated.was_truncated {
             display.info_chips.push(
                 if lines_truncated {
                     "truncated"
@@ -379,25 +374,4 @@ fn render_grep_line(lineno: u64, sep: char, text: &str) -> (String, bool) {
         end -= 1;
     }
     (format!("{prefix}{}…", &text[..end]), true)
-}
-
-fn append_notices_within_cap(mut output_text: String, notices: &[String]) -> String {
-    if notices.is_empty() {
-        return output_text;
-    }
-    let notice = format!("\n\n[{}]", notices.join(" "));
-    if output_text.len().saturating_add(notice.len()) <= MAX_OUTPUT_BYTES {
-        output_text.push_str(&notice);
-        return output_text;
-    }
-    let Some(budget) = MAX_OUTPUT_BYTES.checked_sub(notice.len()) else {
-        return notice.chars().take(MAX_OUTPUT_BYTES).collect();
-    };
-    let mut end = budget.min(output_text.len());
-    while !output_text.is_char_boundary(end) {
-        end -= 1;
-    }
-    output_text.truncate(end);
-    output_text.push_str(&notice);
-    output_text
 }
