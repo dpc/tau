@@ -110,9 +110,10 @@ impl BlobEdit {
         )
         .map_err(|_| "Edited blob exceeds blob limits".to_owned())?;
         let deadline = transfer_deadline();
+        let mut retries = tau_client::RetryBackoff::default();
         let result = (|| {
             while let Some(op) = upload.next_op() {
-                let value = self.rpc.request(op, deadline, || true)?;
+                let value = self.rpc.request(op, deadline, &mut retries, || true)?;
                 upload
                     .accept(value)
                     .map_err(|_| "Blob upload returned an invalid response")?;

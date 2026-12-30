@@ -115,9 +115,20 @@ impl Fixture {
         );
         let finalize = self.request();
         assert!(matches!(finalize.op, BlobOp::Finalize { .. }));
+        assert!(
+            self.edit
+                .deliver(BlobResult {
+                    request_id: finalize.request_id.clone(),
+                    result: Err(tau_proto::BlobError::Busy),
+                })
+                .is_none()
+        );
+        let retry = self.request();
+        assert_ne!(retry.request_id, finalize.request_id);
+        assert_eq!(retry.op, finalize.op);
         let descriptor = BlobDescriptor::from_bytes(modified, self.descriptor.identity.clone())
             .expect("bounded edited descriptor");
-        self.reply(finalize, BlobValue::Descriptor(descriptor.clone()));
+        self.reply(retry, BlobValue::Descriptor(descriptor.clone()));
         descriptor
     }
 }
@@ -213,7 +224,11 @@ fn failed_upload_retains_local_edit_for_recovery() {
     );
     let error = worker.join().expect("worker").expect_err("upload rejected");
     let path = path_rx.recv().expect("copy path");
-    assert!(error.to_string().contains("edited file retained at"));
+    assert!(
+        error
+            .to_string()
+            .ends_with(&format!("edited file retained at {}", path.display()))
+    );
     assert!(!error.to_string().contains("tau-blob:"));
     assert_eq!(
         std::fs::read(&path).expect("retained"),

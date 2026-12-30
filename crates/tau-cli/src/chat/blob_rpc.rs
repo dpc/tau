@@ -4,8 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::Instant;
 
+use tau_client::RetryBackoff;
 use tau_proto::{
-    BlobOp, BlobRequest, BlobRequestId, BlobResult, BlobValue, HarnessInputMessage, SessionId,
+    BlobError, BlobOp, BlobRequest, BlobRequestId, BlobResult, BlobValue, HarnessInputMessage,
+    SessionId,
 };
 
 use super::{WriterHandle, send_frame};
@@ -74,62 +76,136 @@ impl Rpc {
         }
     }
 
-    /// Sends and awaits one bounded request off-loop with revocable authority.
+    /// Retry only explicit refusals; the socket reader checks the complete
+    /// frame bound before delivery. Each transfer shares one delay budget.
     pub(super) fn request(
         &self,
-        op: BlobOp,
+        mut op: BlobOp,
         deadline: Instant,
+        retries: &mut RetryBackoff,
         live: impl Fn() -> bool,
     ) -> Result<BlobValue, &'static str> {
+        loop {
+            self.check(deadline, &live)?;
+            let request = self.frame(op);
+            *self.expected.lock().expect("clipboard RPC correlation") =
+                Some((request.request_id.clone(), None));
+            let message = HarnessInputMessage::BlobRequest(request);
+            let status = self.send_and_wait(&message, deadline, &live);
+            // Retire atomically with taking any buffered handle. Cleanup
+            // must not hold the correlation lock while acquiring the writer.
+            let reply = self
+                .expected
+                .lock()
+                .expect("clipboard RPC correlation")
+                .take()
+                .and_then(|(_, reply)| reply)
+                .map(|reply| reply.result);
+            let HarnessInputMessage::BlobRequest(request) = message else {
+                unreachable!()
+            };
+            if let Err(error) = status.and_then(|()| self.check(deadline, &live)) {
+                self.discard(request.op, reply);
+                return Err(error);
+            }
+            match reply {
+                Some(Ok(value)) => return Ok(value),
+                Some(Err(BlobError::Busy)) => {
+                    let delay = retries
+                        .next_delay()
+                        .ok_or("Blob unavailable or request rejected")?;
+                    self.backoff((Instant::now() + delay).min(deadline), deadline, &live)?;
+                    op = request.op;
+                }
+                _ => return Err("Blob unavailable or request rejected"),
+            }
+        }
+    }
+
+    fn check(&self, deadline: Instant, live: impl Fn() -> bool) -> Result<(), &'static str> {
         if !self.alive() || !live() {
             return Err("Blob request cancelled");
         }
         if Instant::now() >= deadline {
             return Err("Blob request timed out");
         }
-        let request = self.frame(op);
-        *self.expected.lock().expect("clipboard RPC correlation") =
-            Some((request.request_id.clone(), None));
-        let result = (|| {
-            send_frame(&self.writer, &HarnessInputMessage::BlobRequest(request))
+        Ok(())
+    }
+
+    fn send_and_wait(
+        &self,
+        message: &HarnessInputMessage,
+        deadline: Instant,
+        live: impl Fn() -> bool,
+    ) -> Result<(), &'static str> {
+        {
+            let mut writer = super::locked(&self.writer);
+            // The reservation predicate may lock the terminal. Only check
+            // attachment revocation and the clock under the writer lock.
+            self.check(deadline, || true)?;
+            writer
+                .send_frame(message, None)
                 .map_err(|_| "Blob transport disconnected")?;
-            let receiver = self.receiver.lock().expect("clipboard RPC waiter");
-            loop {
-                if !self.alive() || !live() {
-                    return Err("Blob request cancelled");
-                }
-                if Instant::now() >= deadline {
-                    return Err("Blob request timed out");
-                }
-                let response = {
-                    let mut expected = self.expected.lock().expect("clipboard RPC correlation");
-                    if expected.as_ref().is_some_and(|(_, reply)| reply.is_some()) {
-                        expected.take().and_then(|(_, reply)| reply)
-                    } else {
-                        None
-                    }
-                };
-                if let Some(result) = response {
-                    return result
-                        .result
-                        .map_err(|_| "Blob unavailable or request rejected");
-                }
-                // Notifications are buffered/coalesced only after predicate
-                // publication. A wake arriving between the checks and wait
-                // remains pending; no periodic liveness polling is needed.
-                match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                    Ok(()) => {}
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        return Err("Blob request timed out");
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        return Err("Blob transport disconnected");
-                    }
+        }
+        let receiver = self.receiver.lock().expect("clipboard RPC waiter");
+        loop {
+            self.check(deadline, &live)?;
+            if self
+                .expected
+                .lock()
+                .expect("clipboard RPC correlation")
+                .as_ref()
+                .is_some_and(|(_, reply)| reply.is_some())
+            {
+                return Ok(());
+            }
+            receiver
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|error| match error {
+                    mpsc::RecvTimeoutError::Timeout => "Blob request timed out",
+                    mpsc::RecvTimeoutError::Disconnected => "Blob transport disconnected",
+                })?;
+        }
+    }
+
+    fn backoff(
+        &self,
+        until: Instant,
+        deadline: Instant,
+        live: impl Fn() -> bool,
+    ) -> Result<(), &'static str> {
+        let receiver = self.receiver.lock().expect("clipboard RPC waiter");
+        loop {
+            self.check(deadline, &live)?;
+            let Some(wait) = until.checked_duration_since(Instant::now()) else {
+                return Ok(());
+            };
+            // A coalesced response wake may still be buffered. It must
+            // neither shorten the delay nor hide a cancellation.
+            match receiver.recv_timeout(wait) {
+                Ok(()) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => return Ok(()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("Blob transport disconnected");
                 }
             }
-        })();
-        *self.expected.lock().expect("clipboard RPC correlation") = None;
-        result
+        }
+    }
+
+    fn discard(&self, op: BlobOp, reply: Option<Result<BlobValue, BlobError>>) {
+        match (op, reply) {
+            (BlobOp::Open { .. }, Some(Ok(BlobValue::Opened { read, .. })))
+                if tau_proto::blob_identifier(&read) =>
+            {
+                self.send_unobserved(BlobOp::Close { read })
+            }
+            (BlobOp::Begin { .. }, Some(Ok(BlobValue::Upload { upload })))
+                if tau_proto::blob_identifier(&upload) =>
+            {
+                self.send_unobserved(BlobOp::Abort { upload })
+            }
+            _ => {}
+        }
     }
 
     /// Verifies the entire original and acknowledges Close before exposing
@@ -141,11 +217,12 @@ impl Rpc {
         deadline: Instant,
         live: impl Fn() -> bool,
     ) -> Result<(Vec<u8>, tau_proto::BlobIdentity), String> {
+        let mut retries = RetryBackoff::default();
         let mut download = tau_client::BlobDownload::with_max_bytes(key.clone(), max_bytes);
         let result = (|| {
             while let Some(op) = download.next_op() {
                 let is_open = matches!(op, BlobOp::Open { .. });
-                let value = self.request(op, deadline, &live)?;
+                let value = self.request(op, deadline, &mut retries, &live)?;
                 // Still pass the response to the verifier so it retains Close
                 // authority even when the original exceeds this consumer's cap.
                 let exceeded = match &value {
@@ -215,3 +292,6 @@ impl Rpc {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

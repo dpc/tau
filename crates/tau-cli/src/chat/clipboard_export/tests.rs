@@ -430,6 +430,7 @@ fn rpc_response_stop_and_cancel_use_event_wakes() {
                     limit: 1,
                 },
                 Instant::now() + Duration::from_secs(30),
+                &mut tau_client::RetryBackoff::default(),
                 || {
                     let value = worker_live.load(Ordering::Acquire);
                     if checks.fetch_add(1, Ordering::Relaxed) == 1 {
@@ -482,11 +483,12 @@ fn rpc_rejects_buffered_response_after_absolute_deadline() {
     let (release, gate) = mpsc::sync_channel(1);
     let worker = std::thread::spawn(move || {
         worker_rpc.request(
-            BlobOp::List {
-                prefix: String::new(),
-                limit: 1,
+            BlobOp::Begin {
+                size: tau_proto::BlobSize::new(1).expect("valid size"),
+                identity: tau_proto::BlobIdentity::metadata(None, None).expect("valid metadata"),
             },
             deadline,
+            &mut tau_client::RetryBackoff::default(),
             || {
                 if checks.fetch_add(1, Ordering::Relaxed) == 1 {
                     entered.send(()).expect("signal reply-consumption gate");
@@ -501,7 +503,16 @@ fn rpc_rejects_buffered_response_after_absolute_deadline() {
     checked
         .recv_timeout(Duration::from_secs(2))
         .expect("request reaches consumption gate");
-    reply(&rpc, frame, BlobValue::Listed { entries: vec![] });
+    let upload = "late-upload"
+        .parse::<tau_proto::BlobUploadId>()
+        .expect("upload ID");
+    reply(
+        &rpc,
+        frame,
+        BlobValue::Upload {
+            upload: upload.clone(),
+        },
+    );
     // This is the actual deadline under test, not a synchronization poll.
     std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
     release.send(()).expect("resume after expiry");
@@ -509,6 +520,7 @@ fn rpc_rejects_buffered_response_after_absolute_deadline() {
         worker.join().expect("RPC worker exits"),
         Err("Blob request timed out")
     );
+    assert_eq!(request(&mut reader).op, BlobOp::Abort { upload });
     assert_eq!(
         rpc.request(
             BlobOp::List {
@@ -516,9 +528,115 @@ fn rpc_rejects_buffered_response_after_absolute_deadline() {
                 limit: 1
             },
             deadline,
+            &mut tau_client::RetryBackoff::default(),
             || true
         ),
         Err("Blob request timed out"),
     );
     rpc.stop();
+}
+
+/// Even if the reservation retires after Open succeeds, close the pinned
+/// read without exposing its bytes or issuing a Read.
+#[test]
+fn cancelled_download_closes_buffered_open() {
+    let (rpc, mut reader) = bridge();
+    let worker_rpc = rpc.clone();
+    let descriptor = BlobDescriptor::from_bytes(b"content", tau_proto::BlobIdentity::LegacyPayload)
+        .expect("source descriptor");
+    let key = descriptor.key.clone();
+    let (entered, checked) = mpsc::sync_channel(1);
+    let (release, gate) = mpsc::sync_channel(1);
+    let worker = std::thread::spawn(move || {
+        let checks = AtomicUsize::new(0);
+        worker_rpc.download(
+            key,
+            descriptor.size,
+            Instant::now() + Duration::from_secs(3),
+            || {
+                if checks.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return true;
+                }
+                entered.send(()).expect("signal waiter");
+                gate.recv_timeout(Duration::from_secs(2))
+                    .expect("resume after cancellation");
+                false
+            },
+        )
+    });
+    let frame = request(&mut reader);
+    checked
+        .recv_timeout(Duration::from_secs(2))
+        .expect("waiter ready");
+    let read = "cancelled-read"
+        .parse::<tau_proto::BlobReadId>()
+        .expect("read ID");
+    reply(
+        &rpc,
+        frame,
+        BlobValue::Opened {
+            read: read.clone(),
+            descriptor,
+        },
+    );
+    release.send(()).expect("release waiter");
+    assert_eq!(
+        worker
+            .join()
+            .expect("worker")
+            .expect_err("download cancelled"),
+        "Blob request cancelled"
+    );
+    assert_eq!(request(&mut reader).op, BlobOp::Close { read });
+}
+
+/// Busy on Open and subsequent Read share a single finite budget.
+#[test]
+fn busy_download_exhausts_one_budget_then_closes() {
+    let (rpc, mut reader) = bridge();
+    let worker_rpc = rpc.clone();
+    let descriptor = BlobDescriptor::from_bytes(b"content", tau_proto::BlobIdentity::LegacyPayload)
+        .expect("source descriptor");
+    let key = descriptor.key.clone();
+    let worker = std::thread::spawn(move || {
+        worker_rpc.download(
+            key,
+            descriptor.size,
+            Instant::now() + Duration::from_secs(10),
+            || true,
+        )
+    });
+    let refuse = |frame: BlobRequest| {
+        assert!(
+            rpc.deliver(BlobResult {
+                request_id: frame.request_id,
+                result: Err(tau_proto::BlobError::Busy)
+            })
+            .is_none()
+        );
+    };
+    let mut budget = tau_client::RetryBackoff::default();
+    assert!(budget.next_delay().is_some());
+    refuse(request(&mut reader));
+    let read = "busy-read"
+        .parse::<tau_proto::BlobReadId>()
+        .expect("read ID");
+    reply(
+        &rpc,
+        request(&mut reader),
+        BlobValue::Opened {
+            read: read.clone(),
+            descriptor,
+        },
+    );
+    loop {
+        let frame = request(&mut reader);
+        assert!(matches!(frame.op, BlobOp::Read { offset: 0, .. }));
+        refuse(frame);
+        if budget.next_delay().is_none() {
+            break;
+        }
+    }
+    assert_eq!(request(&mut reader).op, BlobOp::Close { read });
+    assert!(worker.join().expect("worker").is_err());
 }

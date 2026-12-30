@@ -209,6 +209,7 @@ impl ClipboardExport {
                     limit: tau_proto::BLOB_LIST_LIMIT,
                 },
                 Instant::now() + Duration::from_secs(4),
+                &mut tau_client::RetryBackoff::default(),
                 || true,
             );
             let (rows, failed) = match result {
