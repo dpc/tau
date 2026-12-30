@@ -61,6 +61,73 @@ fn state_validation_rejects_ambiguous_or_untrusted_shapes() {
         )
         .is_err()
     );
+    let validate_window = |window| {
+        validate_provider_quota_state(&provider, &[window], std::slice::from_ref(&binding))
+    };
+    for (label, unpaired) in [
+        (
+            "relative seconds",
+            ProviderQuotaWindow {
+                remaining_seconds_at_timing_anchor: None,
+                ..window.clone()
+            },
+        ),
+        (
+            "relative observation time",
+            ProviderQuotaWindow {
+                timing_anchor_observed_at_unix_ms: None,
+                ..window.clone()
+            },
+        ),
+        (
+            "server offset",
+            ProviderQuotaWindow {
+                server_offset_ms: None,
+                ..window.clone()
+            },
+        ),
+        (
+            "offset observation time",
+            ProviderQuotaWindow {
+                server_offset_observed_at_unix_ms: None,
+                ..window.clone()
+            },
+        ),
+    ] {
+        assert!(
+            validate_window(unpaired).is_err(),
+            "accepted missing {label}"
+        );
+    }
+    assert!(
+        validate_window(ProviderQuotaWindow {
+            remaining_seconds_at_timing_anchor: None,
+            timing_anchor_observed_at_unix_ms: None,
+            server_offset_ms: None,
+            server_offset_observed_at_unix_ms: None,
+            ..window.clone()
+        })
+        .is_ok()
+    );
+
+    for (count, valid) in [
+        (0, false),
+        (MAX_PROVIDER_QUOTA_BINDING_LIMITS, true),
+        (MAX_PROVIDER_QUOTA_BINDING_LIMITS + 1, false),
+    ] {
+        let all_of = ProviderQuotaRouteBinding {
+            limit_ids: (0..count)
+                .map(|i| ProviderQuotaLimitId::parse(format!("pool_{i}")).expect("valid pool id"))
+                .collect(),
+            ..binding.clone()
+        };
+        assert_eq!(
+            validate_provider_quota_state(&provider, std::slice::from_ref(&window), &[all_of])
+                .is_ok(),
+            valid,
+            "binding with {count} distinct pools"
+        );
+    }
     let mut mismatched = binding;
     mismatched.model = ModelId::from("other/model");
     assert!(validate_provider_quota_state(&provider, &[window], &[mismatched]).is_err());

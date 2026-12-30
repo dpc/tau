@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Encoding outbound `InternalPromptContent` now fails if an audio attachment is
+invalid. The existing `with_audio` helper checks that the audio blob is 1 byte to
+8 MiB and that ordinary Data has a nonempty rendered transcript. The wire format
+for valid attachments and receiver validation are unchanged.
+
 The Rust SDK removes `ContextVisibility::selector_bytes`. To check whether a
 skill catalog fits the admission budget, use `SkillCatalog::check_size`, which
 measures the full encoded catalog rather than just selector text. The wire

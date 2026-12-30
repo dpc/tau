@@ -1,6 +1,6 @@
 //! Configured-extension content keeps instructions separate from supplied data.
 
-use serde::{Deserialize, Serialize, de};
+use serde::{Deserialize, Serialize, de, ser};
 
 /// Semantic content submitted by a configured extension, not a permission
 /// grant.
@@ -39,17 +39,25 @@ impl InternalPromptContent {
     /// Attach one bounded reference to Data with a nonempty rendered
     /// transcript.
     pub fn with_audio(self, audio: crate::AudioReference) -> Result<Self, &'static str> {
-        if !(1..=8 * 1024 * 1024).contains(&audio.blob.size.get()) {
-            return Err("prompt audio must contain 1 byte to 8 MiB");
-        }
+        self.validate_audio(&audio)?;
         match self {
-            Self::Data(message) if message.is_plain_text() && message.body().is_empty() => {
-                Err("prompt audio requires a nonempty transcript")
-            }
             Self::Data(message) => Ok(Self::DataWithAudio(message, Box::new(audio))),
             Self::CapturedTurn(turn) => Ok(Self::CapturedTurnWithAudio(turn, Box::new(audio))),
             _ => Err("expected a transcript without audio"),
         }
+    }
+
+    fn validate_audio(&self, audio: &crate::AudioReference) -> Result<(), &'static str> {
+        if !(1..=8 * 1024 * 1024).contains(&audio.blob.size.get()) {
+            return Err("prompt audio must contain 1 byte to 8 MiB");
+        }
+        if let Self::Data(message) | Self::DataWithAudio(message, _) = self
+            && message.is_plain_text()
+            && message.body().is_empty()
+        {
+            return Err("prompt audio requires a nonempty transcript");
+        }
+        Ok(())
     }
 
     /// Borrow a UI-only view of the original body, without model framing.
@@ -141,15 +149,19 @@ struct Parts<P> {
 
 impl Serialize for InternalPromptContent {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let audio = self.audio();
+        if let Some(audio) = audio {
+            self.validate_audio(audio).map_err(ser::Error::custom)?;
+        }
         let wire = match self {
             Self::Notice(content) => Wire::Notice { content },
             Self::Data(content) | Self::DataWithAudio(content, _) => Wire::Data {
-                audio: self.audio(),
+                audio,
                 content,
                 captured_turn: None,
             },
             Self::CapturedTurn(turn) | Self::CapturedTurnWithAudio(turn, _) => Wire::Data {
-                audio: self.audio(),
+                audio,
                 content: turn.unsplit(),
                 captured_turn: Some(Parts {
                     parts: turn.parts(),

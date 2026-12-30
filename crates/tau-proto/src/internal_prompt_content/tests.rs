@@ -55,11 +55,23 @@ fn captured_turn_checks_wire_limits_including_fallback_and_metadata() {
 }
 
 #[test]
-fn prompt_audio_rejects_empty_or_oversized_descriptors_on_decode() {
+fn prompt_audio_rejects_empty_or_oversized_descriptors() {
     let mut blob = crate::BlobDescriptor::from_bytes(b"OggS...", crate::BlobIdentity::anonymous())
         .expect("clip");
+    let turn = CapturedTurn::new("text".into(), vec!["A".into(), "B".into()])
+        .expect("valid captured turn");
     for size in [0, 8 * 1024 * 1024 + 1] {
         blob.size = crate::BlobSize::new(size).expect("valid blob size");
+        let audio = Box::new(crate::AudioReference { blob: blob.clone() });
+        for content in [
+            InternalPromptContent::DataWithAudio("text".into(), audio.clone()),
+            InternalPromptContent::CapturedTurnWithAudio(turn.clone(), audio),
+        ] {
+            assert!(
+                crate::encode_message_to_vec(&content).is_err(),
+                "size {size}"
+            );
+        }
         assert!(
             serde_json::from_value::<InternalPromptContent>(
                 serde_json::json!({"kind":"data","content":"text","audio":{"blob":blob}})
@@ -77,11 +89,33 @@ fn prompt_audio_requires_a_rendered_transcript() {
             .expect("clip"),
     };
     let transcript = InternalPromptContent::Data("".into());
+    assert!(crate::encode_message_to_vec(&transcript).is_ok());
     assert!(transcript.with_audio(audio.clone()).is_err());
+    let invalid = InternalPromptContent::DataWithAudio("".into(), Box::new(audio.clone()));
+    assert!(crate::encode_message_to_vec(&invalid).is_err());
     assert!(
         serde_json::from_value::<InternalPromptContent>(
             serde_json::json!({"kind":"data","content":"","audio":audio})
         )
         .is_err()
     );
+}
+
+#[test]
+fn data_with_audio_roundtrips_plain_and_rich_transcripts() {
+    let rich = ContextMessage::from("")
+        .custom_attribute("voice", "A")
+        .expect("valid metadata");
+    let blob = crate::BlobDescriptor::from_bytes(b"OggS...", crate::BlobIdentity::anonymous())
+        .expect("clip");
+    for message in [ContextMessage::from("text"), rich] {
+        let expected = InternalPromptContent::DataWithAudio(
+            message,
+            Box::new(crate::AudioReference { blob: blob.clone() }),
+        );
+        let bytes = crate::encode_message_to_vec(&expected).expect("encode transcript with audio");
+        let decoded: InternalPromptContent =
+            crate::decode_message_from_slice(&bytes).expect("decode transcript with audio");
+        assert_eq!(decoded, expected);
+    }
 }
