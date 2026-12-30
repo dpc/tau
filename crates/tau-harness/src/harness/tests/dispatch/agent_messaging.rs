@@ -4766,6 +4766,105 @@ fn agent_watch_provider_terminal_ordering_attempt_and_success_cleanup() {
     h.shutdown().expect("shutdown");
 }
 
+/// Only the inference that actually consumes a direct-input notice can
+/// report its provider failure to a downstream watcher.
+#[test]
+fn passive_watch_prompt_promotes_only_the_consuming_inference() {
+    for continuation in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let source = ensure_test_user_agent(&mut h);
+        let middle = h.create_durable_user_agent(
+            h.session_runtime.current_session_id.clone(),
+            &h.config.selected_role.clone(),
+        );
+        let downstream = h.create_durable_user_agent(
+            h.session_runtime.current_session_id.clone(),
+            &h.config.selected_role.clone(),
+        );
+        let source_id = durable_agent_id_for_conversation(&h, &source);
+        let middle_id = durable_agent_id_for_conversation(&h, &middle);
+        let downstream_id = durable_agent_id_for_conversation(&h, &downstream);
+        for (watcher, watched) in [(&middle_id, &source_id), (&downstream_id, &middle_id)] {
+            h.set_agent_watch(
+                watcher.as_str(),
+                watched.as_str(),
+                true,
+                tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
+            );
+        }
+        h.update_agent_watch_provider_status(
+            source_id.as_str(),
+            tau_proto::AgentWatchProviderStatusNotification {
+                session_id: h.session_runtime.current_session_id.clone(),
+                subscription_id: String::new(),
+                turn_generation: tau_proto::AgentOuterTurnGeneration::initial(),
+                agent_prompt_id: test_agent_prompt_id("source-error"),
+                state: tau_proto::AgentWatchProviderState::TerminalError {
+                    failure_kind: tau_proto::ProviderFailureKind::RequestRejected,
+                    attempt: 1,
+                },
+                initial: false,
+            },
+        );
+        h.try_advance_queue();
+        let agent = &h.agent_runtime.agent_registry.agents[&middle];
+        let mut prompt = agent
+            .dispatch
+            .in_flight_prompt
+            .clone()
+            .expect("isolated prompt");
+        assert!(agent.turn.lifecycle_notification_only_turn);
+        h.publish_agent_delivery_with_advice(
+            &source,
+            middle_id.to_string(),
+            "direct input".into(),
+            tau_proto::AgentMessageKind::WatchPrompt,
+            Some(Duration::MAX),
+        )
+        .expect("passive receipt");
+        if continuation {
+            let mut partial = provider_text_response(&prompt, middle_id.clone(), "continue");
+            partial.stop_reason = tau_proto::ProviderStopReason::Continue;
+            h.handle_provider_response_finished(partial)
+                .expect("continue");
+            let agent = &h.agent_runtime.agent_registry.agents[&middle];
+            prompt = agent
+                .dispatch
+                .in_flight_prompt
+                .clone()
+                .expect("mixed continuation");
+            assert!(agent.dispatch.pending_message_wakes.is_empty());
+            assert!(!agent.turn.lifecycle_notification_only_turn);
+        }
+        let mut error = provider_text_response(&prompt, middle_id.clone(), "");
+        error.stop_reason = tau_proto::ProviderStopReason::Error;
+        error.error = Some("rejected".to_owned());
+        error.failure_kind = Some(tau_proto::ProviderFailureKind::RequestRejected);
+        h.handle_provider_response_finished(error)
+            .expect("middle terminal");
+        let reported = session_agent_message_received_events(&h)
+            .into_iter()
+            .any(|message| {
+                message.recipient_id == downstream_id
+                    && message.sender_id == middle_id
+                    && message.watch_provider_status.is_some_and(|status| {
+                        matches!(
+                            status.state,
+                            tau_proto::AgentWatchProviderState::TerminalError { .. }
+                        )
+                    })
+            });
+        assert_eq!(reported, continuation);
+        if !continuation {
+            let agent = &h.agent_runtime.agent_registry.agents[&middle];
+            assert_eq!(agent.dispatch.pending_message_wakes.len(), 1);
+            assert!(agent.dispatch.in_flight_prompt.is_none());
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// Repetition watch status comes from the closed stop reason, including when
 /// the adapter supplies no failure kind. Initial, live and duplicate delivery
 /// must not expose the provider's private diagnostic.

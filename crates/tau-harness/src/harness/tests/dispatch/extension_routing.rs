@@ -213,9 +213,45 @@ fn activating_context_append_replays_one_uncovered_wake() {
 /// conversation and drops the queued delivery.
 #[test]
 fn side_agent_drains_agent_message_before_extension_teardown() {
+    check_delegate_receipt(DelegateReceipt::Ready);
+}
+
+#[test]
+fn side_agent_returns_first_answer_for_dormant_receipts() {
+    for receipt in [
+        DelegateReceipt::Passive,
+        DelegateReceipt::Delayed,
+        DelegateReceipt::Rewind,
+        DelegateReceipt::QueuedRewind,
+        DelegateReceipt::AdmissionRewind,
+    ] {
+        check_delegate_receipt(receipt);
+    }
+}
+
+enum DelegateReceipt {
+    Ready,
+    Passive,
+    Delayed,
+    Rewind,
+    QueuedRewind,
+    AdmissionRewind,
+}
+
+fn check_delegate_receipt(receipt: DelegateReceipt) {
+    use tau_proto::AgentMessageKind::{Message, WatchPrompt};
+    let (kind, delay) = match receipt {
+        DelegateReceipt::Passive => (WatchPrompt, Some(Duration::MAX)),
+        DelegateReceipt::Delayed => (Message, Some(Duration::from_secs(3600))),
+        _ => (Message, None),
+    };
+    let rewind = matches!(
+        receipt,
+        DelegateReceipt::Rewind | DelegateReceipt::QueuedRewind | DelegateReceipt::AdmissionRewind
+    );
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
-    let mut h = echo_harness(&sp).expect("start");
+    let mut h = quiet_provider_harness(&sp).expect("start");
     h.config.selected_model = Some("test/model".into());
     let delegate_events = connect_test_tool(&mut h, "conn-delegate");
     let parent = ensure_test_user_agent(&mut h);
@@ -259,7 +295,7 @@ fn side_agent_drains_agent_message_before_extension_teardown() {
     h.publish_event(
         Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
-            delivery_delay: None,
+            delivery_delay: delay,
             peer_address: None,
             intended_recipient: None,
             route_request: None,
@@ -270,7 +306,7 @@ fn side_agent_drains_agent_message_before_extension_teardown() {
             sender_session_id: None,
             cli_origin: None,
             recipient_id: crate::parse_agent_id(&recipient_id),
-            kind: tau_proto::AgentMessageKind::Message,
+            kind,
             watch_provider_status: None,
             watch_work_status: None,
             watch_long_wait: None,
@@ -280,6 +316,36 @@ fn side_agent_drains_agent_message_before_extension_teardown() {
             message: "please include this".to_owned().into(),
         }),
     );
+
+    if matches!(receipt, DelegateReceipt::AdmissionRewind) {
+        let owner = &h.provider_runtime.model_routes[&"test/model".into()];
+        h.extensions
+            .entries
+            .get_mut(owner)
+            .expect("provider")
+            .peer_capabilities
+            .insert(tau_proto::PeerCapability::ProviderAttemptAdmission);
+    } else if matches!(receipt, DelegateReceipt::QueuedRewind) {
+        connect_test_tool(&mut h, "terminal-owner");
+        h.handle_extension_event(
+            "terminal-owner",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("intercept response");
+    } else if rewind {
+        h.publish_for_agent(
+            &side_cid,
+            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                agent_id: crate::parse_agent_id(&recipient_id),
+                head: tau_proto::AgentHead::Root,
+            }),
+        );
+    }
 
     h.handle_provider_response_finished(ProviderResponseFinished {
         dispatch_to_first_semantic_us: None,
@@ -324,6 +390,79 @@ fn side_agent_drains_agent_message_before_extension_teardown() {
         ws_pool_delta: None,
     })
     .expect("side first response");
+
+    if matches!(receipt, DelegateReceipt::QueuedRewind) {
+        h.publish_for_agent(
+            &side_cid,
+            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                agent_id: recipient_id.clone(),
+                head: tau_proto::AgentHead::Root,
+            }),
+        );
+        h.handle_extension_event(
+            "terminal-owner",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("commit response before rewind");
+    }
+    if matches!(receipt, DelegateReceipt::AdmissionRewind) {
+        let pending = &h.prompt_coordination.provider_admission.pending[&side_cid];
+        let owner = pending.source.clone();
+        let request = pending.request.clone();
+        h.publish_for_agent(
+            &side_cid,
+            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                agent_id: recipient_id.clone(),
+                head: tau_proto::AgentHead::Root,
+            }),
+        );
+        assert!(
+            !h.prompt_coordination
+                .provider_admission
+                .pending
+                .contains_key(&side_cid)
+        );
+        super::provider_retry::report_admission(
+            &mut h,
+            &owner,
+            &request,
+            1,
+            tau_proto::ProviderAttemptAdmissionStage::Ready,
+        );
+    }
+    if delay.is_some() || rewind {
+        let agent = &h.agent_runtime.agent_registry.agents[&side_cid];
+        let wakes = &agent.dispatch.pending_message_wakes;
+        assert_eq!(wakes.len(), 1);
+        let node = wakes[0].node_id.expect("retained materialized receipt");
+        assert_eq!(
+            h.notification_selected_branch_nodes(&side_cid)
+                .contains(&node),
+            !rewind
+        );
+        assert_eq!(
+            event_log_events(&h)
+                .iter()
+                .filter(|event| matches!(event,
+            Event::AgentPromptCreated(prompt) if prompt.agent_id == recipient_id))
+                .count(),
+            1
+        );
+        let results = delegate_events
+            .lock()
+            .expect("delegate events")
+            .iter()
+            .filter_map(|routed| match peel_inner_event(&routed.frame) {
+                Some(Event::StartAgentResult(result)) => Some(result.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(results, ["initial answer"]);
+        h.shutdown().expect("shutdown");
+        return;
+    }
 
     assert!(
         h.agent_runtime
@@ -427,6 +566,15 @@ fn side_agent_drains_agent_message_before_extension_teardown() {
 /// and proves the accepted suffix remains identical under replay and restart.
 #[test]
 fn side_agent_pending_message_wake_defers_automatic_decision_until_final_response() {
+    check_parked_delegate_terminal(false);
+}
+
+#[test]
+fn side_agent_committed_automatic_decision_wins_over_late_deadline() {
+    check_parked_delegate_terminal(true);
+}
+
+fn check_parked_delegate_terminal(delayed: bool) {
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
     let durable_agent_id;
@@ -456,7 +604,7 @@ fn side_agent_pending_message_wake_defers_automatic_decision_until_final_respons
                     },
                 },
             );
-        connect_test_tool(&mut h, "conn-delegate");
+        let delegate_events = connect_test_tool(&mut h, "conn-delegate");
         let parent = ensure_test_user_agent(&mut h);
         h.tool_routing
             .tool_runtime
@@ -494,7 +642,7 @@ fn side_agent_pending_message_wake_defers_automatic_decision_until_final_respons
         h.publish_event(
             Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
-                delivery_delay: None,
+                delivery_delay: delayed.then_some(Duration::from_secs(3600)),
                 peer_address: None,
                 intended_recipient: None,
                 route_request: None,
@@ -560,7 +708,7 @@ fn side_agent_pending_message_wake_defers_automatic_decision_until_final_respons
             .prompt_runtime
             .pending_publish_completions
             .get(&side_cid)
-            .expect("decision-free terminal continuation remains retryable");
+            .expect("terminal continuation remains retryable");
         let RetainedAgentPublish {
             publication: Some(publication),
             completion:
@@ -573,6 +721,50 @@ fn side_agent_pending_message_wake_defers_automatic_decision_until_final_respons
             panic!("pending-message terminal must retain its exact gated acceptance");
         };
         assert_eq!(terminal.response.agent_prompt_id, first_prompt_id);
+        if delayed {
+            // Advance just this receipt past its finite deadline while
+            // admission owns an already prepared automatic decision.
+            let decision = terminal
+                .response
+                .automatic_compaction_decision
+                .clone()
+                .expect("first answer owns decision");
+            let agent = h
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get_mut(&side_cid)
+                .expect("delegate");
+            let schedule = agent.dispatch.pending_message_wakes[0]
+                .delivery_schedule
+                .as_mut()
+                .expect("finite delay");
+            schedule.mark_ready_at(
+                crate::agent::DeliveryDeadlineKind::Idle,
+                Instant::now() + Duration::from_secs(3601),
+            );
+            h.retry_pending_agent_publications();
+            assert!(delegate_events.lock().expect("delegate events").iter().any(|routed|
+                matches!(peel_inner_event(&routed.frame), Some(Event::StartAgentResult(result))
+                    if result.text == "initial answer")));
+            let events = event_log_events(&h);
+            assert_eq!(events.iter().filter(|event| matches!(event,
+                Event::AgentOuterTurnFinished(finished) if finished.automatic_compaction_decision.as_ref()
+                    == Some(&decision.transaction_id))).count(), 1);
+            assert_eq!(events.iter().filter(|event| matches!(event,
+                Event::AgentStandaloneCompactionStarted(started)
+                    if matches!(&started.trigger, tau_proto::StandaloneCompactionTrigger::AutomaticPolicy { decision_id }
+                        if decision_id == &decision.transaction_id))).count(), 1);
+            assert_eq!(
+                h.agent_runtime.agent_registry.agents[&side_cid]
+                    .dispatch
+                    .pending_message_wakes
+                    .len(),
+                1
+            );
+            h.shutdown().expect("shutdown");
+            return;
+        }
         assert!(terminal.response.automatic_compaction_decision.is_none());
         assert!(matches!(
             publication.approved_event.as_ref(),

@@ -3887,15 +3887,6 @@ impl Harness {
                 (true, tool_call_count)
             }
         };
-        if self.finished_side_conversation_continues_for_pending_message_wake(
-            cid,
-            response,
-            requested_tool_calls,
-            is_non_tool_ext_query,
-        ) {
-            self.dispatch_prompt_after_publish_idle(cid);
-            return;
-        }
         let error = Self::finished_side_conversation_error(
             response,
             is_non_tool_ext_query,
@@ -3908,6 +3899,29 @@ impl Harness {
             text: assistant_text.unwrap_or_default().to_owned(),
             error,
         };
+        // A receipt can become ready while publication is parked. A committed
+        // automatic decision already owns the finish; leave late input for
+        // ordinary scheduling rather than issuing another same-turn request.
+        if response.automatic_compaction_decision.is_none()
+            && self.finished_side_conversation_continues_for_pending_message_wake(
+                cid,
+                response,
+                requested_tool_calls,
+                is_non_tool_ext_query,
+            )
+        {
+            self.enqueue_activation_dispatch(
+                cid.clone(),
+                interception::DeferredActivationObligation::DelegateReceipt {
+                    prompt: response.agent_prompt_id.clone(),
+                    name,
+                    result: std::sync::Arc::new(result),
+                    source: source.cloned(),
+                },
+            );
+            self.dispatch_prompt_after_publish_idle(cid);
+            return;
+        }
         self.deliver_finished_side_conversation_result(cid, &name, &query_id, result, source);
         self.complete_finished_side_conversation(cid, Some(&response.agent_prompt_id));
     }
@@ -3932,7 +3946,7 @@ impl Harness {
                 is_non_tool_ext_query,
             )
             .is_some()
-            && self.has_pending_agent_message_wake(cid)
+            && self.has_ready_agent_receipt_after_terminal(cid, &response.agent_prompt_id)
     }
 
     pub(super) fn finished_response_side_originator(

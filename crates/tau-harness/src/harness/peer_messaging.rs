@@ -421,10 +421,6 @@ impl Harness {
                 }
             };
             let delayed = schedule.is_some();
-            if activation_class == path_crate_agent::AgentMessageActivationClass::OrdinaryAgentInput
-            {
-                self.promote_lifecycle_notification_turn(&cid);
-            }
             let activation = tau_proto::ObservationId::random();
             let wake_source = path_crate_agent::PendingMessageWakeSource::AgentMessageReceived {
                 live_receipt,
@@ -613,6 +609,7 @@ impl Harness {
             })
             .unwrap_or_default();
         let mut batches = HashSet::new();
+        let mut incorporated_ordinary_receipt = false;
         let mut ui_queue_changed = false;
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             if let Some(tree) = agent
@@ -647,9 +644,23 @@ impl Harness {
                 {
                     batches.insert((call_id.clone(), *call));
                 }
+                incorporated_ordinary_receipt |= !retained
+                    && matches!(
+                        wake.source,
+                        PendingMessageWakeSource::AgentMessageReceived {
+                            activation_class:
+                                path_crate_agent::AgentMessageActivationClass::OrdinaryAgentInput,
+                            ..
+                        }
+                    );
                 ui_queue_changed |= !retained && wake.ui_context_item.is_some();
                 retained
             });
+        }
+        // An unseen receipt cannot change the notification turn that was
+        // already running. A continuation can consume it even if pull-only.
+        if checkpoint.is_some() && incorporated_ordinary_receipt {
+            self.promote_lifecycle_notification_turn(cid);
         }
         if ui_queue_changed {
             self.emit_agent_stats_updated(cid);
@@ -810,18 +821,65 @@ impl Harness {
         }
     }
 
-    pub(super) fn has_pending_agent_message_wake(&self, cid: &AgentId) -> bool {
-        self.agent_runtime
-            .agent_registry
-            .agents
-            .get(cid)
-            .is_some_and(|conv| {
-                conv.dispatch.pending_message_wakes.iter().any(|wake| {
-                    matches!(
-                        wake.source,
-                        crate::agent::PendingMessageWakeSource::AgentMessageReceived { .. }
-                    )
-                })
-            })
+    /// Only a receipt ready at the next idle boundary can prolong a delegate
+    /// request. During terminal preparation the inference still owns its
+    /// deferred tail; after commit use the actual occurrence placement.
+    pub(super) fn has_ready_agent_receipt_after_terminal(
+        &self,
+        cid: &AgentId,
+        prompt: &AgentPromptId,
+    ) -> bool {
+        self.selected_head_for_agent(cid)
+            .is_some_and(|head| self.has_ready_agent_receipt_through(cid, head, Some(prompt)))
+    }
+
+    /// Check the exact watermark that will consume the receipt or take over
+    /// its trigger. Only terminal preparation can include a deferred tail.
+    pub(super) fn has_ready_agent_receipt_through(
+        &self,
+        cid: &AgentId,
+        head: tau_proto::AgentHead,
+        preparing: Option<&AgentPromptId>,
+    ) -> bool {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
+            return false;
+        };
+        let Some(tree) = agent
+            .identity
+            .agent_id
+            .as_deref()
+            .and_then(|id| self.session_runtime.agent_store.agent(id))
+        else {
+            return false;
+        };
+        let now = Instant::now();
+        let mut selected: Option<HashSet<_>> = None;
+        agent.dispatch.pending_message_wakes.iter().any(|wake| {
+            let PendingMessageWakeSource::AgentMessageReceived {
+                durable_event_seq, ..
+            } = wake.source
+            else {
+                return false;
+            };
+            if wake.delivery_schedule.as_ref().is_some_and(|schedule| {
+                !schedule.is_ready_at(crate::agent::DeliveryDeadlineKind::Idle, now)
+            }) {
+                return false;
+            }
+            match wake
+                .node_id
+                .or_else(|| tree.node_for_durable_event_seq(durable_event_seq))
+            {
+                Some(node) => selected
+                    .get_or_insert_with(|| {
+                        tree.branch_node_ids_from(head.as_option())
+                            .into_iter()
+                            .collect()
+                    })
+                    .contains(&node),
+                None => preparing
+                    .is_some_and(|prompt| tree.marked_inference_through(prompt) == Some(head)),
+            }
+        })
     }
 }

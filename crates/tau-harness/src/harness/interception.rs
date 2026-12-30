@@ -132,6 +132,14 @@ use crate::harness::extensions::ExtensionFrameAdmission;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DeferredActivationObligation {
     OrdinaryPublishIdle,
+    /// Return the original answer if navigation deselects the receipt before
+    /// the deferred same-turn dispatch can take its checkpoint.
+    DelegateReceipt {
+        prompt: tau_proto::AgentPromptId,
+        name: ExtensionName,
+        result: Arc<tau_proto::StartAgentResult>,
+        source: Option<tau_proto::ConnectionId>,
+    },
     OutputLengthPublishIdle,
     OccurrenceAwaitingNode(tau_core::PersistedAgentEventSeq),
     SelectedOccurrence {
@@ -3041,6 +3049,50 @@ impl Harness {
         self.checkpoint_or_send_prompt(cid, None);
     }
 
+    /// The delegate still owes its first result until a checkpoint consumes
+    /// the receipt. Navigation can intervene during publication or preparation.
+    fn settle_dormant_delegate_receipt(&mut self, cid: &AgentId) -> bool {
+        let Some(index) = self
+            .runtime_io
+            .publication
+            .idle_dispatches
+            .iter()
+            .position(|entry| {
+                entry.cid == *cid
+                    && matches!(&entry.obligation,
+                DeferredActivationObligation::DelegateReceipt { prompt, .. }
+                if !self.has_ready_agent_receipt_after_terminal(cid, prompt))
+            })
+        else {
+            return false;
+        };
+        let deferred = self
+            .runtime_io
+            .publication
+            .idle_dispatches
+            .remove(index)
+            .expect("selected entry");
+        let DeferredActivationObligation::DelegateReceipt {
+            prompt,
+            name,
+            result,
+            source,
+        } = deferred.obligation
+        else {
+            unreachable!("selected delegate receipt");
+        };
+        self.release_provider_attempt_for_agent(cid);
+        self.deliver_finished_side_conversation_result(
+            cid,
+            &name,
+            &result.query_id,
+            result.as_ref().clone(),
+            source.as_ref(),
+        );
+        self.complete_finished_side_conversation(cid, Some(&prompt));
+        true
+    }
+
     /// Commit an immutable inference watermark before live inference dispatch.
     ///
     /// Standalone compact operations already have their own durable start and
@@ -3085,7 +3137,9 @@ impl Harness {
         if !matches!(state, Some(crate::agent::ActivationDispatchState::None)) {
             return;
         }
-        if !self.agent_can_start_deferred_inference_dispatch(cid) {
+        if self.settle_dormant_delegate_receipt(cid)
+            || !self.agent_can_start_deferred_inference_dispatch(cid)
+        {
             return;
         }
         let output_length_owner_ready = self
@@ -3251,8 +3305,15 @@ impl Harness {
         {
             return false;
         }
-        let selected =
-            !deferred.obligation.is_committed() || self.deferred_activation_is_selected(deferred);
+        // A delegate must settle even when its receipt is no longer selected,
+        // but never take over dispatch from a protected compaction.
+        let delegate = matches!(
+            deferred.obligation,
+            DeferredActivationObligation::DelegateReceipt { .. }
+        );
+        let selected = delegate
+            || !deferred.obligation.is_committed()
+            || self.deferred_activation_is_selected(deferred);
         // A committed steer gets its established cut policy. Keep the round
         // itself until admission: rewinding away from the steer can expose it
         // again.
@@ -3292,10 +3353,12 @@ impl Harness {
             .agents
             .get(&deferred.cid)
             .is_some_and(|agent| {
-                (matches!(
-                    agent.dispatch.activation_dispatch,
-                    crate::agent::ActivationDispatchState::Running { .. }
-                ) && !agent.dispatch.terminating
+                (!delegate
+                    && matches!(
+                        agent.dispatch.activation_dispatch,
+                        crate::agent::ActivationDispatchState::Running { .. }
+                    )
+                    && !agent.dispatch.terminating
                     && self.agent_context_ready_for(&deferred.cid))
                     || self.agent_can_start_deferred_inference_dispatch(&deferred.cid)
             });
@@ -3505,10 +3568,34 @@ impl Harness {
         {
             agent.turn.challenge_branch = None;
         }
+        // A protected compaction takes over the trigger just as a covering
+        // checkpoint does. Its now-passive receipt is not an abandoned turn.
+        let transfer_delegate = self
+            .runtime_io
+            .publication
+            .idle_dispatches
+            .iter()
+            .any(|entry| {
+                entry.cid == *cid
+                    && matches!(
+                        entry.obligation,
+                        DeferredActivationObligation::DelegateReceipt { .. }
+                    )
+            })
+            && self.has_ready_agent_receipt_through(cid, through, None);
         self.runtime_io
             .publication
             .idle_dispatches
             .retain(|deferred| {
+                if transfer_delegate
+                    && deferred.cid == *cid
+                    && matches!(
+                        deferred.obligation,
+                        DeferredActivationObligation::DelegateReceipt { .. }
+                    )
+                {
+                    return false;
+                }
                 deferred.cid != *cid
                     || !deferred.obligation.is_committed()
                     || deferred
@@ -4956,6 +5043,13 @@ impl Harness {
                 self.runtime_io.publication.idle_dispatches.remove(index);
                 continue;
             }
+            if matches!(
+                deferred.obligation,
+                DeferredActivationObligation::DelegateReceipt { .. }
+            ) && self.settle_dormant_delegate_receipt(&cid)
+            {
+                continue;
+            }
             let before = self.selected_head_for_agent(&cid);
             if self.refresh_discovery_if_due(&cid) {
                 attempted.push(deferred);
@@ -4972,15 +5066,22 @@ impl Harness {
             if !deferred.obligation.is_committed() {
                 self.runtime_io.publication.idle_dispatches.remove(index);
             }
-            if deferred.obligation.is_committed() && !self.validate_prompt_render_for_dispatch(&cid)
-            {
+            // A delegate receipt retains an answer through provider admission,
+            // but continues the same turn just like OrdinaryPublishIdle. It
+            // does not start a fresh before-inference compaction boundary.
+            let fresh_activation = deferred.obligation.is_committed()
+                && !matches!(
+                    deferred.obligation,
+                    DeferredActivationObligation::DelegateReceipt { .. }
+                );
+            if fresh_activation && !self.validate_prompt_render_for_dispatch(&cid) {
                 render_failed_agents.insert(cid);
                 continue;
             }
             if allowed.is_some() {
                 spent_capacity.insert(cid.clone());
             }
-            if deferred.obligation.is_committed() {
+            if fresh_activation {
                 use super::provider_closed_boundary::BoundaryOutcome;
                 match self.arbitrate_inference_boundary(&cid, deferred.activation_through()) {
                     BoundaryOutcome::Ordinary | BoundaryOutcome::NoRequest => {}
