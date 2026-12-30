@@ -24,6 +24,9 @@ impl Harness {
     /// events until its committed membership can receive authenticated peers.
     /// This runs before serve publishes its claim or starts socket admission.
     pub(crate) fn prepare_serve_main(&mut self) -> Result<(), HarnessError> {
+        if let Some(reason) = &self.session_runtime.current_session_state.restore_failure {
+            return Err(HarnessError::Participant(reason.clone()));
+        }
         let deadline = Instant::now() + Duration::from_secs(30);
         let Some(main) = self
             .ensure_main_agent()

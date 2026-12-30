@@ -2003,8 +2003,12 @@ fn run_harness_daemon_with_internal_tools_and_initial_client(
     if prepare_configured_main && let Err(error) = harness.prepare_serve_main() {
         drop(listener_handle);
         let _ = harness.shutdown();
+        let reason = match error {
+            HarnessError::Participant(reason) => reason,
+            other => other.to_string(),
+        };
         return Err(HarnessError::Participant(format!(
-            "preparing session main: {error}"
+            "preparing session main: {reason}"
         )));
     }
     tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup_started_at.elapsed().as_millis(), "harness constructed");

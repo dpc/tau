@@ -2237,8 +2237,7 @@ impl Harness {
             .store
             .lock_and_load_session(self.session_runtime.current_session_id.as_str())
         {
-            self.agent_runtime.agent_registry.roster_valid = false;
-            self.emit_harness_failure(&format!(
+            self.fail_session_restore(format!(
                 "failed to recover session membership during restore: {error}"
             ));
             return Ok(());
@@ -2280,8 +2279,7 @@ impl Harness {
                 return Ok(());
             }
             (history, ephemeral_history, membership) => {
-                self.agent_runtime.agent_registry.roster_valid = false;
-                self.emit_harness_failure(&format!(
+                self.fail_session_restore(format!(
                     "failed to load session membership during restore: history={:?}, ephemeral={:?}, current={:?}",
                     history.err(),
                     ephemeral_history.err(),
@@ -3125,25 +3123,14 @@ impl Harness {
             };
             journals.push((agent_id, events));
         }
-        if !inactive.is_empty() {
-            let agents_dir = self.session_runtime.state_dir.join("agents");
-            let snapshot = match tau_core::AgentJournalSnapshot::capture(
-                &agents_dir,
-                inactive.iter().cloned(),
-            ) {
-                Ok(snapshot) => snapshot,
-                Err(error) => {
-                    self.fail_standalone_accounting_restore(
-                        "inactive journal batch",
-                        &error.to_string(),
-                    );
-                    return;
-                }
-            };
-            for agent_id in inactive {
-                let events: Vec<_> = match snapshot
-                    .records(&agent_id)
-                    .and_then(|records| records.collect())
+        // Each journal has its own validated boundary. Release its lock and
+        // descriptor after reading that prefix, but stage every journal before
+        // publishing any evidence or folding costs.
+        let agents_dir = self.session_runtime.state_dir.join("agents");
+        for agent_id in inactive {
+            let events: Vec<_> =
+                match tau_core::AgentJournalSnapshot::capture(&agents_dir, [agent_id.clone()])
+                    .and_then(|snapshot| snapshot.records(&agent_id)?.collect())
                 {
                     Ok(events) => events,
                     Err(error) => {
@@ -3151,31 +3138,29 @@ impl Harness {
                         return;
                     }
                 };
-                // Admission applies to each writer, even in a history-only
-                // journal. A partial census cannot rule out a native delivery
-                // collision.
-                let events =
-                    events
-                        .into_iter()
-                        .filter(|record| {
-                            if !self.session_runtime.persistence_owner.as_ref().is_some_and(
-                                |owner| {
-                                    owner
-                                        .authorize_agent_records(
-                                            &agent_id,
-                                            std::slice::from_ref(record),
-                                        )
-                                        .is_ok()
-                                },
-                            ) {
-                                native_complete = false;
-                                return false;
-                            }
-                            relevant(record)
+            // Admission applies to each writer, even in a history-only
+            // journal. A partial census cannot rule out a native delivery
+            // collision.
+            let events = events
+                .into_iter()
+                .filter(|record| {
+                    if !self
+                        .session_runtime
+                        .persistence_owner
+                        .as_ref()
+                        .is_some_and(|owner| {
+                            owner
+                                .authorize_agent_records(&agent_id, std::slice::from_ref(record))
+                                .is_ok()
                         })
-                        .collect();
-                journals.push((agent_id, events));
-            }
+                    {
+                        native_complete = false;
+                        return false;
+                    }
+                    relevant(record)
+                })
+                .collect();
+            journals.push((agent_id, events));
         }
         for (_, events) in &journals {
             for record in events {
@@ -3243,8 +3228,7 @@ impl Harness {
         {
             Ok(events) => events,
             Err(error) => {
-                self.agent_runtime.agent_registry.roster_valid = false;
-                self.emit_harness_failure(&format!(
+                self.fail_session_restore(format!(
                     "failed to load session accounting membership: {error}"
                 ));
                 return;
@@ -3263,12 +3247,22 @@ impl Harness {
         self.finalize_restored_standalone_costs();
     }
 
+    /// Preserve the first fatal restore error for serve startup as well as
+    /// reporting each failure to notice subscribers.
+    fn fail_session_restore(&mut self, message: String) {
+        self.agent_runtime.agent_registry.roster_valid = false;
+        self.session_runtime
+            .current_session_state
+            .restore_failure
+            .get_or_insert_with(|| message.clone());
+        self.emit_harness_failure(&message);
+    }
+
     /// Marks session restore invalid when one durable accounting journal cannot
     /// be read as a complete validated snapshot.
     fn fail_standalone_accounting_restore(&mut self, subject: &str, error: &str) {
         self.native_history_incomplete();
-        self.agent_runtime.agent_registry.roster_valid = false;
-        self.emit_harness_failure(&format!(
+        self.fail_session_restore(format!(
             "failed to restore standalone accounting for `{subject}`: {error}"
         ));
     }

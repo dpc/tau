@@ -6,6 +6,8 @@ use tau_proto::{TokenCount, TokenUsageStats};
 /// session.
 #[derive(Debug, Default)]
 pub(crate) struct CurrentSessionState {
+    /// First fatal restoration error that invalidated this session's roster.
+    pub(super) restore_failure: Option<String>,
     /// One live lazy-creation candidate until ordinary membership binds it.
     /// A crash may leave the candidate unused; this is not a durable
     /// reservation.

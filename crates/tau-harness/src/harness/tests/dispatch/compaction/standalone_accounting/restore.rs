@@ -12,6 +12,10 @@ fn seed_member(state: &Path, name: &str, active: bool) {
         tau_core::SessionStore::open_fixture(tau_config::settings::sessions_dir_of(state))
             .expect("sessions");
     sessions.record_session_meta("s1").expect("manifest");
+    seed_in(&mut sessions, name, active);
+}
+
+fn seed_in(sessions: &mut tau_core::SessionStore, name: &str, active: bool) {
     let agent_id = crate::parse_agent_id(name);
     sessions
         .append_session_event(
@@ -287,27 +291,125 @@ fn standalone_restore_missing_inactive_journal_fails_whole_batch() {
     seed_creation(&mut store, "main", None);
     append_seed_standalone_accounting(&mut store, "s1", "good", 101);
     drop(store);
-    seed_member(state, "main", false);
+    // Resume stages a leased journal before the inactive snapshot fails.
+    seed_member(state, "main", true);
     seed_member(state, "missing", false);
-    let mut h =
-        quiet_provider_harness_with_start_reason(state, Initial).expect("restore accounting");
-    assert!(!h.agent_runtime.agent_registry.roster_valid);
-    assert!(!h.native_history_complete_for_test());
-    assert_eq!(
-        h.session_runtime
-            .current_session_state
-            .token_usage
-            .total
-            .requests,
-        0
-    );
-    let warnings = replay_warnings(&mut h);
+    for reason in [Initial, Resume] {
+        let mut h =
+            quiet_provider_harness_with_start_reason(state, reason).expect("restore accounting");
+        assert!(!h.agent_runtime.agent_registry.roster_valid);
+        assert!(!h.native_history_complete_for_test());
+        assert_eq!(
+            h.session_runtime
+                .current_session_state
+                .token_usage
+                .total
+                .requests,
+            0
+        );
+        let error = h
+            .prepare_serve_main()
+            .expect_err("fatal restoration")
+            .to_string();
+        assert!(
+            error.contains("failed to restore standalone accounting for `missing`")
+                && error.contains("agent journal not found"),
+            "{error}"
+        );
+        assert!(
+            h.session_runtime
+                .current_session_state
+                .main_candidate
+                .is_none()
+        );
+        if reason == Initial {
+            let warnings = replay_warnings(&mut h);
+            assert!(
+                warnings.iter().any(|message| message
+                    .contains("standalone accounting for `missing`")
+                    && message.contains("/missing")),
+                "{warnings:?}"
+            );
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
+fn standalone_restore_bounds_inactive_descriptors() {
+    let output = path_std_process_Command::new(std::env::current_exe().expect("test executable"))
+        .args([
+            "--ignored",
+            "--exact",
+            "harness::tests::dispatch::compaction::standalone_accounting::restore::standalone_restore_low_nofile_child",
+        ])
+        .output()
+        .expect("run isolated low descriptor limit test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        warnings
-            .iter()
-            .any(|message| message.contains("inactive journal batch")
-                && message.contains("/missing")),
-        "{warnings:?}"
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    h.shutdown().expect("shutdown");
+}
+
+#[test]
+#[ignore = "lowers the process descriptor limit; run in isolation"]
+fn standalone_restore_low_nofile_child() {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path();
+    // More than 64 descriptors if every inactive journal and lock stays open.
+    let mut sessions =
+        tau_core::SessionStore::open_fixture(tau_config::settings::sessions_dir_of(state))
+            .expect("sessions");
+    sessions.record_session_meta("s1").expect("manifest");
+    for i in 0..40 {
+        let name = format!("inactive-{i}");
+        seed_creation(&mut project_agent_fixture(state), &name, None);
+        seed_in(&mut sessions, &name, false);
+    }
+    drop(sessions);
+    let mut store = project_agent_fixture(state);
+    seed_creation(&mut store, "parent", None);
+    seed_creation(&mut store, "main", Some("parent"));
+    append_seed_standalone_accounting(&mut store, "s1", "good", 101);
+    drop(store);
+    seed_member(state, "parent", true);
+    seed_member(state, "main", false);
+
+    // Keep one writer lock held so the accounting fact requires a live
+    // checkpoint rather than a shared-lock EOF.
+    let writer = std::fs::File::open(state.join("agents/main/lock")).expect("writer lock");
+    writer.try_lock().expect("exclusive lock");
+    let mut limit = getrlimit(Resource::Nofile);
+    limit.current = Some(limit.current.unwrap_or(64).min(64));
+    setrlimit(Resource::Nofile, limit).expect("limit descriptors");
+    for reason in [Resume, Initial] {
+        let mut h = quiet_provider_harness_with_start_reason(state, reason).expect("cold restore");
+        assert!(h.agent_runtime.agent_registry.roster_valid);
+        assert!(h.native_history_complete_for_test());
+        assert_eq!(
+            h.session_runtime
+                .current_session_state
+                .token_usage
+                .total
+                .requests,
+            1
+        );
+        assert_eq!(
+            h.agent_runtime
+                .agent_registry
+                .cost_ledger
+                .creator_subtree_cost(&crate::parse_agent_id("parent"))
+                .as_picodollars(),
+            101
+        );
+        std::fs::File::open(state.join("agents/inactive-0/lock"))
+            .expect("inactive lock")
+            .try_lock()
+            .expect("snapshot released");
+        h.shutdown().expect("shutdown");
+    }
 }
