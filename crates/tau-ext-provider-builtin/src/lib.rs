@@ -4065,7 +4065,7 @@ where
             .replies
             .remove(&result.request_id)
         {
-            let _ = reply.send(result.result);
+            let _ = reply.sender.send(Some(result.result));
             return Ok(());
         }
         if self
@@ -4920,6 +4920,12 @@ where
                 }
                 Ok(WorkerMessage::ImageResolveRpc(rpc)) => {
                     self.images.resolution.request(rpc, handle)
+                }
+                Ok(WorkerMessage::RetireChatGptPlanRead(address)) => {
+                    self.credential_admission
+                        .chatgpt_plan
+                        .replies
+                        .retain(|_, reply| !address.ptr_eq(&Arc::downgrade(&reply.sender)));
                 }
                 Ok(WorkerMessage::ChatGptPlanSecret(rpc)) => self.start_chatgpt_plan_secret(rpc),
                 Ok(WorkerMessage::GrokSecretRequest(rpc)) => {
@@ -5989,6 +5995,8 @@ enum WorkerMessage {
     ImageResolveRpc(image_resolution::Rpc),
     /// Public ChatGPT worker requesting an exact Secret operation.
     ChatGptPlanSecret(chatgpt_plan::runtime::Rpc),
+    /// Retire exactly one abandoned read; late replies have no waiter.
+    RetireChatGptPlanRead(std::sync::Weak<chatgpt_plan::runtime::Sender>),
     /// Worker observed a different same-account generation before exchange.
     GrokGenerationChanged {
         /// Original exact process-local owner.

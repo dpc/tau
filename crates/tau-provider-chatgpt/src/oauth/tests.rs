@@ -96,6 +96,8 @@ fn code_exchange_and_refresh_use_issued_client_and_granted_scopes() {
                 });
                 if index == 0 {
                     reply["id_token"] = token.clone().into();
+                } else {
+                    reply["earliest_refresh_at"] = ((now / 1000 + 3590) as f64 + 0.0625).into();
                 }
                 reply.to_string()
             };
@@ -120,4 +122,14 @@ fn code_exchange_and_refresh_use_issued_client_and_granted_scopes() {
     assert_eq!(rotated.subject(), credential.subject());
     assert_eq!(rotated.client_id(), "oaiapp_test");
     peer.join().expect("peer");
+    let start = (now / 1000 + 3590) * 1000 + 63;
+    let saved = Credential::decode(&rotated.encode().expect("encode")).expect("decode");
+    assert_eq!(saved.needs_refresh(start - 1), Ok(false));
+    assert_eq!(saved.needs_refresh(start), Ok(true));
+    assert_eq!(
+        executor
+            .block_on(client.refresh(&saved))
+            .expect_err("deferred"),
+        Error::RefreshDeferred
+    );
 }

@@ -151,9 +151,7 @@ where
                 .session
                 .as_ref()
                 .ok_or("ChatGPT credential owner unavailable")?;
-            let credential = session.credential(selected, context.runtime.network(), &mut || {
-                TurnAbort::is_aborted(retry_ctx)
-            });
+            let credential = session.credential(selected, context.runtime.network(), retry_ctx);
             let credential = match credential {
                 Ok(credential) => credential,
                 Err(reason) => {

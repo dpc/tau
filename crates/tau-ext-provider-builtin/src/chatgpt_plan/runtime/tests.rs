@@ -159,32 +159,38 @@ fn test_runtime(
         .expect("runtime")
 }
 
+fn context() -> crate::SharedRetryContext {
+    crate::SharedRetryContext {
+        current_apid: tau_proto::AgentPromptId::parse("ap-refresh").expect("apid"),
+        cancel_generation: 0,
+        cancellation: Arc::default(),
+    }
+}
+
 /// Shutdown disconnects pending and late requests, but still flushes a
 /// replacement from an exchange that consumed the original refresh token.
 #[test]
 fn shutdown_releases_secret_waiters_and_flushes_only_publication() {
     let output = SharedTraceWriter::default();
     let mut runtime = test_runtime(output.clone());
-    let session = Session {
-        root: PathBuf::new(),
-        path: tau_proto::ExtensionDataPath::new("providers/fixture/chatgpt-plan.json"),
-        tx: runtime.state().worker_tx.clone(),
-        waker: runtime.waker(),
-        failed: Arc::clone(&runtime.state().credential_admission.chatgpt_plan.failed),
-    };
+    let session = session(&runtime, Path::new(""));
     let worker = std::thread::spawn(move || {
         assert_eq!(
-            session.read().expect_err("pending read"),
+            session.read(None).expect_err("pending read"),
             "credential owner unavailable"
         );
         assert_eq!(
-            session.read().expect_err("late read"),
+            session.read(None).expect_err("late read"),
             "credential owner unavailable"
         );
         let next = credential("selected", "rotated", crate::now_ms() + 60_000);
         assert_eq!(
             session
-                .publish(b"previous", &next)
+                .publish(
+                    &Arc::new(tempfile::tempfile().expect("guard")),
+                    b"previous",
+                    &next
+                )
                 .expect_err("unconfirmed publication"),
             "credential owner unavailable"
         );
@@ -233,20 +239,14 @@ fn shutdown_releases_secret_waiters_and_flushes_only_publication() {
 /// rotation despite cancellation, and never resurrect a removed credential.
 #[test]
 fn renewal_uses_authoritative_storage_and_fences_races() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use tau_proto::ExtensionDataResult;
 
     for scenario in 0..7 {
         let mut runtime = test_runtime(SharedTraceWriter::default());
         let directory = tempfile::tempdir().expect("lock root");
-        let session = Session {
-            root: directory.path().to_owned(),
-            path: tau_proto::ExtensionDataPath::new("providers/fixture/chatgpt-plan.json"),
-            tx: runtime.state().worker_tx.clone(),
-            waker: runtime.waker(),
-            failed: Arc::clone(&runtime.state().credential_admission.chatgpt_plan.failed),
-        };
+        let session = session(&runtime, directory.path());
         let selected = credential("selected", "stale", 0);
         let future = crate::now_ms() + 3_600_000;
         let current = credential(
@@ -256,41 +256,38 @@ fn renewal_uses_authoritative_storage_and_fences_races() {
         );
         let mut stored = current.encode().expect("stored bytes");
         let initial = stored.clone();
-        let canceled = Arc::new(AtomicBool::new(false));
+        let mut abort = context();
+        let canceled = abort.cancellation.clone();
         let exchanges = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&exchanges);
         let cancel = Arc::clone(&canceled);
         let worker = std::thread::spawn(move || {
-            let result = session.credential_with_exchange(
-                &selected,
-                &mut || cancel.load(Ordering::SeqCst),
-                |current| {
-                    count.fetch_add(1, Ordering::SeqCst);
-                    assert_eq!(current.access_token().expect("bearer"), "authoritative");
-                    if scenario == 4 {
-                        return Err(tau_provider_chatgpt::Error::Transport);
-                    }
-                    if scenario == 5 {
-                        return Err(tau_provider_chatgpt::Error::InvalidGrant);
-                    }
-                    // Publication is required after a successful rotation even
-                    // if the original prompt no longer wants inference.
-                    cancel.store(true, Ordering::SeqCst);
-                    let expires = if scenario == 6 {
-                        crate::now_ms() + 10_000
-                    } else {
-                        future
-                    };
-                    Ok(credential("selected", "rotated", expires))
-                },
-            );
+            let result = session.credential_with_exchange(&selected, &mut abort, |current| {
+                count.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(current.access_token().expect("bearer"), "authoritative");
+                if scenario == 4 {
+                    return Err(tau_provider_chatgpt::Error::Transport);
+                }
+                if scenario == 5 {
+                    return Err(tau_provider_chatgpt::Error::InvalidGrant);
+                }
+                // Publication is required after a successful rotation even
+                // if the original prompt no longer wants inference.
+                cancel.cancel_all();
+                let expires = if scenario == 6 {
+                    crate::now_ms() + 10_000
+                } else {
+                    future
+                };
+                Ok(credential("selected", "rotated", expires))
+            });
             if scenario == 4 {
                 assert!(result.is_err());
                 // A later request in this process cannot re-exchange the same
                 // ambiguous generation even though it remains on disk.
                 assert!(
                     session
-                        .credential_with_exchange(&selected, &mut || false, |_| {
+                        .credential_with_exchange(&selected, &mut context(), |_| {
                             panic!("ambiguous generation exchanged twice")
                         })
                         .is_err()
@@ -372,7 +369,7 @@ fn renewal_uses_authoritative_storage_and_fences_races() {
                 "authoritative"
             ),
             2 => {
-                assert!(canceled.load(Ordering::SeqCst));
+                assert_eq!(canceled.retry_generation(), 1);
                 assert_eq!(
                     result.expect("rotation").access_token().expect("bearer"),
                     "rotated"
@@ -422,4 +419,228 @@ fn renewal_uses_authoritative_storage_and_fences_races() {
             }
         }
     }
+}
+
+type Runtime =
+    tau_client::ManualExtensionRuntime<<TestExtension as tau_client::TauExtension>::State>;
+
+fn session(runtime: &Runtime, root: &Path) -> Session {
+    Session {
+        root: root.to_owned(),
+        timeout: Duration::from_secs(30),
+        path: tau_proto::ExtensionDataPath::new("providers/fixture/chatgpt-plan.json"),
+        tx: runtime.state().worker_tx.clone(),
+        waker: runtime.waker(),
+        failed: Arc::clone(&runtime.state().credential_admission.chatgpt_plan.failed),
+    }
+}
+
+fn submit(runtime: &mut Runtime) -> String {
+    let crate::WorkerMessage::ChatGptPlanSecret(rpc) = runtime
+        .state()
+        .worker_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("Secret request")
+    else {
+        panic!("unexpected message")
+    };
+    runtime.state_mut().start_chatgpt_plan_secret(rpc);
+    let replies = &runtime.state().credential_admission.chatgpt_plan.replies;
+    assert_eq!(replies.len(), 1);
+    replies.keys().next().expect("id").clone()
+}
+
+fn respond(runtime: &mut Runtime, request_id: String, value: ExtensionDataValue) {
+    runtime
+        .state_mut()
+        .handle_extension_data_result(tau_proto::ExtensionDataResult {
+            request_id,
+            result: ExtensionDataResultPayload::Ok { value },
+        })
+        .expect("reply");
+}
+
+#[test]
+fn abandoned_read_releases_lock_and_retires_late_reply() {
+    for cancel in [true, false] {
+        let mut runtime = test_runtime(SharedTraceWriter::default());
+        let root = tempfile::tempdir().expect("root");
+        let mut reader = session(&runtime, root.path());
+        let path = reader.path.clone();
+        let mut abort = context();
+        let cancellation = abort.cancellation.clone();
+        if !cancel {
+            reader.timeout = Duration::ZERO;
+        }
+        let worker = std::thread::spawn(move || {
+            reader.credential_with_exchange(&credential("selected", "old", 0), &mut abort, |_| {
+                panic!("unexpected exchange")
+            })
+        });
+        let id = submit(&mut runtime);
+        if cancel {
+            cancellation.cancel_all();
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !worker.is_finished() {
+            assert!(Instant::now() < deadline, "reader still blocked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            worker.join().expect("reader").expect_err("abandoned read"),
+            if cancel {
+                "ChatGPT credential read canceled"
+            } else {
+                "credential storage response timed out"
+            }
+        );
+        let _claim = lock(root.path(), &path, &mut || false).expect("released");
+        let handle = runtime.handle();
+        runtime
+            .state_mut()
+            .drain_worker_messages(&handle)
+            .expect("retire");
+        assert!(
+            runtime
+                .state()
+                .credential_admission
+                .chatgpt_plan
+                .replies
+                .is_empty()
+        );
+        respond(
+            &mut runtime,
+            id,
+            ExtensionDataValue::ReadFile {
+                contents: credential("selected", "late", 0).encode().expect("record"),
+            },
+        );
+        assert!(runtime.state().worker_rx.try_recv().is_err());
+    }
+}
+
+#[test]
+fn timed_out_publication_fences_claimants_through_reply_or_shutdown() {
+    for shutdown in [false, true] {
+        let mut runtime = test_runtime(SharedTraceWriter::default());
+        let root = tempfile::tempdir().expect("root");
+        let mut writer = session(&runtime, root.path());
+        writer.timeout = Duration::ZERO;
+        let guard = Arc::new(lock(root.path(), &writer.path, &mut || false).expect("first claim"));
+        let replacement = credential("selected", "saved", crate::now_ms() + 300_000);
+        assert_eq!(
+            writer.publish(&guard, b"old", &replacement),
+            Err("credential storage response timed out")
+        );
+        drop(guard);
+        let assert_busy = || {
+            let mut attempted = false;
+            assert!(
+                lock(root.path(), &writer.path, &mut || std::mem::replace(
+                    &mut attempted,
+                    true
+                ))
+                .is_err()
+            );
+        };
+        assert_busy();
+        let id = submit(&mut runtime);
+        assert_busy();
+        if shutdown {
+            runtime.state_mut().begin_input_shutdown();
+            let _claim = lock(root.path(), &writer.path, &mut || false).expect("shutdown release");
+        } else {
+            respond(&mut runtime, id, ExtensionDataValue::CompareAndSwapFile);
+            let reader = session(&runtime, root.path());
+            let worker = std::thread::spawn(move || {
+                reader.credential_with_exchange(
+                    &credential("selected", "old", 0),
+                    &mut context(),
+                    |_| panic!("duplicate exchange"),
+                )
+            });
+            let id = submit(&mut runtime);
+            respond(
+                &mut runtime,
+                id,
+                ExtensionDataValue::ReadFile {
+                    contents: replacement.encode().expect("record"),
+                },
+            );
+            assert_eq!(
+                worker
+                    .join()
+                    .expect("worker")
+                    .expect("reload")
+                    .access_token(),
+                Ok("saved")
+            );
+        }
+    }
+}
+
+#[test]
+fn deferred_refresh_neither_exchanges_nor_suppresses_the_generation() {
+    let mut runtime = test_runtime(SharedTraceWriter::default());
+    let root = tempfile::tempdir().expect("root");
+    for expired in [true, false] {
+        let reader = session(&runtime, root.path());
+        let expiry = if expired { 0 } else { crate::now_ms() + 25_000 };
+        let mut record =
+            serde_json::to_value(credential("selected", "current", expiry)).expect("record");
+        record["earliest_refresh_at_ms"] = (crate::now_ms() + 60_000).into();
+        let worker = std::thread::spawn(move || {
+            reader.credential_with_exchange(
+                &credential("selected", "old", 0),
+                &mut context(),
+                |_| panic!("premature exchange"),
+            )
+        });
+        let id = submit(&mut runtime);
+        respond(
+            &mut runtime,
+            id,
+            ExtensionDataValue::ReadFile {
+                contents: tau_provider::credential_codec::encode(&record).expect("CBOR"),
+            },
+        );
+        let result = worker.join().expect("worker");
+        if expired {
+            assert_eq!(result.expect_err("expired"), DEFERRED);
+        } else {
+            assert_eq!(result.expect("still usable").access_token(), Ok("current"));
+        }
+        assert!(
+            runtime
+                .state()
+                .credential_admission
+                .chatgpt_plan
+                .failed
+                .lock()
+                .expect("generations")
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn queued_read_cannot_authorize_exchange_past_deadline() {
+    let runtime = test_runtime(SharedTraceWriter::default());
+    let reader = session(&runtime, Path::new(""));
+    let (tx, rx) = mpsc::channel();
+    let sender = Arc::new(tx);
+    let deadline = Instant::now();
+    sender
+        .send(Some(ExtensionDataResultPayload::Ok {
+            value: ExtensionDataValue::ReadFile {
+                contents: credential("selected", "old", 0).encode().expect("record"),
+            },
+        }))
+        .expect("late reply");
+    assert_eq!(
+        reader
+            .await_reply(rx, deadline, Some(Arc::downgrade(&sender)))
+            .expect_err("late"),
+        "credential storage response timed out"
+    );
 }

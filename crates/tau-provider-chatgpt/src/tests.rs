@@ -320,8 +320,8 @@ fn credential_permission_rotation_and_logout_are_separate_from_identity() {
     assert_eq!(credential.access_token(), Err(Error::PlanDisabled));
     credential.replace(tokens(PLAN_SCOPE, "second"), now);
     assert_eq!(credential.access_token(), Ok("second"));
-    assert!(!credential.needs_refresh(now));
-    assert!(credential.needs_refresh(now + 3_600_000));
+    assert_eq!(credential.needs_refresh(now), Ok(false));
+    assert_eq!(credential.needs_refresh(now + 3_600_000), Ok(true));
     let mut roundtrip =
         Credential::decode(&credential.encode().expect("encoded")).expect("decoded");
     roundtrip.sign_out();
@@ -332,4 +332,50 @@ fn credential_permission_rotation_and_logout_are_separate_from_identity() {
     assert!(!encoded.contains("second"));
     assert!(!encoded.contains("signed-token"));
     assert!(!format!("{credential:?}").contains("second"));
+}
+
+#[test]
+fn issuer_refresh_window_is_bound_to_one_generation() {
+    let parse = |start: Value| {
+        TokenResponse::parse(
+            &serde_json::to_vec(&json!({
+                "access_token":"access", "refresh_token":"refresh", "token_type":"Bearer",
+                "expires_in":60, "scope":PLAN_SCOPE, "earliest_refresh_at":start,
+            }))
+            .expect("JSON"),
+        )
+    };
+    for invalid in [json!(-1), json!(u64::MAX), json!("nonsense")] {
+        assert_eq!(parse(invalid).err(), Some(Error::InvalidResponse));
+    }
+    let now = now_ms();
+    let identity = crate::identity::verify(
+        &signed(&claims(now)),
+        &keys(),
+        "oaiapp_test",
+        Some("nonce"),
+        now,
+    )
+    .expect("identity");
+    let tokens = parse(json!("1970-01-01T01:01:00.0001+01:00")).expect("date");
+    let mut credential = Credential::from_login("oaiapp_test".into(), identity, tokens, 0);
+    assert_eq!(credential.needs_refresh(59_999), Ok(false));
+    assert_eq!(
+        credential.needs_refresh(60_000),
+        Err(Error::RefreshDeferred)
+    );
+    assert_eq!(credential.needs_refresh(60_001), Ok(true));
+    credential.replace(parse(Value::Null).expect("no bound"), 0);
+    assert_eq!(credential.needs_refresh(29_999), Ok(false));
+    assert_eq!(credential.needs_refresh(30_000), Ok(true));
+    credential.replace(parse(json!("50")).expect("seconds"), 0);
+    assert_eq!(credential.needs_refresh(49_999), Ok(false));
+    assert_eq!(credential.needs_refresh(50_000), Ok(true));
+    credential.sign_out();
+    assert!(
+        serde_json::to_value(credential)
+            .expect("record")
+            .get("earliest_refresh_at_ms")
+            .is_none()
+    );
 }

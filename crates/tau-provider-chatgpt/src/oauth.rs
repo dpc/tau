@@ -82,6 +82,9 @@ impl Client {
     /// Exchange once under the caller's exclusive renewable-session claim.
     /// A network failure may consume the old token and must not be retried.
     pub async fn refresh(&self, current: &Credential) -> Result<Credential, Error> {
+        if current.refresh_deferred(now_ms()?) {
+            return Err(Error::RefreshDeferred);
+        }
         let tokens = self
             .token(&[
                 ("grant_type", "refresh_token"),

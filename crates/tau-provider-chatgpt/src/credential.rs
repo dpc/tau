@@ -30,6 +30,9 @@ pub struct Credential {
     id_token: Option<String>,
     /// Absolute bearer expiration in Unix milliseconds.
     expires_at_ms: u64,
+    /// Issuer lower bound for this token generation only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    earliest_refresh_at_ms: Option<u64>,
 }
 
 impl std::fmt::Debug for Credential {
@@ -57,6 +60,7 @@ impl Credential {
             refresh_token: None,
             id_token: None,
             expires_at_ms: 0,
+            earliest_refresh_at_ms: None,
         };
         credential.replace(tokens, now_ms);
         credential
@@ -74,6 +78,7 @@ impl Credential {
         if tokens.id_token.is_some() {
             self.id_token = tokens.id_token;
         }
+        self.earliest_refresh_at_ms = tokens.earliest_refresh_at_ms;
         self.expires_at_ms = now_ms.saturating_add(tokens.expires_in.saturating_mul(1000));
     }
 
@@ -143,9 +148,23 @@ impl Credential {
         self.refresh_token.as_deref().ok_or(Error::InvalidGrant)
     }
 
-    /// Whether renewal is needed before starting new inference.
-    pub fn needs_refresh(&self, now_ms: u64) -> bool {
-        self.expires_at_ms <= now_ms.saturating_add(30_000)
+    /// Keep using an unexpired bearer inside the normal 30-second renewal
+    /// window if the issuer does not yet allow an exchange.
+    pub fn needs_refresh(&self, now_ms: u64) -> Result<bool, Error> {
+        if self.refresh_deferred(now_ms) {
+            return if now_ms < self.expires_at_ms {
+                Ok(false)
+            } else {
+                Err(Error::RefreshDeferred)
+            };
+        }
+        Ok(self.expires_at_ms <= now_ms.saturating_add(30_000))
+    }
+
+    /// Check again at the endpoint boundary, including for explicit refresh.
+    pub(crate) fn refresh_deferred(&self, now_ms: u64) -> bool {
+        self.earliest_refresh_at_ms
+            .is_some_and(|start| now_ms < start)
     }
 
     /// Erase all local tokens while preserving the account/client mapping.
@@ -155,5 +174,6 @@ impl Credential {
         self.id_token = None;
         self.scopes.clear();
         self.expires_at_ms = 0;
+        self.earliest_refresh_at_ms = None;
     }
 }

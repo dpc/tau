@@ -13,6 +13,8 @@ pub enum Error {
     InvalidIdentity,
     /// The user denied consent.
     AccessDenied,
+    /// No exchange attempted: the issuer requires a later refresh.
+    RefreshDeferred,
     /// The grant is unusable; retain registration and request sign-in again.
     InvalidGrant,
     /// The issued client is not accepted.

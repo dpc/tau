@@ -1726,6 +1726,7 @@ dependencies = [
  "dpc-tau-proto",
  "dpc-tau-provider",
  "dpc-tau-provider-responses",
+ "jiff 0.2.28",
  "jsonwebtoken",
  "rand 0.8.6",
  "reqwest 0.12.28",

@@ -18,11 +18,25 @@ use tokio::runtime::Builder;
 #[cfg(test)]
 mod tests;
 
+const DEFERRED: &str = "ChatGPT access token cannot be renewed yet; retry later";
+
+/// One-shot Secret result or a wakeup for a canceled read.
+pub(crate) type Sender = mpsc::Sender<Option<ExtensionDataResultPayload>>;
+
+/// A submitted CAS can outlive its worker. Keep the OS lock in the queue
+/// and correlation map until the harness replies or the connection closes.
+pub(crate) struct Reply {
+    /// None wakes a canceled initial reader without fabricating a result.
+    pub(crate) sender: Arc<Sender>,
+    /// Only publication can leave an unresolved mutation after timeout.
+    _publication: Option<Arc<std::fs::File>>,
+}
+
 /// Process-local RPC correlation and uncertain-generation suppression.
 #[derive(Default)]
 pub(crate) struct State {
     /// Pending replies contain no journal or diagnostic authority.
-    pub(crate) replies: HashMap<String, mpsc::Sender<ExtensionDataResultPayload>>,
+    pub(crate) replies: HashMap<String, Reply>,
     /// Failed exchange generations may not be automatically reused live.
     pub(crate) failed: Arc<Mutex<HashSet<blake3::Hash>>>,
 }
@@ -37,6 +51,8 @@ pub(crate) struct Session {
     path: tau_proto::ExtensionDataPath,
     /// Main-loop mailbox for bounded Secret operations.
     tx: mpsc::Sender<crate::WorkerMessage>,
+    /// Per-operation Secret response budget.
+    timeout: Duration,
     /// Wake the main loop when a worker needs credential I/O.
     waker: tau_client::ManualRuntimeWaker,
     /// Process-wide suppression for consumed or ambiguous generations.
@@ -53,8 +69,8 @@ impl std::fmt::Debug for Session {
 pub(crate) struct Rpc {
     /// Read/CAS operation scoped by the Session, not model input.
     pub(crate) op: ExtensionDataRequestOp,
-    /// Reply retained only until its finite waiter completes.
-    pub(crate) reply: mpsc::Sender<ExtensionDataResultPayload>,
+    /// Reply address and optional publication guard.
+    reply: Reply,
 }
 
 impl Session {
@@ -64,9 +80,9 @@ impl Session {
         &self,
         selected: &Credential,
         network: &tau_provider::OutboundNetworkPolicy,
-        canceled: &mut impl FnMut() -> bool,
+        abort: &mut dyn crate::TurnAbort,
     ) -> Result<Credential, &'static str> {
-        self.credential_with_exchange(selected, canceled, |current| {
+        self.credential_with_exchange(selected, abort, |current| {
             let executor = Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -81,11 +97,14 @@ impl Session {
     fn credential_with_exchange(
         &self,
         selected: &Credential,
-        canceled: &mut impl FnMut() -> bool,
+        abort: &mut dyn crate::TurnAbort,
         exchange: impl FnOnce(&Credential) -> Result<Credential, tau_provider_chatgpt::Error>,
     ) -> Result<Credential, &'static str> {
-        let _lock = lock(&self.root, &self.path, canceled)?;
-        let bytes = self.read()?;
+        let guard = Arc::new(lock(&self.root, &self.path, &mut || abort.is_aborted())?);
+        let bytes = self.read(Some(abort))?;
+        if abort.is_aborted() {
+            return Err("ChatGPT credential read canceled");
+        }
         let current = Credential::decode(&bytes)
             .map_err(|_| "invalid ChatGPT registration; sign in again")?;
         if current.client_id() != selected.client_id() || current.subject() != selected.subject() {
@@ -94,11 +113,11 @@ impl Session {
         current
             .access_token()
             .map_err(|_| "ChatGPT plan permission is disabled; sign in with plan usage enabled")?;
-        if !current.needs_refresh(crate::now_ms()) {
+        if !current
+            .needs_refresh(crate::now_ms())
+            .map_err(|_| DEFERRED)?
+        {
             return Ok(current);
-        }
-        if canceled() {
-            return Err("ChatGPT credential renewal canceled before exchange");
         }
         let generation = blake3::hash(&bytes);
         if self
@@ -109,10 +128,14 @@ impl Session {
         {
             return Err("ChatGPT renewal already failed for this token; sign in again");
         }
+        if abort.is_aborted() {
+            return Err("ChatGPT credential renewal canceled before exchange");
+        }
         // Once exchange begins, cancellation must not abandon a replacement.
         let result = exchange(&current);
         let refreshed = match result {
             Ok(next) => next,
+            Err(tau_provider_chatgpt::Error::RefreshDeferred) => return Err(DEFERRED),
             Err(error) => {
                 self.failed
                     .lock()
@@ -121,7 +144,7 @@ impl Session {
                 if error == tau_provider_chatgpt::Error::InvalidGrant {
                     let mut signed_out = current;
                     signed_out.sign_out();
-                    let _ = self.publish(&bytes, &signed_out);
+                    let _ = self.publish(&guard, &bytes, &signed_out);
                     return Err("ChatGPT renewable session is invalid; sign in again");
                 }
                 return Err(
@@ -129,14 +152,14 @@ impl Session {
                 );
             }
         };
-        if self.publish(&bytes, &refreshed).is_err() {
+        if self.publish(&guard, &bytes, &refreshed).is_err() {
             self.failed
                 .lock()
                 .map_err(|_| "credential state unavailable")?
                 .insert(generation);
             return Err("ChatGPT renewed credentials could not be confirmed saved; sign in again");
         }
-        let authoritative = Credential::decode(&self.read()?)
+        let authoritative = Credential::decode(&self.read(None)?)
             .map_err(|_| "ChatGPT credential publication was not confirmed")?;
         if authoritative.client_id() != selected.client_id()
             || authoritative.subject() != selected.subject()
@@ -146,7 +169,10 @@ impl Session {
         authoritative
             .access_token()
             .map_err(|_| "ChatGPT plan permission is disabled")?;
-        if authoritative.needs_refresh(crate::now_ms()) {
+        if authoritative
+            .needs_refresh(crate::now_ms())
+            .map_err(|_| DEFERRED)?
+        {
             return Err("ChatGPT renewed access token expires too soon for inference");
         }
         Ok(authoritative)
@@ -157,27 +183,81 @@ impl Session {
     fn request(
         &self,
         op: ExtensionDataRequestOp,
+        abort: Option<&mut dyn crate::TurnAbort>,
+        publication: Option<Arc<std::fs::File>>,
     ) -> Result<ExtensionDataResultPayload, &'static str> {
-        let (reply, receiver) = mpsc::channel();
+        let deadline = Instant::now() + self.timeout;
+        let (sender, receiver) = mpsc::channel();
+        let sender = Arc::new(sender);
+        let address = Arc::downgrade(&sender);
+        // A weak reference lets shutdown or submission failure disconnect
+        // the receiver even with a cancellation callback registered.
+        let _registration = if let Some(abort) = abort {
+            let wake = address.clone();
+            let registration = abort.register_waker(Arc::new(move || {
+                if let Some(sender) = wake.upgrade() {
+                    let _ = sender.send(None);
+                }
+            }));
+            if abort.is_aborted() {
+                return Err("ChatGPT credential read canceled");
+            }
+            Some(registration)
+        } else {
+            None
+        };
+        let is_read = publication.is_none();
+        let reply = Reply {
+            sender,
+            _publication: publication,
+        };
         crate::send_worker_message(
             &self.tx,
             &self.waker,
             crate::WorkerMessage::ChatGptPlanSecret(Rpc { op, reply }),
         )
         .map_err(|_| "credential owner unavailable")?;
-        receiver
-            .recv_timeout(Duration::from_secs(30))
-            .map_err(|error| match error {
-                mpsc::RecvTimeoutError::Disconnected => "credential owner unavailable",
-                mpsc::RecvTimeoutError::Timeout => "credential storage response timed out",
-            })
+        self.await_reply(receiver, deadline, is_read.then_some(address))
+    }
+
+    /// A queued reply can win recv_timeout even after the deadline if the
+    /// worker was descheduled. Such a read must not authorize an exchange.
+    fn await_reply(
+        &self,
+        receiver: mpsc::Receiver<Option<ExtensionDataResultPayload>>,
+        deadline: Instant,
+        read: Option<std::sync::Weak<Sender>>,
+    ) -> Result<ExtensionDataResultPayload, &'static str> {
+        let error = match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            Ok(Some(result)) if read.is_none() || Instant::now() < deadline => return Ok(result),
+            Ok(None) => "ChatGPT credential read canceled",
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("credential owner unavailable");
+            }
+            Ok(Some(_)) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                "credential storage response timed out"
+            }
+        };
+        if let Some(address) = read {
+            let _ = crate::send_worker_message(
+                &self.tx,
+                &self.waker,
+                crate::WorkerMessage::RetireChatGptPlanRead(address),
+            );
+        }
+        Err(error)
     }
 
     /// Read complete authoritative bytes, never hydrate from a stale cache.
-    fn read(&self) -> Result<Vec<u8>, &'static str> {
-        match self.request(ExtensionDataRequestOp::ReadFile {
-            path: self.path.clone(),
-        })? {
+    fn read(&self, abort: Option<&mut dyn crate::TurnAbort>) -> Result<Vec<u8>, &'static str> {
+        match self.request(
+            ExtensionDataRequestOp::ReadFile {
+                path: self.path.clone(),
+            },
+            abort,
+            None,
+        )? {
             ExtensionDataResultPayload::Ok {
                 value: ExtensionDataValue::ReadFile { contents },
             } => Ok(contents),
@@ -187,14 +267,23 @@ impl Session {
 
     /// CAS cannot overwrite a winning logout/login even if it does not
     /// cooperate with this provider's lock (for example profile removal).
-    fn publish(&self, previous: &[u8], next: &Credential) -> Result<(), &'static str> {
-        match self.request(ExtensionDataRequestOp::CompareAndSwapFile {
-            path: self.path.clone(),
-            expected_generation: blake3::hash(previous).to_hex().to_string(),
-            contents: next
-                .encode()
-                .map_err(|_| "invalid credential replacement")?,
-        })? {
+    fn publish(
+        &self,
+        guard: &Arc<std::fs::File>,
+        previous: &[u8],
+        next: &Credential,
+    ) -> Result<(), &'static str> {
+        match self.request(
+            ExtensionDataRequestOp::CompareAndSwapFile {
+                path: self.path.clone(),
+                expected_generation: blake3::hash(previous).to_hex().to_string(),
+                contents: next
+                    .encode()
+                    .map_err(|_| "invalid credential replacement")?,
+            },
+            None,
+            Some(Arc::clone(guard)),
+        )? {
             ExtensionDataResultPayload::Ok {
                 value: ExtensionDataValue::CompareAndSwapFile,
             } => Ok(()),
@@ -274,6 +363,7 @@ where
             path: reference.path().clone(),
             tx: self.worker_tx.clone(),
             waker,
+            timeout: Duration::from_secs(30),
             failed: Arc::clone(&self.credential_admission.chatgpt_plan.failed),
         }));
     }
