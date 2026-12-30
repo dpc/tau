@@ -52,17 +52,21 @@ redraw or wipe the banner, readiness, welcome, or other startup output. Explicit
 later transitions such as `:new` and selection of an existing agent retain the
 ordinary transcript-swap behavior.
 
-The exception is all-agent overview history. The no-agent screen copies each
-genuine inter-agent message into a session-scoped aggregate, deduplicating sender
-and recipient projections by their originating session and shared message id,
-and continuing to apply the configured `show-messages` mode. `Message`,
-`WatchResponse`, and `WatchPrompt` are the only overview content kinds;
-`WatchProviderStatus`, `WatchWorkStatus`, and `WatchLongWait` records stay in
-the watcher's transcript. Once the aggregate has an entry, its
-snapshot is protected even on the initial screen, and selecting or creating an
-agent restores that agent's own transcript instead of adopting overview history.
-The original sender and recipient projections remain in their respective agent
-transcripts. Compact mode reprojects retained `Message` and `WatchResponse`
+The all-agent overview keeps inter-agent messages and CLI-origin `tau message`
+inputs in a session-scoped aggregate and applies the configured `show-messages`
+mode. The CLI deduplicates projections by session scope and shared message id:
+peer receives use the sender's session rather than the viewing session, and
+local projections keep their local scope. `Message`, `WatchResponse`, and
+`WatchPrompt` are the only overview content kinds. `WatchProviderStatus`,
+`WatchWorkStatus`, and `WatchLongWait` stay in the watcher's transcript.
+
+Any overview entry, including a CLI-origin `tau message` input, protects the
+initial snapshot. Selecting or creating the first agent then restores that
+agent's own transcript instead of adopting the overview history. The original
+sender and recipient projections stay in their respective transcripts; adding
+CLI-origin inputs to the overview leaves the recipient's transcript unchanged.
+
+Compact mode reprojects retained `Message` and `WatchResponse`
 entries as headers without bodies and omits retained `WatchWorkStatus`
 transcript entries; the underlying event and hidden transcript state remain
 intact for verbose reprojection.
@@ -132,10 +136,10 @@ anchors. See
 
 The overview is renderer-local rather than a durable session index. It contains
 message projections observed by that CLI plus catch-up projections the harness
-replays for agents that are currently loaded when the CLI attaches. If both
-endpoints unloaded before attachment, their earlier messages are absent from that
-new CLI's overview; no extra persistence or session-wide replay authority exists
-solely for this presentation.
+replays for agents that are currently loaded when the CLI attaches. Earlier
+agent-to-agent messages are absent if both endpoints unloaded; a \`tau message\`
+input can be recovered only from the recipient's replay. No extra persistence
+or session-wide replay authority exists solely for this presentation.
 
 Explicit `:agent switch none` and `:agent new` after leaving an agent also
 create a protected no-agent snapshot, and fresh agents must not inherit output

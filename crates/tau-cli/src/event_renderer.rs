@@ -5192,7 +5192,7 @@ impl EventRenderer {
         Self::add_finished_token_usage(&mut self.session.session_token_usage, usage);
     }
 
-    /// Copy one semantic inter-agent message into the no-agent overview.
+    /// Copy one overview-eligible message into the no-agent transcript.
     ///
     /// Sender and recipient projections retain their existing transcript
     /// routing. The overview deduplicates those projections by originating
@@ -5201,10 +5201,15 @@ impl EventRenderer {
         let Some(message_id) = Self::overview_agent_message_id(event) else {
             return;
         };
+        let sender_session = match event {
+            Event::AgentMessageReceived(message) => message.sender_session_id.as_ref(),
+            _ => None,
+        }
+        .or(self.session.current_session_id.as_ref());
         if !self
             .selection
             .overview_message_ids
-            .insert((self.session.current_session_id.clone(), message_id.clone()))
+            .insert((sender_session.cloned(), message_id.clone()))
         {
             return;
         }
@@ -5220,7 +5225,8 @@ impl EventRenderer {
         });
     }
 
-    /// Return the stable id for a genuine message between agent endpoints.
+    /// Return the stable id for an overview message, including CLI-origin
+    /// input.
     fn overview_agent_message_id(event: &Event) -> Option<&tau_proto::AgentMessageId> {
         match event {
             Event::AgentMessageSent(message)
@@ -5247,7 +5253,7 @@ impl EventRenderer {
         }
     }
 
-    /// Return whether an event is an agent-to-agent projection that must route
+    /// Return whether an event is a message projection that must route
     /// to its owning agent transcript instead of the no-agent fallback.
     fn is_inter_agent_message(event: &Event) -> bool {
         matches!(

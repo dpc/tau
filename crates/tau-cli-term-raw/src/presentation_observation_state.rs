@@ -200,6 +200,14 @@ impl PresentationObservationState {
         });
     }
 
+    /// Discards observations of the outgoing output without resetting
+    /// generation.
+    pub(super) fn discard_pending(&mut self) {
+        self.pending.clear();
+        self.omitted_by_key.clear();
+        self.omitted_total = 0;
+    }
+
     /// Captures and clears all observations represented by a prepared frame.
     pub(super) fn capture(&mut self) -> CapturedPresentationObservations {
         self.omitted_by_key.clear();

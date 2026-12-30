@@ -657,12 +657,13 @@ observing, reconnecting, and replaying UIs.
 The local previous/next cycle contains only active existing agents. The
 no-selection overview is an explicit, non-interactive destination: Enter keeps
 the draft local and sends no create, prompt, start, or provider frame. `:agent
-new` and `:new` alone enter the creation composer. The overview owns a
-deduplicated presentation of inter-agent messages plus metadata-only
-unavailable/unloaded roster diagnostics without changing durable
-sender/recipient projections, loading, or prompt routing. Attachment catch-up
-remains limited to transcripts replayed for currently loaded agents, not a new
-durable session-wide message index.
+new` and `:new` alone enter the creation composer. The overview shows
+deduplicated inter-agent messages and CLI-origin `tau message` inputs under the
+configured `show-messages` mode, along with metadata-only unavailable/unloaded
+roster diagnostics. This presentation leaves durable sender and recipient
+projections, loading, and prompt routing unchanged. On attachment, the CLI
+catches up from transcript replay for loaded agents; it has no durable
+session-wide message index.
 
 `tau session list` traverses bounded session-keyed lifetime claims. Each locked
 claim must have a digest-matching basename and an exact admitted responder at

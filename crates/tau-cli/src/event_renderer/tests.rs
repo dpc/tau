@@ -5512,6 +5512,130 @@ fn overview_messages_show_both_endpoint_task_labels() {
     );
 }
 
+/// Distinct sending sessions can reuse an ID; duplicate projections from the
+/// same origin still occupy one overview row.
+#[test]
+fn overview_deduplicates_messages_by_sending_session() {
+    let (_term, handle, vt) = crate::tests::setup(100, 32);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        crate::tests::cli_test_theme(),
+    );
+    renderer.handle(&tau_proto::Event::SessionStarted(
+        tau_proto::SessionStarted {
+            session_id: "local-session".parse().expect("valid session ID"),
+            reason: tau_proto::SessionStartReason::Initial,
+        },
+    ));
+    let sent = agent_message("worker", "manager", "local message body");
+    let tau_proto::Event::AgentMessageSent(message) = &sent else {
+        unreachable!("sent fixture");
+    };
+    let received = |session, body| {
+        let mut event = received_agent_message("worker", session, "manager", body);
+        let tau_proto::Event::AgentMessageReceived(received) = &mut event else {
+            unreachable!("received fixture");
+        };
+        received.message_id.clone_from(&message.message_id);
+        event
+    };
+    let peer_a = received(Some("peer-a"), "peer A message body");
+    renderer.handle(&peer_a);
+    renderer.handle(&peer_a);
+    renderer.handle(&received(Some("peer-b"), "peer B message body"));
+    renderer.handle(&sent);
+    renderer.handle(&received(None, "local message body"));
+    handle.redraw_sync();
+
+    let screen = vt.screen_text(100).join("\n");
+    for body in [
+        "peer A message body",
+        "peer B message body",
+        "local message body",
+    ] {
+        assert_eq!(screen.matches(body).count(), 1, "{screen}");
+    }
+}
+
+/// CLI-origin input is visible in both the overview and recipient transcript.
+/// It must never be adopted by the first selected agent.
+#[test]
+fn cli_message_remains_in_protected_overview_live_and_on_replay() {
+    const BODY: &str = "script monitoring canary";
+    for replay in [false, true] {
+        let (_term, handle, vt) = crate::tests::setup(100, 24);
+        let mut renderer = EventRenderer::new(
+            handle.clone(),
+            tau_cli_term::CompletionData::new(),
+            crate::tests::cli_test_theme(),
+        );
+        let session_id: tau_proto::SessionId = "cli-message-session".parse().expect("valid ID");
+        let started = tau_proto::Event::SessionStarted(tau_proto::SessionStarted {
+            session_id: session_id.clone(),
+            reason: if replay {
+                tau_proto::SessionStartReason::Resume
+            } else {
+                tau_proto::SessionStartReason::Initial
+            },
+        });
+        let mut message = received_agent_message("cli-123", None, "recipient", BODY);
+        let tau_proto::Event::AgentMessageReceived(received) = &mut message else {
+            unreachable!("received fixture");
+        };
+        received.cli_origin = Some(tau_proto::CliMessageOrigin::OneWay);
+        let other = agent_id("other-agent");
+        if replay {
+            renderer.set_started_session(false);
+            renderer.handle_cold_attach_replay_socket_delivery(
+                &started,
+                tau_proto::UnixMicros::new(1),
+                RendererDeliveryId::new(1),
+            );
+            renderer.handle_cold_attach_replay_socket_delivery(
+                &message,
+                tau_proto::UnixMicros::new(2),
+                RendererDeliveryId::new(2),
+            );
+            renderer.handle_attach_agent_selection_socket_delivery(
+                &tau_proto::Event::SessionReplayComplete(tau_proto::SessionReplayComplete {
+                    main_agent_id: Some(other.clone()),
+                    session_id,
+                    error: None,
+                }),
+                &other,
+                tau_proto::UnixMicros::new(3),
+                RendererDeliveryId::new(3),
+            );
+        } else {
+            renderer.handle_socket_delivery(
+                &started,
+                tau_proto::UnixMicros::new(1),
+                RendererDeliveryId::new(1),
+            );
+            renderer.handle_socket_delivery(
+                &message,
+                tau_proto::UnixMicros::new(2),
+                RendererDeliveryId::new(2),
+            );
+            handle.redraw_sync();
+            assert!(vt.screen_contains(100, BODY));
+            renderer.switch_agent(other.clone());
+        }
+        assert_eq!(renderer.displayed_agent_id_for_test(), Some(&other));
+        handle.redraw_sync();
+        assert!(!vt.screen_contains(100, BODY), "replay={replay}");
+
+        renderer.clear_selected_agent();
+        handle.redraw_sync();
+        assert!(vt.screen_contains(100, BODY), "replay={replay}");
+
+        renderer.switch_agent(agent_id("recipient"));
+        handle.redraw_sync();
+        assert!(vt.screen_contains(100, BODY), "replay={replay}");
+    }
+}
+
 /// Structured work-status reports for every reportable state must render their
 /// semantic phase and task instead of the empty compatibility message body.
 #[test]

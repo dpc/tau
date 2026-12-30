@@ -94,19 +94,24 @@ Agent-to-agent message projections obey `:set show-messages`:
 - `all-summary`: one-line no-content indication for agent-to-agent messages
 - `all-full`: full content of all messages
 
-The CLI's no-agent-selected screen is also an all-agent message overview. It
-shows one entry per agent-to-agent message according to the current
-`show-messages` mode, deduplicating the sender and recipient projections by
-originating session and `message_id`. Ctrl-K/Ctrl-J cycle through that overview
-and the active agents. Submitting a prompt from the overview still starts a new
-agent. Ordinary `Message` events and watched response/prompt notifications are
-overview content. Structured provider-status, work-status, and long-wait
+When no agent is selected, you can use the all-agent overview to monitor
+agent-to-agent messages and inputs sent by scripts with `tau message`. The
+overview follows the current `show-messages` mode and leaves the recipient's
+transcript unchanged. The CLI shows one entry per message using the session scope
+and `message_id`: peer receives use the sender's session, while local
+projections keep their local scope. Ctrl-K/Ctrl-J cycle through the overview
+and the active agents.
+
+Submitting a prompt from the overview still starts a new agent. The overview
+includes ordinary `Message` events and watched response and
+prompt notifications. Structured provider-status, work-status, and long-wait
 records stay in the watcher transcript.
 
-The overview contains messages observed by that CLI and catch-up projections
-replayed for agents that are loaded when it attaches. It is not a durable
-session-wide message index, so a new CLI does not recover earlier messages after
-both endpoints have unloaded.
+The CLI shows live messages and catches up from replay for agents loaded at
+attachment. The overview is not a durable session-wide message index: a new CLI
+does not recover earlier agent-to-agent messages after both endpoints have
+unloaded. A new CLI recovers a \`tau message\` input only when it replays the
+recipient's transcript.
 
 
 ## Send to another agent

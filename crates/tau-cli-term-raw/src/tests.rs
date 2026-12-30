@@ -4966,6 +4966,77 @@ fn presentation_mutation_during_flush_moves_to_next_pass() {
     assert_eq!(exact_passes, vec![vec![21], vec![22]]);
 }
 
+/// A replacement frame must not report outgoing mutations that no frame
+/// captured.
+#[test]
+fn snapshot_replacement_discards_uncaptured_presentation_observations() {
+    use crate::presentation_observation_state::MAX_PENDING_PRESENTATION_OBSERVATIONS;
+
+    let (_term, handle, _input) =
+        Term::new_virtual(40, 5, "> ", Box::new(io::sink()), CursorShape::Bar);
+    let (redraw, _redraw_rx) = tau_blocking_notify_channel::channel();
+    // Drive capture explicitly, without racing the terminal's redraw worker.
+    let handle = TermHandle {
+        state: Arc::new(Mutex::new(SharedState::new(40, 5, "> ".into()))),
+        redraw,
+        ..handle
+    };
+    let mut history_cache = HistoryLayoutCache::default();
+    let terminal_model = TerminalModel::default();
+    let mut prepare = || {
+        prepare_redraw_pass(
+            &handle.state,
+            &mut history_cache,
+            &terminal_model,
+            40,
+            5,
+            &handle.sync_condvar,
+        )
+        .expect("redraw pass")
+    };
+    let register = |id| {
+        handle.observe_presentation_mutation_for_test(
+            renderer_delivery_id(id),
+            opaque_fact("provider.response_updated", 3, &[]),
+        );
+    };
+
+    handle.print_output("outgoing", "outgoing transcript");
+    register(1);
+    let captured_outgoing = prepare();
+    for id in 2..=MAX_PENDING_PRESENTATION_OBSERVATIONS as u64 + 2 {
+        register(id);
+    }
+    let outgoing_snapshot = handle.take_output_snapshot();
+    handle.replace_output_snapshot_quiet(outgoing_snapshot);
+    assert!(!handle.lock().presentation_observations.is_empty());
+
+    handle.take_output_snapshot();
+    handle.replace_output_snapshot(OutputSnapshot::default());
+    handle.print_output("incoming", "incoming transcript");
+    let incoming_id = MAX_PENDING_PRESENTATION_OBSERVATIONS as u64 + 3;
+    register(incoming_id);
+    let incoming = prepare();
+    let observations = incoming
+        .presentation_observations
+        .as_ref()
+        .expect("incoming observations");
+    assert_eq!(observations.omitted, 0);
+
+    // The earlier pass can still report what it captured even if it flushes
+    // after the replacement; the incoming pass reports only its own mutation.
+    trace_flushed_presentation_observations(&handle.state, &captured_outgoing);
+    trace_flushed_presentation_observations(&handle.state, &incoming);
+    let state = handle.lock();
+    let passes = &state.presentation_observations.successful_test_passes;
+    assert_eq!(passes.len(), 2);
+    assert_eq!(passes[0].len(), 1);
+    assert_eq!(passes[0][0].0.get(), 1);
+    assert_eq!(passes[1].len(), 1);
+    assert_eq!(passes[1][0].0.get(), incoming_id);
+    assert_eq!(passes[1][0].1.get(), incoming_id);
+}
+
 /// An invalidating fold keeps redraw capture suppressed through registration,
 /// so a frame containing the successor cannot claim the removed predecessor.
 #[test]

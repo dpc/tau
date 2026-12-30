@@ -1,4 +1,6 @@
+#[cfg(unix)]
 use std::os::unix::net as path_std_os_unix_net;
+use std::process::Command;
 
 use tau_config::settings as path_tau_config_settings;
 
@@ -69,6 +71,25 @@ fn selected_named_builtin_theme_case_insensitively() {
 /// argument instead of applying the startup-only `TAU_THEME` override.
 #[test]
 fn command_theme_selection_ignores_env_override() {
+    const CHILD: &str = "TAU_TEST_THEME_OVERRIDE_CHILD";
+    const TEST: &str = "theme::tests::command_theme_selection_ignores_env_override";
+    const CHECKED: &str = "startup and command theme colors checked";
+    if std::env::var_os(CHILD).is_none() {
+        let output = Command::new(std::env::current_exe().expect("current test executable"))
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, "1")
+            .env("TAU_THEME", "custom")
+            .output()
+            .expect("run isolated theme selection test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains(CHECKED),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
     let temp = tempfile::TempDir::new().expect("tempdir");
     let themes = temp.path().join("themes");
     std::fs::create_dir(&themes).expect("themes dir");
@@ -81,12 +102,8 @@ fn command_theme_selection_ignores_env_override() {
         config_dir: Some(temp.path().to_owned()),
         state_dir: None,
     };
-    let startup = select_theme_with_env_override(
-        &dirs,
-        CliTheme::Named("tau-dpc".to_owned()),
-        Some(CliTheme::Named("custom".to_owned())),
-    )
-    .expect("env theme loads");
+    let startup =
+        select_theme(&dirs, CliTheme::Named("tau-dpc".to_owned())).expect("env theme loads");
     let command = select_theme_for_command(&dirs, "tau-dpc").expect("command theme loads");
 
     let startup_prompt =
@@ -97,10 +114,11 @@ fn command_theme_selection_ignores_env_override() {
         startup_prompt.spans()[0].style.fg,
         Some(tau_cli_term::Color::Red)
     );
-    assert_ne!(
-        startup_prompt.spans()[0].style,
-        command_prompt.spans()[0].style
+    assert_eq!(
+        command_prompt.spans()[0].style.fg,
+        Some(tau_cli_term::Color::Grey)
     );
+    println!("{CHECKED}");
 }
 
 /// Ensures external theme names resolve to `themes/<name>.json5` under Tau's
@@ -232,9 +250,8 @@ fn available_theme_choices_omit_description_for_oversized_theme_files() {
     assert_eq!(huge.description, "");
 }
 
-/// Ensures completion/listing metadata extraction does not open non-regular
-/// theme entries. They remain visible by name, but with empty descriptions so
-/// special files cannot wedge prompt completion or no-argument `:theme` output.
+/// Non-regular theme entries stay visible by name without descriptions.
+/// In particular, a symlink doesn't inherit its target's description.
 #[test]
 fn available_theme_choices_omit_description_for_non_regular_entries() {
     let temp = tempfile::TempDir::new().expect("tempdir");
@@ -242,14 +259,17 @@ fn available_theme_choices_omit_description_for_non_regular_entries() {
     std::fs::create_dir(&themes).expect("themes dir");
     std::fs::create_dir(themes.join("directory.json5")).expect("write directory theme entry");
     #[cfg(unix)]
-    let special_name = {
-        let socket = themes.join("socket.json5");
-        let _listener =
-            path_std_os_unix_net::UnixListener::bind(&socket).expect("bind socket theme");
-        "socket"
+    let _listener = {
+        std::fs::write(
+            themes.join("target.json5"),
+            r#"{ description: "Regular theme", styles: {} }"#,
+        )
+        .expect("write target theme");
+        std::os::unix::fs::symlink("target.json5", themes.join("link.json5"))
+            .expect("link described theme");
+        path_std_os_unix_net::UnixListener::bind(themes.join("socket.json5"))
+            .expect("bind socket theme")
     };
-    #[cfg(not(unix))]
-    let special_name = "directory";
     let dirs = tau_config::settings::TauDirs {
         config_dir: Some(temp.path().to_owned()),
         state_dir: None,
@@ -257,16 +277,21 @@ fn available_theme_choices_omit_description_for_non_regular_entries() {
 
     let choices = available_theme_choices(&dirs);
 
-    let directory = choices
-        .iter()
-        .find(|choice| choice.name == "directory")
-        .expect("directory theme entry is still listed");
-    assert_eq!(directory.description, "");
-    let special = choices
-        .iter()
-        .find(|choice| choice.name == special_name)
-        .expect("special theme entry is still listed");
-    assert_eq!(special.description, "");
+    let description = |name| {
+        choices
+            .iter()
+            .find(|choice| choice.name == name)
+            .unwrap_or_else(|| panic!("{name} theme entry is still listed"))
+            .description
+            .as_str()
+    };
+    assert_eq!(description("directory"), "");
+    #[cfg(unix)]
+    {
+        assert_eq!(description("socket"), "");
+        assert_eq!(description("link"), "");
+        assert_eq!(description("target"), "Regular theme");
+    }
 }
 
 /// Ensures malformed external theme files remain available by name for

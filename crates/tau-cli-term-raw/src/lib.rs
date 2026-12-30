@@ -2005,6 +2005,9 @@ impl TermHandle {
         st.layout.suggestions = snapshot.suggestions;
         st.layout.below = snapshot.below;
         if invalidate_screen {
+            // The next frame belongs to the replacement, not to uncaptured
+            // mutations of the outgoing transcript.
+            st.presentation_observations.discard_pending();
             st.terminal.invalidate_screen = true;
         }
         let notify = notify && Self::request_redraw_locked(&mut st);
