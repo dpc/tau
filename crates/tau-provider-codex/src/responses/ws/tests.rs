@@ -4001,3 +4001,96 @@ fn silent_completion_is_history_not_progress_or_continuation() {
         );
     }
 }
+
+/// The retained limit charges the entire message, including suffixes first
+/// observed at part completion, before publishing any change.
+#[test]
+fn multipart_text_admission_and_item_authority() {
+    let mut state = StreamState::new();
+    for (index, delta, done, expected) in [
+        (0, "α", "α", "α"),
+        (1, "be", "beta", "αbeta"),
+        (3, "!", "!", "αbeta!"),
+    ] {
+        let chunk = serde_json::json!({"type":"response.output_text.delta","content_index":index,"delta":delta});
+        apply_ws_json_event_with_limit(&mut state, &chunk, None, u64::MAX, &mut |_| {})
+            .expect("text delta");
+        let before = state.aggregate_assistant_text();
+        let bytes = state.logical_retained_bytes();
+        assert_eq!(bytes, state.admitted_retained_state_bytes());
+        let snapshot = serde_json::json!({"type":"response.output_text.done","content_index":index,"text":done});
+        let exact = bytes + 2 * (done.len() - delta.len()) as u64;
+        assert!(matches!(
+            apply_ws_json_event_with_limit(
+                &mut state,
+                &snapshot,
+                None,
+                exact - 1,
+                &mut |_| panic!("published rejected text")
+            ),
+            Err(LlmError::ResponseResourceLimit)
+        ));
+        assert_eq!(state.aggregate_assistant_text(), before);
+        assert_eq!(state.admitted_retained_state_bytes(), bytes);
+        apply_ws_json_event_with_limit(&mut state, &snapshot, None, exact, &mut |_| {})
+            .expect("part snapshot");
+        assert_eq!(state.aggregate_assistant_text(), expected);
+        assert_eq!(state.logical_retained_bytes(), exact);
+        assert_eq!(state.admitted_retained_state_bytes(), exact);
+    }
+    for (index, text, expected) in [(2, "π", "αbetaπ!"), (1, "B", "αBπ!"), (3, "!!", "αBπ!!")]
+    {
+        let event = serde_json::json!({"type":"response.output_text.done","content_index":index,"text":text});
+        apply_ws_json_event_with_limit(&mut state, &event, None, u64::MAX, &mut |_| {})
+            .expect("corrected part");
+        assert_eq!(state.aggregate_assistant_text(), expected);
+        assert_eq!(
+            state.logical_retained_bytes(),
+            state.admitted_retained_state_bytes()
+        );
+    }
+    let item = serde_json::json!({"type":"message","role":"assistant","content":[
+        {"type":"output_text","text":"αB"},{"type":"output_text","text":"π!"}
+    ]});
+    let event = serde_json::json!({"type":"response.output_item.done","item":item});
+    apply_ws_json_event_with_limit(
+        &mut state,
+        &event,
+        Some(&item.to_string()),
+        u64::MAX,
+        &mut |_| {},
+    )
+    .expect("final item");
+    let duplicate =
+        serde_json::json!({"type":"response.output_text.done","content_index":3,"text":"!!"});
+    apply_ws_json_event_with_limit(&mut state, &duplicate, None, u64::MAX, &mut |_| {})
+        .expect("late part");
+    assert_eq!(state.aggregate_assistant_text(), "αBπ!");
+    assert_eq!(
+        state.logical_retained_bytes(),
+        state.admitted_retained_state_bytes()
+    );
+    assert_eq!(state.into_output_items().len(), 1);
+}
+
+#[test]
+fn multipart_text_can_be_cleared_by_a_silent_final_item() {
+    let mut state = StreamState::new();
+    for index in 0..2 {
+        let chunk = serde_json::json!({"type":"response.output_text.delta","content_index":index,"delta":"alpha"});
+        apply_ws_json_event_with_limit(&mut state, &chunk, None, u64::MAX, &mut |_| {})
+            .expect("part");
+    }
+    let item = serde_json::json!({"type":"message","role":"assistant","content":[
+        {"type":"output_text","text":""}
+    ]});
+    let event = serde_json::json!({"type":"response.output_item.done","item":item});
+    let raw = item.to_string();
+    let exact = (std::mem::size_of::<OutputItemAccumulator>() + raw.len()) as u64;
+    apply_ws_json_event_with_limit(&mut state, &event, Some(&raw), exact, &mut |_| {})
+        .expect("silent final");
+    assert_eq!(state.logical_retained_bytes(), exact);
+    assert_eq!(state.admitted_retained_state_bytes(), exact);
+    assert_eq!(state.aggregate_assistant_text(), "");
+    assert_eq!(state.into_output_items().len(), 1);
+}

@@ -98,14 +98,32 @@ fn standalone_search_binds_account_settings_and_ref_chain_without_history() {
         assert_eq!(output, "page turn0search0");
     }
     let requests = server.join().expect("fake server");
-    let id = &requests[0]["id"];
+    let id = requests[0]["id"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .expect("thread id");
+    for (session_name, agent) in [
+        ("other-session", "agent"),
+        ("private-session", "other-agent"),
+    ] {
+        let mut other = call(json!({"query":"π & a=b"}));
+        other.invocation_policy.allowed_web_domains = Some(vec!["example.org".into()]);
+        other.agent_id = agent.parse().expect("agent");
+        let request =
+            Request::prepare(&session_name.parse().expect("session"), &other).expect("prepare");
+        let other_id = request.envelope["id"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+            .expect("thread id");
+        assert_ne!(other_id, id);
+    }
     assert_ne!(id, "private-session");
     assert_eq!(
         requests[0],
         json!({"id":id,"model":"gpt-6-sol","commands":{"search_query":[{"q":"π & a=b"}]},"settings":{"external_web_access":false,"filters":{"allowed_domains":["example.org"]},"search_context_size":"high"},"max_output_tokens":8192})
     );
     for request in &requests[1..] {
-        assert_eq!(&request["id"], id);
+        assert_eq!(request["id"], id);
         assert_eq!(request["settings"]["external_web_access"], true);
         assert!(request.get("input").is_none());
     }

@@ -18,6 +18,8 @@ const MAX_TRACKED_CALLS: usize = 1024;
 pub(crate) struct HostedActionGuard {
     /// Completed call identities already observed, or `None` after saturation.
     seen: Option<HashSet<CompletedCall>>,
+    /// Distinct calls, not the number of aliases recorded for them.
+    calls: usize,
     /// Current consecutive run: complete action digest and distinct call count.
     run: Option<(blake3::Hash, u8)>,
 }
@@ -26,12 +28,14 @@ pub(crate) struct HostedActionGuard {
 #[derive(Eq, Hash, PartialEq)]
 enum CompletedCall {
     Hosted(blake3::Hash),
+    Slot(usize),
     Local(blake3::Hash),
 }
 
 impl Default for HostedActionGuard {
     fn default() -> Self {
         Self {
+            calls: 0,
             seen: Some(HashSet::new()),
             run: None,
         }
@@ -39,14 +43,24 @@ impl Default for HostedActionGuard {
 }
 
 impl HostedActionGuard {
+    /// Synthetic compact history is not a live run of actions.
+    pub(crate) fn disabled() -> Self {
+        Self {
+            seen: None,
+            ..Self::default()
+        }
+    }
+
     /// Advance on a completed hosted item, never on start or intermediate
-    /// status.
-    pub(crate) fn complete(&mut self, item: &Value) -> Result<(), LlmError> {
-        let Some(id) = nonempty_string(&item["id"]) else {
+    /// status. Only explicit live output indices identify a call.
+    pub(crate) fn complete(&mut self, item: &Value, slot: Option<usize>) -> Result<(), LlmError> {
+        let id = nonempty_string(&item["id"])
+            .map(|id| CompletedCall::Hosted(blake3::hash(id.as_bytes())));
+        if id.is_none() && slot.is_none() {
             self.progress();
             return Ok(());
-        };
-        if !self.record_completion(CompletedCall::Hosted(blake3::hash(id.as_bytes()))) {
+        }
+        if !self.record_completion(id, slot) {
             return Ok(());
         }
 
@@ -69,7 +83,10 @@ impl HostedActionGuard {
     pub(crate) fn complete_local_tool(&mut self, id: &str, name: &str) {
         if !name.trim().is_empty()
             && !id.trim().is_empty()
-            && self.record_completion(CompletedCall::Local(blake3::hash(id.as_bytes())))
+            && self.record_completion(
+                Some(CompletedCall::Local(blake3::hash(id.as_bytes()))),
+                None,
+            )
         {
             self.progress();
         }
@@ -80,20 +97,22 @@ impl HostedActionGuard {
         self.run = None;
     }
 
-    fn record_completion(&mut self, id: CompletedCall) -> bool {
+    fn record_completion(&mut self, id: Option<CompletedCall>, slot: Option<usize>) -> bool {
         let Some(seen) = &mut self.seen else {
             return false;
         };
-        if seen.contains(&id) {
-            return false;
-        }
-        if seen.len() == MAX_TRACKED_CALLS {
+        // Learn both aliases even on duplicates: later notifications may
+        // omit either one. Bound conflicting aliases as well as logical calls.
+        let new_id = id.is_none_or(|id| seen.insert(id));
+        let new_slot = slot.is_none_or(|slot| seen.insert(CompletedCall::Slot(slot)));
+        let new_call = new_id && new_slot;
+        self.calls += usize::from(new_call);
+        if self.calls > MAX_TRACKED_CALLS || seen.len() > 2 * MAX_TRACKED_CALLS {
             self.seen = None;
             self.progress();
             return false;
         }
-        seen.insert(id);
-        true
+        new_call
     }
 }
 

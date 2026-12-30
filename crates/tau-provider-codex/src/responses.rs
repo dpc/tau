@@ -9,6 +9,7 @@ mod compact_failure_capture;
 mod compact_stream;
 mod replay_text;
 mod response_capture;
+mod text_update;
 mod tool_update;
 mod web_activity;
 
@@ -32,6 +33,7 @@ use tau_provider::{
 use tokio::{runtime as path_tokio_runtime, sync as path_tokio_sync};
 
 use self::codex_response_wake_generation::CodexResponseWakeGeneration;
+use self::text_update::TextUpdate;
 use self::tool_update::ToolUpdate;
 use crate::canonical_identifier::CanonicalIdentifierFamily;
 use crate::common::{
@@ -885,6 +887,7 @@ fn parse_compact_response(response_body: &str) -> Result<Vec<ContextItem>, LlmEr
     let response: CompactResponse<'_> =
         serde_json::from_str(response_body).map_err(LlmError::Json)?;
     let mut state = StreamState::new();
+    state.hosted_action_guard = crate::hosted_action_guard::HostedActionGuard::disabled();
     for (index, item) in response.output.iter().enumerate() {
         let event = format!(
             r#"{{"type":"response.output_item.done","output_index":{index},"item":{}}}"#,
@@ -1221,7 +1224,16 @@ pub(super) fn projected_retained_state_bytes(
         update,
         IndexedStreamUpdate::OutputTextDelta | IndexedStreamUpdate::OutputTextDone
     ) {
-        return Ok(projected_text_bytes(state, event, update, output_index));
+        let Some(edit) = TextUpdate::parse(old_item, event, update)? else {
+            return Ok(state.admitted_retained_state_bytes());
+        };
+        return Ok(project_slot_bytes(
+            state,
+            output_index,
+            old_item.map_or(0, output_item_retained_payload_bytes),
+            edit.payload_bytes,
+            edit.text_bytes,
+        ));
     }
     Ok(projected_output_item_bytes(
         state,
@@ -1230,40 +1242,6 @@ pub(super) fn projected_retained_state_bytes(
         update == IndexedStreamUpdate::OutputItem(OutputItemEventKind::Done),
         output_index,
     ))
-}
-
-fn projected_text_bytes(
-    state: &StreamState,
-    event: &serde_json::Value,
-    update: IndexedStreamUpdate,
-    output_index: usize,
-) -> u64 {
-    let old_item = state.output_items.get(output_index);
-    let old_payload = old_item.map_or(0, output_item_retained_payload_bytes);
-    let (old_len, other) = match old_item {
-        Some(OutputItemAccumulator::Message(message)) => {
-            let len = message.text.len() as u64;
-            (len, old_payload.saturating_sub(len))
-        }
-        _ => (0, 0),
-    };
-    let text = if update == IndexedStreamUpdate::OutputTextDelta {
-        event["delta"]
-            .as_str()
-            .map(|s| old_len.saturating_add(s.len() as u64))
-    } else {
-        event["text"].as_str().map(|s| s.len() as u64)
-    };
-    let Some(len) = text else {
-        return state.admitted_retained_state_bytes();
-    };
-    project_slot_bytes(
-        state,
-        output_index,
-        old_payload,
-        other.saturating_add(len),
-        len,
-    )
 }
 
 fn projected_output_item_bytes(
@@ -1310,15 +1288,16 @@ fn projected_output_item_bytes(
                     .and_then(|message| message.responses_raw_json.as_ref())
                     .map_or(0, String::len)
             };
-            let citation_len = if done {
+            let metadata_len = if done {
                 citation_retained_payload_bytes(&citations_from_message_item(item))
             } else {
                 old_message.map_or(0, |message| {
                     citation_retained_payload_bytes(&message.citations)
+                        .saturating_add(std::mem::size_of_val(message.part_starts.as_slice()) as u64)
                 })
             };
             (
-                (text_len.saturating_add(raw_len) as u64).saturating_add(citation_len),
+                (text_len.saturating_add(raw_len) as u64).saturating_add(metadata_len),
                 text_len as u64,
             )
         }
@@ -1418,11 +1397,13 @@ fn apply_stream_update_event(
     };
     let output_index = prepare_output_index(state, event)?;
     match update {
-        IndexedStreamUpdate::OutputTextDelta => {
-            apply_output_text_delta_event(state, event, output_index, on_update)?;
-        }
-        IndexedStreamUpdate::OutputTextDone => {
-            apply_output_text_done_event(state, event, output_index, on_update)?;
+        IndexedStreamUpdate::OutputTextDelta | IndexedStreamUpdate::OutputTextDone => {
+            if let Some(edit) =
+                TextUpdate::parse(state.output_items.get(output_index), event, update)?
+            {
+                edit.apply(state, output_index)?;
+                on_update(state);
+            }
         }
         IndexedStreamUpdate::ReasoningSummaryTextDelta => {
             apply_reasoning_summary_delta_event(state, event, output_index, on_update)?;
@@ -1541,36 +1522,6 @@ fn invalid_output_index() -> LlmError {
     LlmError::InvalidResponse(INVALID_OUTPUT_INDEX.to_owned())
 }
 
-fn apply_output_text_delta_event(
-    state: &mut StreamState,
-    event: &serde_json::Value,
-    output_index: usize,
-    on_update: &mut impl FnMut(&StreamState),
-) -> Result<(), LlmError> {
-    let Some(delta) = event["delta"].as_str() else {
-        return Ok(());
-    };
-    state.check_message_delta(output_index, delta)?;
-    state.append_message_delta_at(output_index, delta);
-    on_update(state);
-    Ok(())
-}
-
-fn apply_output_text_done_event(
-    state: &mut StreamState,
-    event: &serde_json::Value,
-    output_index: usize,
-    on_update: &mut impl FnMut(&StreamState),
-) -> Result<(), LlmError> {
-    let Some(text) = event["text"].as_str() else {
-        return Ok(());
-    };
-    state.check_message_snapshot(output_index, text)?;
-    state.set_message_text_at(output_index, text);
-    on_update(state);
-    Ok(())
-}
-
 fn apply_reasoning_summary_delta_event(
     state: &mut StreamState,
     event: &serde_json::Value,
@@ -1659,7 +1610,9 @@ fn apply_output_item_event(
     }
     validate_completed_opaque_raw_json(item, kind.is_done(), raw_item_json)?;
     if kind.is_done() && item["type"].as_str() == Some("web_search_call") {
-        state.hosted_action_guard.complete(item)?;
+        state
+            .hosted_action_guard
+            .complete(item, event.get("output_index").map(|_| output_index))?;
     }
     let update = IndexedStreamUpdate::OutputItem(kind);
     if let Some(tool) = ToolUpdate::parse(state.output_items.get(output_index), event, update)? {
@@ -1825,6 +1778,9 @@ fn citations_from_message_item(item: &serde_json::Value) -> Vec<tau_proto::Conte
         .into_iter()
         .flatten()
     {
+        if !is_responses_text_part(part) {
+            continue;
+        }
         let Some(text) = responses_text_part_text(part) else {
             continue;
         };
@@ -3248,22 +3204,17 @@ fn parse_phase_from_item(item: &serde_json::Value) -> Option<tau_proto::MessageP
 }
 
 fn message_text_from_output_item(item: &serde_json::Value) -> Option<String> {
-    let mut text = String::new();
-
-    for part in item
-        .get("content")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if is_responses_text_part(part)
-            && let Some(part_text) = responses_text_part_text(part)
-        {
-            text.push_str(part_text);
-        }
-    }
-
-    if text.is_empty() { None } else { Some(text) }
+    // An explicitly empty snapshot clears prior deltas. Missing or
+    // unfamiliar parts supply no replacement text.
+    let mut parts = item
+        .get("content")?
+        .as_array()?
+        .iter()
+        .filter(|part| is_responses_text_part(part))
+        .filter_map(responses_text_part_text);
+    let mut text = parts.next()?.to_owned();
+    text.extend(parts);
+    Some(text)
 }
 
 fn convert_tool_definition(tool: &tau_proto::ToolDefinition) -> serde_json::Value {

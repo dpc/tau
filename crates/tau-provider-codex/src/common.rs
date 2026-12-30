@@ -601,6 +601,8 @@ pub enum OutputItemAccumulator {
 pub struct MessageAccumulator {
     /// Accumulated visible assistant text for this output item.
     pub text: String,
+    /// Sparse (content index, UTF-8 start) boundaries. Part zero is implicit.
+    pub(crate) part_starts: Vec<(u64, usize)>,
     /// Optional Responses assistant message phase captured for this item.
     pub phase: Option<tau_proto::MessagePhase>,
     /// A done item supplied a recognized text part, even if it was silent.
@@ -1277,7 +1279,7 @@ impl StreamState {
         self.ensure_output_len(output_index);
     }
 
-    fn message_at_mut(&mut self, output_index: usize) -> &mut MessageAccumulator {
+    pub(crate) fn message_at_mut(&mut self, output_index: usize) -> &mut MessageAccumulator {
         self.ensure_output_len(output_index);
         if !matches!(
             self.output_items[output_index],
@@ -1345,6 +1347,7 @@ impl StreamState {
     ) {
         let message = self.message_at_mut(output_index);
         message.responses_raw_json = raw_json.map(str::to_owned);
+        message.part_starts = Vec::new();
         message.completed_text_part = has_text_part;
     }
 
@@ -1835,7 +1838,9 @@ pub(crate) fn output_item_retained_payload_bytes(item: &OutputItemAccumulator) -
                 message.text.len() as u64,
                 message.responses_raw_json.as_ref(),
             );
-            bytes.saturating_add(citation_retained_payload_bytes(&message.citations))
+            bytes
+                .saturating_add(citation_retained_payload_bytes(&message.citations))
+                .saturating_add(std::mem::size_of_val(message.part_starts.as_slice()) as u64)
         }
         OutputItemAccumulator::ToolCall(call) => {
             let bytes = add_len(0, call.id.len());

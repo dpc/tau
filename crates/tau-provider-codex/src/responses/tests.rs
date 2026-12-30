@@ -6848,3 +6848,74 @@ fn completed_delta_stream_without_response_id() {
     assert_eq!(state.output_tokens, Some(2));
     assert_eq!(state.response_id, None);
 }
+
+/// Invisible parts retain replay syntax but own no semantic spans or offsets.
+#[test]
+fn citations_skip_hidden_text_and_count_visible_scalars() {
+    let annotation = serde_json::json!({"type":"url_citation","start_index":0,"end_index":2,
+        "url":"https://example.com/a","title":"Example"});
+    let item = serde_json::json!({"type":"message","role":"assistant","content":[
+        {"type":"text","text":"π"},
+        {"type":"future","text":"xx","annotations":[annotation]},
+        {"type":"output_text","text":"abcdef","annotations":[annotation]}
+    ]});
+    let mut state = StreamState::new();
+    apply_event(
+        &mut state,
+        &serde_json::json!({"type":"response.output_item.done","item":item}),
+        &mut |_| {},
+    )
+    .expect("message done");
+    assert_eq!(state.aggregate_assistant_text(), "πabcdef");
+    let items = state.into_output_items();
+    let ContextItem::Message(message) = &items[0] else {
+        panic!("message")
+    };
+    assert!(
+        matches!(message.content.as_slice(), [_, ContentPart::UrlCitation {citation}]
+        if (citation.start(),citation.end()) == (1,3))
+    );
+    assert_eq!(
+        message.responses_raw_json.as_deref(),
+        Some(item.to_string().as_str())
+    );
+}
+
+#[test]
+fn hosted_web_loop_uses_explicit_slots_and_learns_aliases() {
+    let item =
+        serde_json::json!({"type":"web_search_call","action":{"type":"search","query":"same"}});
+    let mut state = StreamState::new();
+    let mut complete = |slot: Option<usize>, id: Option<&str>| {
+        let mut event = serde_json::json!({"type":"response.output_item.done","item":item});
+        if let Some(slot) = slot {
+            event["output_index"] = slot.into();
+        }
+        if let Some(id) = id {
+            event["item"]["id"] = id.into();
+        }
+        apply_event(&mut state, &event, &mut |_| {})
+    };
+    for slot in 0..5 {
+        complete(Some(slot), None).expect("initial hosted call");
+    }
+    complete(None, None).expect("no identity breaks the run");
+    for slot in 5..10 {
+        complete(Some(slot), None).expect("hosted call after reset");
+    }
+    complete(Some(9), Some("a")).expect("learn id");
+    complete(Some(10), Some("a")).expect("learn slot");
+    complete(Some(10), None).expect("alias");
+    assert!(matches!(
+        complete(Some(11), None),
+        Err(LlmError::HostedActionLoop)
+    ));
+
+    let history = serde_json::json!({"output":vec![item;6]});
+    assert_eq!(
+        parse_compact_response(&history.to_string())
+            .expect("compact history")
+            .len(),
+        6
+    );
+}

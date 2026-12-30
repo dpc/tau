@@ -380,6 +380,7 @@ fn into_output_items_moves_message_and_raw_sidecar_buffers() {
             text,
             phase: Some(tau_proto::MessagePhase::FinalAnswer),
             completed_text_part: true,
+            part_starts: Vec::new(),
             responses_raw_json: Some(raw),
             citations: Vec::new(),
         }));
