@@ -349,7 +349,7 @@ fn bounded_watch_dags_and_retirement() {
         }
         dags += 1;
         let tmp = TempDir::new().expect("tempdir");
-        let mut h = echo_harness(tmp.path()).expect("harness");
+        let mut h = echo_harness_memory_only(tmp.path()).expect("harness");
         ensure_test_user_agent(&mut h);
         let agents = [
             create_agent(&mut h),
