@@ -231,6 +231,10 @@ const UPDATES: &[(&str, &str, Option<&str>)] = &[
     ("\r", "@@\n+b", Some("\rb\r")),
     ("\r\n", "@@\n-", Some("")),
     ("a\r\nb\r\n", "@@\n+x\n a\n+y\n b\n+z", Some("x\r\na\r\ny\r\nb\r\nz\r\n")),
+    // We accept this rare mixed-ending case, as does Codex 0.174:
+    // preserving bytes can join CR and LF into one ending, losing a blank line.
+    ("a\rb\n\nc\n", "@@\n-b", Some("a\r\nc\n")),
+    ("a\nb\rc\n", "@@\n b\n+\n c", Some("a\nb\r\nc\n")),
     // Matching, original context and interleaved replacements
     ("a\nb\nc\n", "@@\n a\n-b\n+B\n c", Some("a\nB\nc\n")),
     ("if ok:\n    a()\n    b()\n", "@@\n a()\n-    b()\n+    c()", Some("if ok:\n    a()\n    c()\n")),

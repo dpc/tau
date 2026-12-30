@@ -93,6 +93,10 @@ A pending setter retains its matching live metadata echo until discovery
 installation. A delayed acknowledgement uses that echo and the latest
 cancellation state, even if another write has since changed the cached cwd.
 
+Persistent setters reject canonical paths that cannot round-trip through
+UTF-8 metadata before reserving a change. On Unix, the getter and passive
+context require directory search permission, not permission to list entries.
+
 Every tool invocation snapshots the committed workdir at admission. Relative
 resolution, command execution, and directory-lock setup retain that snapshot
 through queueing and lock waits. Generic call-level `shell.cwd` and

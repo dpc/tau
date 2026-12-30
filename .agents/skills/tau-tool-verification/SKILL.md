@@ -122,6 +122,10 @@ and conform to our standards and guidelines.
 
 ### Persistent workdir and project discovery
 
+On Unix, check that a UTF-8 alias to a non-UTF-8 directory fails without a
+metadata request. A remembered directory must be searchable, not necessarily
+listable, for the getter and passive context to report it as available.
+
 When `workdir` is exposed, distinguish the top-level persistent setter from
 `exec_command.workdir`, which applies only to one invocation. In disposable
 project directories, verify that a successful persistent setter makes the new
@@ -419,7 +423,9 @@ buffered reads, and callbacks is cooperative and does not interrupt a blocked
 filesystem operation or executing matcher. Normal status is 0 for matches (including
 limit-reached results), 1 for no matches. `grep` renders matches heading-grouped: each file's path appears once as a
 heading line, followed by `LINE:CONTENT` for match lines and `LINE-CONTENT`
-for context lines. Over-long path headings are truncated to the same
+for context lines. With `limit=1` and `context=1`, verify that the first match
+keeps its trailing context and the next match triggers the limit notice without
+its own leading context or file heading. Over-long path headings are truncated to the same
 `GREP_MAX_LINE_LENGTH` (500 chars) as match body lines, with an ellipsis and
 the "Some lines truncated to 500 chars" notice, so every rendered line stays
 within the 500-char budget.

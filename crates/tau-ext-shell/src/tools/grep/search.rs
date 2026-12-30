@@ -10,7 +10,9 @@ use std::path::Path;
 use std::sync::mpsc;
 
 use grep_regex::RegexMatcherBuilder;
-use grep_searcher::{BinaryDetection, MmapChoice, SearcherBuilder, Sink, SinkContext, SinkMatch};
+use grep_searcher::{
+    BinaryDetection, MmapChoice, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch,
+};
 use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 
@@ -173,6 +175,13 @@ impl Sink for GrepSink<'_> {
         context: &SinkContext<'_>,
     ) -> io::Result<bool> {
         self.check()?;
+        // Still visit the next match to confirm truncation, but only keep
+        // trailing context for the last match we actually rendered.
+        if self.result.match_count >= self.limit
+            && matches!(context.kind(), SinkContextKind::Before)
+        {
+            return Ok(true);
+        }
         self.record(context.line_number().unwrap_or(0), '-', context.bytes());
         Ok(true)
     }

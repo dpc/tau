@@ -1906,8 +1906,8 @@ fn schedule_tool_started(
         cwd_state
             .start_pending_workdir_result(
                 invoke.agent_id.clone(),
-                path.clone(),
-                cbor_optional_text(&invoke.arguments, "path").as_deref() != Some(path.to_string_lossy().as_ref()),
+                PathBuf::from(&path),
+                cbor_optional_text(&invoke.arguments, "path").as_deref() != Some(path.as_str()),
                 identity.clone(),
                 None,
             )
@@ -1921,9 +1921,6 @@ fn schedule_tool_started(
             })?;
         tx.report_initial(&invoke);
         cwd_state.mark_pending_workdir_awaiting_echo(&invoke.agent_id, &identity.call_id);
-        let path = cwd_state
-            .pending_workdir_target(&invoke.agent_id, &identity.call_id)
-            .expect("newly reserved workdir target");
         let mutation_id =
             cwd_state.pending_workdir_mutation_id(&invoke.agent_id, &identity.call_id);
         if tx
@@ -1931,7 +1928,7 @@ fn schedule_tool_started(
                 Event::AgentMetadataSetRequest(tau_proto::AgentMetadataSet {
                     agent_id: invoke.agent_id,
                     key: cwd_state.key(),
-                    value: CborValue::Text(path.display().to_string()),
+                    value: CborValue::Text(path),
                     mutation_id,
                     inheritable: true,
                 }),
@@ -2985,11 +2982,7 @@ fn cwd_context_event(
     cwd: &Path,
     cwd_state: &CwdState,
 ) -> Event {
-    let status = if cwd.is_dir() {
-        "available"
-    } else {
-        "unavailable"
-    };
+    let status = path_crate_tools::workdir::context_status(cwd);
     Event::ExtAgentContextPublish(ExtAgentContextPublish {
         session_id,
         agent_id,

@@ -365,6 +365,49 @@ fn edit_half_open_appends_after_file_without_trailing_newline() {
 }
 
 #[test]
+fn edit_half_open_append_uses_edited_boundary() {
+    let temp = TempDir::new().expect("tempdir");
+    let file = temp.path().join("edit.txt");
+    for (start, context, replacement, append, expected) in [
+        (2, "two", "", "three", "one\nthree\n"),
+        (2, "two", "TWO\n", "three", "one\nTWO\nthree\n"),
+        (2, "two", "TWO", "three", "one\nTWO\nthree\n"),
+        (2, "two", "TWO", "\r\nthree", "one\nTWO\r\nthree\n"),
+        (1, "one", "", "three", "three\n"),
+    ] {
+        fs::write(&file, "one\ntwo").expect("write");
+        edit_file(&edit_arguments(
+            &file,
+            vec![
+                context_half_open_edit(3, 3, append, ""),
+                context_half_open_edit(start, 3, replacement, context),
+            ],
+        ))
+        .expect("edit");
+        assert_eq!(fs::read_to_string(&file).expect("read"), expected);
+    }
+}
+
+// We accept this rare mixed-ending case rather than rewrite explicit
+// bytes: the inserted LF completes a CRLF instead of adding a blank line.
+#[test]
+fn edit_half_open_lf_after_cr_forms_one_ending() {
+    let temp = TempDir::new().expect("tempdir");
+    let file = temp.path().join("edit.txt");
+    fs::write(&file, "one\rtwo\r").expect("write");
+    let output = edit_file(&edit_arguments(
+        &file,
+        vec![context_half_open_edit(2, 2, "\n", "two")],
+    ))
+    .expect("edit");
+    assert_eq!(fs::read(&file).expect("read"), b"one\r\ntwo\r");
+    assert_eq!(
+        cbor_int_field(&output.result, "new_max_valid_start_line"),
+        Some(3)
+    );
+}
+
+#[test]
 fn edit_half_open_creates_empty_file() {
     let tempdir = TempDir::new().expect("tempdir");
     let file_path = tempdir.path().join("missing.txt");

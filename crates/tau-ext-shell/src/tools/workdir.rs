@@ -68,7 +68,7 @@ impl WorkdirOperation {
 pub(crate) fn target_dir(
     arguments: &CborValue,
     base: Option<&Path>,
-) -> Result<PathBuf, ToolFailure> {
+) -> Result<String, ToolFailure> {
     let target = argument_text(arguments, "path").map_err(ToolFailure::from)?;
     if target.is_empty() {
         return Err(ToolFailure::new(
@@ -103,7 +103,9 @@ pub(crate) fn target_dir(
         })
         .and_then(|path| {
             if path.is_dir() {
-                Ok(path)
+                path.into_os_string()
+                    .into_string()
+                    .map_err(|_| ToolFailure::new("canonical workdir path is not valid UTF-8"))
             } else {
                 Err(ToolFailure::from(format!(
                     "not a directory: {}",
@@ -160,17 +162,26 @@ pub(crate) fn status_output(path: Option<&Path>) -> ToolOutput {
     }
 }
 
+/// Report the same availability in passive context as in the getter.
+pub(crate) fn context_status(path: &Path) -> &'static str {
+    workdir_status(Some(path)).semantic_status()
+}
+
 /// Classify remembered workdir state for both the semantic result and compact
 /// UI.
 fn workdir_status(path: Option<&Path>) -> WorkdirStatus {
     let Some(path) = path else {
         return WorkdirStatus::Invalid;
     };
+    // Resolving `.` requires search permission on the directory itself,
+    // unlike stat of its entry. Listing it would also require read access.
+    #[cfg(unix)]
+    let path = path.join(".");
     match path.metadata() {
         Ok(metadata) if metadata.is_dir() => WorkdirStatus::Available,
         Ok(_) => WorkdirStatus::NotDirectory,
         Err(error) if error.kind() == ErrorKind::NotFound => WorkdirStatus::Missing,
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => WorkdirStatus::Inaccessible,
+        Err(error) if error.kind() == ErrorKind::NotADirectory => WorkdirStatus::NotDirectory,
         Err(_) => WorkdirStatus::Inaccessible,
     }
 }

@@ -676,6 +676,66 @@ fn relative_path_tools_use_admission_workdir() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn workdir_setter_rejects_non_utf8_alias_before_metadata() {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = TempDir::new().expect("tempdir");
+    let target = temp.path().join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+    fs::create_dir(&target).expect("target");
+    let alias = temp.path().join("alias");
+    std::os::unix::fs::symlink(target, &alias).expect("alias");
+    let (mut reader, mut writer) = spawn_extension();
+    drain_startup(&mut reader);
+    for (call, path) in [("bad", alias.as_path()), ("good", temp.path())] {
+        writer
+            .write_event(&tool_started(
+                call,
+                WORKDIR_TOOL_NAME,
+                cbor_text_map(vec![("path", path.to_str().expect("utf8"))]),
+                "agent-alias",
+            ))
+            .expect("invoke");
+        writer.flush().expect("flush");
+        loop {
+            match reader.read_event().expect("read").expect("event") {
+                Event::AgentMetadataSetRequest(metadata) => {
+                    assert_eq!(call, "good", "invalid alias must not mutate metadata");
+                    assert_eq!(
+                        metadata.value,
+                        CborValue::Text(
+                            temp.path()
+                                .canonicalize()
+                                .expect("canonical path")
+                                .to_str()
+                                .expect("UTF-8 path")
+                                .to_owned()
+                        )
+                    );
+                    writer
+                        .write_event(&Event::AgentMetadataSet(metadata))
+                        .expect("commit");
+                    writer.flush().expect("flush");
+                }
+                Event::ToolError(error) => {
+                    assert_eq!(call, "bad");
+                    assert!(error.explanation().contains("UTF-8"));
+                    break;
+                }
+                Event::ToolResult(_) => {
+                    assert_eq!(call, "good");
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    writer
+        .write_frame(&disconnect_frame(None))
+        .expect("disconnect");
+    writer.flush().expect("flush");
+}
+
 /// A setter remains pending until the requested canonical value is committed.
 #[test]
 fn workdir_setter_waits_for_committed_metadata_without_a_separate_notice() {

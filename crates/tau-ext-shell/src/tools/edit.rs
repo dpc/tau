@@ -126,13 +126,7 @@ fn collect_line_replacements<'a>(
         let end_byte =
             original_lines.byte_start_for_line(range.end_line_exclusive, original_bytes.len());
         let mut new_text = new_text.as_bytes().to_vec();
-        normalize_new_text_line_ending(
-            &mut new_text,
-            original_bytes,
-            original_lines,
-            &range,
-            start_byte,
-        );
+        normalize_new_text_line_ending(&mut new_text, original_bytes, original_lines, &range);
         replacements.push(LineReplacement {
             start_line: range.start_line,
             end_line_exclusive: range.end_line_exclusive,
@@ -149,14 +143,23 @@ fn apply_line_replacements(
     original_bytes: &[u8],
     replacements: &mut [LineReplacement<'_>],
 ) -> Vec<u8> {
-    let mut result = original_bytes.to_vec();
-    replacements.sort_by_key(|replacement| std::cmp::Reverse(replacement.start_byte));
+    let mut result = Vec::with_capacity(original_bytes.len());
+    let mut cursor = 0;
+    replacements.sort_by_key(|replacement| replacement.start_byte);
     for replacement in replacements {
-        result.splice(
-            replacement.start_byte..replacement.end_byte,
-            replacement.new_text.iter().copied(),
-        );
+        result.extend_from_slice(&original_bytes[cursor..replacement.start_byte]);
+        // An EOF insertion follows the edited prefix, not necessarily the
+        // original last line. Keep explicit separators on either side.
+        if replacement.start_byte == original_bytes.len()
+            && !matches!(result.last(), None | Some(b'\n' | b'\r'))
+            && !matches!(replacement.new_text.first(), None | Some(b'\n' | b'\r'))
+        {
+            result.push(b'\n');
+        }
+        result.extend_from_slice(&replacement.new_text);
+        cursor = replacement.end_byte;
     }
+    result.extend_from_slice(&original_bytes[cursor..]);
     result
 }
 
@@ -205,23 +208,9 @@ fn normalize_new_text_line_ending(
     original_bytes: &[u8],
     original_lines: &LineIndex,
     range: &EditRange,
-    start_byte: usize,
-) -> bool {
-    if new_text.is_empty() {
-        return false;
-    }
-
-    let mut changed = false;
-    if range.is_empty()
-        && 0 < start_byte
-        && start_byte == original_bytes.len()
-        && !original_lines.has_trailing_line_ending()
-    {
-        changed |= maybe_prepend_missing_boundary_line_ending(new_text);
-    }
-
-    if new_text.ends_with(b"\n") || new_text.ends_with(b"\r") {
-        return changed;
+) {
+    if new_text.is_empty() || new_text.ends_with(b"\n") || new_text.ends_with(b"\r") {
+        return;
     }
 
     let line_ending = if range.is_empty() {
@@ -238,25 +227,15 @@ fn normalize_new_text_line_ending(
             .predecessor()
             .expect("a nonempty range ends after its first valid line");
         let Some(line_ending) = original_lines.line_ending_for_line(line, original_bytes) else {
-            return changed;
+            return;
         };
         line_ending
     };
     new_text.extend_from_slice(line_ending);
-    true
-}
-
-fn maybe_prepend_missing_boundary_line_ending(new_text: &mut Vec<u8>) -> bool {
-    if new_text.starts_with(b"\n") || new_text.starts_with(b"\r") {
-        return false;
-    }
-    new_text.splice(0..0, b"\n".iter().copied());
-    true
 }
 
 struct LineIndex {
     spans: Vec<LineSpan>,
-    has_trailing_line_ending: bool,
 }
 
 struct LineSpan {
@@ -295,7 +274,6 @@ impl LineIndex {
             }
         }
 
-        let has_trailing_line_ending = !input.is_empty() && line_start == input.len();
         if line_start < input.len() {
             spans.push(LineSpan {
                 start: line_start,
@@ -303,10 +281,7 @@ impl LineIndex {
             });
         }
 
-        Self {
-            spans,
-            has_trailing_line_ending,
-        }
+        Self { spans }
     }
 
     fn line_ending_for_line<'a>(&self, line: LineNumber, input: &'a [u8]) -> Option<&'a [u8]> {
@@ -319,10 +294,6 @@ impl LineIndex {
             return None;
         }
         Some(&input[span.content_end..next_start])
-    }
-
-    fn has_trailing_line_ending(&self) -> bool {
-        self.has_trailing_line_ending
     }
 
     fn total_lines(&self) -> usize {

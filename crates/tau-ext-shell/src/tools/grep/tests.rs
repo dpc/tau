@@ -175,10 +175,17 @@ fn grep_library_limit_uses_extra_match_sentinel() {
 #[test]
 fn grep_library_limit_across_files() {
     let td = tempfile::TempDir::new().expect("tempdir");
-    std::fs::write(td.path().join("first"), b"x\n").expect("first");
-    std::fs::write(td.path().join("second"), b"x\n").expect("second");
-    let output =
-        search_dir(td.path(), "x", &[("limit", CborValue::Integer(1.into()))]).expect("search");
+    let options = [
+        ("limit", CborValue::Integer(1.into())),
+        ("context", CborValue::Integer(1.into())),
+    ];
+    for name in ["first", "second"] {
+        std::fs::write(td.path().join(name), b"intro\nx\ntail\n").expect("write");
+    }
+    let output = search_dir(td.path(), "x", &options).expect("search");
+    let text = result_text(&output);
+    assert_eq!(text.matches("1-intro").count(), 1);
+    assert!(text.contains("2:x\n3-tail"));
     assert_eq!(output.display.stats.matches, Some(1));
     assert!(result_text(&output).contains("matches limit reached"));
     let headings = result_text(&output)
@@ -186,6 +193,12 @@ fn grep_library_limit_across_files() {
         .filter(|line| line.ends_with("/first") || line.ends_with("/second"))
         .count();
     assert_eq!(headings, 1);
+
+    let output = search_file(b"x\ntail\ngap\nintro\nx\n", "x", &options).expect("search");
+    let text = result_text(&output);
+    assert!(text.contains("1:x\n2-tail"));
+    assert!(!text.contains("intro"));
+    assert!(text.contains("matches limit reached"));
 }
 
 /// BOM decoding, CRLF display, invalid text, and explicit-file NUL conversion
