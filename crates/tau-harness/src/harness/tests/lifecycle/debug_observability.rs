@@ -426,15 +426,26 @@ fn debug_event_stats_request_rejects_unauthorized_ui_origin() {
     );
 }
 
-/// A dedicated external-message peer cannot reach the UI diagnostics handler or
-/// observe extension protocol counters.
+/// A dedicated external-message peer receives one directed denial, never
+/// extension protocol counters.
 #[test]
 fn debug_event_stats_request_rejects_dedicated_external_peer_without_leaking_counters() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = quiet_provider_harness(&sp).expect("harness");
     let (client_id, mut client) = connect_pending_socket(&mut h);
-    let (_other_ui_id, mut other_ui) = connect_socket_ui(&mut h);
+    let (other_ui_id, mut other_ui) = connect_socket_ui(&mut h);
+    h.runtime_io
+        .bus
+        .set_subscriptions(
+            &other_ui_id,
+            Vec::new(),
+            vec![tau_proto::EventSelector::Exact(
+                tau_proto::EventName::HARNESS_NOTICE,
+            )],
+        )
+        .expect("observe any published harness notices");
+    let session_id = h.session_runtime.current_session_id.clone();
     h.handle_client_message(
         &client_id,
         HarnessInputMessage::Hello(tau_proto::Hello {
@@ -445,11 +456,15 @@ fn debug_event_stats_request_rejects_dedicated_external_peer_without_leaking_cou
                 crate::harness::EXTERNAL_AGENT_MESSAGE_CLIENT_NAME,
             ),
             client_kind: tau_proto::ClientKind::External,
-            expected_session_id: None,
+            expected_session_id: Some(session_id.clone()),
             capabilities: Default::default(),
         }),
     )
     .expect("external-agent message hello");
+    assert!(matches!(
+        client.read_message().expect("read admission"),
+        Some(HarnessOutputMessage::SessionAccepted(accepted)) if accepted.session_id == session_id
+    ));
     let meter = tau_client::ProtocolIoMeter::default();
     meter.record_bytes(
         tau_client::ProtocolIoDirection::Uplink,
@@ -464,9 +479,29 @@ fn debug_event_stats_request_rejects_dedicated_external_peer_without_leaking_cou
         meter,
     );
 
-    h.handle_client_message(&client_id, debug_event_stats_request("secret-ext"))
-        .expect("request stats");
+    h.handle_runtime_event(
+        HarnessEvent::from_connection_for_test(client_id, debug_event_stats_request("secret-ext")),
+        &mut 0,
+    )
+    .expect("request stats through runtime router");
 
-    assert_no_message(&mut client);
-    assert_no_message(&mut other_ui);
+    let notice = read_notice(&mut client);
+    assert_eq!(notice.kind, tau_proto::notice_kind::UI_COMMAND_ERROR);
+    assert_eq!(notice.purpose, tau_proto::NoticePurpose::Response);
+    assert_eq!(notice.level, tau_proto::NoticeLevel::Info);
+    assert_eq!(
+        notice.message,
+        "extension event stats are only available to attached local UIs"
+    );
+    for (reader, reason) in [
+        (&mut client, "denial must be the only frame"),
+        (&mut other_ui, "denial must not reach a subscribed UI"),
+    ] {
+        let frame = reader.read_message();
+        assert!(
+            matches!(&frame, Err(tau_proto::DecodeError::Io(error))
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)),
+            "{reason}: {frame:?}"
+        );
+    }
 }

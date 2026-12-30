@@ -3549,6 +3549,9 @@ impl Harness {
                     | HarnessInputMessage::Disconnect(_)
             )
         {
+            if matches!(message, HarnessInputMessage::UiDebugEventStatsRequest(_)) {
+                self.deny_ui_debug_event_stats_request(client_id);
+            }
             return Ok(ClientMessageDisposition::Continue);
         }
         match message {

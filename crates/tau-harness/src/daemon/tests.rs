@@ -570,6 +570,22 @@ fn listener_forwarder_drop_wakes_while_accept_ready() {
     connector_result.expect("connection producer should stop without waiting for accepts");
 }
 
+/// Shutdown wins when both descriptors are already readable at the same poll.
+#[test]
+fn listener_forwarder_poll_prefers_wake_over_queued_connection() {
+    let td = TempDir::new().expect("tempdir");
+    let socket_path = td.path().join("daemon.sock");
+    let listener = UnixListener::bind(&socket_path).expect("bind listener");
+    let _queued = UnixStream::connect(&socket_path).expect("queue connection without accepting");
+    let (wake_rx, wake_tx) = UnixStream::pair().expect("wake pair");
+    wake_tx.shutdown(Shutdown::Write).expect("signal wake");
+
+    assert!(matches!(
+        ListenerForwarder::poll_ready(&listener, &wake_rx).expect("poll readiness"),
+        ListenerForwarderReady::Wake
+    ));
+}
+
 /// Ensures the bounded traffic producer stops while an open listener leaves
 /// repeated connection attempts unaccepted and its backlog under pressure.
 #[test]
@@ -605,14 +621,16 @@ fn connection_producer_stops_when_stop_sender_disconnects() {
 fn thread_join_timeout_does_not_wait_for_blocked_worker() {
     let (release_tx, release_rx) = mpsc::channel();
     let blocked = thread::spawn(move || {
-        let _ = release_rx.recv();
+        // Let the elapsed assertion run even if the helper regresses to
+        // joining.
+        let _ = release_rx.recv_timeout(Duration::from_secs(2));
     });
 
     let started = Instant::now();
     let result = join_thread_with_timeout(blocked, Duration::from_millis(10));
+    let _ = release_tx.send(());
     assert_eq!(result, Err("thread did not finish before timeout"));
     assert!(started.elapsed() < Duration::from_secs(1));
-    let _ = release_tx.send(());
 }
 
 fn spawn_connection_producer(
@@ -1000,6 +1018,17 @@ fn post_accept_startup_error_cancels_a_blocked_socket_writer() {
     let client_id = harness.accept_client(server_end).expect("accept client");
     assert_eq!(event_log.consumer_count(), baseline_consumers + 1);
     let mut pre_accept_stream = None;
+    let watchdog_peer = ui_end.try_clone().expect("clone watchdog peer");
+    let (cancel_tx, cancel_rx) = mpsc::channel();
+    let watchdog = thread::spawn(move || {
+        if cancel_rx.recv_timeout(Duration::from_secs(2)) == Err(mpsc::RecvTimeoutError::Timeout) {
+            // Free a regressed synchronous writer so the timing assertion can
+            // fail.
+            watchdog_peer
+                .shutdown(Shutdown::Both)
+                .expect("cancel blocked socket");
+        }
+    });
     let started = Instant::now();
     let result = notify_startup_error_after_accept::<(), _>(
         Err(path_std_io::Error::other("blocked marker failure")),
@@ -1007,9 +1036,12 @@ fn post_accept_startup_error_cancels_a_blocked_socket_writer() {
         &mut harness,
         Some(&client_id),
     );
+    let elapsed = started.elapsed();
+    let _ = cancel_tx.send(());
+    watchdog.join().expect("join socket watchdog");
     assert!(result.is_err());
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        elapsed < Duration::from_secs(1),
         "fatal startup handling must not wait for the blocked socket writer"
     );
     assert!(harness.ui_runtime.client_writers.is_empty());
@@ -1046,35 +1078,83 @@ fn create_agent_rejection_isolated_to_requester_socket() {
         crate::harness::run_echo_provider(r, w).map_err(|error| error.to_string())
     }
 
-    let td = TempDir::new().expect("tempdir");
-    let mut harness = Harness::new_with_provider(
-        td.path().join("state"),
-        TauDirs {
-            config_dir: Some(td.path().join("config")),
-            state_dir: Some(td.path().join("runtime")),
-        },
-        echo_runner,
-        echo_tools(),
-        "s1",
-        tau_proto::SessionStartReason::Initial,
-        crate::HarnessStorageMode::Durable,
-    )
-    .expect("harness");
-    let (requester_server, requester_client) = UnixStream::pair().expect("requester pair");
-    let (observer_server, observer_client) = UnixStream::pair().expect("observer pair");
-    observer_client
-        .set_read_timeout(Some(Duration::from_millis(100)))
-        .expect("observer timeout");
-    let requester_id = harness.accept_client(requester_server).expect("requester");
-    harness.accept_client(observer_server).expect("observer");
+    fn recv_reply(peer: &mut SocketPeer) -> HarnessOutputMessage {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for socket reply");
+            match peer.recv_timeout(remaining).expect("decode socket reply") {
+                SocketReceive::Message {
+                    message: HarnessOutputMessage::UiQuitDispositionChanged(_),
+                } => {}
+                SocketReceive::Message {
+                    message: HarnessOutputMessage::Deliver(ref delivery),
+                } if matches!(delivery.event(), Event::SessionReplayComplete(replay) if replay.error.is_none()) =>
+                    {}
+                SocketReceive::Message { message } => return message,
+                other => panic!("expected socket reply, got {other:?}"),
+            }
+        }
+    }
 
-    harness
-        .handle_ui_create_agent_from(
-            &requester_id,
+    let td = TempDir::new().expect("tempdir");
+    let root = td.path().to_path_buf();
+    let socket_path = root.join("daemon.sock");
+    let listener = bind_listener(&socket_path).expect("bind listener");
+    let daemon = thread::spawn(move || {
+        let mut harness = Harness::new_with_provider(
+            root.join("state"),
+            TauDirs {
+                config_dir: Some(root.join("config")),
+                state_dir: Some(root.join("runtime")),
+            },
+            echo_runner,
+            echo_tools(),
+            "s1",
+            tau_proto::SessionStartReason::Initial,
+            crate::HarnessStorageMode::Durable,
+        )
+        .expect("harness");
+        let _forwarder = ListenerForwarder::spawn(
+            listener.try_clone_raw_listener().expect("clone listener"),
+            harness.runtime_io.tx.clone(),
+        )
+        .expect("forward client sockets");
+        harness.run_event_loop(Some(2)).expect("serve both UIs");
+        harness.shutdown().expect("shut down harness");
+    });
+
+    let session_id = tau_proto::SessionId::parse("s1").expect("session id");
+    let connect_ui = |name: &str| {
+        let mut peer =
+            connect_daemon_helper(socket_path.clone(), name, &session_id).expect("admit socket UI");
+        peer.send(&HarnessInputMessage::Subscribe(Subscribe {
+            historical_selectors: Vec::new(),
+            live_selectors: vec![EventSelector::Exact(EventName::UI_CREATE_AGENT_RESULT)],
+        }))
+        .expect("subscribe to live create results");
+        // The correlated reply proves this socket's Subscribe was processed.
+        peer.send(&HarnessInputMessage::GetCurrentSession(
+            tau_proto::GetCurrentSession {
+                request_id: name.to_owned(),
+            },
+        ))
+        .expect("send subscription barrier");
+        assert!(matches!(
+            recv_reply(&mut peer),
+            HarnessOutputMessage::CurrentSessionResult(reply) if reply.request_id == name
+        ));
+        peer
+    };
+
+    let mut requester = connect_ui("socket-requester");
+    let mut observer = connect_ui("socket-observer");
+    requester
+        .send(&HarnessInputMessage::emit(Event::UiCreateAgent(
             tau_proto::UiCreateAgent {
                 response_schema: None,
                 request_id: "socket-rejection".to_owned(),
-                session_id: tau_proto::SessionId::parse("s1").expect("session id"),
+                session_id: session_id.clone(),
                 role: "missing-role".to_owned(),
                 model_override: None,
                 effort_override: None,
@@ -1087,30 +1167,38 @@ fn create_agent_rejection_isolated_to_requester_socket() {
                 parent_agent: None,
                 ephemeral: false,
             },
-        )
-        .expect("reject create");
+        )))
+        .expect("send create request");
 
-    let mut requester = PeerInputReader::new(BufReader::new(requester_client));
-    let message = requester
-        .read_message()
-        .expect("requester frame")
-        .expect("requester result");
-    let HarnessOutputMessage::Deliver(delivery) = message else {
+    let HarnessOutputMessage::Deliver(delivery) = recv_reply(&mut requester) else {
         panic!("expected directed create result")
     };
     assert!(matches!(
         delivery.into_event(),
         tau_proto::Event::UiCreateAgentResult(tau_proto::UiCreateAgentResult {
             outcome: tau_proto::UiCreateAgentOutcome::Rejected { .. },
-            ..
-        })
+            request_id,
+            session_id: result_session_id,
+        }) if request_id == "socket-rejection" && result_session_id == session_id
     ));
 
-    let mut observer = PeerInputReader::new(BufReader::new(observer_client));
-    assert!(
-        observer.read_message().is_err(),
-        "observer socket must receive no directed result"
+    assert_eq!(
+        requester
+            .recv_timeout(Duration::from_millis(100))
+            .expect("read requester"),
+        SocketReceive::Timeout,
+        "requester must receive exactly one result"
     );
+    assert_eq!(
+        observer
+            .recv_timeout(Duration::from_millis(100))
+            .expect("read observer"),
+        SocketReceive::Timeout,
+        "subscribed observer must receive no directed result"
+    );
+    drop(requester);
+    drop(observer);
+    join_thread_with_timeout(daemon, Duration::from_secs(2)).expect("daemon should stop");
 }
 
 /// Ensures pre-resolved entrypoints cannot silently accept the environment

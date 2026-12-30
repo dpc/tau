@@ -201,19 +201,27 @@ impl Harness {
         }
     }
 
+    /// Sends a content-free denial without reading any extension counters.
+    pub(super) fn deny_ui_debug_event_stats_request(
+        &mut self,
+        client_id: &tau_proto::ConnectionId,
+    ) {
+        self.send_direct_harness_notice(
+            client_id,
+            tau_proto::notice_kind::UI_COMMAND_ERROR,
+            tau_proto::NoticeLevel::Info,
+            tau_proto::NoticePurpose::Response,
+            "extension event stats are only available to attached local UIs".to_owned(),
+        );
+    }
+
     pub(super) fn handle_ui_debug_event_stats_request(
         &mut self,
         client_id: &tau_proto::ConnectionId,
         request: tau_proto::UiDebugEventStatsRequest,
     ) {
         if !self.is_attached_socket_ui(client_id) {
-            self.send_direct_harness_notice(
-                client_id,
-                tau_proto::notice_kind::UI_COMMAND_ERROR,
-                tau_proto::NoticeLevel::Info,
-                tau_proto::NoticePurpose::Response,
-                "extension event stats are only available to attached local UIs".to_owned(),
-            );
+            self.deny_ui_debug_event_stats_request(client_id);
             return;
         }
         let (kind, message) = match request.extension_name {
