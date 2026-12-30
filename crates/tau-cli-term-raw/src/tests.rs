@@ -4199,6 +4199,23 @@ fn redraw_sync_does_not_deadlock_on_fresh_term() {
     }
 }
 
+/// A surviving handle cannot ask the joined renderer for a new generation.
+#[test]
+fn redraw_sync_returns_after_terminal_drop() {
+    let (term, handle, _input_tx) =
+        Term::new_virtual(40, 10, "> ", Box::new(io::sink()), CursorShape::Bar);
+    let surviving = handle.clone();
+    let (done_tx, done_rx) = path_std_sync::mpsc::channel();
+    thread::spawn(move || {
+        drop(term);
+        surviving.redraw_sync();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(path_std_time::Duration::from_secs(2))
+        .expect("redraw_sync must return after the renderer has stopped");
+}
+
 /// Multiple concurrent redraw_sync calls must all complete.
 #[test]
 fn concurrent_redraw_syncs_all_complete() {

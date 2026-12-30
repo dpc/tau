@@ -18,6 +18,9 @@ mod tests;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum independently decoded read chunk, as defined by OSC5522.
 const MAX_CHUNK: usize = 4096;
+/// Supported explicit UTF-8 and unqualified plain-text offers, in preference
+/// order.
+const TEXT_MIMES: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
 
 /// Completed clipboard content; binary originals never enter the editable
 /// draft.
@@ -273,30 +276,25 @@ impl ClipboardPaste {
 
     /// Consumes only OSC5522 read responses and user-gesture offers.
     pub(super) fn receive(&mut self, body: &[u8], now: Instant, upload_busy: bool) -> Effects {
-        let Ok(body) = std::str::from_utf8(body) else {
-            return Effects::default();
-        };
-        let Some(body) = body.strip_prefix("5522;") else {
+        let Some(body) = body.strip_prefix(b"5522;") else {
             return Effects::default();
         };
         // WezTerm emits metadata-only OK, DONE and error frames without a
         // payload separator; DATA still requires one, even for empty bytes.
-        let (metadata, payload) = body.split_once(';').unwrap_or((body, ""));
-        let mut fields = HashMap::new();
-        for field in metadata.split(':') {
-            let Some((key, value)) = field.split_once('=') else {
-                return Effects::default();
-            };
-            if fields.insert(key, value).is_some() {
-                return Effects::default();
-            }
-        }
-        if fields.get("type") != Some(&"read") {
-            return Effects::default();
-        }
-        let Some(status) = fields.get("status").copied() else {
-            return Effects::default();
+        let mut parts = body.splitn(2, |&byte| byte == b';');
+        let metadata = parts.next().expect("first split part");
+        let payload = parts.next();
+        let matches_transfer = self
+            .transfer
+            .as_ref()
+            .is_some_and(|transfer| matches_read(metadata, transfer.id.as_deref()));
+        let Some(fields) = read_fields(metadata) else {
+            return self.malformed_response(matches_transfer);
         };
+        let status = fields["status"];
+        if matches!(status, "OK" | "DONE") && payload.is_some_and(|bytes| !bytes.is_empty()) {
+            return self.malformed_response(matches_transfer);
+        }
         let id = fields.get("id").copied();
         if id.is_none() && status == "OK" && self.enabled {
             return self.open_offer(&fields, now, upload_busy);
@@ -321,12 +319,12 @@ impl ClipboardPaste {
         match status {
             "OK" if transfer.id.is_some() && !transfer.opened => transfer.opened = true,
             "DATA" if transfer.opened => {
-                if !body.contains(';') {
+                let Some(payload) = payload else {
                     self.transfer = None;
                     return Self::failure(
                         "Missing clipboard DATA payload separator; draft unchanged.",
                     );
-                }
+                };
                 if let Err(error) = Self::append_data(transfer, &fields, payload) {
                     self.transfer = None;
                     return Self::failure(error);
@@ -350,6 +348,16 @@ impl ClipboardPaste {
             }
         }
         Effects::default()
+    }
+
+    /// Discards partial bytes only when a malformed frame belongs to this read.
+    fn malformed_response(&mut self, matches_transfer: bool) -> Effects {
+        if matches_transfer {
+            self.transfer = None;
+            Self::failure("Malformed clipboard response; draft unchanged.")
+        } else {
+            Effects::default()
+        }
     }
 
     /// Admits one user gesture without mixing overlapping unidentified offers.
@@ -402,7 +410,7 @@ impl ClipboardPaste {
     fn append_data(
         transfer: &mut Transfer,
         fields: &HashMap<&str, &str>,
-        payload: &str,
+        payload: &[u8],
     ) -> Result<(), &'static str> {
         let valid = fields
             .get("mime")
@@ -442,10 +450,10 @@ impl ClipboardPaste {
             }
         } else if transfer.mime == "image/png" {
             PasteContent::Png(transfer.bytes.into())
-        } else if matches!(
-            transfer.mime.as_str(),
-            "text/plain" | "text/plain;charset=utf-8"
-        ) {
+        } else if TEXT_MIMES
+            .iter()
+            .any(|mime| transfer.mime.eq_ignore_ascii_case(mime))
+        {
             let Ok(text) = String::from_utf8(transfer.bytes) else {
                 return Self::failure("Clipboard text is not UTF-8; draft unchanged.");
             };
@@ -475,15 +483,18 @@ impl ClipboardPaste {
             return Self::failure("Invalid clipboard MIME inventory.");
         };
         let mimes: Vec<_> = inventory.split_ascii_whitespace().collect();
-        let mime = [
-            FILES_MIME,
-            "image/png",
-            "text/plain;charset=utf-8",
-            "text/plain",
-        ]
-        .into_iter()
-        .find(|mime| mimes.contains(mime))
-        .or_else(|| mimes.iter().copied().find(|mime| opaque_mime(mime)));
+        let mime = [FILES_MIME, "image/png"]
+            .into_iter()
+            .find(|mime| mimes.contains(mime))
+            .or_else(|| {
+                TEXT_MIMES.into_iter().find_map(|preferred| {
+                    mimes
+                        .iter()
+                        .copied()
+                        .find(|mime| mime.eq_ignore_ascii_case(preferred))
+                })
+            })
+            .or_else(|| mimes.iter().copied().find(|mime| opaque_mime(mime)));
         let Some(mime) = mime else {
             return Self::failure(
                 "Clipboard offers only unsupported reference/control metadata. File URIs are not opened on this host.",
@@ -520,6 +531,40 @@ impl ClipboardPaste {
             ..Effects::default()
         }
     }
+}
+
+/// Recognizes unambiguous read ownership before validating frame syntax.
+/// A duplicate that agrees on ownership is still a syntax error, not a stray
+/// frame. Conflicting IDs or response types cannot identify this read.
+fn matches_read(metadata: &[u8], id: Option<&str>) -> bool {
+    let mut read = false;
+    let mut has_id = false;
+    for field in metadata.split(|&byte| byte == b':') {
+        if let Some(kind) = field.strip_prefix(b"type=") {
+            if kind != b"read" {
+                return false;
+            }
+            read = true;
+        } else if let Some(value) = field.strip_prefix(b"id=") {
+            if id.map(str::as_bytes) != Some(value) {
+                return false;
+            }
+            has_id = true;
+        }
+    }
+    read && has_id == id.is_some()
+}
+
+/// Parses read metadata, rejecting malformed and duplicate fields.
+fn read_fields(metadata: &[u8]) -> Option<HashMap<&str, &str>> {
+    let mut fields = HashMap::new();
+    for field in std::str::from_utf8(metadata).ok()?.split(':') {
+        let (key, value) = field.split_once('=')?;
+        if key.is_empty() || fields.insert(key, value).is_some() {
+            return None;
+        }
+    }
+    (fields.get("type") == Some(&"read") && fields.contains_key("status")).then_some(fields)
 }
 
 /// Identifies native payload media without granting authority to URI lists,

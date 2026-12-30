@@ -819,6 +819,42 @@ fn retirement_registration_is_atomic_with_cancellation() {
     assert!(handle.watch_clipboard_export(next, wake).is_err());
 }
 
+/// FIFO virtual EOF retires the reservation without a redraw or dropping Term.
+#[test]
+fn virtual_input_eof_retires_clipboard_export() {
+    let (term, handle, input) =
+        Term::new_virtual(80, 24, "> ", Box::new(io::sink()), CursorShape::Bar);
+    native(&handle);
+    let token = handle
+        .reserve_clipboard_export(ClipboardExportLimit::default())
+        .expect("native reservation");
+    let (wake, retired) = mpsc::sync_channel(1);
+    handle
+        .watch_clipboard_export(token, wake)
+        .expect("register observer");
+    drop(input);
+    let (events_tx, events_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let first = next(&term);
+        let second = term.get_next_event();
+        let _ = events_tx.send((first, second, term));
+    });
+    let (first, second, _term) = events_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("virtual input should return sticky EOF");
+    assert!(matches!(first, Event::Eof));
+    assert!(matches!(second.expect("sticky EOF"), Event::Eof));
+    retired
+        .recv_timeout(Duration::from_secs(1))
+        .expect("EOF wakes the download owner");
+    assert!(!handle.clipboard_export_live(token));
+    assert!(
+        handle
+            .supply_clipboard_export(token, b"late".to_vec(), "text/plain", false)
+            .is_err()
+    );
+}
+
 /// Fake writer that admits the final commit but blocks its flush return.
 struct BlockCommit {
     /// One-shot notification after the commit's bytes enter the writer.

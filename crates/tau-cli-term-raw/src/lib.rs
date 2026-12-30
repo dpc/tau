@@ -2074,12 +2074,12 @@ impl TermHandle {
     /// `sync_requested`, the redraw thread sets `sync_completed`
     /// atomically with going idle (right before blocking on recv).
     ///
-    /// After terminal output fail-stop, this returns immediately without
-    /// requesting or retrying a redraw. The failed attachment can no longer
-    /// promise that any terminal frame was delivered.
+    /// Once shutdown starts or terminal output fails, this returns immediately
+    /// without requesting a new redraw. Previously admitted requests still
+    /// wait for the redraw owner's final completion.
     pub fn redraw_sync(&self) {
         let mut st = self.lock();
-        if st.terminal.output_failure.is_some() {
+        if st.terminal.shutdown || st.terminal.output_failure.is_some() {
             return;
         }
         st.terminal.sync_requested.advance();
@@ -3515,7 +3515,9 @@ impl Term {
                     Ok(Some(raw))
                 }
                 InputMessage::Shutdown => {
-                    self.handle.lock().terminal.input_shutdown = true;
+                    let mut st = self.handle.lock();
+                    st.terminal.input_shutdown = true;
+                    st.terminal.stop_clipboard_export();
                     Ok(None)
                 }
                 InputMessage::RefreshCompletion => Ok(Some(RawEvent::CompletionRefresh)),

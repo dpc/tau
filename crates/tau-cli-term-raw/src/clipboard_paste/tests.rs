@@ -306,6 +306,127 @@ fn metadata_only_data_and_unknown_status_discard_acquisition() {
     }
 }
 
+/// Malformed matching frames cannot leave partial PNG bytes publishable.
+#[test]
+fn malformed_matching_read_discards_partial_png() {
+    for (opened, malformed) in [
+        (true, "status=DATA:mime=aW1hZ2UvcG5n:mime=aW1hZ2UvcG5n;ZA=="),
+        (true, "status=DATA:broken"),
+        (true, "status=DONE;ZA=="),
+        (false, "status=OK;ZA=="),
+    ] {
+        let (mut owner, now, _) = offered(b"image/png");
+        let id = read_id(&owner);
+        if opened {
+            owner.receive(&packet("OK", Some(&id), None, b""), now, false);
+            owner.receive(
+                &packet("DATA", Some(&id), Some("image/png"), b"partial"),
+                now,
+                false,
+            );
+        }
+        let unrelated = owner.receive(
+            format!("5522;type=read:id=stale:{malformed}").as_bytes(),
+            now,
+            false,
+        );
+        assert!(unrelated.notice.is_none());
+        assert!(owner.busy());
+        let failure = owner.receive(
+            format!("5522;type=read:id={id}:{malformed}").as_bytes(),
+            now,
+            false,
+        );
+        assert!(failure.notice.is_some());
+        assert!(failure.content.is_none());
+        assert!(!owner.busy());
+        let done = owner.receive(&packet("DONE", Some(&id), None, b""), now, false);
+        assert!(done.content.is_none());
+    }
+}
+
+/// A malformed id-less read frame discards an in-progress MIME inventory.
+#[test]
+fn malformed_matching_offer_does_not_start_content_read() {
+    let now = Instant::now();
+    let mut owner = ClipboardPaste::default();
+    owner.probe(now);
+    owner.mode_report(true, now);
+    owner.receive(&packet("OK", None, None, b""), now, false);
+    owner.receive(&packet("DATA", None, Some("."), b"image/png"), now, false);
+    let failure = owner.receive(b"5522;type=read:status=DATA:bad=\xff;WA==", now, false);
+    assert!(failure.notice.is_some());
+    assert!(!owner.busy());
+    assert!(
+        owner
+            .receive(&packet("DONE", None, None, b""), now, false)
+            .output
+            .is_empty()
+    );
+}
+
+/// Supported text MIME spellings select text but correlate with the exact wire
+/// token.
+#[test]
+fn plaintext_offer_matching_is_ascii_case_insensitive() {
+    for (inventory, mime) in [
+        ("text/plain;charset=UTF-8", "text/plain;charset=UTF-8"),
+        (
+            "audio/mpeg text/plain TEXT/PLAIN;CHARSET=UTF-8",
+            "TEXT/PLAIN;CHARSET=UTF-8",
+        ),
+        ("audio/mpeg Text/Plain", "Text/Plain"),
+    ] {
+        let (mut owner, now, request) = offered(inventory.as_bytes());
+        assert!(request.ends_with(&format!(";{}\x1b\\", STANDARD.encode(mime))));
+        let id = read_id(&owner);
+        owner.receive(&packet("OK", Some(&id), None, b""), now, false);
+        owner.receive(
+            &packet("DATA", Some(&id), Some(mime), "café".as_bytes()),
+            now,
+            false,
+        );
+        let done = owner.receive(&packet("DONE", Some(&id), None, b""), now, false);
+        assert!(matches!(done.content, Some(PasteContent::Text(text)) if &*text == "café"));
+    }
+
+    for (offered_mime, data_mime, bytes) in [
+        (
+            "text/plain;charset=UTF-8",
+            "text/plain;charset=utf-8",
+            &b"ascii"[..],
+        ),
+        (
+            "text/plain;charset=UTF-8",
+            "text/plain;charset=UTF-8",
+            &b"\xff"[..],
+        ),
+        (
+            "text/plain;charset=iso-8859-1",
+            "text/plain;charset=iso-8859-1",
+            &b"\xe9"[..],
+        ),
+    ] {
+        let (mut owner, now, _) = offered(offered_mime.as_bytes());
+        let id = read_id(&owner);
+        owner.receive(&packet("OK", Some(&id), None, b""), now, false);
+        let data = owner.receive(
+            &packet("DATA", Some(&id), Some(data_mime), bytes),
+            now,
+            false,
+        );
+        let done = owner.receive(&packet("DONE", Some(&id), None, b""), now, false);
+        if offered_mime.ends_with("iso-8859-1") {
+            assert!(
+                matches!(done.content, Some(PasteContent::Opaque { bytes: original, .. }) if &*original == bytes)
+            );
+        } else {
+            assert!(data.notice.or(done.notice).is_some());
+            assert!(done.content.is_none());
+        }
+    }
+}
+
 /// Enables a probed owner and supplies a complete unsolicited MIME inventory.
 fn offered(mimes: &[u8]) -> (ClipboardPaste, Instant, String) {
     let now = Instant::now();
