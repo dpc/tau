@@ -6121,3 +6121,61 @@ fn scheme_exec_grammar_targets_only_the_visible_enabled_function() {
             .is_none()
     );
 }
+
+#[test]
+fn final_literal_progress_observes_cancellation_and_deadlines() {
+    for tail in ["\n\ndata: [DONE]\n\n", ""] {
+        let events = format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"content\":\"<\"}},\"finish_reason\":\"stop\"}}]}}{tail}"
+        );
+        assert_callback_crossing_idle_yields_deadline(&events);
+
+        let server = spawn_sse_server(events);
+        let mut configured = provider();
+        configured.base_url = format!("http://{}/v1", server.address());
+        let canceled = std::cell::Cell::new(false);
+        let outcome = run_attempt(
+            &prompt(),
+            &resolved_provider(&configured),
+            &configured.models[0],
+            false,
+            &mut |update| {
+                if matches!(update, AttemptUpdate::Progress(progress) if progress.has_timed_semantic_output())
+                {
+                    canceled.set(true);
+                }
+            },
+            &mut || canceled.get(),
+            &tau_provider::OutboundNetworkPolicy::from_environment(BTreeMap::new(), None),
+        );
+        server.finish();
+        assert!(matches!(
+            outcome,
+            AttemptOutcome::Canceled {
+                progress: SemanticProgress::Parsed,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn split_crlf_at_sse_limit_allows_only_one_framing_byte() {
+    for &next in b"\n\rx" {
+        let mut pending = vec![b'x'; MAX_SSE_LINE_BYTES];
+        pending.push(b'\r');
+        assert!(
+            take_complete_sse_lines(&mut pending)
+                .expect("pending CR may frame the line")
+                .is_empty()
+        );
+        pending.push(next);
+        let result = take_complete_sse_lines(&mut pending);
+        if next == b'\n' {
+            assert_eq!(result.expect("split CRLF").len(), MAX_SSE_LINE_BYTES + 2);
+            assert!(pending.is_empty());
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

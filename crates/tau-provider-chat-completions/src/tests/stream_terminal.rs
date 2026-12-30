@@ -344,3 +344,52 @@ fn unnamed_calls_cannot_silently_disappear_or_release_siblings() {
         matches!(attempt(&[empty],DONE),AttemptOutcome::Retryable{decision,..} if decision.class == RetryClass::Unknown)
     );
 }
+
+#[test]
+fn malformed_core_delta_cannot_commit_a_valid_prefix() {
+    let prefix = choice(json!({"content":"prefix"}), Value::Null);
+    for delta in [
+        json!(42),
+        json!({"content":42}),
+        json!({"tool_calls":{}}),
+        tools(&[json!("bad")]),
+        tools(&[json!({"id":false})]),
+        tools(&[json!({"function":[]})]),
+        tools(&[json!({"function":{"name":1}})]),
+        tools(&[json!({"function":{"arguments":{}}})]),
+    ] {
+        let outcome = attempt(&[prefix.clone(), choice(delta, json!("stop"))], DONE);
+        assert!(
+            matches!(&outcome, AttemptOutcome::Terminal(failure) if failure.progress == SemanticProgress::Parsed)
+        );
+        assert_protocol_error(outcome);
+    }
+    let compatible = json!({"content":null,"tool_calls":[{"id":null,"function":{"arguments":null,"name":null}}],"extra":42});
+    assert!(matches!(
+        attempt(&[prefix, choice(compatible, json!("stop"))], DONE),
+        AttemptOutcome::Completed(_)
+    ));
+}
+
+#[test]
+fn terminal_error_preserves_only_the_latest_usage() {
+    for (usage, expected) in [
+        (json!({"completion_tokens":5}), Some(5)),
+        (Value::Null, None),
+    ] {
+        let outcome = attempt(
+            &[
+                json!({"usage":{"completion_tokens":3}}),
+                json!({"usage":usage,"error":{"code":"context_length_exceeded"}}),
+            ],
+            DONE,
+        );
+        let AttemptOutcome::Terminal(failure) = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!(
+            failure.accounting.usage.map(|u| u.response_received_tokens),
+            expected
+        );
+    }
+}

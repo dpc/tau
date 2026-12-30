@@ -858,6 +858,8 @@ pub enum DisplayOutputKind {
 /// Typed terminal backend failure.
 #[derive(Debug)]
 pub struct AttemptFailure {
+    /// Observed usage and diagnostic identity, not output or retry authority.
+    pub accounting: ResponseAccounting,
     /// Attempt correlation and backend reachability.
     pub facts: AttemptFacts,
     /// Bounded safe diagnostic suitable for the final provider event.
@@ -1156,14 +1158,12 @@ pub fn run_attempt_with_diagnostics(
         Err(error) if error.retry_decision().is_some() => private_trace::Outcome::Retryable,
         Err(_) => private_trace::Outcome::Failed,
     };
-    let mut outcome = finish_attempt_with_facts(result, attempt.progress.get(), attempt.facts());
-    if let AttemptOutcome::Retryable {
-        accounting: observed,
-        ..
-    } = &mut outcome
-    {
-        *observed = accounting.borrow().clone();
-    }
+    let outcome = finish_attempt_with_facts(
+        result,
+        attempt.progress.get(),
+        attempt.facts(),
+        accounting.take(),
+    );
     if let Some(cache) = &cache {
         cache.finish(&outcome);
     }
@@ -1227,6 +1227,7 @@ fn finish_attempt(
             wire_dispatches: 0,
             backend_reached: false,
         },
+        ResponseAccounting::default(),
     )
 }
 
@@ -1234,6 +1235,7 @@ fn finish_attempt_with_facts(
     result: Result<StreamState, LlmError>,
     progress: SemanticProgress,
     facts: AttemptFacts,
+    accounting: ResponseAccounting,
 ) -> AttemptOutcome {
     match result {
         Ok(state) => {
@@ -1259,12 +1261,13 @@ fn finish_attempt_with_facts(
         Err(error) => match error.retry_decision() {
             Some(decision) => AttemptOutcome::Retryable {
                 live_detail: error.into_retry_detail(),
-                accounting: ResponseAccounting::default(),
+                accounting,
                 decision,
                 progress,
                 facts,
             },
             None => AttemptOutcome::Terminal(AttemptFailure {
+                accounting,
                 facts,
                 message: bounded_provider_error(&format!("LLM error: {error}")),
                 failure_kind: error.failure_kind(),
@@ -1820,8 +1823,10 @@ fn take_complete_sse_lines(pending: &mut Vec<u8>) -> Result<Vec<u8>, LlmError> {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
             MAX_SSE_LINE_BYTES < line.len()
         });
+    // A final CR may be the first byte of CRLF split across reads.
+    let tail = &pending[complete_len..];
     if has_oversized_complete_line
-        || MAX_SSE_LINE_BYTES < pending.len().saturating_sub(complete_len)
+        || MAX_SSE_LINE_BYTES < tail.strip_suffix(b"\r").unwrap_or(tail).len()
     {
         return Err(LlmError::Io(path_std_io::Error::new(
             path_std_io::ErrorKind::InvalidData,
@@ -1961,7 +1966,7 @@ fn chat_completions_stream(
         network,
         private_trace,
     ));
-    let (mut state, raw_events) = match result {
+    let (state, raw_events) = match result {
         Ok(success) => success,
         Err(error) => {
             finalize_provider_capture(
@@ -1977,7 +1982,6 @@ fn chat_completions_stream(
             return Err(error);
         }
     };
-    flush_pending_content(&mut state, on_update)?;
     maybe_debug_submit_captured_provider_response(
         prompt,
         model,
@@ -2190,9 +2194,9 @@ async fn chat_completions_stream_async(
             tau_provider::OutboundPhase::Body,
         )?;
         match polled {
-            Ok(Ok(Some(chunk))) => {
-                if let Some(trace) = private_trace.as_mut() {
-                    trace.first_input(chunk.len());
+            Ok(Ok(chunk)) => {
+                if let (Some(trace), Some(bytes)) = (private_trace.as_mut(), chunk.as_ref()) {
+                    trace.first_input(bytes.len());
                 }
                 let mut boundary_error = None;
                 let decode_started = private_trace::started(private_trace);
@@ -2224,14 +2228,33 @@ async fn chat_completions_stream_async(
                         )
                         .err();
                     };
-                    process_stream_chunk(
-                        &chunk,
-                        &mut pending,
-                        &mut state,
-                        &mut raw_events,
-                        &context.prompt.agent_prompt_id,
-                        &mut on_parser_update,
-                    )
+                    (|| {
+                        let done = if let Some(bytes) = &chunk {
+                            process_stream_chunk(
+                                bytes,
+                                &mut pending,
+                                &mut state,
+                                &mut raw_events,
+                                &context.prompt.agent_prompt_id,
+                                &mut on_parser_update,
+                            )?
+                            .done
+                        } else {
+                            let tail_done = apply_pending_sse_line(
+                                &mut pending,
+                                &mut state,
+                                &mut raw_events,
+                                &context.prompt.agent_prompt_id,
+                                &mut on_parser_update,
+                            )?;
+                            state.check_eof(tail_done)?;
+                            true
+                        };
+                        if done {
+                            flush_pending_content(&mut state, &mut on_parser_update)?;
+                        }
+                        Ok::<_, LlmError>(done)
+                    })()
                 };
                 if let (Some(trace), Some(started)) = (private_trace.as_mut(), decode_started) {
                     trace.decoded_excluding(started, callback_elapsed.unwrap_or_default(), false);
@@ -2247,72 +2270,18 @@ async fn chat_completions_stream_async(
                     context.url,
                     tau_provider::OutboundPhase::Body,
                 )?;
-                let outcome = parsed?;
-                if let Some(trace) = private_trace.as_mut() {
+                let done = parsed?;
+                if chunk.is_some()
+                    && let Some(trace) = private_trace.as_mut()
+                {
                     trace.associated_event();
                 }
-                if outcome.done {
+                if done {
                     if let Some(trace) = private_trace.as_mut() {
                         trace.terminal();
                     }
                     return Ok((state, raw_events));
                 }
-            }
-            Ok(Ok(None)) => {
-                let mut boundary_error = None;
-                let decode_started = private_trace::started(private_trace);
-                let mut callback_elapsed = private_trace.as_ref().map(|_| Duration::ZERO);
-                let parsed = {
-                    let mut on_parser_update = |state: &StreamState| {
-                        if boundary_error.is_some() {
-                            return;
-                        }
-                        if state.has_timed_semantic_output()
-                            && let Some(trace) = private_trace.as_mut()
-                        {
-                            trace.semantic_qualified();
-                        }
-                        let callback_started = private_trace::started(private_trace);
-                        on_update(state);
-                        if let (Some(elapsed), Some(started)) =
-                            (callback_elapsed.as_mut(), callback_started)
-                        {
-                            *elapsed = elapsed.saturating_add(started.elapsed());
-                        }
-                        request_deadlines.observe(state);
-                        boundary_error = ensure_request_active(
-                            &request_deadlines,
-                            is_canceled,
-                            network,
-                            context.url,
-                            tau_provider::OutboundPhase::Body,
-                        )
-                        .err();
-                    };
-                    apply_pending_sse_line(
-                        &mut pending,
-                        &mut state,
-                        &mut raw_events,
-                        &context.prompt.agent_prompt_id,
-                        &mut on_parser_update,
-                    )
-                };
-                if let (Some(trace), Some(started)) = (private_trace.as_mut(), decode_started) {
-                    trace.decoded_excluding(started, callback_elapsed.unwrap_or_default(), false);
-                }
-                if let Some(error) = boundary_error {
-                    return Err(error);
-                }
-                request_deadlines.observe(&state);
-                ensure_request_active(
-                    &request_deadlines,
-                    is_canceled,
-                    network,
-                    context.url,
-                    tau_provider::OutboundPhase::Body,
-                )?;
-                state.check_eof(parsed?)?;
-                return Ok((state, raw_events));
             }
             Ok(Err(error)) => {
                 return Err(LlmError::Outbound(network.reqwest_error(
@@ -3346,6 +3315,9 @@ fn apply_event(
             return Ok(());
         };
         let delta = &choice["delta"];
+        if !delta.is_null() && !delta.is_object() {
+            return Err(LlmError::InvalidStream("invalid stream delta"));
+        }
         if state.observed_finish_reason.is_some() && has_output_delta(delta) {
             return Err(LlmError::InvalidStream("provider sent output after finish"));
         }
@@ -3457,20 +3429,32 @@ fn apply_text_delta(state: &mut StreamState, delta: &serde_json::Value) -> Resul
             changed = true;
         }
     }
-    if let Some(content) = non_empty_str(&delta["content"]) {
+    if let Some(content) = stream_string(&delta["content"])? {
         changed |= append_content_delta(state, content)?;
     }
     Ok(changed)
+}
+
+fn stream_string(value: &serde_json::Value) -> Result<Option<&str>, LlmError> {
+    if !value.is_null() && !value.is_string() {
+        return Err(LlmError::InvalidStream("invalid string in stream delta"));
+    }
+    Ok(non_empty_str(value))
 }
 
 fn apply_tool_call_deltas(
     state: &mut StreamState,
     delta: &serde_json::Value,
 ) -> Result<(), LlmError> {
-    if let Some(tool_calls) = delta["tool_calls"].as_array() {
-        for tool_call in tool_calls {
-            apply_tool_call_delta(state, tool_call)?;
-        }
+    let calls = &delta["tool_calls"];
+    if calls.is_null() {
+        return Ok(());
+    }
+    for tool_call in calls
+        .as_array()
+        .ok_or(LlmError::InvalidStream("invalid tool calls"))?
+    {
+        apply_tool_call_delta(state, tool_call)?;
     }
     Ok(())
 }
@@ -3479,6 +3463,9 @@ fn apply_tool_call_delta(
     state: &mut StreamState,
     tool_call: &serde_json::Value,
 ) -> Result<(), LlmError> {
+    if !tool_call.is_null() && !tool_call.is_object() {
+        return Err(LlmError::InvalidStream("invalid tool call"));
+    }
     let index = match tool_call.get("index") {
         None | Some(serde_json::Value::Null) => None,
         Some(value) => Some(
@@ -3489,9 +3476,12 @@ fn apply_tool_call_delta(
         ),
     };
     let function = &tool_call["function"];
-    let id = non_empty_str(&tool_call["id"]);
-    let name = non_empty_str(&function["name"]);
-    let arguments = non_empty_str(&function["arguments"]);
+    if !function.is_null() && !function.is_object() {
+        return Err(LlmError::InvalidStream("invalid tool function"));
+    }
+    let id = stream_string(&tool_call["id"])?;
+    let name = stream_string(&function["name"])?;
+    let arguments = stream_string(&function["arguments"])?;
     if id.is_none() && name.is_none() && arguments.is_none() {
         return Ok(());
     }

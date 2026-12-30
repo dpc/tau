@@ -395,7 +395,7 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
             )))
         }
         tau_provider_chat_completions::AttemptOutcome::Retryable {
-            decision: _,
+            accounting,
             progress,
             facts,
             ..
@@ -411,7 +411,7 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
                     tau_proto::ProviderStopReason::Error,
                     Some("summary compactor failed after semantic output".to_owned()),
                     Some(tau_proto::ProviderFailureKind::Unknown),
-                    None,
+                    accounting.usage,
                     facts.backend_reached,
                     facts.provider_attempt,
                 )),
@@ -453,7 +453,7 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
                     failure.stop_reason,
                     Some(failure.message),
                     failure.failure_kind,
-                    None,
+                    failure.accounting.usage,
                     failure.facts.backend_reached,
                     failure.facts.provider_attempt,
                 )),

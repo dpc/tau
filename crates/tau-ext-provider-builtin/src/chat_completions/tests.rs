@@ -1066,11 +1066,20 @@ fn canceled_local_summary_releases_no_content() {
 fn run_prompt_attempt_terminalizes_parsed_retryable_local_summary() {
     let outcome = run_scripted_local_summary_attempt(concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Goal:\\ngoal\"}}]}\n\n",
-        "data: {\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"retry\"}}\n\n"
+        "data: {\"id\":\"error-id\",\"usage\":{\"completion_tokens\":7},\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"retry\"}}\n\n"
     ));
     let PromptAttemptOutcome::Terminal { finished, progress } = outcome else {
         panic!("late retryable error must terminalize");
     };
+    assert_eq!(
+        finished
+            .usage
+            .as_ref()
+            .expect("observed usage")
+            .response_received_tokens,
+        7
+    );
+    assert!(finished.provider_response_id.is_none());
     assert_eq!(
         progress,
         tau_provider_chat_completions::SemanticProgress::Parsed
@@ -1079,6 +1088,7 @@ fn run_prompt_attempt_terminalizes_parsed_retryable_local_summary() {
         finished.failure_kind,
         Some(tau_proto::ProviderFailureKind::Unknown)
     );
+    assert!(finished.output_items.is_empty());
     assert_eq!(
         finished.error.as_deref(),
         Some("summary compactor failed after semantic output")
@@ -1091,11 +1101,20 @@ fn run_prompt_attempt_terminalizes_parsed_retryable_local_summary() {
 fn local_summary_post_progress_capacity_error_revokes_recovery_authority() {
     let (outcome, updates) = run_scripted_local_summary_attempt_with_updates(concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n",
-        "data: {\"error\":{\"code\":\"context_length_exceeded\"}}\n\n"
+        "data: {\"id\":\"error-id\",\"usage\":{\"completion_tokens\":7},\"error\":{\"code\":\"context_length_exceeded\"}}\n\n"
     ));
     let PromptAttemptOutcome::Terminal { finished, progress } = outcome else {
         panic!("post-output error must terminalize");
     };
+    assert_eq!(
+        finished
+            .usage
+            .as_ref()
+            .expect("observed usage")
+            .response_received_tokens,
+        7
+    );
+    assert!(finished.provider_response_id.is_none());
     assert_eq!(
         progress,
         tau_provider_chat_completions::SemanticProgress::Parsed

@@ -205,8 +205,10 @@ failures remain terminal. Cold recovery never replays the old full request.
 See [SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
 
 An always-on attempt-local scalar observer preserves normalized usage and
-diagnostic completion IDs on retryable exits, including usage-only and combined
-usage/error frames. It is independent of display callbacks and optional capture.
+diagnostic completion IDs on retryable and terminal failures, including usage-only
+and combined usage/error frames. Terminal failure reports include observed
+usage but omit diagnostic IDs. Observation is independent of display callbacks
+and optional capture.
 Missing usage remains unknown, explicit null clears the observed snapshot, and
 successors inherit neither usage nor response IDs. This evidence supports accounting, not output acceptance or chaining authority.
 The same boundary applies to OpenRouter.
