@@ -959,6 +959,7 @@ fn public_terminal_cold_resume_selects_main_and_worker() -> Result<(), Box<dyn s
         &identities,
         ProviderTurns { main: 0, worker: 1 },
     )?;
+    assert_provider_turn_oracle_rejects_extra_submissions(&observer_b.events, &identities)?;
     assert_exact_ready(&observer_b.events)?;
     assert_exact_consumption(&fixture)?;
 

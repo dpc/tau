@@ -3,7 +3,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use tau_proto::ProviderFailureKind;
+use tau_proto::{EventSelector, ProviderFailureKind};
 
 use super::*;
 use crate::ScenarioLaneV2;
@@ -2188,6 +2188,273 @@ fn prompt_for(
         compaction: None,
         operation: tau_proto::PromptOperation::Inference,
     }
+}
+
+fn append_prompt_items(prompt: &mut tau_proto::AgentPromptCreated, items: Vec<ContextItem>) {
+    prompt
+        .context
+        .blocks
+        .push(tau_proto::ContextBlock::UserInput(
+            tau_proto::UserInputBlock { items },
+        ));
+}
+
+fn text_item(role: ContextRole, text: String) -> ContextItem {
+    ContextItem::Message(MessageItem {
+        role,
+        content: vec![ContentPart::Text { text }],
+        provider_content: Vec::new(),
+        phase: None,
+        responses_raw_json: None,
+    })
+}
+
+#[test]
+fn cli_message_requires_latest_user_payload_with_receipt_address() {
+    const BODY: &str = "question\nliteral </cli_message>";
+    let agent = tau_proto::AgentId::parse("cli-recipient").expect("test CLI agent ID");
+    let mut receipt = watch_response(&agent, &agent, BODY);
+    receipt.cli_origin = Some(tau_proto::CliMessageOrigin::FinalResponse {
+        recipient: "cli:current".to_owned(),
+    });
+    let mut state = FakeState::default();
+    state.cli_messages.insert(agent.clone(), receipt);
+    // The initial turn can omit its response and defer it to a reminder.
+    let action = ScenarioActionV2::CliMessage {
+        message: BODY.to_owned(),
+        response: None,
+        call_id: "cli-reply".into(),
+    };
+    let render = |recipient: &str, body: &str| {
+        tau_proto::SemanticEnvelope::CliMessage.render_fields_at(
+            tau_proto::UnixMicros::new(42),
+            &[
+                ("reply_mode", "final_response".to_owned()),
+                ("recipient", recipient.to_owned()),
+            ],
+            body,
+        )
+    };
+    let mut prompt = prompt_for(&agent, "earlier task", None);
+    append_prompt_items(
+        &mut prompt,
+        // Even the exact payload cannot substitute for the User projection
+        // when it appears only in the policy role.
+        vec![text_item(ContextRole::System, render("cli:current", BODY))],
+    );
+    assert!(
+        state
+            .validate_v2_message_action(0, &prompt, &action)
+            .is_err()
+    );
+
+    append_prompt_items(
+        &mut prompt,
+        vec![text_item(ContextRole::User, render("cli:current", BODY))],
+    );
+    state
+        .validate_v2_message_action(0, &prompt, &action)
+        .expect("current CLI receipt projection");
+
+    for invalid in [
+        render("cli:current", "stale question"),
+        render("cli:wrong", BODY),
+        tau_proto::SemanticEnvelope::CliMessage
+            .render_fields(&[("reply_mode", "one_way".to_owned())], BODY),
+    ] {
+        let mut next = prompt.clone();
+        append_prompt_items(&mut next, vec![text_item(ContextRole::User, invalid)]);
+        assert!(state.validate_v2_message_action(0, &next, &action).is_err());
+    }
+}
+
+#[test]
+fn output_length_continuation_rejects_duplicate_instruction() {
+    let agent = tau_proto::AgentId::parse("main").expect("test main agent ID");
+    let mut prompt = prompt_for(&agent, &project_fixture_human_ui_user_prompt("task"), None);
+    let instruction = text_item(
+        ContextRole::System,
+        tau_proto::SemanticEnvelope::OutputContinuation.render_at(
+            tau_proto::UnixMicros::new(42),
+            tau_proto::OUTPUT_LENGTH_CONTINUATION_INSTRUCTION,
+        ),
+    );
+    append_prompt_items(
+        &mut prompt,
+        vec![
+            ContextItem::ReasoningText(tau_proto::ReasoningTextItem {
+                kind: tau_proto::ReasoningTextKind::Full,
+                text: "retained".to_owned(),
+            }),
+            instruction.clone(),
+        ],
+    );
+    validate_output_length_continuation_context(&prompt, "task", "retained")
+        .expect("one ordered continuation instruction");
+    append_prompt_items(&mut prompt, vec![instruction]);
+    assert!(validate_output_length_continuation_context(&prompt, "task", "retained").is_err());
+}
+
+/// Run the fake's real prompt handlers with a live protocol handle.
+struct PendingLaneProbe;
+
+impl TauExtension for PendingLaneProbe {
+    type State = bool;
+
+    fn name(&self) -> &'static str {
+        "pending-lane-probe"
+    }
+
+    fn register(self, builder: &mut ExtensionBuilder<Self::State>) {
+        builder.on_raw_live(EventSelector::Exact(EventName::HARNESS_NOTICE), |cx| {
+            exercise_pending_lanes(&cx.handle)?;
+            *cx.state = true;
+            Ok(())
+        });
+    }
+}
+
+#[test]
+fn v2_rejects_pending_lane_overlap_before_advancing_checkpoint() {
+    use tau_proto::{
+        Configure, HarnessNotice, HarnessOutputMessage, HarnessOutputWriter, NoticeLevel,
+    };
+
+    let mut input = Vec::new();
+    let mut writer = HarnessOutputWriter::new(&mut input);
+    writer
+        .write_message(&HarnessOutputMessage::Configure(Configure {
+            purpose: tau_proto::ConfigurePurpose::Runtime,
+            blob_limits: Default::default(),
+            harness_protocol_version: None,
+            tool_prefix: None,
+            config: CborValue::Map(Vec::new()),
+            instance_name: "pending-lane-probe".parse().expect("probe instance name"),
+            state_dir: None,
+            secrets: Default::default(),
+            absent_optional_secrets: Default::default(),
+            settings_files: Default::default(),
+        }))
+        .expect("write probe Configure");
+    writer
+        .write_message(&HarnessOutputMessage::deliver_live(
+            tau_proto::UnixMicros::new(42),
+            Event::HarnessNotice(HarnessNotice::diagnostic(
+                "test",
+                "run probe",
+                NoticeLevel::Info,
+            )),
+        ))
+        .expect("write probe notice");
+    writer.flush().expect("flush probe input");
+    assert!(
+        TauExtensionRunner::new(PendingLaneProbe)
+            .run(input.as_slice(), std::io::sink(), false)
+            .expect("run pending-lane probe")
+    );
+}
+
+fn exercise_pending_lanes(handle: &tau_client::ClientHandle) -> ClientResult<()> {
+    fn text() -> ScenarioActionV2 {
+        ScenarioActionV2::Text {
+            user_text: "next".to_owned(),
+            response: "done".to_owned(),
+        }
+    }
+
+    fn barrier() -> ScenarioActionV2 {
+        ScenarioActionV2::BarrierText {
+            user_text: "next".to_owned(),
+            barrier: "both".to_owned(),
+            participants: 2,
+            response: "released".to_owned(),
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("create probe fixture directory");
+    let checkpoint = dir.path().join("scenario-cursor.cbor");
+    let main = tau_proto::AgentId::parse("main").expect("test main agent ID");
+    let other = tau_proto::AgentId::parse("other").expect("test other agent ID");
+    let mut first = prompt_for(&main, "next", Some("main"));
+    first.agent_prompt_id = "ap-first".parse().expect("first prompt ID");
+    let mut followup = first.clone();
+    followup.agent_prompt_id = "ap-followup".parse().expect("follow-up prompt ID");
+    let mut independent = prompt_for(&other, "next", Some("other"));
+    independent.agent_prompt_id = "ap-independent".parse().expect("independent prompt ID");
+    for (main_actions, other_action, held) in [
+        (
+            vec![
+                ScenarioActionV2::HoldUntilCancel {
+                    user_text: "next".to_owned(),
+                    timeout_ms: 10_000,
+                },
+                text(),
+            ],
+            text(),
+            true,
+        ),
+        (vec![barrier()], barrier(), false),
+    ] {
+        let scenario = ScenarioV2::new(
+            "pending-lanes",
+            vec![
+                ScenarioLaneV2 {
+                    ctx_id: "main".to_owned(),
+                    actions: main_actions,
+                },
+                ScenarioLaneV2 {
+                    ctx_id: "other".to_owned(),
+                    actions: vec![other_action],
+                },
+            ],
+        );
+        validate_v2(&scenario)?;
+        let mut state = FakeState::default();
+        state.scenario = Some(ScenarioConfig::V2(scenario));
+        state.lane_cursors = vec![0, 0];
+        state.checkpoint = Some(checkpoint.clone());
+        state.trace = Some(Arc::new(Mutex::new(
+            File::create(dir.path().join("trace")).expect("create probe trace"),
+        )));
+        state.handle_prompt(&first, handle)?;
+        let before = std::fs::read(&checkpoint).expect("read checkpoint before overlap");
+        let error = state
+            .handle_prompt(&followup, handle)
+            .expect_err("reject overlap on the busy lane");
+        assert!(
+            error
+                .to_string()
+                .contains("overlaps pending work on its lane"),
+            "{error}"
+        );
+        assert_eq!(state.lane_cursors, [1, 0]);
+        assert_eq!(
+            std::fs::read(&checkpoint).expect("read checkpoint after rejection"),
+            before
+        );
+
+        state.handle_prompt(&independent, handle)?;
+        assert_eq!(state.lane_cursors, [1, 1]);
+        if held {
+            state.handle_cancel(
+                &tau_proto::UiCancelPrompt {
+                    session_id: first.session_id.clone(),
+                    target_agent_id: Some(main.clone()),
+                    agent_prompt_id: Some(first.agent_prompt_id.clone()),
+                },
+                handle,
+            )?;
+            state.handle_prompt(&followup, handle)?;
+            assert_eq!(state.lane_cursors, [2, 1]);
+        } else {
+            // The barrier is released; its lane is exhausted, no longer busy.
+            let error = state
+                .handle_prompt(&followup, handle)
+                .expect_err("released lane has no further action");
+            assert!(error.to_string().contains("already consumed"), "{error}");
+        }
+    }
+    Ok(())
 }
 
 /// The optional release accepts exactly the late and coalesced scheduler

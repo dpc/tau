@@ -1322,7 +1322,7 @@ fn daemon_finish_rejects_a_lingering_process_group_member() {
 }
 
 /// Proves a provider-side hold has a hard deadline, its worker is reaped, and
-/// an independent later agent remains live.
+/// both its own lane and an independent later agent remain live.
 #[test]
 fn deterministic_hold_timeout_is_bounded_and_reaped_before_later_work()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1333,10 +1333,16 @@ fn deterministic_hold_timeout_is_bounded_and_reaped_before_later_work()
             vec![
                 ScenarioLaneV2 {
                     ctx_id: "timeout-lane".to_owned(),
-                    actions: vec![ScenarioActionV2::HoldUntilCancel {
-                        user_text: "time out".to_owned(),
-                        timeout_ms: 100,
-                    }],
+                    actions: vec![
+                        ScenarioActionV2::HoldUntilCancel {
+                            user_text: "time out".to_owned(),
+                            timeout_ms: 100,
+                        },
+                        ScenarioActionV2::Text {
+                            user_text: "reuse timed-out lane".to_owned(),
+                            response: "timed-out lane continued".to_owned(),
+                        },
+                    ],
                 },
                 ScenarioLaneV2 {
                     ctx_id: "after-timeout".to_owned(),
@@ -1360,6 +1366,16 @@ fn deterministic_hold_timeout_is_bounded_and_reaped_before_later_work()
         timeout.error.as_deref(),
         Some("deterministic hold timed out")
     );
+    submit_prompt(
+        &mut peer,
+        &timeout.agent_id,
+        "timeout-followup",
+        "reuse timed-out lane",
+    )?;
+    let followup_prompt = recv_until_created(&mut peer, Some("timeout-followup"))?;
+    assert_eq!(followup_prompt.agent_id, timeout.agent_id);
+    let followup = recv_until_finished_for(&mut peer, &followup_prompt.agent_prompt_id)?;
+    assert_assistant(&followup.output_items, "timed-out lane continued");
     create_agent(&mut peer, "after-timeout", "continue after timeout")?;
     let later = recv_until_finished(&mut peer)?;
     assert_assistant(&later.output_items, "timeout cleaned");

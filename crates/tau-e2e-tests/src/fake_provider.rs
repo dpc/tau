@@ -244,6 +244,8 @@ enum WatchPromptEffect<T> {
 }
 
 struct PendingHold {
+    /// Lane occupied until exact cancellation or timeout completes.
+    lane_index: usize,
     /// Wakes the bounded worker when exact cancellation wins.
     cancel: mpsc::Sender<tau_proto::AgentPromptId>,
     /// Worker that owns the hard timeout and terminal response.
@@ -1453,6 +1455,16 @@ exact['name']
         }
         let lane_index = self.select_v2_lane(prompt)?;
         let cursor = self.lane_cursors.get(lane_index).copied().unwrap_or(0);
+        if self
+            .holds
+            .values()
+            .any(|hold| hold.lane_index == lane_index)
+            || self.barriers.values().flatten().any(|participant| {
+                self.agent_lanes.get(&participant.prompt.agent_id) == Some(&lane_index)
+            })
+        {
+            return Err(self.mismatch(cursor, "prompt overlaps pending work on its lane"));
+        }
         let (action, action_count, lane_id) = {
             let scenario = self.v2()?;
             let lane = &scenario.lanes[lane_index];
@@ -1538,7 +1550,7 @@ exact['name']
             action_count - self.lane_cursors[lane_index]
         ))?;
 
-        self.emit_v2_action(prompt, handle, action)
+        self.emit_v2_action(lane_index, prompt, handle, action)
     }
 
     /// Consume one raw-result action and its optional adjacent release barrier.
@@ -1751,6 +1763,7 @@ exact['name']
 
     fn emit_v2_action(
         &mut self,
+        lane_index: usize,
         prompt: &tau_proto::AgentPromptCreated,
         handle: &tau_client::ClientHandle,
         action: ScenarioActionV2,
@@ -1929,7 +1942,7 @@ exact['name']
             ),
             ScenarioActionV2::StandaloneCompactionHold { timeout_ms }
             | ScenarioActionV2::HoldUntilCancel { timeout_ms, .. } => {
-                self.emit_hold_until_cancel(prompt, handle, timeout_ms)
+                self.emit_hold_until_cancel(lane_index, prompt, handle, timeout_ms)
             }
             #[cfg(feature = "codemode-integration-tests")]
             ScenarioActionV2::ExecFinish { .. } => {
@@ -2168,6 +2181,7 @@ finish('"' + result + '"')"#;
     /// readiness.
     fn emit_hold_until_cancel(
         &mut self,
+        lane_index: usize,
         prompt: &tau_proto::AgentPromptCreated,
         handle: &tau_client::ClientHandle,
         timeout_ms: u64,
@@ -2232,6 +2246,7 @@ finish('"' + result + '"')"#;
         self.holds.insert(
             prompt.agent_prompt_id.clone(),
             PendingHold {
+                lane_index,
                 cancel,
                 join,
                 completed,
@@ -2893,14 +2908,9 @@ finish('"' + result + '"')"#;
                         && !matches!(
                             receipt.cli_origin,
                             Some(tau_proto::CliMessageOrigin::FinalResponse { .. })
-                        )) || !prompt.context.flatten_iter().any(|item| {
-                    matches!(item,
-                        ContextItem::Message(item) if item.content.iter().any(|part| matches!(part,
-                            ContentPart::Text { text } if crate::context_presentation::without_envelope_time(text).starts_with("<cli_message reply_mode=\"")
-                                && tau_proto::SemanticEnvelope::CliMessage.family().matches_whole(text)
                         ))
-                    )
-                }) {
+                    || !has_current_cli_message_projection(prompt, receipt, message)
+                {
                     return Err(self.mismatch(cursor, "CLI prompt provenance mismatch"));
                 }
                 Ok(())
@@ -4832,6 +4842,26 @@ fn provider_user_texts(prompt: &tau_proto::AgentPromptCreated) -> Vec<String> {
     provider_texts(prompt, &[ContextRole::User])
 }
 
+/// Match the latest task input against the exact live CLI receipt projection.
+fn has_current_cli_message_projection(
+    prompt: &tau_proto::AgentPromptCreated,
+    receipt: &AgentMessageReceived,
+    body: &str,
+) -> bool {
+    let headers = match &receipt.cli_origin {
+        Some(tau_proto::CliMessageOrigin::OneWay) => {
+            vec![("reply_mode", "one_way".to_owned())]
+        }
+        Some(tau_proto::CliMessageOrigin::FinalResponse { recipient }) => vec![
+            ("reply_mode", "final_response".to_owned()),
+            ("recipient", recipient.to_string()),
+        ],
+        None => return false,
+    };
+    let expected = tau_proto::SemanticEnvelope::CliMessage.render_fields(&headers, body);
+    latest_provider_user_text(prompt).as_deref() == Some(expected.as_str())
+}
+
 /// Select exact canonical roles for a closed scenario, without treating a
 /// fallback provider wire role as source authority.
 fn provider_texts(prompt: &tau_proto::AgentPromptCreated, roles: &[ContextRole]) -> Vec<String> {
@@ -4930,7 +4960,7 @@ fn validate_output_length_continuation_context(
     });
     let instruction_text = tau_proto::SemanticEnvelope::OutputContinuation
         .render(tau_proto::OUTPUT_LENGTH_CONTINUATION_INSTRUCTION);
-    let instruction = items.iter().position(|item| {
+    let mut instructions = items.iter().enumerate().filter_map(|(index, item)| {
         matches!(
             item,
             ContextItem::Message(message)
@@ -4942,9 +4972,10 @@ fn validate_output_length_continuation_context(
                         ContentPart::UrlCitation { .. } | ContentPart::CitationMetadataInvalid => "",
                     }).collect::<String>()) == instruction_text
         )
+        .then_some(index)
     });
     let exact_order = matches!(
-        (source_user, retained_reasoning, instruction),
+        (source_user, retained_reasoning, instructions.next()),
         (Some(user), Some(reasoning), Some(instruction))
             if user < reasoning && reasoning < instruction
     );
@@ -4969,6 +5000,7 @@ fn validate_output_length_continuation_context(
         ) && !matches!(item, ContextItem::ToolCall(_))
     });
     if !exact_order
+        || instructions.next().is_some()
         || user_texts != [project_fixture_human_ui_user_prompt(user_text)]
         || !exact_reasoning_count
         || !no_assistant_or_call

@@ -856,30 +856,83 @@ pub(super) fn assert_provider_turns(
                     _ => None,
                 })
         })
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let count = |agent_id: &AgentId| {
-        events
-            .iter()
-            .filter(|observed| {
-                !observed.replay
-                    && matches!(
-                        &observed.event,
-                        Event::ProviderPromptSubmitted(submitted)
-                            if prompt_owners.get(&submitted.agent_prompt_id) == Some(agent_id)
-                    )
-            })
-            .count()
-    };
-    let actual = ProviderTurns {
-        main: count(&identities.main),
-        worker: count(&identities.worker),
-    };
+        .collect::<BTreeMap<_, _>>();
+    let mut actual = ProviderTurns { main: 0, worker: 0 };
+    for observed in events.iter().filter(|observed| !observed.replay) {
+        let Event::ProviderPromptSubmitted(submitted) = &observed.event else {
+            continue;
+        };
+        let prompt_id = &submitted.agent_prompt_id;
+        match prompt_owners.get(prompt_id) {
+            Some(owner) if owner == &identities.main => actual.main += 1,
+            Some(owner) if owner == &identities.worker => actual.worker += 1,
+            Some(owner) => {
+                return Err(format!(
+                    "S8 provider submission {prompt_id} has unexpected owner {owner}"
+                )
+                .into());
+            }
+            None => {
+                return Err(
+                    format!("S8 provider submission {prompt_id} has no live prompt owner").into(),
+                );
+            }
+        }
+    }
     if actual != expected {
         return Err(format!(
             "S8 provider-turn budget changed: main={}, worker={} (expected {}, {})",
             actual.main, actual.worker, expected.main, expected.worker
         )
         .into());
+    }
+    Ok(())
+}
+
+/// Verify that extra delivery-only submissions cannot hide behind the expected
+/// worker turn.
+pub(super) fn assert_provider_turn_oracle_rejects_extra_submissions(
+    events: &[ObservedEvent],
+    identities: &Identities,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let expected = ProviderTurns { main: 0, worker: 1 };
+    let worker_prompt = events
+        .iter()
+        .find_map(|observed| match &observed.event {
+            Event::AgentPromptCreated(prompt)
+                if !observed.replay && prompt.agent_id == identities.worker =>
+            {
+                Some(prompt)
+            }
+            _ => None,
+        })
+        .ok_or("S8 worker prompt missing from oracle input")?;
+    let extra_id = "ap-oracle-extra".parse::<tau_proto::AgentPromptId>()?;
+    let mut extra_prompt = worker_prompt.clone();
+    extra_prompt.agent_prompt_id = extra_id.clone();
+    extra_prompt.agent_id = AgentId::parse("oracle-unexpected-agent")?;
+    let mut mutated = events.to_vec();
+    mutated.push(ObservedEvent {
+        event: Event::AgentPromptCreated(extra_prompt),
+        replay: true,
+        recorded_at: None,
+    });
+    mutated.push(ObservedEvent {
+        event: Event::ProviderPromptSubmitted(tau_proto::ProviderPromptSubmitted {
+            agent_prompt_id: extra_id,
+            originator: worker_prompt.originator.clone(),
+        }),
+        replay: false,
+        recorded_at: None,
+    });
+    let replay_only = assert_provider_turns(&mutated, identities, expected);
+    let prompt_index = mutated.len() - 2;
+    mutated[prompt_index].replay = false;
+    let unexpected_owner = assert_provider_turns(&mutated, identities, expected);
+    if !matches!(replay_only, Err(error) if error.to_string().contains("no live prompt owner"))
+        || !matches!(unexpected_owner, Err(error) if error.to_string().contains("unexpected owner"))
+    {
+        return Err("S8 provider-turn oracle accepted or misclassified an extra submission".into());
     }
     Ok(())
 }
