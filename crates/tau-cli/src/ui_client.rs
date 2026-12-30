@@ -412,6 +412,7 @@ pub(crate) fn chat_subscription_selectors() -> Vec<EventSelector> {
         EventSelector::Exact(E::AGENT_EXEC_FINAL),
         // Model tool progress shown in generic ToolUseState blocks.
         EventSelector::Exact(E::TOOL_STARTED),
+        EventSelector::Exact(E::TOOL_OUTPUT_UPDATED),
         EventSelector::Exact(E::TOOL_REJECTED),
         EventSelector::Exact(E::TOOL_RESULT_DISPLAY),
         EventSelector::Exact(E::TOOL_ERROR),
@@ -454,8 +455,9 @@ pub(crate) fn subscribe_message(selectors: Vec<EventSelector>) -> HarnessInputMe
 }
 
 /// Builds the production chat subscription. Historical selection belongs to the
-/// UI: replay final transcript facts and current snapshots, not old progress or
-/// prompt-owner transitions that would resurrect activity.
+/// UI: replay final transcript facts, current snapshots, and ordered output
+/// for running-tool previews, not transient progress or prompt-owner
+/// transitions that would resurrect activity.
 pub(crate) fn chat_subscribe_message() -> HarnessInputMessage {
     let live_selectors = chat_subscription_selectors();
     let live_only = [

@@ -164,8 +164,9 @@ It selects only an exact current/viewed `ModelId` binding, preserves provider
 timestamps during catch-up, keeps per-cycle hysteresis locally, and renders the
 two-cell widget. Its horizontal fill shows remaining quota; its color shows pacing.
 The durable, content-free `agent.prompt_started` fact supplies the selected
-agent's model for live lifecycle tracking; the chat UI excludes it from its
-historical selectors.
+agent's model for live lifecycle tracking. From history, the chat UI projects
+only its archive metadata, including any archive locator, without recreating
+prompt activity.
 Provider quota current-state is capability evidence for neutral `?`;
 only a fresh exact binding and trustworthy weekly timing permit colored pacing.
 Capability lasts for the running harness: a replayed empty snapshot after
@@ -178,11 +179,11 @@ requests their event names only in its live selector set and independently drops
 replay-marked terminal-output deliveries before rendering. See
 [SPEC-terminal-output-side-effect-events](../../../specs/SPEC-terminal-output-side-effect-events.md).
 
-The chat UI owns its historical event selection: prompt-owner activity
-transitions and streaming progress are live-only, while final transcript facts,
-tool restore starts, and current queue/watch/stats snapshots reconstruct attach
-state. The harness does not filter other subscribers' durable agent history to
-match chat's needs.
+The chat UI owns its historical event selection. Transient progress and
+prompt-owner activity are live-only. Final transcript facts, tool restore starts,
+ordered output previews for reconstructed running tools, and current
+queue/watch/stats snapshots reconstruct attach state. The harness does not filter
+other subscribers' durable agent history to match chat's needs.
 
 Historical subscriptions may finish asynchronously. One-shot clients wait for
 the successful non-replayed session boundary before sending work, and fail on

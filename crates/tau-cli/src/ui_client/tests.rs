@@ -49,20 +49,37 @@ fn ui_session_admission_timeout_shuts_down_silent_socket() {
 /// which must never become another terminal's editable prompt state.
 #[test]
 fn chat_subscription_excludes_peer_drafts_and_unhandled_payloads() {
-    let selectors = chat_subscription_selectors();
-
-    assert!(selectors.contains(&EventSelector::Exact(EventName::AGENT_PROMPT_STARTED)));
-    assert!(!selectors.contains(&EventSelector::Exact(EventName::AGENT_PROMPT_CREATED)));
-    assert!(!selectors.contains(&EventSelector::Exact(EventName::PROVIDER_TOOL_RESULT)));
-    assert!(selectors.contains(&EventSelector::Exact(EventName::TOOL_RESULT_DISPLAY)));
-    assert!(!selectors.contains(&EventSelector::Exact(EventName::TOOL_RESULT)));
-    assert!(selectors.contains(&EventSelector::Exact(
-        EventName::TOOL_BACKGROUND_RESULT_DISPLAY
-    )));
-    assert!(!selectors.contains(&EventSelector::Exact(EventName::TOOL_BACKGROUND_RESULT)));
-    assert!(!selectors.contains(&EventSelector::Exact(EventName::AGENT_STATE)));
-    assert!(!selectors.contains(&EventSelector::Exact(EventName::UI_PROMPT_DRAFT)));
-    assert!(!selectors.contains(&EventSelector::Prefix("agent.".to_owned())));
+    let HarnessInputMessage::Subscribe(subscription) = chat_subscribe_message() else {
+        panic!("chat subscription must produce Subscribe")
+    };
+    for selectors in [
+        subscription.historical_selectors,
+        subscription.live_selectors,
+    ] {
+        assert!(
+            selectors
+                .iter()
+                .all(|selector| matches!(selector, EventSelector::Exact(_))),
+            "chat must subscribe only to exact event names: {selectors:?}"
+        );
+        for event in [
+            EventName::AGENT_PROMPT_STARTED,
+            EventName::TOOL_RESULT_DISPLAY,
+            EventName::TOOL_BACKGROUND_RESULT_DISPLAY,
+        ] {
+            assert!(selectors.contains(&EventSelector::Exact(event)));
+        }
+        for event in [
+            EventName::AGENT_PROMPT_CREATED,
+            EventName::PROVIDER_TOOL_RESULT,
+            EventName::TOOL_RESULT,
+            EventName::TOOL_BACKGROUND_RESULT,
+            EventName::AGENT_STATE,
+            EventName::UI_PROMPT_DRAFT,
+        ] {
+            assert!(!selectors.contains(&EventSelector::Exact(event)));
+        }
+    }
 }
 
 /// Manual-compaction lifecycle facts must reach the interactive renderer
@@ -127,9 +144,6 @@ fn chat_subscription_includes_shell_reconciliation_events() {
     );
 }
 
-/// Ensures the chat UI subscription stays as an explicit event allow-list so
-/// newly-added protocol events do not silently expand UI traffic or replay
-/// catch-up.
 /// Ensures chat reconstructs pending tools from durable dispatched starts and
 /// never subscribes to pre-dispatch requests.
 #[test]
@@ -167,6 +181,12 @@ fn chat_subscription_keeps_runtime_side_effects_live_only() {
         assert!(subscription.live_selectors.contains(&selector));
     }
 
+    // A durable prompt start contributes historical metadata such as the
+    // compaction archive locator, without restoring prompt activity.
+    let prompt_started = EventSelector::Exact(EventName::AGENT_PROMPT_STARTED);
+    assert!(subscription.historical_selectors.contains(&prompt_started));
+    assert!(subscription.live_selectors.contains(&prompt_started));
+
     for event in [
         EventName::PROVIDER_RESPONSE_FINISHED,
         EventName::AGENT_EXEC_FINAL,
@@ -175,7 +195,6 @@ fn chat_subscription_keeps_runtime_side_effects_live_only() {
         EventName::TOOL_ERROR,
         // These transient event names also identify current-state snapshots.
         EventName::AGENT_PROMPT_QUEUED,
-        EventName::AGENT_PROMPT_STARTED,
         EventName::AGENT_STATS_UPDATED,
         EventName::AGENT_WATCHES_UPDATED,
     ] {

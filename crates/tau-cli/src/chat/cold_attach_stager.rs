@@ -773,7 +773,7 @@ impl ColdAttachStager {
             }
             event if tool_terminal_id(event).is_some() => {
                 let call_id = tool_terminal_id(event).expect("matched terminal");
-                let ToolReconciliation::Active(state) = &self.tool_reconciliation else {
+                let ToolReconciliation::Active(state) = &mut self.tool_reconciliation else {
                     unreachable!()
                 };
                 let Some(owner) = &state.replay_agent else {
@@ -781,8 +781,24 @@ impl ColdAttachStager {
                 };
                 let key = (owner.clone(), call_id.clone());
                 let charge = delivery.queue_bytes.saturating_add(owner.as_str().len());
-                let old = state.settled_calls.get(&key);
-                if !self.can_replace_metadata(old.is_none(), old.copied().unwrap_or(0), charge) {
+                // A closed replay call no longer needs display previews.
+                // Release them before admitting its settled marker, without
+                // touching live frames or another journal's matching call ID.
+                state.buffered_live.retain(|(preview_owner, preview)| {
+                    preview_owner.as_ref() != Some(owner)
+                        || !matches!(preview.event.as_ref(), Event::ToolOutputUpdated(update)
+                            if &update.output.call_id == call_id)
+                });
+                // A terminal replaces either a pending start or an earlier
+                // settled marker for this call, never both.
+                let old_charge = state.settled_calls.get(&key).copied().or_else(|| {
+                    state
+                        .pending_starts
+                        .get(&key)
+                        .map(|start| start.queue_bytes)
+                });
+                if !self.can_replace_metadata(old_charge.is_none(), old_charge.unwrap_or(0), charge)
+                {
                     return ToolFold::Overflow(delivery);
                 }
                 let ToolReconciliation::Active(state) = &mut self.tool_reconciliation else {

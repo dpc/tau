@@ -60,10 +60,16 @@ fn tool_output(call_id: &str) -> Event {
     })
 }
 
-/// Durable updates wait for their reconstructed live owner. Historical closed
-/// calls and orphan updates cannot become free-standing progress blocks.
+/// The production subscription delivers both replayed and live previews.
+/// Neither closed calls nor orphan updates can become progress blocks.
 #[test]
-fn replayed_tool_output_requires_reconstructed_unfinished_owner() {
+fn subscribed_tool_output_requires_reconstructed_unfinished_owner() {
+    use tau_proto::{EventSelector, HarnessInputMessage};
+
+    let HarnessInputMessage::Subscribe(subscription) = crate::ui_client::chat_subscribe_message()
+    else {
+        panic!("chat subscription must produce Subscribe");
+    };
     for completed in [false, true] {
         let mut stager = ColdAttachStager::staging();
         stager.admit(replay(session_started(), 1, 0));
@@ -74,21 +80,50 @@ fn replayed_tool_output_requires_reconstructed_unfinished_owner() {
                 .admit(replay(tool_started("stream"), 1, 3))
                 .is_empty()
         );
-        assert!(stager.admit(replay(tool_output("stream"), 1, 4)).is_empty());
-        assert!(stager.admit(replay(tool_output("orphan"), 1, 5)).is_empty());
+        for delivery in [
+            replay(tool_output("stream"), 1, 4),
+            replay(tool_output("orphan"), 1, 5),
+        ] {
+            if subscription
+                .historical_selectors
+                .contains(&EventSelector::Exact(delivery.event.name()))
+            {
+                assert!(stager.admit(delivery).is_empty());
+            }
+        }
         if completed {
             stager.admit(replay(tool_error("stream"), 1, 6));
         }
-        let ready = stager.admit(live(replay_complete(), 7));
+        let mut update = tool_output("stream");
+        let Event::ToolOutputUpdated(update_payload) = &mut update else {
+            unreachable!();
+        };
+        update_payload.output.sequence = 1;
+        if subscription
+            .live_selectors
+            .contains(&EventSelector::Exact(update.name()))
+        {
+            assert!(stager.admit(live(update, 7)).is_empty());
+        }
+        let ready = stager.admit(live(replay_complete(), 8));
         if completed {
             assert!(matches!(ready.as_slice(), [boundary]
                 if matches!(boundary.event.as_ref(), Event::SessionReplayComplete(_))));
         } else {
-            assert!(matches!(ready.as_slice(), [start, output, boundary]
-                if matches!(start.event.as_ref(), Event::ToolStarted(_))
-                    && matches!(output.event.as_ref(), Event::ToolOutputUpdated(update)
-                        if update.output.call_id.as_str() == "stream")
-                    && matches!(boundary.event.as_ref(), Event::SessionReplayComplete(_))));
+            assert!(
+                matches!(ready.as_slice(), [start, historical, live, boundary]
+                if matches!(&start.presentation, RendererPresentation::ReconstructedToolStart { .. })
+                    && matches!(historical.event.as_ref(), Event::ToolOutputUpdated(update)
+                        if update.output.call_id.as_str() == "stream" && update.output.sequence == 0)
+                    && matches!(live.event.as_ref(), Event::ToolOutputUpdated(update)
+                        if update.output.call_id.as_str() == "stream" && update.output.sequence == 1)
+                    && matches!(boundary.event.as_ref(), Event::SessionReplayComplete(_))),
+                "expected a reconstructed owner, its historical and live previews, and the boundary; got {:?}",
+                ready
+                    .iter()
+                    .map(|delivery| delivery.event.name())
+                    .collect::<Vec<_>>()
+            );
         }
     }
 }
@@ -1027,6 +1062,107 @@ fn historical_tool_overflow_fails_closed_until_replay_boundary() {
     let boundary = stager.admit(live(replay_complete(), 2_004));
     assert!(matches!(boundary.as_slice(), [delivery]
         if matches!(delivery.event.as_ref(), Event::SessionReplayComplete(_))));
+}
+
+/// Replacing a start must fit at either cap, but a terminal whose net charge
+/// really exceeds the byte cap still invalidates the reconstructed baseline.
+#[test]
+fn replay_terminal_replacement_uses_net_retained_capacity() {
+    for (fill_items, overflows) in [(true, false), (false, false), (false, true)] {
+        let mut stager = ColdAttachStager::staging();
+        stager.admit(replay(session_started(), 1, 0));
+        stager.admit(replay(agent_loaded(), 1, 1));
+        stager.admit(replay(tool_call_response("active"), 1, 2));
+        stager.admit(replay(tool_started("active"), 1, 3));
+
+        let start_charge = if fill_items {
+            let remaining = RENDERER_QUEUE_MAX_ITEMS - stager.retained_usage().items;
+            for index in 1..remaining {
+                stager.admit(replay(
+                    tool_started(&format!("unowned-{index}")),
+                    1,
+                    (4 + index) as u64,
+                ));
+            }
+            1
+        } else {
+            RENDERER_QUEUE_MAX_BYTES - stager.retained_usage().bytes
+        };
+        stager.admit(replay(tool_started("closing"), start_charge, 2_000));
+        let filled = stager.retained_usage();
+        if fill_items {
+            assert_eq!(filled.items, RENDERER_QUEUE_MAX_ITEMS);
+        } else {
+            assert_eq!(filled.bytes, RENDERER_QUEUE_MAX_BYTES);
+        }
+
+        // The settled index additionally charges the replay owner's identity.
+        let terminal_bytes = if fill_items {
+            1
+        } else {
+            start_charge - "agent-1".len() + usize::from(overflows)
+        };
+        let terminal = stager.admit(replay(tool_error("closing"), terminal_bytes, 2_001));
+        assert!(matches!(terminal.as_slice(), [delivery]
+            if matches!(delivery.event.as_ref(), Event::ToolError(error)
+                if error.call_id.as_str() == "closing")));
+
+        let ready = stager.admit(live(replay_complete(), 2_002));
+        if overflows {
+            assert!(matches!(ready.as_slice(), [boundary]
+                if matches!(boundary.event.as_ref(), Event::SessionReplayComplete(_))));
+        } else {
+            assert!(
+                matches!(ready.as_slice(), [start, boundary]
+                if matches!(&start.presentation, RendererPresentation::ReconstructedToolStart { .. })
+                    && matches!(start.event.as_ref(), Event::ToolStarted(start)
+                        if start.call_id.as_str() == "active")
+                    && matches!(boundary.event.as_ref(), Event::SessionReplayComplete(_))),
+                "replacement at the {} cap lost the unrelated running call",
+                if fill_items { "item" } else { "byte" }
+            );
+        }
+    }
+}
+
+/// Completed-call previews are released at each terminal rather than charging
+/// the full history against the still-running owner's replay budget.
+#[test]
+fn settled_replay_previews_do_not_exhaust_running_tool_budget() {
+    let mut stager = ColdAttachStager::staging();
+    stager.admit(replay(session_started(), 1, 0));
+    stager.admit(replay(agent_loaded(), 1, 1));
+    stager.admit(replay(tool_call_response("active"), 1, 2));
+    stager.admit(replay(tool_started("active"), 1, 3));
+    assert!(stager.admit(replay(tool_output("active"), 1, 4)).is_empty());
+    let mut delivery_id = 5;
+    // One call's bounded preview stream fits comfortably. Only the sum of
+    // previews from many completed calls would exceed the staging bound.
+    const UPDATES_PER_CALL: usize = 64;
+    for index in 0..=(RENDERER_QUEUE_MAX_ITEMS / UPDATES_PER_CALL) {
+        let call_id = format!("completed-{index}");
+        stager.admit(replay(tool_call_response(&call_id), 1, delivery_id));
+        stager.admit(replay(tool_started(&call_id), 1, delivery_id + 1));
+        delivery_id += 2;
+        for sequence in 0..UPDATES_PER_CALL {
+            let Event::ToolOutputUpdated(mut update) = tool_output(&call_id) else {
+                unreachable!();
+            };
+            update.output.sequence = sequence as u64;
+            stager.admit(replay(Event::ToolOutputUpdated(update), 1, delivery_id));
+            delivery_id += 1;
+        }
+        stager.admit(replay(tool_error(&call_id), 1, delivery_id));
+        delivery_id += 1;
+    }
+    let ready = stager.admit(live(replay_complete(), delivery_id));
+    assert!(matches!(ready.as_slice(), [start, output, boundary]
+        if matches!(&start.presentation, RendererPresentation::ReconstructedToolStart { .. })
+            && matches!(start.event.as_ref(), Event::ToolStarted(start)
+                if start.call_id.as_str() == "active")
+            && matches!(output.event.as_ref(), Event::ToolOutputUpdated(update)
+                if update.output.call_id.as_str() == "active")
+            && matches!(boundary.event.as_ref(), Event::SessionReplayComplete(_))));
 }
 
 /// Reconstruction indexes share the item bound, are consumed at the boundary,
