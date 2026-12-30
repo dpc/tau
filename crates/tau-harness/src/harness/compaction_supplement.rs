@@ -62,18 +62,20 @@ fn is_reserved_whole_provenance_envelope(narrative: &str) -> bool {
                 canonical_fixed_envelope(&family.without_time(narrative), open, family.exact_close)
             }
             tau_proto::PayloadEnvelopeOpening::Attributed(open) => {
-                canonical_attributed_envelope(narrative, open, family.exact_close)
-                    || narrative
-                        .strip_prefix(open)
-                        .and_then(|rest| rest.strip_suffix("/>"))
-                        .is_some_and(|attrs| {
-                            // Validate the original attributes: time can be the
-                            // only one. The registry strips it only for a
-                            // recognized timestamp shape.
-                            canonical_attributes(attrs)
-                                && (!attrs.starts_with("time=\"")
-                                    || family.without_time(narrative) != narrative)
-                        })
+                narrative
+                    .strip_prefix(open)
+                    .and_then(|rest| {
+                        attributed_body_attributes(rest, family.exact_close)
+                            .or_else(|| rest.strip_suffix("/>"))
+                    })
+                    .is_some_and(|attrs| {
+                        // Validate the original attributes: time can be the
+                        // only one. The registry strips it only for a
+                        // recognized timestamp shape.
+                        canonical_attributes(attrs, family.ordered_attributes)
+                            && (!attrs.starts_with("time=\"")
+                                || family.without_time(narrative) != narrative)
+                    })
             }
         })
         || [
@@ -85,13 +87,12 @@ fn is_reserved_whole_provenance_envelope(narrative: &str) -> bool {
         ]
         .into_iter()
         .any(|(open, close)| canonical_fixed_envelope(narrative, open, close))
-        || [
-            ("<message ", "</message>"),
-            ("<tau_peer_message ", "</tau_peer_message>"),
-            ("<tau_web_content ", "</tau_web_content>"),
-        ]
-        .into_iter()
-        .any(|(open, close)| canonical_attributed_envelope(narrative, open, close))
+        // Attributed message and web-content bodies already match through
+        // the registry; a legacy fallback would bypass timestamp validation.
+        || narrative
+            .strip_prefix("<tau_peer_message ")
+            .and_then(|rest| attributed_body_attributes(rest, "</tau_peer_message>"))
+            .is_some_and(|attrs| canonical_attributes(attrs, &[]))
 }
 
 fn canonical_fixed_envelope(narrative: &str, open: &str, close: &str) -> bool {
@@ -101,35 +102,20 @@ fn canonical_fixed_envelope(narrative: &str, open: &str, close: &str) -> bool {
         .is_some_and(|body| !body.contains(close))
 }
 
-fn canonical_attributed_envelope(narrative: &str, open: &str, close: &str) -> bool {
-    let Some(after_open) = narrative.strip_prefix(open) else {
-        return false;
-    };
-    let Some((attributes, body_and_close)) = after_open.split_once('>') else {
-        return false;
-    };
-    canonical_attributes(attributes)
-        && body_and_close
-            .strip_suffix(close)
-            .is_some_and(|body| !body.contains(close))
+fn attributed_body_attributes<'a>(after_open: &'a str, close: &str) -> Option<&'a str> {
+    let (attrs, body_and_close) = after_open.split_once('>')?;
+    let body = body_and_close.strip_suffix(close)?;
+    (!body.contains(close)).then_some(attrs)
 }
 
-fn canonical_attributes(mut attributes: &str) -> bool {
+fn canonical_attributes(mut attributes: &str, registered_names: &[&str]) -> bool {
     let mut count = 0;
     while !attributes.is_empty() {
         let Some(equals) = attributes.find("=\"") else {
             return false;
         };
         let name = &attributes[..equals];
-        if name.is_empty()
-            || !name
-                .as_bytes()
-                .first()
-                .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':'))
-        {
+        if !registered_names.contains(&name) && !canonical_attribute_name(name) {
             return false;
         }
         let value_and_rest = &attributes[equals + 2..];
@@ -158,6 +144,15 @@ fn canonical_attributes(mut attributes: &str) -> bool {
         attributes = rest;
     }
     0 < count
+}
+
+fn canonical_attribute_name(name: &str) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':'))
 }
 
 fn canonical_attribute_entities(mut value: &str) -> bool {
