@@ -9,12 +9,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustix::io::Errno;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::runtime::Builder as RuntimeBuilder;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::broker::Broker;
 use super::{Credentials, lease, transport, validate_credentials};
@@ -56,7 +57,7 @@ pub fn run_sharing_worker() -> io::Result<()> {
     let result = rt.block_on(async {
         let listener = UnixListener::bind(&path)?;
         serve(
-            listener,
+            async || listener.accept().await.map(|(stream, _)| stream),
             credentials,
             policy,
             transport::Catalog::new(root, limits.stored_bytes),
@@ -117,8 +118,8 @@ async fn handshake(
     Ok((stream, request))
 }
 
-async fn serve(
-    listener: UnixListener,
+pub(super) async fn serve(
+    mut accept: impl AsyncFnMut() -> io::Result<UnixStream>,
     credentials: Arc<Credentials>,
     policy: blake3::Hash,
     catalog: Arc<transport::Catalog>,
@@ -143,6 +144,7 @@ async fn serve(
     ));
     let startup = sleep(lease::START);
     tokio::pin!(startup);
+    let mut retry_at = None;
     loop {
         tokio::select! {
             biased;
@@ -172,7 +174,7 @@ async fn serve(
                         if !full.contains(&id) || jobs.len() >= 64 { continue; }
                         let Some(owner) = active.get(&id) else { continue; };
                         let mut revoked = owner.subscribe();
-                        let fleet = ready.borrow().clone();
+                        let fleet = ready.clone();
                         let broker = broker.clone();
                         jobs.spawn(async move {
                             tokio::select! {
@@ -208,8 +210,23 @@ async fn serve(
                     }
                 }
             }
-            incoming = listener.accept(), if pending.len() < 32 => {
-                let (stream, _) = incoming?;
+            incoming = async {
+                if let Some(deadline) = retry_at {
+                    sleep_until(deadline).await;
+                }
+                accept().await
+            }, if pending.len() < 32 => {
+                // Descriptor pressure must not tear down existing streams
+                // or delay lease revocation. Only pause new accepts.
+                let stream = match incoming {
+                    Ok(stream) => stream,
+                    Err(e) if matches!(Errno::from_io_error(&e), Some(Errno::MFILE | Errno::NFILE)) => {
+                        retry_at = Some(Instant::now() + Duration::from_millis(100));
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                retry_at = None;
                 pending.spawn(timeout(Duration::from_secs(2), handshake(stream, policy)));
             }
         }

@@ -748,3 +748,78 @@ async fn legacy_worker(replaced: bool) -> io::Result<()> {
     })
     .await?
 }
+
+#[tokio::test]
+async fn sharing_accept_pressure_preserves_lease_and_listener() -> io::Result<()> {
+    use rustix::io::Errno;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+    use tokio::time::{Instant, timeout};
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    certify(root, SecretKey::from_bytes(&[1; 32]).public(), "host")?;
+    install(&root.join("id"), &"01".repeat(32))?;
+    install(&root.join("group"), &"42".repeat(32))?;
+    let (send, mut incoming) = tokio::sync::mpsc::channel(2);
+    let policy = blake3::hash(b"policy");
+    let worker = worker::serve(
+        async || incoming.recv().await.expect("incoming"),
+        plan(root, 1)?.credentials.into(),
+        policy,
+        transport::Catalog::new(
+            root.to_owned(),
+            tau_proto::BlobLimits::default().stored_bytes,
+        ),
+    );
+    let request = async |op, key: [u8; 32]| {
+        let (mut client, stream) = UnixStream::pair()?;
+        send.try_send(Ok(stream)).expect("inject accept result");
+        client.write_all(lease::VERSION).await?;
+        client.write_u8(op).await?;
+        client.write_all(&key).await?;
+        Ok::<_, io::Error>(client)
+    };
+    let client = async {
+        let mut lease = request(lease::Mode::Full as u8, *policy.as_bytes()).await?;
+        assert_eq!(lease.read_u8().await?, 0);
+        let mut id = [0; 32];
+        lease.read_exact(&mut id).await?;
+        let mut publisher = request(broker::LISTEN, id).await?;
+        let mut bearer = [0; 32];
+        publisher.read_exact(&mut bearer).await?;
+
+        let start = Instant::now();
+        send.try_send(Err(Errno::MFILE.into()))
+            .expect("inject accept result");
+        let mut attach = request(broker::ATTACH, id).await?;
+        attach.write_all(&bearer).await?;
+        attach.read_exact(&mut [0; 32]).await?;
+        assert!(start.elapsed() >= Duration::from_millis(100));
+        tokio::time::pause();
+        send.try_send(Err(Errno::NFILE.into()))
+            .expect("inject accept result");
+        while send.capacity() < 2 {
+            tokio::task::yield_now().await;
+        }
+        drop(lease);
+        // Keep the clock frozen while driving real Unix I/O: shutdown
+        // must finish before the accept timer can fire.
+        let wall = std::time::Instant::now();
+        loop {
+            tokio::select! {
+                result = publisher.read_u8() => {
+                    result.expect_err("listener retired");
+                    break;
+                }
+                _ = tokio::task::yield_now() => assert!(wall.elapsed() < Duration::from_secs(5)),
+            }
+        }
+        Ok::<_, io::Error>(())
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::try_join!(worker, client)
+    })
+    .await??;
+    Ok(())
+}

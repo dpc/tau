@@ -395,6 +395,23 @@ impl Server {
             let _ = sockets::serve(self.broker, binding, method, rx, tx).await;
         } else {
             let Ok(_permit) = self.calls.try_acquire() else {
+                // Drain the fixed request through FIN before replying: an
+                // early STOP_SENDING can hide BUSY from the caller.
+                if matches!(method, LOCATE | GET) {
+                    let _ = timeout(AUTH, async {
+                        let Ok(body) = rx.read_to_end(65).await else {
+                            return;
+                        };
+                        if body.len() == 65
+                            && (body[0] == blobs::KIND
+                                || (method == LOCATE && body[0] == sockets::KIND))
+                            && tx.write_all(&[BUSY]).await.is_ok()
+                        {
+                            let _ = tx.finish();
+                        }
+                    })
+                    .await;
+                }
                 return;
             };
             let _ = timeout(super::TRANSFER, async {

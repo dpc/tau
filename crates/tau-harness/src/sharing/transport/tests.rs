@@ -265,3 +265,142 @@ pub(super) async fn addresses(
     std::fs::write(root.join("bound"), []).expect("valid sharing fixture");
     peers
 }
+
+#[tokio::test]
+async fn sharing_saturated_short_calls_report_busy() {
+    let client = keys(1, 9, &[2]);
+    let server = keys(2, 9, &[1]);
+    let a = local(&client).await;
+    let b = local(&server).await;
+    let fleet = Arc::new(Fleet::new(a.clone(), client, std::iter::once(b.addr())));
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (_, descriptor) = crate::blob_store::put_fixture(
+        &mut BlobStore::new(temp.path()),
+        "owner",
+        "conn",
+        b"original",
+        1,
+    );
+    let catalog = Catalog::new(
+        temp.path().into(),
+        tau_proto::BlobLimits::default().stored_bytes,
+    );
+    let service = Server {
+        catalog: catalog.clone(),
+        broker: Default::default(),
+        calls: Arc::new(Semaphore::new(32)),
+        live: Live::new(32),
+    };
+    let responder = async {
+        let link = admit(b.accept().await.expect("peer"), server)
+            .await
+            .expect("authenticate");
+        // Reject one Locate. Let the next Locate through, then reject GET.
+        for saturated in [true, false, true] {
+            let (tx, rx) = link.connection.accept_bi().await.expect("stream");
+            let _permits = saturated.then(|| service.calls.try_acquire_many(32).expect("saturate"));
+            service
+                .clone()
+                .dispatch(link.binding, link.live.clone(), rx, tx)
+                .await;
+        }
+        link
+    };
+    let caller = async {
+        assert_eq!(
+            catalog
+                .clone()
+                .fetch(fleet.clone(), descriptor.key.clone())
+                .await,
+            Err(FetchError::LookupBusy)
+        );
+        assert_eq!(
+            catalog.fetch(fleet, descriptor.key).await,
+            Err(FetchError::TransferBusy)
+        );
+    };
+    timeout(AUTH, async { tokio::join!(responder, caller) })
+        .await
+        .expect("RPC timeout");
+    tokio::join!(a.close(), b.close());
+}
+
+#[tokio::test]
+async fn sharing_attach_waits_only_after_local_miss() -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+
+    use crate::sharing::broker::{ATTACH, LISTEN, SETUP};
+
+    let client = keys(1, 9, &[2]);
+    let server = keys(2, 9, &[1]);
+    let a = local(&client).await;
+    let b = local(&server).await;
+    let temp = tempfile::tempdir()?;
+    let catalog = Catalog::new(
+        temp.path().into(),
+        tau_proto::BlobLimits::default().stored_bytes,
+    );
+    let publisher = Arc::new(Broker::default());
+    let service = tokio::spawn(accept(b.clone(), server, catalog, publisher.clone()));
+    let (network, ready) = watch::channel(None);
+    let job = |broker: Arc<Broker>, op| {
+        let (client, stream) = UnixStream::pair().expect("IPC pair");
+        let ready = ready.clone();
+        let task = tokio::spawn(async move { broker.job(stream, [1; 32], op, ready).await });
+        (client, task)
+    };
+    let (mut listen, _listener) = job(publisher.clone(), LISTEN);
+    let mut bearer = [0; 32];
+    listen.read_exact(&mut bearer).await?;
+    let (mut near, local_job) = job(publisher, ATTACH);
+    near.write_all(&bearer).await?;
+    timeout(AUTH, near.read_exact(&mut [0; 32])).await??;
+    drop(near);
+    local_job.await.expect("local attach")?;
+
+    let broker = Broker::default();
+    let pending = async || {
+        let (mut client, stream) = UnixStream::pair().expect("IPC pair");
+        client.write_all(&bearer).await.expect("write bearer");
+        stream.readable().await.expect("readable bearer");
+        let mut job = Box::pin(broker.job(stream, [2; 32], ATTACH, ready.clone()));
+        // Drive the already-readable request to the readiness wait.
+        tokio::select! {
+            biased;
+            result = &mut job => panic!("early response: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        (client, job)
+    };
+    let (cancelled, job) = pending().await;
+    drop(cancelled);
+    timeout(AUTH, job).await??;
+
+    tokio::time::pause();
+    let (_idle, job) = pending().await;
+    assert_eq!(
+        timeout(SETUP + Duration::from_secs(1), job)
+            .await
+            .expect("setup must terminate")
+            .expect_err("setup deadline")
+            .kind(),
+        std::io::ErrorKind::TimedOut
+    );
+    tokio::time::resume();
+
+    let (mut remote, job) = pending().await;
+    network.send_replace(Some(Arc::new(Fleet::new(
+        a.clone(),
+        client,
+        std::iter::once(b.addr()),
+    ))));
+    let receive = async move {
+        remote.read_exact(&mut [0; 32]).await?;
+        Ok::<_, std::io::Error>(())
+    };
+    timeout(SETUP, async { tokio::try_join!(job, receive) }).await??;
+    service.abort();
+    tokio::join!(a.close(), b.close());
+    Ok(())
+}

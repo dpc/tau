@@ -98,6 +98,7 @@ tau-ext-utils.workspace = true
 tau-harness-tools = { package = "dpc-tau-harness-tools", path = "../tau-harness-tools" }
 tau-provider-codex = { workspace = true, features = ["test-support"] }
 tau-provider-responses.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 tungstenite.workspace = true
 

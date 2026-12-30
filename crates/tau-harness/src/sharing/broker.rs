@@ -126,7 +126,7 @@ impl Broker {
     async fn resolve(
         &self,
         token: Id,
-        fleet: Option<Arc<Fleet>>,
+        mut ready: watch::Receiver<Option<Arc<Fleet>>>,
     ) -> io::Result<(Route, Option<Control>)> {
         let local = self
             .publishers
@@ -137,7 +137,12 @@ impl Broker {
         if let Some(p) = local {
             return Ok((Route::Local(p), None));
         }
-        let fleet = fleet.ok_or_else(|| io::Error::other("offline"))?;
+        let fleet = ready
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| io::Error::other("offline"))?
+            .clone()
+            .expect("ready fleet");
         fleet
             .attach(token)
             .await
@@ -150,7 +155,7 @@ impl Broker {
         mut stream: UnixStream,
         owner: Id,
         op: u8,
-        fleet: Option<Arc<Fleet>>,
+        ready: watch::Receiver<Option<Arc<Fleet>>>,
     ) -> io::Result<()> {
         if op == LISTEN {
             return self.listen(stream, owner).await;
@@ -166,7 +171,7 @@ impl Broker {
             ATTACH => {
                 let (route, control) = tokio::select! {
                     _=stream.read_u8()=>return Ok(()),
-                    result=timeout(SETUP,self.resolve(id,fleet))=>result??,
+                    result=timeout(SETUP,self.resolve(id,ready))=>result??,
                 };
                 let (handle, _guard) = self.attach(Scope::Lease(owner), route.clone());
                 stream.write_all(&handle).await?;
