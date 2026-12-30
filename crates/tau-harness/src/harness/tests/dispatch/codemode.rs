@@ -751,21 +751,19 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
         };
         assert!(
             group.contains("await asyncio.gather(")
-                && group.contains(&format!("{shell_alias}({command_arg}=")),
+                && group.contains(&format!("import_tool(\"functions\", \"{shell_alias}\")"))
+                && group.contains(&format!("run({command_arg}=")),
             "{group}"
         );
         batch(&mut h, &prompt, &[("outer", "main", group)]);
         let batch_output = snippet_result(&mut h);
         let text = batch_output.as_text().expect("printed outcome");
         assert!(
-            text.lines()
-                .any(|line| line
-                    == "echo ok exit: 0 truncated: False valid UTF-8: True preview: out ok"),
+            text.lines().any(|line| line == "0 False True out ok"),
             "{text}"
         );
         assert!(
-            text.lines().any(|line| line.trim_end()
-                == "exit 7 exit: 7 truncated: False valid UTF-8: True preview:"),
+            text.lines().any(|line| line.trim_end() == "7 False True"),
             "{text}"
         );
         h.shutdown().expect("shutdown");
@@ -774,7 +772,13 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
 
 #[test]
 fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
-    for mode in [Codemode::Disabled, Codemode::Hybrid, Codemode::ExecOnly] {
+    for (mode, parallel) in [
+        (Codemode::Disabled, true),
+        (Codemode::Disabled, false),
+        (Codemode::Hybrid, true),
+        (Codemode::ExecOnly, true),
+        (Codemode::ExecOnly, false),
+    ] {
         let state = TempDir::new().expect("test state");
         let mut h = quiet_provider_harness(state.path()).expect("harness");
         if mode != Codemode::Disabled {
@@ -782,6 +786,7 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
         }
         for model in h.provider_runtime.model_info.values_mut() {
             model.supported_tool_types.push(tau_proto::ToolType::Custom);
+            model.supports_parallel_tool_calls = parallel;
         }
         connect_ready_configured_extension(
             &mut h,
@@ -835,39 +840,30 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
         );
         let direct = mode != Codemode::ExecOnly;
         let hybrid = mode == Codemode::Hybrid;
-        for (tool, guidance) in [
-            ("wait", "selector-free `wait`"),
-            ("cancel", "Use the `cancel` tool"),
-            ("skill", "Use the `skill` tool"),
-        ] {
-            let available = tool == "wait" || direct;
+        for (tool, available) in [("wait", true), ("cancel", direct), ("skill", direct)] {
             assert_eq!(
                 prompt.tools.iter().any(|spec| spec.name.as_str() == tool),
                 available,
                 "{mode:?}: {tool} grant"
             );
-            assert_eq!(
-                instructions.contains(guidance),
-                available,
-                "{mode:?}: {guidance}"
-            );
         }
+        assert_eq!(instructions.contains("Use the `skill` tool"), direct);
+        assert!(!instructions.contains("For child replies"));
         assert_eq!(
             instructions.contains("### Python functions inside `exec`"),
             mode != Codemode::Disabled
         );
+        assert_eq!(instructions.matches("Use native `wait`").count(), 1);
         assert_eq!(
-            instructions.contains("Call the native `wait` tool directly"),
-            !direct
-        );
-        assert_eq!(
-            instructions.contains("in your final answer are plain text and do not run tools"),
+            instructions.contains("tool syntax in a final answer is plain text"),
             !direct
         );
         assert_eq!(
             instructions.contains("ready independent calls in the same response"),
-            direct
+            direct && parallel
         );
+        assert_eq!(instructions.contains("at most one tool call"), !parallel);
+
         assert_eq!(
             instructions.contains("For tools used directly outside `exec`"),
             hybrid

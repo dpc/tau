@@ -1,9 +1,7 @@
 ---
 name: tau-agent-tracing
 description: >
-  Use this skill when tracing or auditing Tau agent execution, including provider
-  and cache cost, tool/background/wait latency, outer turns, compaction, delegated
-  workflows, or performance regressions from durable agent journals.
+  Audit durable Tau agent journals: provider and cache cost, tool/background/wait latency, outer turns, compaction, delegation, and regressions.
 user-invocable: true
 advertise: true
 ---

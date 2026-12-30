@@ -1,6 +1,7 @@
 ---
 name: tau-papercut-triage
-description: Use for Tau repository papercut triage and its Clank follow-up workflow.
+description: >
+  Triage Tau papercuts and track follow-ups in Clank.
 ---
 
 # Triage papercuts in the Tau repository

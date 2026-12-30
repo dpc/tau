@@ -1,6 +1,7 @@
 ---
 name: tau-agent-performance
-description: Generate routine trailing-two-week provider/model latency and output-throughput CSV and SVG charts from content-free durable agent traces.
+description: >
+  Chart two-week provider/model latency and throughput from content-free durable traces (CSV and SVG).
 ---
 
 # Routine agent performance charts

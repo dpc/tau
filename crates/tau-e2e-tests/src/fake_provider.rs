@@ -41,9 +41,9 @@ const WORKING_FINAL_STATUS_REMINDER: &str = "Your status is still working. Repor
 const ATTENTION_GUIDANCE: &str = "### Requesting user attention\n\n\
     When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.";
 const STATUS_GUIDANCE: &str = "### Reporting work status\n\n\
-    For substantive work, report `working` once at the start. Use a commentary trailer. Skip the start report for very short tasks.\n\n\
+    Start substantive work with `working` once. Use a commentary trailer. Skip for very short tasks.\n\n\
     `tau-status: <state> - <description>`\n\n\
-    Report `done` only when the requested work is complete. In between, report only meaningful changes, such as `waiting` (you expect an event), `blocked` (you need external help), or returning to `working`. If you are still `working` and need to yield, report the actual transition to `waiting`, `blocked`, or `done` first. If you are not `working` and a routine update needs neither a reply nor a status change, end the turn without text or a status trailer. Keep descriptions short and understandable on their own. End each trailer line immediately after the last visible character.";
+    Report only meaningful changes: `waiting` for an event, `blocked` for help, `working` when resuming, `done` only when work is complete. Before yielding from `working`, report the actual transition. Otherwise, for updates needing no reply or change, end silently. Use short standalone descriptions and no trailing whitespace.";
 const STATUS_TASK: &str = "Exercise current status policy";
 const INVALID_WORKING_TRAILER: &str = "tau-status: working - bad\u{7}label";
 const WORKING_PROSE: &str = "Starting the status policy exercise.";
@@ -5078,11 +5078,10 @@ fn agent_watch_parameters() -> serde_json::Value {
                 "type": "string",
                 "maxLength": tau_proto::AGENT_ID_MAX_LEN + 1,
                 "pattern": "^@?[A-Za-z0-9_-]{1,64}$",
-                "description": "Bare agent ID or @agent to watch or stop watching. The ID itself must contain only ASCII letters, digits, `_`, or `-`."
+                "description": "Bare ID or @agent."
             },
             "enable": {
-                "type": "boolean",
-                "description": "True to enable watching, false to disable it."
+                "type": "boolean"
             }
         },
         "required": ["agent_id", "enable"],

@@ -2985,6 +2985,7 @@ impl Harness {
                     capabilities.tools.exec_attention |= spec.name.as_str() == "request_attention"
                         && self.has_internal_capability("request_attention");
                     capabilities.tools.exec_cancel |= spec.name.as_str() == "cancel";
+                    capabilities.tools.exec_agent_start |= spec.name.as_str() == "agent_start";
                     capabilities.tools.exec_dir_lock |=
                         spec.tags.iter().any(|tag| tag.as_str() == "shell:lock");
                     if projection.output == OutputMode::Shell

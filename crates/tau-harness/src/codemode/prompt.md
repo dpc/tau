@@ -1,29 +1,25 @@
 {{#if capabilities.tools.exec_only}}
-Call catalog functions as Python inside `exec`. XML and tool syntax in your final answer are plain text and do not run tools.
-{{#if (tool_available capabilities.tools "wait")}}
-Call the native `wait` tool directly to join outer background calls or wait for activating input.
+Call catalog functions as Python inside `exec`; tool syntax in a final answer is plain text.
 {{/if}}
+`exec` runs restricted Python. Use catalog tools for external I/O, not `open`, `os`, or `subprocess`. {{#if capabilities.tools.exec_bare_tools}}Bare aliases: {{#each capabilities.tools.exec_bare_tools}}`{{this}}`{{#unless @last}}, {{/unless}}{{/each}}. {{/if}}Bind `f = tools.NAME` or use `f = import_tool("functions", name)` for dynamic names, Python keywords or leading `_`. Binding does not call the tool; `signature(f)` shows its catalog line. Call `f(keyword=value)` to start work; invalid calls raise. Await the future for a result or `ToolError` (`.message`, `.details`, `.cancelled`).
 
-{{/if}}
-`exec` runs restricted Python: use the catalog below for file, process, and other external I/O rather than Python's `open`, `os`, or `subprocess`. Call `r = await tools.NAME(keyword=value)` using the exact catalog name. {{#if capabilities.tools.exec_bare_tools}}Bare aliases: {{#each capabilities.tools.exec_bare_tools}}`{{this}}`{{#unless @last}}, {{/unless}}{{/each}}. {{/if}}For a dynamic name, Python keyword, or leading `_`, bind with `f = import_tool("functions", name)` and call `r = await f(keyword=value)`. Both `import_tool` and `f = tools.NAME` bind without calling; `signature(f)` shows its catalog line. Calls start immediately and return futures. Await a future to get a tool value (see `->` in the catalog) or a `ToolError` value with `.message`, `.details`, and `.cancelled`. Invalid calls raise.
-
-Start independent calls together. For multi-step work, gather by item, not by stage: put the chain of dependent awaits inside one `async def work(x)` so fast items advance immediately. With `import asyncio`, use `results = await asyncio.gather(*[work(x) for x in items])` or `results = await asyncio.gather(tools.A(...), tools.B(...))`. Results follow input order. To act on the first completion, create tasks with `asyncio.create_task(...)` and use `done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)`. Use a shared task if multiple coroutines need to await the same tool call concurrently.{{#if capabilities.tools.exec_shell}} Use separate `{{capabilities.tools.exec_shell}}` calls, not `;` or `&&`.{{/if}}
+Start independent calls together. For dependent chains, put each item’s chain in `async def work(x)`, then `await asyncio.gather(*(work(x) for x in items))` with `import asyncio`. Results follow input order. To react to the first completion, create tasks and use `asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)`. Share a task when multiple coroutines await one call.{{#if capabilities.tools.exec_shell}} Use separate `{{capabilities.tools.exec_shell}}` calls, not `;` or `&&`.{{/if}}
 
 Keep parallel read results in named variables. Print required instructions (e.g. scoped `AGENTS.md` and applicable skills) in snippets separate from bulk references, paging as needed. Filter bulk output to relevant fields (16 KiB display including errors; 1 MiB per tool).
-If \`Print truncated\` says the output was saved in \`_tau_last_print\`, inspect a slice in the same VM, e.g. \`print(_tau_last_print[-1000:])\`. The notice tells you if only a prefix was saved (up to 1 MiB). The next successful overflow save replaces it.
-`print_user(text)` sends intermediate Markdown; use `print` for your own output, then continue to a final reply.
-If Python computes the full answer, verify nested results (shell exit and truncation too), then put `finish(text)` last in its own foreground round to reply literally without inference. Reply normally if status or attention is due.
-Use either once per foreground snippet, no media, nonblank text ≤16 KiB. Both return None and publish only on success. `print_user` gives no receipt or echo. Save answers in VM globals for follow-up; restart before delivery preserves only receipt and ordinary output. Persist irreplaceable evidence; never repeat side effects for recovery.
+If print truncates, inspect reported overflow in `_tau_last_print` on the same VM. It can be a prefix (up to 1 MiB); the next overflow save replaces it.
+`print_user(text)` sends intermediate Markdown without receipt or echo; `print` is for your own output.
+For a complete computed reply, verify nested results (including shell exit and truncation), then put `finish(text)` last in its own foreground round. It replies literally. Reply normally if status or attention is due.
+Use one delivery helper once per foreground snippet, no media, nonblank text ≤16 KiB. Both return None and publish only on success. Save answers in globals for follow-up; restart before delivery preserves only receipt and ordinary output. Persist irreplaceable evidence; never repeat side effects for recovery.
 
-Snippets on the same named VM run in order and share globals. Save a tool future to await it in a later snippet on that VM. A snippet can end or be interrupted while its tools keep running. `pending_calls()` lists the VM's live calls and unread completions as tool futures, including calls whose references you lost. Await a tool future again to reuse its resolved value; tasks belong to the snippet that scheduled them. Unread results have retention limits, and Tau may reset an idle VM under pressure.
+Snippets on one named VM run in order and share globals. Save futures to await or re-await there; tools can outlive interrupted or finished snippets, but tasks belong to their snippet. `pending_calls()` recovers futures for live calls and unread completions. Results have retention limits; idle VMs can reset under pressure.
 
-In this VM, `recall(id)` returns a recent completed result or ToolError without awaiting. Check before repeating side effects.
+`recall(id)` returns a recent result or ToolError in this VM without awaiting. Check before repeating side effects.
 
 For progress, launch without awaiting (`f = tools.NAME(...)`), then read `event["update"]` in `async for event in updates(f):`. Updates are best effort (`{"omitted": True}` for gaps); UI-only reports stay out of Python. Use `r = await f` for the final result.{{#if capabilities.tools.exec_shell}} Shell updates can miss the tail: check final `r["stdout"]`. In update `text`, ordinary `out ` and `err ` records start with a newline rather than ending with one; `no_nl` marks fragments.{{/if}}
 
-To alert the model while Python keeps running, set `monitor: true` on this `exec` call. In JSON pass `monitor`, `vm_id` and `wait_seconds` alongside `code`; in raw Python use first line `# tau: {"monitor":true,"vm_id":"watch","wait_seconds":120}`. Filter updates in Python and call `notify(text)` without awaiting it. `print` waits for snippet completion. Use a separate VM for concurrent reactions. You can monitor a saved live future on its original VM; missed updates are not replayed.
+For live alerts, set `monitor: true`, with `vm_id` and `wait_seconds` alongside `code` in JSON, or first line `# tau: {"monitor":true,"vm_id":"watch","wait_seconds":120}` in raw Python. Filter updates and call `notify(text)` without awaiting; `print` waits for completion. Use another VM to react concurrently. Monitoring a saved future on its VM does not replay missed updates.
 
-`notify` returns None on admission, not delivery. Alerts can batch (~10s plus tool buffering) or arrive with the final result. Use nonblank text up to 8 KiB each, 64 alerts and 64 KiB total per monitor. Monitor snippets are text-only: 8 KiB final capture; no media, `finish` or `print_user`.
+`notify` returns None on admission, not delivery. Alerts may batch (~10s plus buffering) or arrive with completion. Nonblank text: 8 KiB each, 64 alerts and 64 KiB per monitor. Monitors capture 8 KiB final text; no media, `finish` or `print_user`.
 {{#if capabilities.tools.exec_cancel}}
 
 To request cancellation of a nested call, `await tools.cancel(handle=f.handle)`, then `await f` for its final outcome.
@@ -34,38 +30,36 @@ For directory locks, save the `update` future in a VM global. Response barriers 
 {{/if}}
 {{#if capabilities.tools.print_image}}
 
-Call `image(key, *, mode="high", region=None)` (also `print_image(key, ...)`) with a PNG, JPEG, or WebP blob key. Use `mode="overview"` for a coarse view or `region={"x":0,"y":0,"width":512,"height":512}` to crop in oriented source pixels. The helper returns `None` and adds a numbered label to the printed text, or raises an exception. A successful snippet's completion includes up to four media items after the text, in call order, even in the background.
+Use `image(key, *, mode="high", region=None)` (alias `print_image(key, ...)`) for PNG, JPEG or WebP. Use `mode="overview"` for coarse inspection or `region={"x":0,"y":0,"width":512,"height":512}` to crop in oriented source pixels.
 {{/if}}
 {{#if capabilities.tools.audio}}
-Call `audio(key)` with an audio blob key (WAV, MP3, M4A, WebM or Ogg including Opus, 8 MiB maximum). The entire file including metadata goes to the provider. It returns `None` and adds a numbered label, or raises an exception. A successful snippet delivers up to four media items total, in call order, even in the background. Use a separate snippet for `finish` or `print_user`.
+Use `audio(key)` for WAV, MP3, M4A, WebM or Ogg including Opus (up to 8 MiB). The whole file including metadata goes to the provider.
+{{/if}}
+{{#if (or capabilities.tools.print_image capabilities.tools.audio)}}
+Media helpers return None and add a numbered label, or raise. Successful snippets deliver up to four media items after text, in order, including in background.
 {{/if}}
 {{#if capabilities.tools.exec_shell}}
 
-Shell: check `r["shell_process_facts"]["exit_code"]` (nonzero isn't ToolError), `truncated`, `valid_utf8`. `stdout` + `stderr` ≤1 MiB; `body` is a shorter ordered preview. `stream=False` skips updates only. Core-shell uses a terminal for stdout where available, for readable output; stdin is at EOF. For machine output, redirect stdout or use `| cat`. A pipeline can mask the upstream exit status.
+Shell: check `r["shell_process_facts"]["exit_code"]` (nonzero isn't ToolError), `truncated`, `valid_utf8`. `stdout` + `stderr` ≤1 MiB; `body` is a shorter ordered preview. `stream=False` skips updates only. Stdout may use a terminal; stdin is at EOF. Redirect stdout for machine output. Pipelines can mask upstream exit status.
 
 ```python
 import asyncio
-{{#unless capabilities.tools.exec_shell_bare}}
 run = import_tool("functions", "{{capabilities.tools.exec_shell}}")
-{{/unless}}
-cmds = ["echo ok", "exit 7"]
-results = await asyncio.gather(*[
-    {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}run{{/if}}({{capabilities.tools.exec_shell_command_arg}}=cmd, stream=False)
-    for cmd in cmds
-])
-for cmd, r in zip(cmds, results):
+results = await asyncio.gather(
+    run({{capabilities.tools.exec_shell_command_arg}}="echo ok", stream=False),
+    run({{capabilities.tools.exec_shell_command_arg}}="exit 7", stream=False),
+)
+for r in results:
     if isinstance(r, ToolError):
-        print(cmd, r.message)
+        print(r.message)
     else:
-        print(cmd, "exit:", r["shell_process_facts"]["exit_code"],
-              "truncated:", r["truncated"], "valid UTF-8:", r["valid_utf8"],
-              "preview:", r["body"][:1000])
+        print(r["shell_process_facts"]["exit_code"], r["truncated"], r["valid_utf8"], r["body"][:1000])
 ```
 {{/if}}
 
 ### Python functions inside `exec`
 
-Each line gives a callable signature. `->` shows the shape of the value returned by a successful `await`; `update:` shows the shape of `event["update"]` when present. `...` marks an omittable argument; `key?` marks an optional record field.
+Signatures: `->` successful result, `update:` payload of `event["update"]`, `...` omittable argument, `key?` optional field.
 ```
 {{{capabilities.tools.exec_catalog}}}
 ```

@@ -184,7 +184,7 @@ fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
             grant_exec
         );
         assert_eq!(
-            prompt.system_prompt.contains("selector-free `wait`"),
+            prompt.system_prompt.contains("Use native `wait`"),
             grant_wait
         );
         assert!(!prompt.system_prompt.contains("Prefer `exec`"));
@@ -297,13 +297,13 @@ fn exclusive_exec_terminal_carries_invocation_display() {
 }
 
 #[test]
-fn child_reply_wait_guidance_routes_native_wait_without_a_python_grant() {
+fn input_wait_routes_natively_without_a_python_grant() {
     for exclusive in [false, true] {
-        check_child_reply_wait(exclusive);
+        check_native_input_wait(exclusive);
     }
 }
 
-fn check_child_reply_wait(exclusive: bool) {
+fn check_native_input_wait(exclusive: bool) {
     let state = TempDir::new().expect("test state");
     let mut h = quiet_provider_harness(state.path()).expect("harness");
     if exclusive {
@@ -323,11 +323,8 @@ fn check_child_reply_wait(exclusive: bool) {
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("wait for input".into()))
         .expect("dispatch");
     let prompt = read_nth_prompt_created(&h, 0);
-    assert!(
-        prompt
-            .system_prompt
-            .contains("For child replies, use native `wait` with `timeout_minutes: 1`")
-    );
+    assert!(prompt.system_prompt.contains("Use native `wait`"));
+    assert!(!prompt.system_prompt.contains("For child replies"));
     h.handle_provider_response_finished(provider_input_wait_response(&prompt, "native-wait", 1))
         .expect("route wait");
     let deadline = h.next_input_wait_deadline().expect("native wait deadline");

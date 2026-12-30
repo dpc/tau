@@ -2,7 +2,7 @@
 
 /// Render the fixture's sole built-in advertisement, not a second task turn.
 pub(super) fn expected_message() -> String {
-    let content = "Use when explaining the Tau coding agent, including its built-in self-knowledge, configuration, debugging, source code, community, or where to find Tau help.";
+    let content = "Tau coding agent help: self-knowledge, configuration, debugging, source code, and community.";
     let item = tau_proto::DiscoveryContextItem {
         applies_to: None,
         authority: tau_proto::ContextAuthority::System,

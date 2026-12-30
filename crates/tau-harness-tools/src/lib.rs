@@ -266,18 +266,18 @@ impl InternalToolHandler for BuiltinTools {
             "agent.work-status",
             tau_proto::PromptPriority::new(0),
              "### Reporting work status\n\n\
-             For substantive work, report `working` once at the start. \
+             Start substantive work with `working` once. \
              {{#if capabilities.tools.exec_status}}\
              If using `exec`, include \
              {{#if capabilities.tools.exec_scheme}}`(wait ((import-tool \"functions\" \"status\") 'state \"working\" 'description \"Reviewing the change\"))`\
              {{else}}`await tools.status(state='working', description='Reviewing the change')`{{/if}} \
              in your first snippet, adapting the description. Otherwise use a commentary trailer. \
              {{else}}Use a commentary trailer. {{/if}}\
-             Skip the start report for very short tasks.\n\n\
+             Skip for very short tasks.\n\n\
              `tau-status: <state> - <description>`\n\n\
-             Report `done` only when the requested work is complete. In between, report only meaningful changes, such as `waiting` (you expect an event), `blocked` (you need external help), or returning to `working`. \
+             Report only meaningful changes: `waiting` for an event, `blocked` for help, `working` when resuming, `done` only when work is complete. \
              {{#if capabilities.tools.exec_status}}When already calling `exec`, prefer its `status` tool to a separate status message. {{/if}}\
-             If you are still `working` and need to yield, report the actual transition to `waiting`, `blocked`, or `done` first. If you are not `working` and a routine update needs neither a reply nor a status change, end the turn without text or a status trailer. Keep descriptions short and understandable on their own. End each trailer line immediately after the last visible character.",
+             Before yielding from `working`, report the actual transition. Otherwise, for updates needing no reply or change, end silently. Use short standalone descriptions and no trailing whitespace.",
         ))
     }
 
@@ -2289,12 +2289,12 @@ fn agent_watch_tool_spec() -> ToolSpec {
         name: ToolName::new(AGENT_WATCH_TOOL_NAME),
         model_visible_name: None,
         description: Some(
-            "Enable or disable notifications for an agent's responses and important events."
+            "Toggle notifications for agent replies and key events."
                 .to_owned(),
         ),
         tool_type: ToolType::Function,
         parameters: Some(
-            serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string","maxLength": tau_proto::AGENT_ID_MAX_LEN + 1, "pattern": "^@?[A-Za-z0-9_-]{1,64}$", "description":"Bare agent ID or @agent to watch or stop watching. The ID itself must contain only ASCII letters, digits, `_`, or `-`."},"enable":{"type":"boolean","description":"True to enable watching, false to disable it."}},"required":["agent_id","enable"],"additionalProperties":false}),
+            serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string","maxLength": tau_proto::AGENT_ID_MAX_LEN + 1, "pattern": "^@?[A-Za-z0-9_-]{1,64}$", "description":"Bare ID or @agent."},"enable":{"type":"boolean"}},"required":["agent_id","enable"],"additionalProperties":false}),
         ),
         format: None,
         tags: Vec::new(),
@@ -2364,11 +2364,11 @@ fn cancel_tool_spec() -> ToolSpec {
         name: ToolName::new(CANCEL_TOOL_NAME),
         model_visible_name: None,
         description: Some(
-            "Set or replace the cancellation delay for an owned running tool. The harness requests cooperative cancellation when the delay expires; completion still depends on the tool. An effective request cannot be retracted.".to_owned(),
+            "Replace the delay before cooperative cancellation of your running call. Once requested, cancellation cannot be retracted. Await the outcome separately.".to_owned(),
         ),
         tool_type: ToolType::Function,
         parameters: Some(
-            serde_json::json!({"type":"object","properties":{"tool_call_id":{"type":"string","description":"Required tool_call_id to cancel."},"timeout":{"type":"integer","minimum":0,"maximum":31536000,"description":"Seconds from acceptance until cancellation is requested. Defaults to 0 (immediate). Replaces any pending delay."}},"required":["tool_call_id"],"additionalProperties":false}),
+            serde_json::json!({"type":"object","properties":{"tool_call_id":{"type":"string"},"timeout":{"type":"integer","minimum":0,"maximum":31536000,"description":"Seconds from acceptance; default 0 (now)."}},"required":["tool_call_id"],"additionalProperties":false}),
         ),
         format: None,
         tags: Vec::new(),
@@ -2386,40 +2386,27 @@ fn wait_tool_spec() -> ToolSpec {
         name: ToolName::new(WAIT_TOOL_NAME),
         model_visible_name: None,
         description: Some(
-            "Wait runs last. Batch calls with one selector-free wait to join all your outstanding \
-             calls, including same-turn calls, without first collecting IDs. This includes \
-             unconsumed completions but excludes calls already returned in foreground and waits. \
-             With no candidates or more than 64 it fails; split large sets with tool_call_ids. \
-             Multiple receipts are ordered by call ID. Alternatively wait for one call with \
-             tool_call_id, all listed calls with tool_call_ids, or activating input with \
-             timeout_minutes. Selectors are mutually exclusive. Plural waits accept 1–64 distinct \
-             nonempty IDs and settle only after every member terminates, returning receipts in \
-             request order. All completion receipts are successful synchronization results with \
-             outcome completed, error, or canceled; they never repeat target output. \
-             Output arrives separately in ordered tool-origin context. \
-             Input timeouts are positive \
-             minutes clamped to configured bounds (normally 1–1,440), and consume no input or \
-             completion. Activating input may interrupt any wait successfully without consuming \
-             a completion or reserved member. Already-queued eligible input is also actionable. \
-             complete_only defaults to false; while true, this wait suppresses nonterminal tool \
-             update wakeups owner-wide, including already-queued updates, but does not suppress \
-             capture or context. User input, messages, timers and normal terminal notifications \
-             keep their usual behavior. Completion notices do not consume receipts; interrupted \
-             plural waits restore only undelivered notices."
+            "Wait runs last. No selector: join all your outstanding calls, including \
+             same-turn calls and unread completions, excluding waits and foreground results. \
+             Requires 1–64 calls; split larger sets with tool_call_ids. Otherwise use one of \
+             tool_call_id, tool_call_ids (all must finish), or timeout_minutes (input, normally 1–1,440). \
+             Successful receipts report completed/error/canceled in call ID or list order. \
+             Tool output arrives separately in order. New or queued activating input \
+             can end any wait successfully without consuming input or receipts. Completion \
+             notices don't consume receipts; interrupted waits restore only undelivered notices."
                 .to_owned(),
         ),
         tool_type: ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
             "properties": {
-                "tool_call_id": {"type": "string", "description": "Wait for this agent's specific background call."},
+                "tool_call_id": {"type": "string", "description": "Your background call ID."},
                 "tool_call_ids": {
                     "type": "array", "minItems": 1, "maxItems": tau_proto::MAX_WAIT_ALL_MEMBERS,
-                    "uniqueItems": true, "items": {"type": "string", "minLength": 1},
-                    "description": "Wait transactionally for all listed calls in request order."
+                    "uniqueItems": true, "items": {"type": "string", "minLength": 1}
                 },
-                "timeout_minutes": {"type": "integer", "minimum": 1, "description": "Wait for activating input up to this many minutes, clamped to configured bounds."},
-                "complete_only": {"type": "boolean", "default": false, "description": "Suppress only nonterminal tool-update wakeups while this wait is active; valid in every wait mode."}
+                "timeout_minutes": {"type": "integer", "minimum": 1, "description": "Clamped to configured bounds."},
+                "complete_only": {"type": "boolean", "default": false, "description": "Suppress all your nonterminal tool-update wakeups, including queued updates. Capture, context and other wakeups continue. Works with any selector."}
             },
             "additionalProperties": false
         })),

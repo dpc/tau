@@ -1,10 +1,8 @@
 ---
 name: tau-architecture
 description: >
-  Use this skill before substantial Tau design or architecture changes,
-  especially changes that affect multiple crates, harness/session semantics,
-  extension boundaries, protocol behavior, tool routing, or other cross-cutting
-  interactions.
+  Read before substantial Tau design or architecture changes: crates,
+  harness/session semantics, extension boundaries, protocols, or tool routing.
 ---
 
 Everything in tau is designed with extreme care. The archicture is beauitiful

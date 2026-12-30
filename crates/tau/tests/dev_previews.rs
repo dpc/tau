@@ -654,6 +654,8 @@ agents:
   role_groups:
     engineer:
       roles:
+        engineer:
+          enable_tools: [timer]
         engineer-junior:
           disable_tools: [status, agent_start, web_fetch]
           disable_tool_tags: ["shell:workdir"]
@@ -675,6 +677,7 @@ agents:
     let status_trailer = "`tau-status: <state> - <description>`";
     let capability_sections = [
         status_trailer,
+        "### `timer` instructions",
         "## Web tools",
         "## Available agent roles for `agent_start`",
         "### Shell workdirs",
@@ -711,7 +714,6 @@ agents:
             "{section:?} in:\n{restricted}"
         );
     }
-    assert!(restricted.contains("### `timer` instructions"));
     assert!(restricted.contains("# Configured prompt"));
 }
 

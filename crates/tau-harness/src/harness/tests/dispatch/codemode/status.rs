@@ -149,9 +149,9 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
             for guidance in [
                 "### Reporting work status",
                 "When already calling `exec`, prefer its `status` tool to a separate status message.",
-                "If you are still `working` and need to yield, report the actual transition",
-                "end the turn without text or a status trailer.",
-                "End each trailer line immediately after the last visible character.",
+                "Before yielding from `working`, report the actual transition.",
+                "for updates needing no reply or change, end silently.",
+                "no trailing whitespace.",
             ] {
                 assert_eq!(
                     prompt.system_prompt.contains(guidance),

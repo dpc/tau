@@ -667,15 +667,15 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         name: tau_proto::ToolName::new(EXPORT_TOOL_NAME),
         model_visible_name: None,
         description: Some(
-            "Export a local file or directory as a shared blob and return its bare 24-digit lowercase hex key."
+            "Share a local file or directory as a blob; returns its key."
                 .to_owned(),
         ),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Path to one local regular file or directory"},
-                "mime_type": {"type": "string", "description": "Optional declared file MIME hint; otherwise inferred from common extensions. Directory bundle MIME is fixed."}
+                "path": {"type": "string"},
+                "mime_type": {"type": "string", "description": "File hint; inferred from extension by default. Directory MIME is fixed."}
             },
             "required": ["path"],
             "additionalProperties": false
@@ -711,7 +711,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
                 "key": {
                     "type": "string",
                     "pattern": tau_proto::BLOB_ARGUMENT_PATTERN,
-                    "description": "24-lowercase-hex-digit blob key. Also accepts tau-blob:KEY or <tau-blob:KEY>."
+                    "description": "Blob key. Also accepts tau-blob:KEY or <tau-blob:KEY>."
                 }
             },
             "required": ["key"],
@@ -822,10 +822,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         provider_scope: None,
         name: tau_proto::ToolName::new(APPLY_PATCH_TOOL_NAME),
         model_visible_name: None,
-        description: Some(
-            "The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON."
-                .to_owned(),
-        ),
+        description: Some("Edit files with a raw patch, not JSON.".to_owned()),
         tool_type: tau_proto::ToolType::Custom,
         parameters: None,
         format: Some(tau_proto::ToolFormat::Grammar {
@@ -1064,15 +1061,11 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         provider_scope: None,
         name: tau_proto::ToolName::new(WORKDIR_TOOL_NAME),
         model_visible_name: None,
-        description: Some(
-            "Read or change your durable workdir. Omit `path` \
-             to read the current path."
-                .to_owned(),
-        ),
+        description: Some("Set the persistent workdir, or omit path to read it.".to_owned()),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
-            "properties": { "path": { "type": "string", "minLength": 1, "description": "Optional directory to persist as this instance's workdir" } },
+            "properties": { "path": { "type": "string", "minLength": 1 } },
             "additionalProperties": false
         })),
         format: None,
@@ -1166,33 +1159,27 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         name: tau_proto::ToolName::new(GPT_SHELL_TOOL_NAME),
         model_visible_name: Some(tau_proto::ToolName::new("exec_command")),
         description: Some(format!(
-            "Run a shell command. \
-             {dir_lock_guidance}\
-             The native `output` body is capped. \
-             If truncated, results are saved to a temporary file when possible. \
-             Output lines are prefixed with `out ` for stdout or `err ` for stderr; missing \
-             trailing newlines are marked with `(no_nl)`. Streamed source labels bounded \
-             line segments: `(no_nl)` means no source newline at that boundary, not process EOF; \
-             later same-pipe output can continue it across updates or intervening stderr/stdout. \
-             CRLF and CR endings use `(crlf)` and `(cr)`. Stdin is at EOF; stdout can be a 120×40 terminal, stderr is a separate pipe, and `TERM` defaults to `dumb`. \
-             Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors."
+            "Run a noninteractive shell command. {dir_lock_guidance}\
+             Output capped; see the saved file if available. `out `/`err ` mark streams, \
+             `(crlf)`/`(cr)` mark line endings. `(no_nl)` is a fragment, not EOF; the same \
+             stream can continue across updates or interleaving. Stdin is at EOF; stdout may \
+             use a 120×40 terminal. Stderr is a pipe; TERM defaults to dumb. Disable prompts, pagers and editors."
         )),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
             "properties": {
                 "cmd": {
-                    "type": "string",
-                    "description": "The shell command to execute"
+                    "type": "string"
                 },
                 "stream": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Stream command output updates (default: true). Set false for final output only; filter relevant output to reduce noise."
+                    "description": "False for final output only."
                 },
                 "workdir": {
                     "type": "string",
-                    "description": "Working directory for this invocation only. Relative paths resolve from this shell instance's remembered workdir, which is also the default."
+                    "description": "This call only; defaults and resolves relative to the instance workdir."
                 }
             },
             "required": ["cmd"],

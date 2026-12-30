@@ -1,6 +1,7 @@
 ---
 name: tau-e2e-testing-tmux
-description: Use Tau's dev tmux helper for manual agent-controlled end-to-end testing of the current checkout.
+description: >
+  Manually test the current Tau checkout end to end with dev tmux.
 ---
 
 # Tau end-to-end testing with tmux

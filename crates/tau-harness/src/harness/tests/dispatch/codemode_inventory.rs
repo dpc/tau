@@ -201,11 +201,8 @@ fn exec_inventory_matches_granted_direct_backings() {
                 .collect::<std::collections::BTreeSet<_>>(),
             BTreeSet::from(["agent_compact", "compact", "exec", "shutdown", "wait"])
         );
-        assert!(
-            prompt
-                .system_prompt
-                .contains("Call the native `wait` tool directly")
-        );
+        assert!(prompt.system_prompt.contains("Use native `wait`"));
+        assert_eq!(prompt.system_prompt.contains("For child replies"), main);
         let outer = tau_proto::ToolCallId::from("inventory");
         h.prompt_coordination
             .prompt_runtime
@@ -490,11 +487,11 @@ fn function_prompt_matches_mode_and_grants() {
                 python && (!denied.contains(&"shell") || !denied.contains(&"exec_command")),
             ),
             (
-                "shell(command=cmd, stream=False)",
+                r#"import_tool("functions", "shell")"#,
                 python && !denied.contains(&"shell"),
             ),
             (
-                "exec_command(cmd=cmd, stream=False)",
+                r#"import_tool("functions", "exec_command")"#,
                 python && denied.contains(&"shell") && !denied.contains(&"exec_command"),
             ),
             ("print_image", false),

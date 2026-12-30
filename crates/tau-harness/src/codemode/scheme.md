@@ -1,8 +1,5 @@
 {{#if capabilities.tools.exec_only}}
 Call catalog tools inside `exec`. Tool syntax in a final answer is plain text.
-{{#if (tool_available capabilities.tools "wait")}}
-Use native `wait` directly to join outer background calls or wait for activating input.
-{{/if}}
 {{else}}
 Prefer `exec` when combining tools and only the final result matters.
 {{/if}}

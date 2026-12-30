@@ -2385,23 +2385,23 @@ fn timer_tool_spec() -> ToolSpec {
         provider_scope: None,
         name: tau_proto::ToolName::new(TIMER_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Manage timer reminders. Schedule requires message and uses delay_seconds for a one-shot, interval_seconds for fixed recurrence, daily_time for a daily or weekly wall-clock schedule, or cron for a five-field crontab schedule. Cancel requires timer_id and reports whether it removed an active timer. List takes no other arguments. Timers wake the agent with internal prompts.".to_owned()),
+        description: Some("Wake with a reminder. Schedule: message plus one schedule type—delay_seconds and/or interval_seconds, daily_time (optional weekday), or cron. Cancel: timer_id only; returns whether removed. List: no other arguments.".to_owned()),
         tool_type: ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["schedule", "cancel", "list"]},
-                "timer_id": {"type": "string", "maxLength": MAX_TIMER_ID_BYTES, "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Path-safe id. Required for cancel; optional for schedule; not allowed for list."},
-                "delay_seconds": {"type": "integer", "minimum": MIN_DELAY_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Initial delay before the first relative firing. Required for a one-shot; defaults to interval_seconds for fixed recurrence."},
-                "interval_seconds": {"type": "integer", "minimum": MIN_INTERVAL_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Fixed recurrence, also used as the initial delay unless delay_seconds is provided."},
-                "daily_time": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "Daily wall-clock time in exact HH:MM format. Mutually exclusive with delay_seconds and interval_seconds."},
-                "cron": {"type": "string", "description": "Five crontab fields: minute hour day-of-month month day-of-week. Supports stars, lists, ascending ranges, and steps on stars and ranges. Example: '0 9,17 * * mon-fri'. Mutually exclusive with daily_time, weekday, and relative schedules."},
-                "weekday": {"type": "string", "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"], "description": "With daily_time, fire weekly on this weekday instead of every day."},
-                "utc": {"type": "boolean", "description": "With daily_time or cron, use UTC instead of the host local timezone."},
+                "timer_id": {"type": "string", "maxLength": MAX_TIMER_ID_BYTES, "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Optional on schedule."},
+                "delay_seconds": {"type": "integer", "minimum": MIN_DELAY_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "First delay; defaults to interval_seconds."},
+                "interval_seconds": {"type": "integer", "minimum": MIN_INTERVAL_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Fixed repeat period."},
+                "daily_time": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "Wall-clock time, HH:MM."},
+                "cron": {"type": "string", "description": "Five crontab fields (minute hour day-of-month month day-of-week). Stars, lists, ascending ranges, steps on stars/ranges. E.g. '0 9,17 * * mon-fri'."},
+                "weekday": {"type": "string", "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"], "description": "Repeat weekly instead of daily."},
+                "utc": {"type": "boolean", "description": "Wall-clock only; default is host local time."},
                 // Keep the byte limit in runtime validation: JSON Schema
                 // maxLength counts characters, and large values also produce
                 // grammar repetitions that llama.cpp refuses to parse.
-                "message": {"type": "string", "description": format!("Required reminder text for schedule; maximum {MAX_MESSAGE_BYTES} bytes.")}
+                "message": {"type": "string", "description": format!("Reminder text, up to {MAX_MESSAGE_BYTES} bytes.")}
             },
             "required": ["action"],
             "additionalProperties": false
@@ -2433,7 +2433,7 @@ fn papercut_tool_spec() -> ToolSpec {
                 "report": {
                     "type": "string",
                     "maxLength": MAX_PAPERCUT_REPORT_CHARS,
-                    "description": format!("Concise report text; required, non-empty, and at most {MAX_PAPERCUT_REPORT_CHARS} Unicode scalars or {MAX_PAPERCUT_REPORT_BYTES} bytes.")
+                    "description": format!("Nonblank; up to {MAX_PAPERCUT_REPORT_CHARS} Unicode scalars and {MAX_PAPERCUT_REPORT_BYTES} bytes.")
                 }
             },
             "required": ["report"],
@@ -2456,7 +2456,7 @@ fn read_image_tool_spec() -> ToolSpec {
         provider_scope: None,
         name: tau_proto::ToolName::new(READ_IMAGE_TOOL_NAME),
         model_visible_name: Some(tau_proto::ToolName::new("view_image")),
-        description: Some("Read one blob key for visual inspection. Result size is the delivered raster; source_size, when present, is the full EXIF-oriented source before cropping or resizing.".to_owned()),
+        description: Some("Inspect a PNG, JPEG, or WebP blob. size is delivered raster; source_size is the full EXIF-oriented source when reported.".to_owned()),
         tool_type: ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
@@ -2464,17 +2464,17 @@ fn read_image_tool_spec() -> ToolSpec {
                 "key": {
                     "type": "string",
                     "pattern": tau_proto::BLOB_ARGUMENT_PATTERN,
-                    "description": "24-lowercase-hex-digit blob key for one PNG, JPEG, or WebP image. Also accepts tau-blob:KEY or <tau-blob:KEY>."
+                    "description": "Blob key. Also accepts tau-blob:KEY or <tau-blob:KEY>."
                 },
                 "mode": {
                     "type": "string",
                     "enum": ["high", "overview"],
                     "default": "high",
-                    "description": "`high` (the default) preserves the high fidelity. `overview` for very coarse inspection."
+                    "description": "Use overview for coarse inspection."
                 },
                 "region": {
                     "type": "object",
-                    "description": "Optional crop in full-source pixels after EXIF orientation and before resizing. Uses a top-left origin and half-open extents.",
+                    "description": "Half-open crop in oriented source pixels, from top left, before resize.",
                     "properties": {
                         "x": {"type": "integer", "minimum": 0, "maximum": u32::MAX},
                         "y": {"type": "integer", "minimum": 0, "maximum": u32::MAX},

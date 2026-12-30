@@ -1,6 +1,6 @@
 ---
 name: tau-self-knowledge
-description: Use when explaining the Tau coding agent, including its built-in self-knowledge, configuration, debugging, source code, community, or where to find Tau help.
+description: "Tau coding agent help: self-knowledge, configuration, debugging, source code, and community."
 advertise: true
 ---
 

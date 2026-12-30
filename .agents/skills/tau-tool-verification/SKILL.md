@@ -1,9 +1,7 @@
 ---
 name: tau-tool-verification
 description: >
-  Use this skill when asked to verify Tau harness tools or tool output behavior,
-  especially read, edit, shell/exec_command, line-oriented output, truncation, metadata
-  headers, UTF-8 handling, diffs, timeouts, or skill/tool conformance.
+  Verify Tau tools: read, edit, shell/exec_command, outputs, metadata, truncation, UTF-8, diffs, timeouts, and skill/tool conformance.
 advertise: true
 ---
 

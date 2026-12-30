@@ -1,6 +1,7 @@
 ---
 name: tau-context-distributions
-description: Generate one zoomable combined role/model chart of content-free context, segment sizes and compactions; optional filters and date comparisons.
+description: >
+  Chart content-free context, segment sizes and compactions by role/model, with filters and date comparisons.
 ---
 
 # Context and compaction distributions

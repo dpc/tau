@@ -21,7 +21,7 @@ pub(super) fn registration() -> tau_proto::ToolRegistrationDeclared {
             provider_scope: None,
             name: tau_proto::ToolName::new(NAME),
             model_visible_name: None,
-            description: Some("Listen to an audio blob (WAV, MP3, M4A, WebM or Ogg including Opus, up to 8 MiB). The entire file including metadata goes to the provider. Pass the blob key, not a path.".into()),
+            description: Some("Listen by blob key: WAV, MP3, M4A, WebM or Ogg/Opus, up to 8 MiB. Sends the whole file and metadata to the provider.".into()),
             tool_type: tau_proto::ToolType::Function,
             parameters: Some(serde_json::json!({
                 "type":"object", "properties":{"key":{"type":"string","pattern":tau_proto::BLOB_ARGUMENT_PATTERN}},

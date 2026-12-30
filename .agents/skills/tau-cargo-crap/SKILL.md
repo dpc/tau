@@ -1,9 +1,7 @@
 ---
 name: tau-cargo-crap
 description: >
-  Use this skill when selfci, Nix CI, coverage, cargo-crap, CRAP-score,
-  crapAbsolute, or crapReport checks fail in Tau, or before changing the
-  cargo-crap gates, thresholds, or flagged complex code.
+  Diagnose Tau selfci/Nix CI coverage and cargo-crap failures (CRAP-score, crapAbsolute, crapReport); change gates, thresholds, or flagged code.
 user-invocable: true
 advertise: true
 ---

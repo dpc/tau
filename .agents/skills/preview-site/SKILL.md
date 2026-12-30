@@ -1,9 +1,7 @@
 ---
 name: preview-site
 description: >
-  Use this skill when changing or reviewing Tau's static site under site/ and
-  needing visual verification of layout, spacing, colors, alignment, desktop
-  rendering, mobile rendering, or screenshot-based regressions.
+  Visually verify Tau site/ changes: desktop and mobile layout, spacing, colors, alignment, and screenshots.
 user-invocable: true
 ---
 
