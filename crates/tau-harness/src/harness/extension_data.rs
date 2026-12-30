@@ -6,7 +6,7 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::{fs as path_std_fs, io as path_std_io, path as path_std_path, time as path_std_time};
+use std::{fs as path_std_fs, io as path_std_io, path as path_std_path};
 
 pub(super) use tau_config::secret_sources::MAX_SECRET_DATA_FILE_BYTES;
 
@@ -268,23 +268,21 @@ fn list_extension_data_entries_with_limit(
         if file_type.is_symlink() || (!file_type.is_file() && !file_type.is_dir()) {
             continue;
         }
-        let metadata = entry.metadata().map_err(|error| {
-            ExtensionDataError::io(
-                format!("failed to stat `{}`", entry.path().display()),
-                error,
+        let path = entry.path();
+        let rel = path.strip_prefix(root).map_err(|error| {
+            ExtensionDataError::new(
+                tau_proto::ExtensionDataErrorKind::Io,
+                format!("failed to relativize listed entry: {error}"),
             )
         })?;
-        let rel = entry
-            .path()
-            .strip_prefix(root)
-            .map_err(|error| {
-                ExtensionDataError::new(
-                    tau_proto::ExtensionDataErrorKind::Io,
-                    format!("failed to relativize listed entry: {error}"),
-                )
-            })?
-            .to_string_lossy()
-            .into_owned();
+        // An imported non-UTF-8 name is not addressable through the RPC.
+        // Lossy conversion could instead point at a different file.
+        let Some(rel) = rel.to_str() else {
+            continue;
+        };
+        let metadata = entry.metadata().map_err(|error| {
+            ExtensionDataError::io(format!("failed to stat `{}`", path.display()), error)
+        })?;
         out.push(tau_proto::ExtensionDataEntry {
             path: tau_proto::ExtensionDataPath::new(rel),
             is_dir: metadata.is_dir(),
@@ -406,17 +404,31 @@ fn finish_secret_mutation_with<T>(
     }
 }
 
-fn extension_data_temp_path(path: &Path) -> std::path::PathBuf {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("file");
-    let nonce = path_std_time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    parent.join(format!(".{name}.tmp-{}-{nonce}", std::process::id()))
+fn open_extension_data_staging_file(
+    destination: &Path,
+    mut next_nonce: impl FnMut() -> u64,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+    for _ in 0..16 {
+        // Keep the temporary leaf independent of the destination's length.
+        let leaf = format!(".tau-extension-data-{:016x}.tmp", next_nonce());
+        if destination
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(&leaf))
+        {
+            continue;
+        }
+        let staging = parent.join(leaf);
+        match open_private_create_new(&staging) {
+            Ok(file) => return Ok((staging, file)),
+            Err(error) if error.kind() == path_std_io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(path_std_io::Error::other(
+        "could not allocate an extension data staging file",
+    ))
 }
 
 pub(super) fn create_extension_data_file(
@@ -426,19 +438,22 @@ pub(super) fn create_extension_data_file(
     if let Some(parent) = path.parent() {
         create_private_dir_all(parent)?;
     }
-    let tmp = extension_data_temp_path(path);
+    let (tmp, file) = open_extension_data_staging_file(path, rand::random)?;
+    let mut staged = true;
     let mut linked = false;
     let result = (|| {
-        let file = open_private_create_new(&tmp)?;
         write_file_sync(file, contents)?;
         std::fs::hard_link(&tmp, path)?;
         linked = true;
         std::fs::remove_file(&tmp)?;
+        staged = false;
         sync_parent_dir(path)?;
         Ok(())
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        if staged {
+            let _ = std::fs::remove_file(&tmp);
+        }
         if linked {
             let _ = std::fs::remove_file(path);
             let _ = sync_parent_dir(path);
@@ -492,18 +507,12 @@ pub(super) fn atomic_replace_extension_data_file(
     if let Some(parent) = path.parent() {
         create_private_dir_all(parent)?;
     }
-    let tmp = extension_data_temp_path(path);
-    let result = (|| {
-        let file = open_private_create_new(&tmp)?;
-        write_file_sync(file, contents)?;
-        std::fs::rename(&tmp, path)?;
-        sync_parent_dir(path)?;
-        Ok(())
-    })();
-    if result.is_err() {
+    let (tmp, file) = open_extension_data_staging_file(path, rand::random)?;
+    if let Err(error) = write_file_sync(file, contents).and_then(|()| std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
+        return Err(error);
     }
-    result
+    sync_parent_dir(path)
 }
 
 pub(super) fn rename_extension_data_file(from: &Path, to: &Path) -> Result<(), std::io::Error> {
@@ -978,7 +987,21 @@ pub(super) fn run_extension_data_rename_file(
     from: String,
     to: String,
 ) -> Result<tau_proto::ExtensionDataValue, ExtensionDataError> {
-    run_extension_data_rename_file_with(root, from, to, rename_extension_data_file_noreplace)
+    run_extension_data_rename_file_before(root, from, to, |_| {})
+}
+
+/// Runs a non-Secret rename with a callback after validation but before
+/// publication.
+pub(super) fn run_extension_data_rename_file_before(
+    root: &Path,
+    from: String,
+    to: String,
+    before_rename: impl FnOnce(&Path),
+) -> Result<tau_proto::ExtensionDataValue, ExtensionDataError> {
+    run_extension_data_rename_file_with(root, from, to, |from, to| {
+        before_rename(to);
+        rename_extension_data_file_noreplace(from, to)
+    })
 }
 
 /// Read only the standard reporter file while holding the User-scope append

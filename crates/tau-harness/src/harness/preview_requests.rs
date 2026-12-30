@@ -625,21 +625,6 @@ impl Harness {
         }
         Ok(agents)
     }
-    fn send_extension_data_result(
-        &mut self,
-        connection_id: &tau_proto::ConnectionId,
-        request_id: String,
-        result: tau_proto::ExtensionDataResultPayload,
-    ) {
-        let _ = self.runtime_io.bus.send_to(
-            connection_id,
-            None,
-            HarnessOutputMessage::ExtensionDataResult(Box::new(tau_proto::ExtensionDataResult {
-                request_id,
-                result,
-            })),
-        );
-    }
     pub(super) fn handle_extension_data_request(
         &mut self,
         connection_id: &tau_proto::ConnectionId,
@@ -647,7 +632,6 @@ impl Harness {
         admission: ExtensionFrameAdmission,
     ) {
         let request_id = request.request_id;
-        let papercut_read = matches!(request.op, tau_proto::ExtensionDataRequestOp::ReadPapercuts);
         let secret_scope = request.scope == tau_proto::ExtensionDataScope::Secret;
         let result = match self.run_extension_data_request(
             connection_id,
@@ -662,18 +646,14 @@ impl Harness {
             Err(error) => tau_proto::ExtensionDataResultPayload::Error {
                 kind: error.kind,
                 message: if secret_scope {
-                    "secret data operation failed".to_owned()
+                    SECRET_DATA_FAILURE.to_owned()
                 } else {
                     error.message
                 },
             },
         };
-        let result = if papercut_read {
-            bounded_papercut_read_response(&request_id, result)
-        } else {
-            result
-        };
-        self.send_extension_data_result(connection_id, request_id, result);
+        let response = bounded_extension_data_response(request_id, result, secret_scope);
+        let _ = self.runtime_io.bus.send_to(connection_id, None, response);
     }
     pub(super) fn run_extension_data_request(
         &self,
@@ -929,35 +909,72 @@ impl Harness {
     }
 }
 
-/// Measure the complete directed reply, not the raw file size: a byte-vector
-/// CBOR encoding and its envelope can exceed the protocol frame budget.
-fn bounded_papercut_read_response(
-    request_id: &str,
+const SECRET_DATA_FAILURE: &str = "secret data operation failed";
+
+/// Measure the complete directed read reply, not the raw file size: a
+/// byte-vector CBOR encoding and its envelope can exceed the frame budget.
+fn bounded_extension_data_response(
+    request_id: String,
     result: tau_proto::ExtensionDataResultPayload,
-) -> tau_proto::ExtensionDataResultPayload {
-    if !matches!(
-        result,
-        tau_proto::ExtensionDataResultPayload::Ok {
-            value: tau_proto::ExtensionDataValue::ReadPapercuts { .. }
-        }
-    ) {
-        return result;
-    }
-    let response =
+    secret_scope: bool,
+) -> HarnessOutputMessage {
+    use tau_proto::{ExtensionDataResultPayload as Payload, ExtensionDataValue as Value};
+
+    let budget = match &result {
+        Payload::Ok {
+            value: Value::ReadFile { .. },
+        } => Some((
+            tau_proto::MAX_PROTOCOL_MESSAGE_BYTES,
+            "file contents exceed the extension data transport limit",
+        )),
+        Payload::Ok {
+            value: Value::ReadPapercuts { .. },
+        } => Some((
+            tau_proto::MAX_SEMANTIC_MESSAGE_BYTES,
+            "active papercut history exceeds the tool transport limit; ask an authorized operator to review it",
+        )),
+        _ => None,
+    };
+    let mut response =
         HarnessOutputMessage::ExtensionDataResult(Box::new(tau_proto::ExtensionDataResult {
-            request_id: request_id.to_owned(),
-            result: result.clone(),
+            request_id,
+            result,
         }));
-    if tau_proto::encode_harness_output_to_vec(&response)
-        .is_ok_and(|bytes| bytes.len() as u64 <= tau_proto::MAX_SEMANTIC_MESSAGE_BYTES)
+    if let Some((limit, message)) = budget
+        && tau_proto::encode_message(ReplyByteBudget { remaining: limit }, &response).is_err()
+        && let HarnessOutputMessage::ExtensionDataResult(response) = &mut response
     {
-        result
-    } else {
-        tau_proto::ExtensionDataResultPayload::Error {
+        response.result = Payload::Error {
             kind: tau_proto::ExtensionDataErrorKind::QuotaExceeded,
-            message: "active papercut history exceeds the tool transport limit; ask an authorized operator to review it"
-                .to_owned(),
-        }
+            message: if secret_scope {
+                SECRET_DATA_FAILURE.to_owned()
+            } else {
+                message.to_owned()
+            },
+        };
+    }
+    response
+}
+
+/// Discards encoded reply bytes and stops as soon as the limit is reached.
+struct ReplyByteBudget {
+    /// Number of encoded bytes still allowed.
+    remaining: u64,
+}
+
+impl std::io::Write for ReplyByteBudget {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes.len() as u64)
+            .ok_or_else(|| {
+                std::io::Error::other("extension data reply exceeds its encoding budget")
+            })?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 

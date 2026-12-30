@@ -1,5 +1,19 @@
 use super::*;
 
+fn bounded_papercut_read_response(
+    value: tau_proto::ExtensionDataValue,
+) -> tau_proto::ExtensionDataResultPayload {
+    let HarnessOutputMessage::ExtensionDataResult(response) = bounded_extension_data_response(
+        "fixture-request".into(),
+        tau_proto::ExtensionDataResultPayload::Ok { value },
+        false,
+    ) else {
+        panic!("expected directed extension data result");
+    };
+    assert_eq!(response.request_id, "fixture-request");
+    response.result
+}
+
 /// A valid snapshot below the file quota may still exceed the decoded
 /// protocol frame limit because CBOR encodes bytes as an expanded array.
 /// The exact reply measurement must reject it without moving the file.
@@ -14,10 +28,7 @@ fn large_valid_history_returns_bounded_rpc_error_without_archiving() {
     let active = root.join(tau_proto::PAPERCUT_FILE_NAME);
     std::fs::write(&active, &contents).expect("active fixture");
     let value = run_papercut_read(&root).expect("locked snapshot");
-    let result = bounded_papercut_read_response(
-        "fixture-request",
-        tau_proto::ExtensionDataResultPayload::Ok { value },
-    );
+    let result = bounded_papercut_read_response(value);
     assert!(matches!(
         result,
         tau_proto::ExtensionDataResultPayload::Error {
@@ -33,14 +44,9 @@ fn large_valid_history_returns_bounded_rpc_error_without_archiving() {
 /// directed reply envelope and are not rejected based on raw byte guesses.
 #[test]
 fn small_history_reply_preserves_complete_bytes() {
-    let result = bounded_papercut_read_response(
-        "fixture-request",
-        tau_proto::ExtensionDataResultPayload::Ok {
-            value: tau_proto::ExtensionDataValue::ReadPapercuts {
-                contents: Some(b"small\n".to_vec()),
-            },
-        },
-    );
+    let result = bounded_papercut_read_response(tau_proto::ExtensionDataValue::ReadPapercuts {
+        contents: Some(b"small\n".to_vec()),
+    });
     assert_eq!(
         result,
         tau_proto::ExtensionDataResultPayload::Ok {

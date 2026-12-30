@@ -902,10 +902,10 @@ fn extension_data_noreplace_rename_rejects_existing_destination() {
     assert_eq!(std::fs::read(&to).expect("read destination"), b"winner");
 }
 
-/// Ensures the non-Secret request path selects native no-replace rename.
+/// Ensures a non-Secret rename succeeds when the destination is absent.
 #[cfg(target_os = "linux")]
 #[test]
-fn extension_data_rename_uses_native_noreplace_operation() {
+fn extension_data_rename_moves_file_to_absent_destination() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path().join("root");
     std::fs::create_dir_all(&root).expect("create root");
@@ -932,13 +932,12 @@ fn extension_data_rename_rejects_destination_created_after_precheck() {
     std::fs::create_dir_all(&root).expect("create root");
     std::fs::write(root.join("from"), b"loser").expect("write source");
 
-    let error = super::run_extension_data_rename_file_with(
+    let error = super::run_extension_data_rename_file_before(
         &root,
         "from".to_owned(),
         "to".to_owned(),
-        |from, to| {
+        |to| {
             std::fs::write(to, b"winner").expect("publish competing destination");
-            super::rename_extension_data_file_noreplace(from, to)
         },
     )
     .expect_err("reject raced destination");
@@ -968,11 +967,11 @@ fn extension_data_rename_two_process_shared_root_preserves_loser() {
         let root = PathBuf::from(
             std::env::var_os(SHARED_ROOT_ENV).expect("child shared root environment"),
         );
-        let result = super::run_extension_data_rename_file_with(
+        let result = super::run_extension_data_rename_file_before(
             &root,
             role.to_string(),
             "destination".to_owned(),
-            |from, to| {
+            |_| {
                 std::fs::write(root.join(format!(".ready-{role}")), b"").expect("publish ready");
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while !(root.join(".ready-a").exists() && root.join(".ready-b").exists()) {
@@ -982,7 +981,6 @@ fn extension_data_rename_two_process_shared_root_preserves_loser() {
                     );
                     thread::sleep(Duration::from_millis(5));
                 }
-                super::rename_extension_data_file_noreplace(from, to)
             },
         );
         let outcome = match result {

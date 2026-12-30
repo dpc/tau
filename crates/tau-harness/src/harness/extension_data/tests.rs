@@ -852,3 +852,123 @@ fn secret_delete_retry_still_syncs_existing_parent() -> std::io::Result<()> {
     assert!(error.message.contains("injected delete sync failure"));
     Ok(())
 }
+
+/// Imported native names neither alias another RPC path nor evade the scan
+/// budget.
+#[cfg(unix)]
+#[test]
+fn list_files_skips_unaddressable_names_but_counts_them() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use tau_proto::{ExtensionDataErrorKind, ExtensionDataValue};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    let invalid = std::ffi::OsStr::from_bytes(b"file-\xff");
+    let literal = "file-\u{fffd}";
+    std::fs::write(root.join(invalid), b"unaddressable").expect("invalid UTF-8 fixture");
+    std::fs::write(root.join(literal), b"literal").expect("literal replacement character fixture");
+
+    let ExtensionDataValue::ListFiles { entries } =
+        run_extension_data_list_files(root, String::new()).expect("list data")
+    else {
+        panic!("expected list result");
+    };
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path.as_str(), literal);
+    assert_eq!(entries[0].len, Some(7));
+    assert_eq!(
+        run_extension_data_read_file(root, entries[0].path.as_str().into())
+            .expect("read listed file"),
+        ExtensionDataValue::ReadFile {
+            contents: b"literal".to_vec()
+        }
+    );
+    let error = list_extension_data_entries_with_limit(root, root, 1)
+        .expect_err("both entries count against the scan limit");
+    assert_eq!(error.kind, ExtensionDataErrorKind::QuotaExceeded);
+}
+
+/// A staging allocation must leave both the destination and occupied siblings
+/// alone.
+#[test]
+fn extension_data_staging_skips_destination_and_preserves_occupied_names() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let destination = temp.path().join(".tau-extension-data-0000000000000001.tmp");
+    let occupied = temp.path().join(".tau-extension-data-0000000000000002.tmp");
+    std::fs::write(&occupied, b"occupied").expect("existing sibling");
+    let mut candidates = 1..=3;
+    let (staging, file) =
+        open_extension_data_staging_file(&destination, || candidates.next().expect("candidate"))
+            .expect("allocate another sibling");
+    write_file_sync(file, b"staged").expect("write staging file");
+    assert_ne!(staging, destination);
+    assert!(!destination.exists());
+    assert_eq!(std::fs::read(staging).expect("staged data"), b"staged");
+    assert_eq!(
+        std::fs::read(&occupied).expect("occupied data"),
+        b"occupied"
+    );
+
+    let mut attempts = 0;
+    open_extension_data_staging_file(&destination, || {
+        attempts += 1;
+        assert!(attempts <= 16, "collision retry must be bounded");
+        2
+    })
+    .expect_err("allocation fails when all candidates collide");
+    assert_eq!(std::fs::read(occupied).expect("occupied data"), b"occupied");
+}
+
+/// Create, ordinary replacement and Secret CAS can all publish at NAME_MAX.
+#[cfg(target_os = "linux")]
+#[test]
+fn extension_data_staged_mutations_accept_name_max_leaf() {
+    use tau_proto::ExtensionDataValue as Value;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("data");
+    let leaf = "x".repeat(255);
+    let target = root.join(&leaf);
+    assert_eq!(
+        run_extension_data_create_file(&root, leaf.clone(), b"first".to_vec()).expect("create"),
+        Value::CreateFile
+    );
+    assert_eq!(std::fs::read(&target).expect("created data"), b"first");
+    assert_eq!(
+        run_extension_data_write_file(&root, leaf.clone(), b"second".to_vec()).expect("replace"),
+        Value::WriteFile
+    );
+    assert_eq!(std::fs::read(&target).expect("replaced data"), b"second");
+
+    let secret_root = temp.path().join("secrets/ext/test");
+    run_extension_data_create_file_with_limit(
+        temp.path(),
+        &secret_root,
+        leaf.clone(),
+        b"secret".to_vec(),
+        MAX_SECRET_DATA_FILE_BYTES,
+    )
+    .expect("create Secret");
+    assert_eq!(
+        run_extension_data_compare_and_swap_file(
+            temp.path(),
+            &secret_root,
+            leaf.clone(),
+            blake3::hash(b"secret").to_hex().to_string(),
+            b"rotated".to_vec(),
+            MAX_SECRET_DATA_FILE_BYTES,
+        )
+        .expect("replace Secret"),
+        Value::CompareAndSwapFile
+    );
+    assert_eq!(
+        std::fs::read(secret_root.join(leaf)).expect("Secret data"),
+        b"rotated"
+    );
+    assert_eq!(std::fs::read_dir(root).expect("data root").count(), 1);
+    assert_eq!(
+        std::fs::read_dir(secret_root).expect("Secret root").count(),
+        1
+    );
+}

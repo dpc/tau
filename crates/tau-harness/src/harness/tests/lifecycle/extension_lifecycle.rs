@@ -5542,6 +5542,118 @@ fn pre_ready_extension_data_rpc_bypasses_only_activation_staging() {
     h.shutdown().expect("shutdown");
 }
 
+/// Repeated valid appends reach the file quota, but only the low-byte read
+/// fits the protocol budget. Both replies must remain decodable in order.
+#[test]
+fn extension_data_read_file_reports_wire_quota_without_breaking_next_reply() {
+    use tau_proto::{
+        ExtensionDataRequestOp as Op, ExtensionDataResultPayload as Payload,
+        ExtensionDataValue as Value,
+    };
+
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let id = crate::test_connection_id("wire-quota");
+    let sink = connect_ready_configured_extension(
+        &mut h,
+        id.as_str(),
+        id.as_str(),
+        tau_proto::ClientKind::Tool,
+    );
+    let mut request = |request_id: &str, op, stream: &mut Vec<u8>| {
+        h.handle_extension_message(
+            &id,
+            HarnessInputMessage::ExtensionDataRequest(tau_proto::ExtensionDataRequest {
+                request_id: request_id.into(),
+                scope: tau_proto::ExtensionDataScope::User,
+                expected_session_id: None,
+                op,
+            }),
+        )
+        .expect("dispatch extension data operation");
+        let frames = sink.lock().expect("sink");
+        let response = frames.iter().find_map(|routed| {
+            let HarnessOutputMessage::ExtensionDataResult(result) = &routed.frame else {
+                return None;
+            };
+            (result.request_id == request_id).then_some(&routed.frame)
+        });
+        let response = response.unwrap_or_else(|| panic!("missing directed reply {request_id}"));
+        tau_proto::encode_message(stream, response).expect("write directed reply");
+    };
+    let half_limit = crate::EXTENSION_DATA_MAX_FILE_BYTES as usize / 2;
+    for (filename, byte) in [("high", 0xff), ("zero", 0)] {
+        for part in 0..2 {
+            let mut contents = vec![byte; half_limit];
+            if byte == 0xff && part == 1 {
+                // Five single-byte values offset the five-byte CBOR array
+                // header. The array alone fits exactly; the reply does not.
+                contents[..5].fill(0);
+            }
+            let mut reply = Vec::new();
+            request(
+                &format!("append-{filename}-{part}"),
+                Op::AppendFile {
+                    path: filename.into(),
+                    contents,
+                },
+                &mut reply,
+            );
+            let HarnessOutputMessage::ExtensionDataResult(result) =
+                tau_proto::decode_harness_output_from_slice(&reply).expect("decode append")
+            else {
+                panic!("expected append result");
+            };
+            assert_eq!(
+                result.result,
+                Payload::Ok {
+                    value: Value::AppendFile
+                }
+            );
+        }
+    }
+    let mut replies = Vec::new();
+    for filename in ["high", "zero"] {
+        request(
+            &format!("read-{filename}"),
+            Op::ReadFile {
+                path: filename.into(),
+            },
+            &mut replies,
+        );
+    }
+    let mut reader = tau_proto::HarnessOutputReader::new(replies.as_slice());
+    let Some(HarnessOutputMessage::ExtensionDataResult(high)) = reader
+        .read_message()
+        .expect("decode oversized read's error")
+    else {
+        panic!("expected read result");
+    };
+    assert_eq!(high.request_id, "read-high");
+    assert!(matches!(
+        high.result,
+        Payload::Error {
+            kind: tau_proto::ExtensionDataErrorKind::QuotaExceeded,
+            ..
+        }
+    ));
+    let Some(HarnessOutputMessage::ExtensionDataResult(zero)) =
+        reader.read_message().expect("decode next reply")
+    else {
+        panic!("expected read result");
+    };
+    assert_eq!(zero.request_id, "read-zero");
+    let Payload::Ok {
+        value: Value::ReadFile { contents },
+    } = zero.result
+    else {
+        panic!("expected low-byte read to succeed");
+    };
+    assert_eq!(contents.len(), half_limit * 2);
+    assert!(contents.iter().all(|&byte| byte == 0));
+    h.shutdown().expect("shutdown");
+}
+
 /// `Ready` freezes each peer's startup claims. A declaration received after it
 /// has sent `Ready` uses runtime collision handling whether another peer is
 /// still blocking initial activation or the barrier has already completed.
