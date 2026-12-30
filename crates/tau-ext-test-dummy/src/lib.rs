@@ -557,7 +557,14 @@ where
     W: Write + Send + 'static,
     T: Rng,
 {
-    run_with_rng_and_hold_timeout(reader, writer, rng, HOLD_TERMINAL_TIMEOUT)
+    run_with_rng_and_hold_timeout(
+        reader,
+        writer,
+        rng,
+        HOLD_TERMINAL_TIMEOUT,
+        #[cfg(test)]
+        |_| {},
+    )
 }
 
 fn run_with_rng_and_hold_timeout<R, W, T>(
@@ -565,6 +572,7 @@ fn run_with_rng_and_hold_timeout<R, W, T>(
     writer: W,
     rng: &mut T,
     hold_timeout: Duration,
+    #[cfg(test)] observe_failed_hold: impl FnOnce(Option<&PendingHold>),
 ) -> Result<(), Box<dyn Error>>
 where
     R: Read + Send + 'static,
@@ -603,6 +611,10 @@ where
     let loop_result = run_dummy_loop(&mut runtime);
     let handle = runtime.handle();
     runtime.state_mut().image_upload.shutdown(&handle);
+    #[cfg(test)]
+    if loop_result.is_err() {
+        observe_failed_hold(runtime.state().pending_hold.as_ref());
+    }
     runtime.state_mut().shutdown_pending_hold();
     match loop_result {
         Ok(DummyLoopExit::Disconnect) => {

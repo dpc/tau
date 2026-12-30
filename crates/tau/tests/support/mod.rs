@@ -36,12 +36,20 @@ pub fn bounded_runtime_tempdir() -> tempfile::TempDir {
 /// function returns. Starting from an empty environment keeps unrelated Tau
 /// profile, CLI-transport, and secret inputs out of subprocess startup.
 pub fn isolated_tau_command(program: impl AsRef<OsStr>, root: &Path) -> Command {
+    isolated_tau_command_with_runtime(program, root, &isolated_runtime_dir(root))
+}
+
+/// Creates an isolated Tau command with a caller-owned private runtime root.
+pub fn isolated_tau_command_with_runtime(
+    program: impl AsRef<OsStr>,
+    root: &Path,
+    runtime: &Path,
+) -> Command {
     let work = root.join("work");
     let config = root.join(".config");
     let state = root.join(".state");
     let cache = root.join(".cache");
     let data = root.join(".data");
-    let runtime = isolated_runtime_dir(root);
     for path in [&work, &config, &state, &cache, &data] {
         std::fs::create_dir_all(path).expect("create isolated Tau process root");
     }

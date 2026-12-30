@@ -1,6 +1,21 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::fs::DirBuilder;
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::Path;
+use std::process::Command;
+
+fn registry_command(root: &Path) -> Command {
+    // These invocations never bind a session socket, so the runtime can share
+    // the test root's lifetime without requiring a short path elsewhere.
+    let runtime = root.join(".runtime");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&runtime)
+        .expect("create private registry runtime");
+    support::isolated_tau_command_with_runtime(env!("CARGO_BIN_EXE_tau"), root, &runtime)
+}
 
 /// Guards the production `tau` wrapper's component registry against drifting
 /// away from the harness built-in extension suffixes that launch
@@ -10,7 +25,7 @@ use std::collections::BTreeSet;
 #[test]
 fn bundled_extension_components_are_discoverable() {
     let root = tempfile::tempdir().expect("create isolated Tau root");
-    let output = support::isolated_tau_command(env!("CARGO_BIN_EXE_tau"), root.path())
+    let output = registry_command(root.path())
         .arg("component")
         .arg("__missing_component_for_discovery_test__")
         .output()
@@ -19,10 +34,17 @@ fn bundled_extension_components_are_discoverable() {
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
     assert!(stderr.contains("unknown component"));
+    let available = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("available: "))
+        .unwrap_or_else(|| panic!("missing available component list; stderr:\n{stderr}"))
+        .split(',')
+        .map(str::trim)
+        .collect::<BTreeSet<_>>();
 
     for component in expected_builtin_component_names() {
         assert!(
-            stderr.contains(&component),
+            available.contains(component.as_str()),
             "unknown-component diagnostics should list bundled component {component}; stderr:\n{stderr}"
         );
     }
@@ -45,7 +67,7 @@ fn code_mode_requires_an_exact_private_invocation() {
         tau_harness::SCHEME_WORKER_ARG,
     ] {
         let root = tempfile::tempdir().expect("private root");
-        let mut command = support::isolated_tau_command(env!("CARGO_BIN_EXE_tau"), root.path());
+        let mut command = registry_command(root.path());
         command.arg(selector);
         let output = command.output().expect("worker at EOF");
         assert!(output.stdout.is_empty());

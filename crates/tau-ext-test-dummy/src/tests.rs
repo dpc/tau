@@ -4,6 +4,7 @@ use std::io::{Cursor, Error, ErrorKind, Read};
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,12 @@ const NO_SIDE_EFFECT_READY_MARKER: &[u8] = b"hold_no_side_effect ready";
 /// Exact release-hold readiness text used to synchronize its disconnect
 /// fixture.
 const RELEASE_HOLD_READY_MARKER: &[u8] = b"hold_until_success_release ready";
+/// Exact deadline diagnostic used to gate disconnect on its flush.
+const HOLD_DEADLINE_ERROR: &str = "hold_no_side_effect reached its 10 second deadline";
+/// Fixture wait budget, independent of worker readiness and deadlines.
+const PUBLICATION_WAIT: Duration = Duration::from_secs(5);
+/// Allow the client to wait for both readiness and result before this expires.
+const CLIENT_SIGNAL_WAIT: Duration = Duration::from_secs(15);
 
 static SATURATION_TEST_LOCK: Mutex<()> = Mutex::new(());
 /// Serializes installation of the single exact-path frame-read test hook.
@@ -65,8 +72,8 @@ impl Default for SharedWriter {
 }
 
 impl SharedWriter {
-    /// Creates an output sink that publishes the specified detached readiness
-    /// marker only after its containing output has been flushed.
+    /// Creates an output sink that signals the fixture marker only after its
+    /// containing output has been flushed.
     fn with_readiness_marker(marker: &[u8]) -> Self {
         Self {
             bytes: Arc::default(),
@@ -84,11 +91,11 @@ impl SharedWriter {
     }
 }
 
-/// Tracks whether the exact detached readiness frame reached the test writer.
+/// Tracks whether fixture markers reached the test writer and were flushed.
 struct ReadinessState {
-    /// Exact fixture readiness marker expected in emitted protocol bytes.
+    /// Exact fixture marker expected in emitted protocol bytes.
     marker: Vec<u8>,
-    /// Whether emitted bytes contain the sole fixture readiness marker.
+    /// Whether emitted bytes contain the configured marker.
     marker_seen: bool,
     /// Whether a flush completed after the marker was emitted.
     published: bool,
@@ -102,7 +109,7 @@ impl std::io::Write for SharedWriter {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
         let mut bytes = self.bytes.lock().expect("output lock");
         bytes.extend_from_slice(buffer);
-        let (state, wake) = &*self.readiness;
+        let (state, _) = &*self.readiness;
         let mut state = state.lock().expect("readiness state");
         if !state.marker.is_empty()
             && bytes
@@ -110,7 +117,6 @@ impl std::io::Write for SharedWriter {
                 .any(|window| window == state.marker)
         {
             state.marker_seen = true;
-            wake.notify_all();
         }
         state.result_seen |= bytes
             .windows(b"tool.result_reported".len())
@@ -144,23 +150,49 @@ impl SharedWriter {
     }
 }
 
-/// Waits until the exact readiness frame has been flushed to the protocol
-/// writer.
-fn wait_for_readiness(readiness: &Arc<(Mutex<ReadinessState>, Condvar)>) {
+/// Waits for a specific flush without letting an incorrect terminal hang the
+/// test.
+fn wait_for_publication(
+    readiness: &Arc<(Mutex<ReadinessState>, Condvar)>,
+    published: impl Fn(&ReadinessState) -> bool,
+    description: &str,
+) -> std::io::Result<()> {
     let (state, wake) = &**readiness;
-    let mut state = state.lock().expect("readiness state");
-    while !state.published {
-        state = wake.wait(state).expect("readiness wait");
+    let (state, _) = wake
+        .wait_timeout_while(
+            state.lock().expect("readiness state"),
+            PUBLICATION_WAIT,
+            |state| !published(state),
+        )
+        .expect("publication wait");
+    if !published(&state) {
+        return Err(Error::new(
+            ErrorKind::TimedOut,
+            format!("{description} was not flushed"),
+        ));
     }
+    Ok(())
+}
+
+/// Waits until the exact readiness marker has been flushed.
+fn wait_for_readiness(readiness: &Arc<(Mutex<ReadinessState>, Condvar)>) -> std::io::Result<()> {
+    wait_for_publication(readiness, |state| state.published, "release readiness")
 }
 
 /// Waits until a tool-result terminal has been flushed to the protocol writer.
-fn wait_for_result(readiness: &Arc<(Mutex<ReadinessState>, Condvar)>) {
-    let (state, wake) = &**readiness;
-    let mut state = state.lock().expect("readiness state");
-    while !state.result_published {
-        state = wake.wait(state).expect("result wait");
+fn wait_for_result(readiness: &Arc<(Mutex<ReadinessState>, Condvar)>) -> std::io::Result<()> {
+    wait_for_publication(readiness, |state| state.result_published, "release result")
+}
+
+/// Surfaces a client's timeout before the resulting input-stream error.
+fn join_release_client(
+    client: thread::JoinHandle<std::io::Result<()>>,
+    run_result: Result<(), Box<dyn std::error::Error>>,
+) {
+    if let Err(error) = client.join().expect("release client") {
+        panic!("release client failed: {error:?}; runner result: {run_result:?}");
     }
+    run_result.expect("run release fixture");
 }
 
 /// Production writer blocked by the first saturation filler frame.
@@ -216,27 +248,32 @@ struct TerminalFailureWriter {
     /// Bytes preceding the rejected terminal.
     bytes: Arc<Mutex<Vec<u8>>>,
     /// Whether terminal output reached the writer.
-    failed: bool,
+    terminal_seen: bool,
+    /// Whether the terminal triggered the injected flush error.
+    flush_failed: Arc<AtomicBool>,
 }
+
+const MANDATORY_FLUSH_ERROR: &str = "forced mandatory dummy output failure";
 
 impl std::io::Write for TerminalFailureWriter {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.failed |= [
+        self.terminal_seen |= [
             b"tool.result_reported".as_slice(),
             b"tool.error_reported",
             b"tool.cancelled_reported",
         ]
         .iter()
         .any(|needle| bytes.windows(needle.len()).any(|window| window == *needle));
-        if !self.failed {
+        if !self.terminal_seen {
             self.bytes.lock().expect("output bytes").extend(bytes);
         }
         Ok(bytes.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        if self.failed {
-            Err(Error::other("forced mandatory dummy output failure"))
+        if self.terminal_seen {
+            self.flush_failed.store(true, Ordering::Relaxed);
+            Err(Error::other(MANDATORY_FLUSH_ERROR))
         } else {
             Ok(())
         }
@@ -559,26 +596,17 @@ fn decode_output(output: Vec<u8>) -> Vec<HarnessInputMessage> {
     frames
 }
 
-/// Reader that keeps protocol input open beyond one injected hold deadline.
-struct DelayedReader {
-    /// Complete prefix available immediately.
-    prefix: Cursor<Vec<u8>>,
-    /// Terminal protocol suffix released after the delay.
-    suffix: Cursor<Vec<u8>>,
-    /// Whether the one delay has elapsed.
-    delayed: bool,
-}
-
-/// Reader that withholds the disconnect fixture frame until detached readiness
-/// output has reached the protocol writer.
-struct ReadinessGatedReader {
+/// Reader that withholds Disconnect until the configured marker is flushed.
+struct PublicationGatedReader {
     /// Configuration and tool invocation available immediately.
     prefix: Cursor<Vec<u8>>,
-    /// Disconnect frame released after readiness.
+    /// Disconnect frame released after publication.
     suffix: Cursor<Vec<u8>>,
-    /// Signals that the detached readiness frame fully reached the writer.
+    /// Signals that the expected marker fully reached the writer.
     readiness: Arc<(Mutex<ReadinessState>, Condvar)>,
-    /// Whether readiness released the suffix.
+    /// Diagnostic for the marker that gates the suffix.
+    description: &'static str,
+    /// Whether publication released the suffix.
     released: bool,
 }
 
@@ -602,54 +630,33 @@ impl Read for SignalGatedReader {
             return Ok(count);
         }
         if !self.released {
-            self.ready.recv().map_err(|_| {
-                Error::new(
-                    ErrorKind::BrokenPipe,
-                    "fixture action ended before releasing protocol suffix",
-                )
-            })?;
+            self.ready
+                .recv_timeout(CLIENT_SIGNAL_WAIT)
+                .map_err(|error| {
+                    let kind = match error {
+                        mpsc::RecvTimeoutError::Timeout => ErrorKind::TimedOut,
+                        mpsc::RecvTimeoutError::Disconnected => ErrorKind::BrokenPipe,
+                    };
+                    Error::new(
+                        kind,
+                        format!("fixture action did not release protocol suffix: {error}"),
+                    )
+                })?;
             self.released = true;
         }
         self.suffix.read(buffer)
     }
 }
 
-impl Read for ReadinessGatedReader {
+impl Read for PublicationGatedReader {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let count = self.prefix.read(buffer)?;
         if count != 0 {
             return Ok(count);
         }
         if !self.released {
-            let (state, wake) = &*self.readiness;
-            let (state, timeout) = wake
-                .wait_timeout_while(
-                    state.lock().expect("readiness state"),
-                    Duration::from_secs(1),
-                    |state| !state.published,
-                )
-                .expect("readiness wait");
-            if timeout.timed_out() && !state.published {
-                return Err(Error::new(
-                    ErrorKind::TimedOut,
-                    "hold readiness was not published before disconnect",
-                ));
-            }
+            wait_for_publication(&self.readiness, |state| state.published, self.description)?;
             self.released = true;
-        }
-        self.suffix.read(buffer)
-    }
-}
-
-impl Read for DelayedReader {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let count = self.prefix.read(buffer)?;
-        if count != 0 {
-            return Ok(count);
-        }
-        if !self.delayed {
-            std::thread::sleep(Duration::from_millis(100));
-            self.delayed = true;
         }
         self.suffix.read(buffer)
     }
@@ -1381,6 +1388,8 @@ fn exit_once_mode_second_live_call_returns_success() {
 /// fixture-private configuration values are present and the nonce is nonempty.
 #[test]
 fn release_mode_requires_complete_configuration() {
+    let socket_path = unique_socket_path("incomplete-config");
+    let socket_text = socket_path.to_str().expect("UTF-8 socket path");
     for config in [
         CborValue::Map(vec![(
             CborValue::Text("restart_mode".to_owned()),
@@ -1403,7 +1412,7 @@ fn release_mode_requires_complete_configuration() {
             ),
             (
                 CborValue::Text("release_socket_path".to_owned()),
-                CborValue::Text("/unused/release.sock".to_owned()),
+                CborValue::Text(socket_text.to_owned()),
             ),
         ]),
         CborValue::Map(vec![
@@ -1413,7 +1422,7 @@ fn release_mode_requires_complete_configuration() {
             ),
             (
                 CborValue::Text("release_socket_path".to_owned()),
-                CborValue::Text("/unused/release.sock".to_owned()),
+                CborValue::Text(socket_text.to_owned()),
             ),
             (
                 CborValue::Text("release_nonce".to_owned()),
@@ -1447,8 +1456,9 @@ fn release_mode_requires_complete_configuration() {
                 .iter()
                 .all(|frame| !matches!(frame, HarnessInputMessage::Ready(_)))
         );
-        assert!(!std::path::Path::new("/unused/release.sock").exists());
+        assert!(!socket_path.exists());
     }
+    std::fs::remove_dir(socket_path.parent().expect("fixture root")).expect("remove fixture root");
 }
 
 /// Verifies the closed hold mode acknowledges readiness before a correlated
@@ -1487,10 +1497,11 @@ fn hold_no_side_effect_disconnect_has_no_terminal_output() {
     let prefix = restart_input(&[restart_config("hold_no_side_effect"), invoke_restart()]);
     let suffix = protocol_input(&[disconnect()]);
     let output = SharedWriter::with_readiness_marker(NO_SIDE_EFFECT_READY_MARKER);
-    let reader = ReadinessGatedReader {
+    let reader = PublicationGatedReader {
         prefix: Cursor::new(prefix),
         suffix: Cursor::new(suffix),
         readiness: output.readiness_barrier(),
+        description: "no-side-effect readiness",
         released: false,
     };
     let mut rng = StdRng::seed_from_u64(1);
@@ -1558,16 +1569,24 @@ fn hold_no_side_effect_rejects_wrong_cancel_and_concurrent_call() {
 #[test]
 fn hold_no_side_effect_deadline_is_terminal() {
     let prefix = restart_input(&[restart_config("hold_no_side_effect"), invoke_restart()]);
-    let suffix = restart_input(&[disconnect()]);
-    let reader = DelayedReader {
+    let suffix = protocol_input(&[disconnect()]);
+    let output = SharedWriter::with_readiness_marker(HOLD_DEADLINE_ERROR.as_bytes());
+    let reader = PublicationGatedReader {
         prefix: Cursor::new(prefix),
         suffix: Cursor::new(suffix),
-        delayed: false,
+        readiness: output.readiness_barrier(),
+        description: "hold deadline error",
+        released: false,
     };
-    let output = SharedWriter::default();
     let mut rng = StdRng::seed_from_u64(1);
-    run_with_rng_and_hold_timeout(reader, output.clone(), &mut rng, Duration::from_millis(20))
-        .expect("run");
+    run_with_rng_and_hold_timeout(
+        reader,
+        output.clone(),
+        &mut rng,
+        Duration::from_millis(20),
+        |_| {},
+    )
+    .expect("run");
     let frames = decode_output(output.snapshot());
     let errors = frames
         .iter()
@@ -1578,10 +1597,7 @@ fn hold_no_side_effect_deadline_is_terminal() {
         .collect::<Vec<_>>();
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].call_id.as_str(), "call-1");
-    assert_eq!(
-        error_body(errors[0]),
-        "hold_no_side_effect reached its 10 second deadline"
-    );
+    assert_eq!(error_body(errors[0]), HOLD_DEADLINE_ERROR);
 }
 
 /// Runs one owned hold terminal after exhausting tau-client's production
@@ -1617,6 +1633,7 @@ fn saturated_hold_terminal(
             },
             &mut rng,
             timeout,
+            |_| {},
         )
         .map_err(|error| error.to_string())
     });
@@ -1736,6 +1753,7 @@ fn release_success_survives_production_fifo_saturation() {
     );
     assert_eq!(result.call_id.as_str(), "saturated-call");
     assert_eq!(result.tool_name.as_str(), RESTART_TEST_DUMMY_TOOL_NAME);
+    std::fs::remove_dir(socket.parent().expect("fixture root")).expect("remove fixture root");
 }
 
 /// Proves a mandatory hold terminal write failure tears down the extension loop
@@ -1743,28 +1761,43 @@ fn release_success_survives_production_fifo_saturation() {
 #[test]
 fn mandatory_hold_terminal_failure_exits_extension_loop() {
     let (extension_input, harness_input) = UnixStream::pair().expect("input pair");
+    extension_input
+        .set_read_timeout(Some(PUBLICATION_WAIT))
+        .expect("bound fixture input wait if the loop ignores the flush failure");
     let bytes = Arc::new(Mutex::new(Vec::new()));
-    let output_bytes = Arc::clone(&bytes);
-    let runner = thread::spawn(move || {
-        let mut rng = StdRng::seed_from_u64(1);
-        run_with_rng_and_hold_timeout(
-            extension_input,
-            TerminalFailureWriter {
-                bytes: output_bytes,
-                failed: false,
-            },
-            &mut rng,
-            Duration::from_millis(20),
-        )
-        .map_err(|error| error.to_string())
-    });
+    let flush_failed = Arc::new(AtomicBool::new(false));
     let mut input = HarnessOutputWriter::new(harness_input);
     input
         .write_message(&restart_config("hold_no_side_effect"))
         .expect("configure");
     input.write_message(&invoke_restart()).expect("invoke");
     input.flush().expect("flush invocation");
-    assert!(runner.join().expect("runner").is_err());
+    let mut retained_call = None;
+    let mut rng = StdRng::seed_from_u64(1);
+    let error = run_with_rng_and_hold_timeout(
+        extension_input,
+        TerminalFailureWriter {
+            bytes: Arc::clone(&bytes),
+            terminal_seen: false,
+            flush_failed: Arc::clone(&flush_failed),
+        },
+        &mut rng,
+        Duration::from_millis(20),
+        |hold| {
+            if let Some(PendingHold::NoSideEffect { call_id, .. }) = hold {
+                retained_call = Some(call_id.clone());
+            }
+        },
+    )
+    .expect_err("mandatory terminal flush must fail the loop");
+    assert!(
+        flush_failed.load(Ordering::Relaxed),
+        "injected flush not reached"
+    );
+    // The checked writer acknowledges the underlying flush error as a
+    // ClientError::Handler carrying its diagnostic.
+    assert_eq!(error.to_string(), MANDATORY_FLUSH_ERROR, "{error:?}");
+    assert_eq!(retained_call.as_ref().map(|id| id.as_str()), Some("call-1"));
     let output = bytes.lock().expect("output bytes");
     assert!(
         !output
@@ -1782,7 +1815,7 @@ fn hold_until_success_release_requires_exact_typed_frame() {
         release_config(&socket_path, "fixture-nonce"),
         invoke_restart(),
     ]);
-    let suffix = restart_input(&[disconnect()]);
+    let suffix = protocol_input(&[disconnect()]);
     let (client_done, client_finished) = mpsc::channel();
     let reader = SignalGatedReader {
         prefix: Cursor::new(prefix),
@@ -1793,10 +1826,9 @@ fn hold_until_success_release_requires_exact_typed_frame() {
     let output = SharedWriter::with_readiness_marker(RELEASE_HOLD_READY_MARKER);
     let output_bytes = Arc::clone(&output.bytes);
     let readiness = output.readiness_barrier();
-    let result = Arc::clone(&readiness);
     let client_path = socket_path.clone();
     let client = std::thread::spawn(move || {
-        wait_for_readiness(&readiness);
+        wait_for_readiness(&readiness)?;
         send_release_frame(&client_path, b"{not-json}\n");
         send_release_frame(
             &client_path,
@@ -1823,12 +1855,13 @@ fn hold_until_success_release_requires_exact_typed_frame() {
             &client_path,
             b"{\"call_id\":\"call-1\",\"release_nonce\":\"fixture-nonce\"}\n",
         );
-        wait_for_result(&result);
-        client_done.send(()).expect("release protocol suffix");
+        wait_for_result(&readiness)?;
+        let _ = client_done.send(());
+        Ok(())
     });
     let mut rng = StdRng::seed_from_u64(1);
-    run_with_rng(reader, output, &mut rng).expect("run release fixture");
-    client.join().expect("release client");
+    let run_result = run_with_rng(reader, output, &mut rng);
+    join_release_client(client, run_result);
     let frames = decode_output(output_bytes.lock().expect("output lock").clone());
     let results = frames
         .iter()
@@ -1865,7 +1898,7 @@ fn release_hold_saturation_cancels_and_cleans_up_without_success() {
         release_config(&socket_path, "fixture-nonce"),
         invoke_restart(),
     ]);
-    let suffix = restart_input(&[cancel_restart("call-1"), disconnect()]);
+    let suffix = protocol_input(&[cancel_restart("call-1"), disconnect()]);
     let (clients_ready, clients_established) = mpsc::channel();
     let reader = SignalGatedReader {
         prefix: Cursor::new(prefix),
@@ -1878,7 +1911,7 @@ fn release_hold_saturation_cancels_and_cleans_up_without_success() {
     let (release_clients, clients_released) = mpsc::channel();
     let client_path = socket_path.clone();
     let client = std::thread::spawn(move || {
-        wait_for_readiness(&readiness);
+        wait_for_readiness(&readiness)?;
         let mut streams = Vec::new();
         for _ in 0..32 {
             if let Ok(mut stream) = UnixStream::connect(&client_path) {
@@ -1886,14 +1919,16 @@ fn release_hold_saturation_cancels_and_cleans_up_without_success() {
                 streams.push(stream);
             }
         }
-        clients_ready.send(()).expect("release cancellation suffix");
-        clients_released.recv().expect("release partial clients");
+        if clients_ready.send(()).is_ok() {
+            let _ = clients_released.recv();
+        }
         drop(streams);
+        Ok(())
     });
     let mut rng = StdRng::seed_from_u64(1);
-    run_with_rng(reader, output.clone(), &mut rng).expect("run cancellation fixture");
-    release_clients.send(()).expect("release partial clients");
-    client.join().expect("partial release client");
+    let run_result = run_with_rng(reader, output.clone(), &mut rng);
+    let _ = release_clients.send(());
+    join_release_client(client, run_result);
     let frames = decode_output(output.snapshot());
     assert!(frames.iter().any(|frame| matches!(
         emitted_event(frame),
@@ -1918,7 +1953,7 @@ fn release_hold_progressing_partial_client_cannot_delay_cancellation() {
         release_config(&socket_path, "fixture-nonce"),
         invoke_restart(),
     ]);
-    let suffix = restart_input(&[cancel_restart("call-1"), disconnect()]);
+    let suffix = protocol_input(&[cancel_restart("call-1"), disconnect()]);
     let (assembly_started, entered_assembly) = mpsc::channel();
     release_hold::install_frame_read_hook(socket_path.clone(), assembly_started);
     let _hook = FrameReadHookGuard;
@@ -1932,17 +1967,18 @@ fn release_hold_progressing_partial_client_cannot_delay_cancellation() {
     let readiness = output.readiness_barrier();
     let client_path = socket_path.clone();
     let client = std::thread::spawn(move || {
-        wait_for_readiness(&readiness);
+        wait_for_readiness(&readiness)?;
         let mut stream = UnixStream::connect(&client_path).expect("connect progressing client");
         stream.write_all(b"{").expect("start partial frame");
         write_progressing_partial(stream, 200, Duration::from_millis(10));
+        Ok(())
     });
 
     let started = Instant::now();
     let mut rng = StdRng::seed_from_u64(1);
-    run_with_rng(reader, output.clone(), &mut rng).expect("run cancellation fixture");
+    let run_result = run_with_rng(reader, output.clone(), &mut rng);
     let elapsed = started.elapsed();
-    client.join().expect("progressing release client");
+    join_release_client(client, run_result);
 
     assert!(
         elapsed < Duration::from_secs(1),
@@ -1994,17 +2030,18 @@ fn release_hold_progressing_partial_client_cannot_delay_disconnect() {
     let readiness = output.readiness_barrier();
     let client_path = socket_path.clone();
     let client = std::thread::spawn(move || {
-        wait_for_readiness(&readiness);
+        wait_for_readiness(&readiness)?;
         let mut stream = UnixStream::connect(&client_path).expect("connect progressing client");
         stream.write_all(b"{").expect("start partial frame");
         write_progressing_partial(stream, 200, Duration::from_millis(10));
+        Ok(())
     });
 
     let started = Instant::now();
     let mut rng = StdRng::seed_from_u64(1);
-    run_with_rng(reader, output.clone(), &mut rng).expect("run disconnect fixture");
+    let run_result = run_with_rng(reader, output.clone(), &mut rng);
     let elapsed = started.elapsed();
-    client.join().expect("progressing release client");
+    join_release_client(client, run_result);
 
     assert!(
         elapsed < Duration::from_secs(1),
@@ -2040,10 +2077,9 @@ fn release_hold_accepts_authenticated_release_after_expired_client() {
     };
     let output = SharedWriter::with_readiness_marker(RELEASE_HOLD_READY_MARKER);
     let readiness = output.readiness_barrier();
-    let result = Arc::clone(&readiness);
     let client_path = socket_path.clone();
     let client = std::thread::spawn(move || {
-        wait_for_readiness(&readiness);
+        wait_for_readiness(&readiness)?;
         let stream = UnixStream::connect(&client_path).expect("connect progressing client");
         let partial = std::thread::spawn(move || {
             write_progressing_partial(stream, 200, Duration::from_millis(10));
@@ -2053,16 +2089,18 @@ fn release_hold_accepts_authenticated_release_after_expired_client() {
             &client_path,
             b"{\"call_id\":\"call-1\",\"release_nonce\":\"fixture-nonce\"}\n",
         );
-        wait_for_result(&result);
+        let result = wait_for_result(&readiness);
         partial.join().expect("progressing partial writer");
-        client_done.send(()).expect("release protocol suffix");
+        result?;
+        let _ = client_done.send(());
+        Ok(())
     });
 
     let started = Instant::now();
     let mut rng = StdRng::seed_from_u64(1);
-    run_with_rng(reader, output.clone(), &mut rng).expect("run release fixture");
+    let run_result = run_with_rng(reader, output.clone(), &mut rng);
     let elapsed = started.elapsed();
-    client.join().expect("release clients");
+    join_release_client(client, run_result);
 
     assert!(
         elapsed < Duration::from_secs(1),
@@ -2098,10 +2136,11 @@ fn hold_until_success_release_disconnect_cleans_up_without_success() {
     ]);
     let suffix = protocol_input(&[disconnect()]);
     let output = SharedWriter::with_readiness_marker(RELEASE_HOLD_READY_MARKER);
-    let reader = ReadinessGatedReader {
+    let reader = PublicationGatedReader {
         prefix: Cursor::new(prefix),
         suffix: Cursor::new(suffix),
         readiness: output.readiness_barrier(),
+        description: "release readiness",
         released: false,
     };
     let mut rng = StdRng::seed_from_u64(1);
