@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 
@@ -61,7 +62,17 @@ fn hidden_state_restores_only_approved_nested_mounts() {
     let mut command = Command::new("/bin/sh");
     command.args([
         "-c",
-        "test ! -e \"$1/ext/sibling/value\" && test ! -e \"$1/sessions/s1/debug/provider-requests/selected\" && test ! -e \"$2/staging/secrets\" && test -z \"$(find \"$3\" -mindepth 1 -maxdepth 1 -print -quit)\" && ! touch \"$2/mutation\" && test \"$(cat \"$1/providers/selected/provider.json\")\" = settings && touch \"$1/ext/selected/owned\" && ! touch \"$1/providers/selected/mutation\"",
+        r#"
+        test ! -e "$1/ext/sibling/value" &&
+        test ! -e "$1/sessions/s1/debug/provider-requests/selected" &&
+        test ! -e "$2/staging/secrets" &&
+        entries=$(find "$3" -mindepth 1 -maxdepth 1 -print -quit) &&
+        test -z "$entries" &&
+        ! touch "$2/mutation" &&
+        test "$(cat "$1/providers/selected/provider.json")" = settings &&
+        touch "$1/ext/selected/owned" &&
+        ! touch "$1/providers/selected/mutation"
+        "#,
         "sh",
         state.to_str().expect("state path"),
         outer
@@ -133,10 +144,35 @@ fn read_only_state_preserves_only_approved_writable_exceptions() {
     let own_source = staging.join("ext/selected");
     let settings_source = staging.join("providers/selected");
     let nested_settings_source = settings_source.join("nested");
+    let nested_settings_target = settings.join("nested");
+    // Linux escapes these bytes in mountinfo; escape backslashes first.
+    let mountpoint = nested_settings_target
+        .to_str()
+        .expect("nested settings path")
+        .replace('\\', r"\134")
+        .replace(' ', r"\040")
+        .replace('\t', r"\011")
+        .replace('\n', r"\012");
     let mut command = Command::new("/bin/sh");
     command.args([
         "-c",
-        "grep -F \" $1/providers/selected/nested \" /proc/self/mountinfo >/dev/null && test \"$(cat \"$1/agents\")\" = ambient && test ! -e \"$1/secrets/value\" && test ! -e \"$2/staging/secrets\" && ! touch \"$2/mutation\" && ! touch \"$1/ambient-mutation\" && touch \"$1/ext/selected/owned\" && ! touch \"$1/sessions/s1/debug/provider-requests/selected/capture\" && ! touch \"$1/providers/selected/mutation\" && ! touch \"$1/providers/selected/nested/mutation\"",
+        r#"
+        (
+            while IFS=' ' read -r id parent device root mountpoint rest; do
+                test "$mountpoint" != "$3" || exit 0
+            done
+            exit 1
+        ) </proc/self/mountinfo &&
+        test "$(cat "$1/agents")" = ambient &&
+        test ! -e "$1/secrets/value" &&
+        test ! -e "$2/staging/secrets" &&
+        ! touch "$2/mutation" &&
+        ! touch "$1/ambient-mutation" &&
+        touch "$1/ext/selected/owned" &&
+        ! touch "$1/sessions/s1/debug/provider-requests/selected/capture" &&
+        ! touch "$1/providers/selected/mutation" &&
+        ! touch "$1/providers/selected/nested/mutation"
+        "#,
         "sh",
         state.to_str().expect("state path"),
         outer
@@ -144,6 +180,7 @@ fn read_only_state_preserves_only_approved_writable_exceptions() {
             .expect("isolation parent")
             .to_str()
             .expect("isolation root"),
+        &mountpoint,
     ]);
     configure_command(
         &mut command,
@@ -180,13 +217,14 @@ fn absent_state_root_starts_in_configured_cwd() {
     let temp = tempfile::tempdir().expect("tempdir");
     let cwd = temp.path().join("work");
     fs::create_dir_all(&cwd).expect("cwd");
+    let cwd = cwd.canonicalize().expect("canonical cwd");
     let (outer, staging, runtime_mask) = mask_roots(&temp);
     let runtime = runtime_socket_root(&temp);
     fs::set_permissions(&outer, fs::Permissions::from_mode(0o700)).expect("mode");
     let mut command = Command::new("/bin/sh");
     command.args([
         "-c",
-        "test \"$PWD\" = \"$1\"",
+        r#"actual=$(pwd -P) && test "$actual" = "$1""#,
         "sh",
         cwd.to_str().expect("cwd"),
     ]);
@@ -217,28 +255,37 @@ fn absent_state_root_starts_in_configured_cwd() {
 #[test]
 fn setup_failure_fails_closed() {
     let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().canonicalize().expect("canonical cwd");
     let (outer, staging, runtime_mask) = mask_roots(&temp);
     let runtime = runtime_socket_root(&temp);
-    let missing = temp.path().join("missing");
-    let mut command = Command::new("/bin/true");
-    configure_command(
-        &mut command,
-        IsolationPlan {
-            isolation_root: outer.parent().expect("isolation root"),
-            state_root: None,
-            tau_state_access: TauStateAccess::Hidden,
-            outer_mask: &outer,
-            runtime_socket_mask: &runtime_mask,
-            staging_root: &staging,
-            secret_mask_target: None,
-            own_state: None,
-            provider_settings: None,
-            test_nested_mount: None,
-            runtime_socket_root: &runtime,
-            tau_runtime_socket_access: TauRuntimeSocketAccess::Hidden,
-            cwd: &missing,
-        },
-    )
-    .expect("configure isolation");
-    assert!(command.status().is_err());
+    let command_for = |cwd| {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "true"]);
+        configure_command(
+            &mut command,
+            IsolationPlan {
+                isolation_root: outer.parent().expect("isolation root"),
+                state_root: None,
+                tau_state_access: TauStateAccess::Hidden,
+                outer_mask: &outer,
+                runtime_socket_mask: &runtime_mask,
+                staging_root: &staging,
+                secret_mask_target: None,
+                own_state: None,
+                provider_settings: None,
+                test_nested_mount: None,
+                runtime_socket_root: &runtime,
+                tau_runtime_socket_access: TauRuntimeSocketAccess::Hidden,
+                cwd,
+            },
+        )
+        .expect("configure isolation");
+        command
+    };
+    assert!(command_for(&cwd).status().expect("spawn control").success());
+    let missing = cwd.join("missing");
+    let error = command_for(&missing)
+        .status()
+        .expect_err("spawn must fail for missing cwd");
+    assert_eq!(error.kind(), ErrorKind::NotFound, "{error}");
 }
