@@ -110,8 +110,11 @@ extension reconstructs active timers by folding catch-up input:
 A successful replayed schedule supersedes the same ID even if a previous
 one-shot's prompt is still queued. Live calls still reject active duplicates.
 On protocol 29.3 and later, `ctx_id` is `timer:<id>:<count>.<tag>` with
-`.<next_micros>` appended for fixed intervals. Replay takes the maximum count
-and interval deadline, so delayed or reordered prompts preserve live progress.
+`.<next_micros>` appended for fixed intervals or `.<collected_micros>` for
+wall-clock schedules. Replay takes the maximum count and progress timestamp
+independently, so delayed or reordered prompts preserve live progress.
+Older readers that expect a suffix only for intervals ignore new tagged
+wall-clock wakes and can repeat them.
 The 32 lowercase hex digits correlate the full tool call ID (or preset start,
 previous end and ID) with the authenticated firing extension name, independent
 of the restoring name. This rejects stale or copied tags, not deliberate
@@ -149,9 +152,10 @@ Cron schedules share the wall-clock semantics and active state. The runtime
 counts missed cron occurrences by calendar date and timezone transition instead
 of scanning elapsed minutes.
 Replayed schedule and prompt facts recalculate future instants using the running
-host configuration. The canonical timer prompt timestamp is the occurrence
-floor, so a backward clock move cannot repeat an already prompt-recorded wall-clock
-occurrence.
+host configuration. Wall-clock wakes record the time through which collection
+accounted for occurrences. Using this floor instead of the canonical prompt
+timestamp prevents repeats after a clock rollback and skips when recording
+is delayed. Wakes without that suffix still use the prompt timestamp.
 
 The runtime reads one Jiff system-timezone snapshot per refresh cycle and uses
 that same snapshot for every local timer calculation in the cycle. Jiff discovers
@@ -169,7 +173,9 @@ local-time, DST, missed-fire, and recovery semantics. The approval covered
 registration at `tool.started`,
 due-before-reinterpretation ordering, prompt timestamps as the backward-clock
 progress floor, retained unresolved state after transient discovery failure, and
-Jiff's approximately five-minute system-discovery cache. This satisfies
+Jiff's approximately five-minute system-discovery cache. The user separately
+approved using collection progress for new tagged wall-clock wakes while
+retaining the prompt-time fallback. These approvals satisfy
 [GATE-persistence-and-extension-interface-change-approval](../../../specs/GATE-persistence-and-extension-interface-change-approval.md).
 
 Once replay succeeds for an agent and any pending preset installation finishes,

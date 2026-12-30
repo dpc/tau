@@ -235,6 +235,45 @@ fn numeric_interval_uses_timestamp_not_count() {
 }
 
 #[test]
+fn wall_clock_replay_uses_collection_time_despite_recording_skew() {
+    let call = started(
+        "schedule",
+        "agent-one",
+        cbor_map(vec![
+            ("action", text_result("schedule".into())),
+            ("timer_id", text_result("wake".into())),
+            ("message", text_result("wake".into())),
+            ("daily_time", text_result("08:00".into())),
+            ("utc", CborValue::Bool(true)),
+        ]),
+    );
+    let version = Some(tau_proto::PROTOCOL_VERSION);
+    let start = 7 * 3600;
+    let first = 8 * 3600;
+    let tomorrow = first + 86400;
+    let mut live = configured("utils", version);
+    live.handle_live_tool(&call, at(start)).expect("live");
+    let ctx = fire(&mut live, first);
+    let next = fire(&mut live, tomorrow);
+    for (recorded, steered) in [(first - 1, false), (tomorrow + 1, true)] {
+        let mut replay = Replay::new("utils", version);
+        replay.success(start, call.clone());
+        replay.prompt(at(recorded), &ctx, extension("utils", true), steered);
+        assert_eq!(replay.progress(), Some((at(tomorrow), 1)));
+        let resumed = replay.resume();
+        assert!(resumed.collect_due(at(first)).is_empty());
+        assert_eq!(fire(resumed, tomorrow), next);
+    }
+
+    // Earlier tagged wakes have no collection timestamp.
+    let mut replay = Replay::new("utils", version);
+    replay.success(start, call);
+    let (tagged, _) = ctx.rsplit_once('.').expect("collection suffix");
+    replay.prompt(at(tomorrow), tagged, extension("utils", true), false);
+    assert_eq!(replay.progress(), Some((at(tomorrow + 86400), 1)));
+}
+
+#[test]
 fn tagged_interval_restores_exact_live_progress() {
     let call = schedule("first", Some(60));
     let mut live = configured("utils-a", Some(tau_proto::PROTOCOL_VERSION));

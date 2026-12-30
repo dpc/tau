@@ -67,8 +67,13 @@ impl TimerRuntime {
         {
             id.push('.');
             id.push_str(&token(timer, name));
-            if let TimerRecurrence::Interval { next_fire_at, .. } = timer.recurrence {
-                let _ = write!(id, ".{}", next_fire_at.get());
+            let progress = match timer.recurrence {
+                TimerRecurrence::OneShot { .. } => None,
+                TimerRecurrence::Interval { next_fire_at, .. } => Some(next_fire_at),
+                TimerRecurrence::WallClock { progress_floor, .. } => Some(progress_floor),
+            };
+            if let Some(progress) = progress {
+                let _ = write!(id, ".{}", progress.get());
             }
         }
         id
@@ -81,8 +86,8 @@ pub(super) struct Fire<'a> {
     pub key: TimerKey,
     /// Number of emitted reminders, not elapsed intervals.
     pub count: u64,
-    /// Exact post-fire interval deadline, if tagged.
-    pub next: Option<UnixMicros>,
+    /// Post-fire interval deadline or wall-clock collection time, if supplied.
+    pub progress: Option<UnixMicros>,
     /// Generation tag and authenticated publisher, absent on numeric wakes.
     tag: Option<(&'a str, &'a tau_proto::ExtensionName, bool)>,
 }
@@ -94,7 +99,11 @@ impl Fire<'_> {
         };
         // Verify the publisher at firing time, not the restoring instance.
         (!timer_fired_supported || timer_fired)
-            && self.next.is_some() == matches!(timer.recurrence, TimerRecurrence::Interval { .. })
+            && match timer.recurrence {
+                TimerRecurrence::OneShot { .. } => self.progress.is_none(),
+                TimerRecurrence::Interval { .. } => self.progress.is_some(),
+                TimerRecurrence::WallClock { .. } => true,
+            }
             && reported == token(timer, publisher)
     }
 }
@@ -125,7 +134,7 @@ pub(super) fn parse(prompt: &AgentPromptSubmitted) -> Option<Fire<'_>> {
         }
         _ => return None,
     };
-    let next = match parts.next() {
+    let progress = match parts.next() {
         Some(value) => Some(UnixMicros::new(decimal(value)?)),
         None => None,
     };
@@ -138,7 +147,7 @@ pub(super) fn parse(prompt: &AgentPromptSubmitted) -> Option<Fire<'_>> {
             timer_id: id.to_owned(),
         },
         count,
-        next,
+        progress,
         tag,
     })
 }

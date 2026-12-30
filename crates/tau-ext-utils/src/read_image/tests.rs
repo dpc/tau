@@ -379,6 +379,53 @@ fn crop_precedes_mode_resize() {
     );
 }
 
+/// Hidden colors must not bleed into a red edge or darken it.
+#[test]
+fn resized_edge_ignores_transparent_rgb() {
+    let resize = |hidden_blue| {
+        let source = image::RgbaImage::from_fn(2048, 1, |x, _| {
+            if x < 1024 {
+                image::Rgba([255, 0, 0, 255])
+            } else {
+                image::Rgba([0, 0, hidden_blue, 0])
+            }
+        });
+        resize_for_mode(source.into(), ImageMode::Overview).into_rgba8()
+    };
+    let black = resize(0);
+    assert_eq!(black, resize(255));
+    let edge = black.get_pixel(512, 0).0;
+    assert!((1..255).contains(&edge[3]));
+    assert_eq!(edge[..3], [255, 0, 0]);
+    assert_eq!(black.get_pixel(513, 0).0, [0; 4]);
+}
+
+/// Even very faint colors keep their low bits after filtering and PNG encoding.
+#[test]
+fn resized_grayscale_alpha_preserves_16_bit_samples() {
+    let source = DynamicImage::ImageLumaA16(image::ImageBuffer::from_pixel(
+        2048,
+        1,
+        image::LumaA([12345, 1]),
+    ));
+    let mut bytes = Cursor::new(Vec::new());
+    source
+        .write_to(&mut bytes, ImageFormat::Png)
+        .expect("encode fixture");
+    let prepared = prepare_image(bytes.get_ref(), ImageMode::Overview, None).expect("prepare");
+    assert_eq!(prepared.content.media_type, ImageMediaType::Png);
+    let actual = decode_prepared(&prepared);
+    assert_eq!(actual.width(), 1024);
+    assert_eq!(
+        actual
+            .as_luma_alpha16()
+            .expect("grayscale alpha")
+            .get_pixel(512, 0)
+            .0,
+        [12345, 1]
+    );
+}
+
 /// Fine strokes and a crop-edge border must be sampled directly from the crop,
 /// even when patch rounding reduces the proportional output several times.
 #[test]
@@ -394,7 +441,7 @@ fn patch_bounded_crop_samples_fine_detail_once() {
             (0 | 1281, _) | (_, 0 | 901) => [0, 255, 0, 255],
             (1 | 1280, _) | (_, 1 | 900) => [0, 0, 255, 255],
             (x, 400..420) if x % 4 == 0 => [0, 0, 0, 255],
-            (x, 400..420) if x % 4 == 1 => [0, 0, 0, 128],
+            (x, 400..420) if x % 4 == 1 => [128, 128, 128, 255],
             _ => [255, 255, 255, 255],
         };
         image::Rgba(rgba)

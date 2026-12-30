@@ -599,7 +599,7 @@ enum TimerRecurrence {
     WallClock {
         /// Validated wall-clock request.
         schedule: WallClockSchedule,
-        /// Latest schedule or canonical prompt timestamp already accounted for.
+        /// Wall-clock time through which occurrences have been accounted for.
         progress_floor: UnixMicros,
         /// Current resolved deadline or pending host-timezone recovery.
         deadline: WallClockDeadline,
@@ -1132,7 +1132,7 @@ impl TimerRuntime {
                 next_fire_at,
                 interval_seconds,
             } => {
-                if let Some(next) = fire.next {
+                if let Some(next) = fire.progress {
                     *next_fire_at = (*next_fire_at).max(next);
                 } else if *next_fire_at <= base {
                     let steps = missed_intervals(*next_fire_at, base, *interval_seconds);
@@ -1145,11 +1145,9 @@ impl TimerRuntime {
                 progress_floor,
                 deadline,
             } => {
-                *progress_floor = if *progress_floor < base {
-                    base
-                } else {
-                    *progress_floor
-                };
+                // Recording may lag collection or follow a clock rollback.
+                // Only wakes without collection progress use the prompt time.
+                *progress_floor = (*progress_floor).max(fire.progress.unwrap_or(base));
                 match schedule.next_after(*progress_floor, self.local_timezone.as_ref()) {
                     Ok(next_fire_at) => {
                         *deadline = WallClockDeadline::At(next_fire_at);

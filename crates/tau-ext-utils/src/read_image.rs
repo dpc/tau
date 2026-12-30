@@ -515,11 +515,80 @@ fn resize_for_mode(image: DynamicImage, mode: ImageMode) -> DynamicImage {
     if target == (ImageDimensions { width, height }) {
         return image;
     }
-    image.resize_exact(
+    // Preserve the existing filter and rounding for fully opaque images.
+    let filtered = match &image {
+        DynamicImage::ImageRgba8(buf) => resize_alpha(buf, target),
+        DynamicImage::ImageRgba16(buf) => resize_alpha(buf, target),
+        DynamicImage::ImageLumaA8(buf) => resize_alpha(buf, target),
+        DynamicImage::ImageLumaA16(buf) => resize_alpha(buf, target),
+        _ => None,
+    };
+    let Some(filtered) = filtered else {
+        return image.resize_exact(
+            target.width,
+            target.height,
+            path_image_imageops::FilterType::Triangle,
+        );
+    };
+    let filtered = DynamicImage::ImageRgba32F(filtered);
+    match image {
+        DynamicImage::ImageRgba8(_) => filtered.into_rgba8().into(),
+        DynamicImage::ImageRgba16(_) => filtered.into_rgba16().into(),
+        DynamicImage::ImageLumaA8(_) => filtered.into_luma_alpha8().into(),
+        DynamicImage::ImageLumaA16(_) => filtered.into_luma_alpha16().into(),
+        _ => unreachable!("only decoded alpha formats use premultiplied resize"),
+    }
+}
+
+/// Multiply on read: avoid both a source-sized float copy and rounding
+/// low-alpha colors to zero before filtering.
+struct Premultiplied<'a, P: image::Pixel>(&'a image::ImageBuffer<P, Vec<P::Subpixel>>);
+
+impl<P: image::Pixel> GenericImageView for Premultiplied<'_, P>
+where
+    P::Subpixel: Into<f32>,
+{
+    type Pixel = image::Rgba<f32>;
+
+    fn dimensions(&self) -> (u32, u32) {
+        self.0.dimensions()
+    }
+
+    fn get_pixel(&self, x: u32, y: u32) -> Self::Pixel {
+        let max = <P::Subpixel as image::Primitive>::DEFAULT_MAX_VALUE.into();
+        let [r, g, b, a] = self.0.get_pixel(x, y).to_rgba().0.map(Into::into);
+        let alpha = a / max;
+        let scale = alpha / max;
+        image::Rgba([r * scale, g * scale, b * scale, alpha])
+    }
+}
+
+fn resize_alpha<P: image::Pixel>(
+    source: &image::ImageBuffer<P, Vec<P::Subpixel>>,
+    target: ImageDimensions,
+) -> Option<image::Rgba32FImage>
+where
+    P::Subpixel: Into<f32>,
+{
+    if source
+        .pixels()
+        .all(|pixel| pixel.alpha() == <P::Subpixel as image::Primitive>::DEFAULT_MAX_VALUE)
+    {
+        return None;
+    }
+    let mut filtered = path_image_imageops::resize(
+        &Premultiplied(source),
         target.width,
         target.height,
         path_image_imageops::FilterType::Triangle,
-    )
+    );
+    for pixel in filtered.pixels_mut() {
+        let [r, g, b, alpha] = pixel.0;
+        if alpha > 0.0 {
+            pixel.0 = [r / alpha, g / alpha, b / alpha, alpha];
+        }
+    }
+    Some(filtered)
 }
 
 fn patch_count(width: u32, height: u32) -> u64 {

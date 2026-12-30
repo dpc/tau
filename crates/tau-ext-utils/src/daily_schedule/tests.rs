@@ -48,6 +48,22 @@ fn ambiguous_local_time_uses_the_earlier_occurrence() {
             .expect("next"),
         UnixMicros::new(1_792_888_200_000_000) // 2026-10-25 00:30Z
     );
+    let micros = |s: &str| unix_micros(s.parse::<Timestamp>().expect("timestamp")).expect("micros");
+    let first = micros("2026-10-25T00:30:00Z");
+    let repeated = micros("2026-10-25T01:30:00Z");
+    let tomorrow = micros("2026-10-26T01:30:00Z");
+    assert_eq!(
+        schedule
+            .next_after(first, Some(&central_europe))
+            .expect("next"),
+        tomorrow
+    );
+    assert_eq!(
+        schedule
+            .advance_past(first, repeated, Some(&central_europe))
+            .expect("advance"),
+        (tomorrow, 1)
+    );
 }
 
 /// Parser validation keeps the model-visible format closed and canonical.
