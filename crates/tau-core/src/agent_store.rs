@@ -556,27 +556,20 @@ impl AgentStore {
     /// Rebuilds the runtime-only index from the same tree set exposed by
     /// [`Self::agents`].
     fn rebuild_loaded_tool_call_ids(&mut self) {
-        #[cfg(any(test, feature = "test-persistence"))]
-        if self.fixture_auto_prepare {
-            self.loaded_tool_call_ids.rebuild(
-                self.managed_projections
-                    .values()
-                    .map(|projection| &projection.tree)
-                    .chain(self.agents.iter().filter_map(|(agent_id, tree)| {
-                        (!self.managed_projections.contains_key(agent_id)).then_some(tree)
-                    })),
-            );
-            return;
-        }
-        if self.persistence_owner.is_some() {
-            self.loaded_tool_call_ids.rebuild(
-                self.managed_projections
-                    .values()
-                    .map(|projection| &projection.tree),
-            );
-        } else {
-            self.loaded_tool_call_ids.rebuild(self.agents.values());
-        }
+        self.loaded_tool_call_ids
+            .rebuild(Self::loaded_trees(&self.managed_projections, &self.agents));
+    }
+
+    /// Prefer managed projections over any overlapping inspection trees.
+    fn loaded_trees<'a>(
+        managed: &'a HashMap<AgentId, ManagedAgentProjection>,
+        agents: &'a HashMap<AgentId, AgentTree>,
+    ) -> impl Iterator<Item = &'a AgentTree> {
+        managed.values().map(|projection| &projection.tree).chain(
+            agents
+                .iter()
+                .filter_map(|(id, tree)| (!managed.contains_key(id)).then_some(tree)),
+        )
     }
 
     fn require_mutation_authority(&self) -> Result<(), AgentStoreError> {
@@ -798,7 +791,8 @@ impl AgentStore {
     ) -> Result<PersistenceLease, AgentStoreError> {
         let agent_id = parse_agent_id_for_store(agent_id)?;
         let live_path = self.agent_dir(agent_id.as_str());
-        if self.retired_agents.contains_key(&agent_id)
+        if self.ephemeral_agents.contains(&agent_id)
+            || self.retired_agents.contains_key(&agent_id)
             || agent_path_reserves_id(&live_path)
             || path_reserves_id(&retired_agent_tombstone(&self.agents_dir, &agent_id))
         {
@@ -1011,14 +1005,15 @@ impl AgentStore {
 
     /// Marks an agent id as memory-only before its first transcript write.
     ///
-    /// The id must not already be reserved by a durable journal or retired-ID
-    /// tombstone. Once marked, all future event operations for this id stay
-    /// process-local and [`Self::agent_events`] returns the in-memory replay
-    /// stream.
+    /// The id must not already have a durable reservation, journal or
+    /// retired-ID tombstone. Once marked, all future event operations for this
+    /// id stay process-local and [`Self::agent_events`] returns the in-memory
+    /// replay stream.
     pub fn mark_agent_ephemeral(&mut self, agent_id: &str) -> Result<(), AgentStoreError> {
         let aid = parse_agent_id_for_store(agent_id)?;
         let agent_dir = self.agent_dir(agent_id);
-        if self.retired_agents.contains_key(&aid)
+        if self.managed_projections.contains_key(&aid)
+            || self.retired_agents.contains_key(&aid)
             || (self.default_persistence.is_durable()
                 && (agent_path_reserves_id(&agent_dir)
                     || path_reserves_id(&retired_agent_tombstone(&self.agents_dir, &aid))))
@@ -1259,6 +1254,9 @@ impl AgentStore {
                 return Ok(AgentCreationFacts::Unreadable { bytes_read: 0 });
             }
         };
+        if crate::semantic_persistence::admit_read_only_agent_journal(&path).is_err() {
+            return Ok(AgentCreationFacts::Unreadable { bytes_read: 0 });
+        }
         let record_length = match crate::record_log::read_record_length(&mut file) {
             Ok(Some(length)) => length,
             Ok(None) => {
@@ -1484,10 +1482,8 @@ impl AgentStore {
             .apply_persisted_record(&record)
             .expect("persisted record passed append-time validation");
         let selected_head_id = tree.head();
-        if self.persistence_owner.is_none() {
-            self.loaded_tool_call_ids
-                .extend_nodes(tree.nodes().iter_from(prior_node_count));
-        }
+        self.loaded_tool_call_ids
+            .extend_nodes(tree.nodes().iter_from(prior_node_count));
         if matches!(&record.event, Event::AgentStarted(_)) {
             self.created_agents.insert(sid.clone());
         }
@@ -2041,25 +2037,7 @@ impl AgentStore {
     /// Returns all known agents.
     #[must_use]
     pub fn agents(&self) -> Vec<&AgentTree> {
-        #[cfg(any(test, feature = "test-persistence"))]
-        if self.fixture_auto_prepare {
-            return self
-                .managed_projections
-                .values()
-                .map(|projection| &projection.tree)
-                .chain(self.agents.iter().filter_map(|(agent_id, tree)| {
-                    (!self.managed_projections.contains_key(agent_id)).then_some(tree)
-                }))
-                .collect();
-        }
-        if self.persistence_owner.is_some() {
-            self.managed_projections
-                .values()
-                .map(|projection| &projection.tree)
-                .collect()
-        } else {
-            self.agents.values().collect()
-        }
+        Self::loaded_trees(&self.managed_projections, &self.agents).collect()
     }
 
     /// Returns the exact provider-visible tool-call identities reserved by

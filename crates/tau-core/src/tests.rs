@@ -1507,33 +1507,65 @@ fn loaded_tool_call_id_index_differential_matches_full_scan() {
     let _ = std::fs::remove_dir_all(agents_dir);
 }
 
-/// Managed-store ephemeral trees stay outside both `agents()` and the loaded-id
-/// index before and after a lifecycle rebuild.
+/// Local declarations stay visible alongside managed agents and survive
+/// the index rebuild when the durable projections are released.
 #[test]
-fn managed_ephemeral_tool_calls_remain_outside_loaded_tree_index() {
-    let agents_dir = temp_dir("agents-managed-ephemeral-tool-call-id");
+fn managed_ephemeral_tool_calls_survive_loaded_tree_index_rebuild() {
+    let agents_dir = tempfile::tempdir().expect("agents directory");
     let owner = Arc::new(
         SemanticPersistenceOwner::new(PersistenceCapacity::default())
             .expect("semantic persistence owner"),
     );
-    let mut store = AgentStore::open_managed(&agents_dir, owner).expect("managed agent store");
-    store
-        .mark_agent_ephemeral("ephemeral-agent")
-        .expect("mark ephemeral agent");
-    store
-        .append_agent_event(
-            "ephemeral-agent",
-            None,
-            provider_tool_call("ephemeral-agent", "ephemeral-call"),
-        )
-        .expect("append ephemeral tool call");
+    let mut store =
+        AgentStore::open_managed(agents_dir.path(), owner).expect("managed agent store");
+    store.reserve_new_agent("durable").expect("reserve");
+    store.mark_agent_ephemeral("local").expect("mark ephemeral");
+    // Reservations must be disjoint even before a journal exists; otherwise
+    // one tree would hide the other from the full scan but not the index.
+    assert!(matches!(
+        store.mark_agent_ephemeral("durable"),
+        Err(AgentStoreError::PersistenceConflict { .. })
+    ));
+    assert!(matches!(
+        store.reserve_new_agent("local"),
+        Err(AgentStoreError::PersistenceConflict { .. })
+    ));
+    for id in ["durable", "local"] {
+        let Event::AgentStarted(mut started) = agent_started(id) else {
+            unreachable!()
+        };
+        started.ephemeral = id == "local";
+        store
+            .append_agent_event(id, None, Event::AgentStarted(started))
+            .expect("creation");
+        store
+            .append_agent_event(id, None, provider_tool_call(id, id))
+            .expect("tool call");
+    }
 
-    assert!(store.agents().is_empty());
-    assert!(store.loaded_tool_call_ids().is_empty());
-    store.finish_managed_release();
-    assert!(store.loaded_tool_call_ids().is_empty());
-
-    let _ = std::fs::remove_dir_all(agents_dir);
+    let check = |store: &AgentStore, expected: &[&str]| {
+        let mut ids = store
+            .agents()
+            .into_iter()
+            .map(|tree| tree.agent_id())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        assert_eq!(ids, expected);
+        assert_eq!(
+            store.loaded_tool_call_ids(),
+            &full_scan_loaded_tool_call_ids(store)
+        );
+        assert!(
+            store
+                .loaded_tool_call_ids()
+                .contains(&tau_proto::ToolCallId::new("local"))
+        );
+    };
+    check(&store, &["durable", "local"]);
+    store
+        .release_managed_agents(Duration::from_secs(2))
+        .expect("release");
+    check(&store, &["local"]);
 }
 
 /// Managed durable append and partial/full projection removal keep the index

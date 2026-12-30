@@ -35,7 +35,8 @@ The eleven fields are:
 8. creation role or `-`
 9. parent agent id or `-`
 10. creation timestamp in Unix microseconds or `-`
-11. current in-memory or stored checkpoint display name, or `-`
+11. current display name from an admitted projection, otherwise the original
+    creation name or `-`
 
 Free-text fields escape backslash, tab, newline, carriage return, and other
 controls. The first field is always the unescaped agent id, so scripts can use:

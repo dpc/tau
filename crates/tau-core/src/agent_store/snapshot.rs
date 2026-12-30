@@ -190,7 +190,7 @@ impl AgentJournalSnapshot {
         agents_dir: &Path,
         agent_ids: impl IntoIterator<Item = AgentId>,
     ) -> Result<Self, AgentStoreError> {
-        Self::capture_with_before_lock(agents_dir, agent_ids, u64::MAX, |_| {})
+        Self::capture_with_hooks(agents_dir, agent_ids, u64::MAX, |_| {}, |_| {})
     }
 
     /// Reject a single oversized journal before allocating its validation tree.
@@ -199,16 +199,16 @@ impl AgentJournalSnapshot {
         id: AgentId,
         max_bytes: u64,
     ) -> Result<Self, AgentStoreError> {
-        Self::capture_with_before_lock(agents_dir, [id], max_bytes, |_| {})
+        Self::capture_with_hooks(agents_dir, [id], max_bytes, |_| {}, |_| {})
     }
 
-    /// Testable capture implementation with a hook immediately before lock
-    /// acquisition for each journal.
-    fn capture_with_before_lock(
+    /// Hooks before initial lock acquisition and each live checkpoint read.
+    pub(super) fn capture_with_hooks(
         agents_dir: &Path,
         agent_ids: impl IntoIterator<Item = AgentId>,
         max_bytes: u64,
         mut before_lock: impl FnMut(&AgentId),
+        mut before_attempt: impl FnMut(usize),
     ) -> Result<Self, AgentStoreError> {
         let agent_ids = agent_ids.into_iter().collect::<BTreeSet<_>>();
         let mut journals = BTreeMap::new();
@@ -216,37 +216,20 @@ impl AgentJournalSnapshot {
         let mut inactive_locks = Vec::with_capacity(agent_ids.len());
         for agent_id in &agent_ids {
             let agent_dir = agents_dir.join(agent_id.as_str());
-            let lock_path = agent_dir.join("lock");
-            let lock = open_existing_lock(&lock_path)?;
-            before_lock(agent_id);
-            let journal_path = agent_dir.join("events.cbor");
-            let (journal, retained_lock) = match Fs2FileExt::try_lock_shared(&lock) {
-                Ok(()) => {
-                    let file = open_existing_journal(&journal_path)?;
-                    let covered_bytes = journal_len(&file, &journal_path)?;
-                    let journal = SnapshotJournal {
-                        path: journal_path,
-                        file,
-                        covered_bytes,
-                    };
-                    journal.check_budget(max_bytes)?;
-                    (journal, Some(lock))
-                }
-                Err(source) if source.kind() == io::ErrorKind::WouldBlock => {
-                    let (journal, invalid_event) =
-                        capture_live_journal(&agent_dir, agent_id, &journal_path, max_bytes)?;
+            let (journal, boundary) = capture_journal(
+                &agent_dir,
+                agent_id,
+                max_bytes,
+                &mut before_lock,
+                &mut before_attempt,
+            )?;
+            match boundary {
+                JournalBoundary::Inactive(lock) => inactive_locks.push(lock),
+                JournalBoundary::Live(invalid_event) => {
                     live_validation.insert(agent_id.clone(), invalid_event);
-                    (journal, None)
                 }
-                Err(source) => {
-                    return Err(AgentStoreError::Open {
-                        path: lock_path,
-                        source,
-                    });
-                }
-            };
+            }
             journals.insert(agent_id.clone(), journal);
-            inactive_locks.extend(retained_lock);
         }
         Self {
             journals,
@@ -262,7 +245,7 @@ impl AgentJournalSnapshot {
         agent_ids: impl IntoIterator<Item = AgentId>,
         before_lock: impl FnMut(&AgentId),
     ) -> Result<Self, AgentStoreError> {
-        Self::capture_with_before_lock(agents_dir, agent_ids, u64::MAX, before_lock)
+        Self::capture_with_hooks(agents_dir, agent_ids, u64::MAX, before_lock, |_| {})
     }
 
     /// Streams one included journal after all requested journals validated.
@@ -336,34 +319,55 @@ fn validate_journal(
     Ok(())
 }
 
-/// Captures one exact checkpoint-bound journal prefix while its writer remains
-/// live.
-fn capture_live_journal(
-    agent_dir: &Path,
-    agent_id: &AgentId,
-    journal_path: &Path,
-    max_bytes: u64,
-) -> Result<(SnapshotJournal, Option<AgentEventValidationError>), AgentStoreError> {
-    capture_live_journal_with_before_attempt(agent_dir, agent_id, journal_path, max_bytes, |_| {})
+/// Inactive journals retain the lock through validation and snapshot use.
+/// Live prefixes have already been checked against the checkpoint cursor.
+enum JournalBoundary {
+    Inactive(File),
+    Live(Option<AgentEventValidationError>),
 }
 
-/// Testable live capture with one hook before each bounded observation attempt.
-fn capture_live_journal_with_before_attempt(
+fn capture_journal(
     agent_dir: &Path,
     agent_id: &AgentId,
-    journal_path: &Path,
     max_bytes: u64,
+    before_lock: impl FnOnce(&AgentId),
     mut before_attempt: impl FnMut(usize),
-) -> Result<(SnapshotJournal, Option<AgentEventValidationError>), AgentStoreError> {
+) -> Result<(SnapshotJournal, JournalBoundary), AgentStoreError> {
+    let lock_path = agent_dir.join("lock");
+    let lock = open_existing_lock(&lock_path)?;
+    let journal_path = agent_dir.join("events.cbor");
     let checkpoint_path = agent_dir.join("meta.json");
     let mut last_inconsistent = None;
+    before_lock(agent_id);
     for attempt in 0..LIVE_CHECKPOINT_ATTEMPTS {
-        let mut file = open_existing_journal(journal_path)?;
+        // A listing repair can release the lock without publishing a
+        // checkpoint. Recheck ownership before opening each generation.
+        match Fs2FileExt::try_lock_shared(&lock) {
+            Ok(()) => {
+                let file = open_existing_journal(&journal_path)?;
+                let covered_bytes = journal_len(&file, &journal_path)?;
+                let journal = SnapshotJournal {
+                    path: journal_path,
+                    file,
+                    covered_bytes,
+                };
+                journal.check_budget(max_bytes)?;
+                return Ok((journal, JournalBoundary::Inactive(lock)));
+            }
+            Err(source) if source.kind() == io::ErrorKind::WouldBlock => {}
+            Err(source) => {
+                return Err(AgentStoreError::Open {
+                    path: lock_path,
+                    source,
+                });
+            }
+        }
+        let mut file = open_existing_journal(&journal_path)?;
         before_attempt(attempt);
         match read_journal_bound_checkpoint(&checkpoint_path, agent_id, &mut file) {
             Ok(checkpoint) => {
                 let journal = SnapshotJournal {
-                    path: journal_path.to_path_buf(),
+                    path: journal_path.clone(),
                     file,
                     covered_bytes: checkpoint.journal.covered_bytes,
                 };
@@ -384,7 +388,7 @@ fn capture_live_journal_with_before_attempt(
                 if reader.expected == checkpoint.journal.next_seq {
                     // Defer semantic errors until all prefixes are selected,
                     // preserving the ordering of multi-journal failures.
-                    return Ok((journal, invalid_event));
+                    return Ok((journal, JournalBoundary::Live(invalid_event)));
                 }
                 last_inconsistent = Some(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -425,17 +429,14 @@ pub(super) fn capture_live_journal_for_test(
     agent_id: &AgentId,
     before_attempt: impl FnMut(usize),
 ) -> Result<u64, AgentStoreError> {
-    capture_live_journal_with_before_attempt(
-        agent_dir,
-        agent_id,
-        &agent_dir.join("events.cbor"),
+    let snapshot = AgentJournalSnapshot::capture_with_hooks(
+        agent_dir.parent().expect("agents directory"),
+        [agent_id.clone()],
         u64::MAX,
+        |_| {},
         before_attempt,
-    )
-    .and_then(|(journal, invalid_event)| match invalid_event {
-        Some(source) => Err(AgentStoreError::InvalidEvent { source }),
-        None => Ok(journal.covered_bytes),
-    })
+    )?;
+    Ok(snapshot.journals[agent_id].covered_bytes)
 }
 
 /// Opens one existing lock file for read-only shared-lock synchronization.

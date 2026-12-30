@@ -2394,6 +2394,37 @@ fn creation_facts_read_valid_first_record() {
     ));
 }
 
+/// Cold roster reads reject bad provenance before spending any body budget.
+#[test]
+fn creation_facts_require_readable_journal_provenance() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let id = AgentId::parse("cold").expect("id");
+    let dir = prepared_snapshot_generation(temp.path(), &id, 0);
+    let store = AgentStore::open_fixture(dir.parent().expect("root")).expect("cold store");
+    let marker = dir.join("journal-wire-protocol");
+    let facts =
+        |remaining| store.agent_creation_facts(&id, facts_budget(MAX_RECORD_BYTES, remaining));
+    assert!(matches!(
+        facts(u64::MAX),
+        Ok(AgentCreationFacts::Available { .. })
+    ));
+    for value in ["tau-journal-wire 4294967295.0\n", "bad marker"] {
+        fs::write(&marker, value).expect("replace marker");
+        for remaining in [1, u64::MAX] {
+            assert_eq!(
+                facts(remaining),
+                Ok(AgentCreationFacts::Unreadable { bytes_read: 0 })
+            );
+        }
+    }
+    fs::remove_file(marker).expect("legacy");
+    assert!(matches!(
+        facts(u64::MAX),
+        Ok(AgentCreationFacts::Available { .. })
+    ));
+    assert_eq!(facts(1), Err(AgentCreationFactsBudgetExceeded));
+}
+
 /// Missing journals remain categorical rows rather than becoming I/O errors.
 #[test]
 fn creation_facts_report_missing_journal() {
@@ -3215,6 +3246,55 @@ fn journal_snapshot_live_checkpoint_retry_budget_is_bounded() {
             display_name_event(&agent_id, "post-exhaustion"),
         )
         .expect("final replacement remains appendable");
+}
+
+/// A repair that exits without publishing a checkpoint must not strand a
+/// snapshot on its live path or let it reuse the previously opened generation.
+#[test]
+fn journal_snapshot_rechecks_lock_after_missing_checkpoint() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let id = AgentId::parse("repair").expect("id");
+    let dir = prepared_snapshot_generation(temp.path(), &id, 0);
+    let root = dir.parent().expect("root");
+    let replacement = prepared_snapshot_generation(temp.path(), &id, 1);
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join("lock"))
+        .expect("lock");
+    fs2::FileExt::lock_exclusive(&lock).expect("repair");
+    fs::remove_file(dir.join("meta.json")).expect("no checkpoint");
+    assert!(
+        matches!(AgentJournalSnapshot::capture(root, [id.clone()]), Err(AgentStoreError::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound)
+    );
+
+    let snapshot = AgentJournalSnapshot::capture_with_hooks(
+        root,
+        [id.clone()],
+        u64::MAX,
+        |_| {},
+        |attempt| {
+            assert_eq!(attempt, 0);
+            fs::rename(replacement.join("events.cbor"), dir.join("events.cbor"))
+                .expect("replace journal");
+            fs2::FileExt::unlock(&lock).expect("repair exits");
+        },
+    )
+    .expect("retry captures inactive journal");
+    let records = snapshot
+        .records(&id)
+        .expect("journal")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("valid records");
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        fs2::FileExt::try_lock_exclusive(&lock)
+            .expect_err("snapshot holds shared lock")
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(snapshot);
+    fs2::FileExt::try_lock_exclusive(&lock).expect("snapshot released");
 }
 
 /// Inactive capture must acquire the shared lock before selecting EOF, so
