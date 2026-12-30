@@ -39,8 +39,9 @@ distinct nonce.
   status steering.
 * The advisory asks a non-working agent to report Working if it is doing
   sustained work.
-* Working final challenge: “Reminder: your status is still working. Report waiting, blocked, or done before ending your turn.”
-* Unreported final challenge: “Reminder: report your working state before ending your turn.”
+* Working final challenge: “Your status is still working. Report waiting, blocked, or done. Your previous reply was not accepted as final; include the full intended answer in your next final reply, not just the status.”
+* A successful final reply from an Unreported agent is not challenged by the
+  work-status guard.
 * Status watch notices carry agent, status, and task attributes.
 
 ## Efficient live plan
