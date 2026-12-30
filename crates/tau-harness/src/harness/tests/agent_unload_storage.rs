@@ -170,7 +170,10 @@ fn agent_dir(h: &Harness, agent: &AgentId) -> PathBuf {
         .join(agent.as_str())
 }
 
+#[cfg(target_os = "linux")]
 fn descriptor_counts(agent_dir: &Path) -> (usize, usize) {
+    // /proc/self/fd shows resolved paths even if the fixture uses a symlink.
+    let agent_dir = agent_dir.canonicalize().expect("resolve agent directory");
     let journal = agent_dir.join("events.cbor");
     let lock = agent_dir.join("lock");
     let mut counts = (0, 0);
@@ -402,6 +405,7 @@ fn retired_reload_adopts_the_writer_only_after_membership_commits() {
                 .managed_persistence_lease(&agent)
                 .is_none()
         );
+        #[cfg(target_os = "linux")]
         assert_eq!(descriptor_counts(&dir), (0, 0));
         assert_eq!(live_load_count(), 0);
         assert_eq!(durable_load_count(h), 1);
@@ -462,6 +466,7 @@ fn retired_reload_adopts_the_writer_only_after_membership_commits() {
     drive_storage_until(&mut h, |h| !h.has_retired_agent(&agent));
     assert_eq!(live_load_count(), 1);
     assert_eq!(durable_load_count(&h), 2);
+    #[cfg(target_os = "linux")]
     assert_eq!(descriptor_counts(&dir), (1, 1));
     assert_eq!(
         h.agent_runtime.agent_registry.agents[&agent]
@@ -524,6 +529,7 @@ fn committed_unload_closes_only_target_and_late_messages_replay_cold() {
     let agent = create_saved_agent(&mut h);
     let other = create_saved_agent(&mut h);
     let dir = agent_dir(&h, &agent);
+    #[cfg(target_os = "linux")]
     let other_dir = agent_dir(&h, &other);
     let frames = connect_operator(&mut h);
     let observer = observe_facts(
@@ -557,7 +563,9 @@ fn committed_unload_closes_only_target_and_late_messages_replay_cold() {
         )],
     );
     await_durability(&h);
+    #[cfg(target_os = "linux")]
     assert_eq!(descriptor_counts(&dir), (1, 1));
+    #[cfg(target_os = "linux")]
     assert_eq!(descriptor_counts(&other_dir), (1, 1));
     assert!(lock_file(&dir).try_lock_exclusive().is_err());
 
@@ -566,6 +574,7 @@ fn committed_unload_closes_only_target_and_late_messages_replay_cold() {
     assert_eq!(directed_outcome(&frames, &unload), None);
     h.observe_retired_storage();
     assert!(!h.has_retired_agent(&agent));
+    #[cfg(target_os = "linux")]
     assert_eq!(descriptor_counts(&dir), (1, 1));
 
     reject_next_semantic_admission(&h);
@@ -576,6 +585,7 @@ fn committed_unload_closes_only_target_and_late_messages_replay_cold() {
     );
     h.observe_retired_storage();
     assert!(!h.has_retired_agent(&agent));
+    #[cfg(target_os = "linux")]
     assert_eq!(descriptor_counts(&dir), (1, 1));
     assert!(lock_file(&dir).try_lock_exclusive().is_err());
 
@@ -589,7 +599,9 @@ fn committed_unload_closes_only_target_and_late_messages_replay_cold() {
     );
     assert!(h.has_retired_agent(&agent));
     await_cold_storage(&mut h, &agent);
+    #[cfg(target_os = "linux")]
     assert_eq!(descriptor_counts(&dir), (0, 0));
+    #[cfg(target_os = "linux")]
     assert_eq!(descriptor_counts(&other_dir), (1, 1));
     assert_agent_stays_unloaded(&h, &agent);
     h.config.agent_id_template = agent.to_string();
@@ -640,6 +652,7 @@ fn committed_unload_closes_only_target_and_late_messages_replay_cold() {
         .expect("configured report intake");
     }
     await_cold_storage(&mut h, &agent);
+    #[cfg(target_os = "linux")]
     assert_eq!(descriptor_counts(&dir), (0, 0));
     assert_eq!(live_facts(&observer), facts);
     let older_frames = older.lock().expect("older decoder");
