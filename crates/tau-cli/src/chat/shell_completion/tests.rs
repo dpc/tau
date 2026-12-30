@@ -212,6 +212,88 @@ fn remote_completion_bounds_fanout_and_invalidates_cursor_revision() {
     );
 }
 
+/// Terminal rule selection and the remote cache agree with bang submission
+/// about leading whitespace, endpoint choice and the word under the cursor.
+#[test]
+fn indented_bang_completion_routes_and_preserves_operators() {
+    use tau_cli_term::completion::{CompletionData, build_candidates};
+
+    let client = Arc::new(Mutex::new(advertised_client(2)));
+    let (cache, _receiver) = cache();
+    let routing = InputRoutingState::new(
+        Arc::new(Mutex::new(Default::default())),
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Default::default())),
+        Arc::new(Mutex::new(Default::default())),
+    );
+    let (_term, handle, _input) = tau_cli_term_raw::Term::new_virtual(
+        80,
+        24,
+        "> ",
+        Box::new(std::io::sink()),
+        tau_cli_term::CursorShape::Bar,
+    );
+    let data = CompletionData::new();
+    data.set_remote_completer(cache.completer(client.clone(), routing, handle));
+    for bangs in ["!", "!!"] {
+        let prefix = format!("\u{2003} {bangs}shell-0");
+        let selectors = build_candidates(&[], &data, &format!("{prefix} cat"), prefix.len());
+        assert_eq!(selectors.len(), 2);
+        let selector = selectors
+            .iter()
+            .find(|candidate| candidate.label == format!("{bangs}shell-01"))
+            .expect("second endpoint");
+        let completed_selector = format!("\u{2003} {bangs}shell-01 ");
+        assert_eq!(selector.replacement, format!("{completed_selector}cat"));
+        assert_eq!(selector.cursor, completed_selector.len());
+
+        let before = format!("{completed_selector}cat <");
+        let cursor = before.len() + "./RE".len();
+        let buffer = format!("{before}./RE; printf done");
+        assert!(build_candidates(&[], &data, &buffer, cursor).is_empty());
+        let (context, target) = {
+            let client = client.lock().expect(MUTEX_POISONED);
+            let mut state = cache.state.lock().expect(MUTEX_POISONED);
+            let draft = state.draft.as_ref().expect("path lookup");
+            let [request]: [Request; 1] = completion_requests(&client, draft)
+                .expect("completion requests")
+                .try_into()
+                .expect("only the selected endpoint gets a request");
+            let target = request.target.expect("completion target");
+            assert_eq!(target.instance.as_str(), "shell-01");
+            let Operation::Complete { token, .. } = request.operation else {
+                panic!("expected path completion request");
+            };
+            assert_eq!(token, "./RE");
+            let context = request.context;
+            state.pending.insert(
+                context.request_id.clone(),
+                Pending {
+                    context: context.clone(),
+                    target: target.clone(),
+                    deadline: Instant::now() + Duration::from_secs(5),
+                },
+            );
+            (context, target)
+        };
+        assert!(cache.accept(
+            context,
+            target,
+            vec![PathCandidate {
+                value: "./README".to_owned(),
+                directory: false,
+            }],
+        ));
+        let results = build_candidates(&[], &data, &buffer, cursor);
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].replacement,
+            format!("{before}./README; printf done")
+        );
+        assert_eq!(results[0].cursor, before.len() + "./README".len());
+    }
+}
+
 /// Merged results retain source labels and meaningful theme-styled descriptions
 /// without decorative separators, while enforcing one shared page cap.
 #[test]
@@ -379,6 +461,27 @@ fn remote_completion_token_preserves_ranges_and_utf8() {
             " tail",
         ),
         (
+            "  !remote cat './a;b'&&next",
+            "  !remote cat './a;b'".len(),
+            "./a;b",
+            "  !remote cat ",
+            "&&next",
+        ),
+        (
+            r"!remote cat ./a\;b|next",
+            r"!remote cat ./a\;b".len(),
+            "./a;b",
+            "!remote cat ",
+            "|next",
+        ),
+        (
+            "open ./a;b later",
+            "open ./a;b".len(),
+            "./a;b",
+            "open ",
+            " later",
+        ),
+        (
             "it's ./it's tail",
             "it's ./it's".len(),
             "./it's",
@@ -394,6 +497,24 @@ fn remote_completion_token_preserves_ranges_and_utf8() {
     }
     assert_eq!(quote("./hé llo'$"), "./hé\\ llo\\'\\$");
     assert!(token("é", 1).is_none());
+}
+
+/// The shell must see one argument, retaining both literal newlines and
+/// expansion of an initial home-directory marker.
+#[test]
+fn completed_paths_with_newlines_round_trip_through_shell() {
+    for (value, expected) in [
+        ("./first\nsecond", "<./first\nsecond>"),
+        ("~/last\n", "</test home/last\n>"),
+    ] {
+        let output = std::process::Command::new("/bin/sh")
+            .env("HOME", "/test home")
+            .args(["-c", &format!("printf '<%s>' {}", quote(value))])
+            .output()
+            .expect("run shell");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+    }
 }
 
 /// Stale contexts, expiry, wrong agents/nonces and duplicates cannot populate

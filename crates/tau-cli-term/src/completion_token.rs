@@ -18,7 +18,8 @@ pub struct CompletionToken<'a> {
 ///
 /// In ordinary prompts, an apostrophe after an alphanumeric character does
 /// not open a quote, and one between alphanumeric characters does not close
-/// it. Explicit bang commands retain shell quoting, including concatenation.
+/// it. Explicit bang commands retain shell quoting, including concatenation,
+/// and unquoted, unescaped shell operators end words.
 /// Rule selection and remote replacement use these same boundaries.
 pub fn completion_token(buffer: &str, cursor: usize) -> Option<CompletionToken<'_>> {
     buffer.get(..cursor)?;
@@ -28,7 +29,7 @@ pub fn completion_token(buffer: &str, cursor: usize) -> Option<CompletionToken<'
     let mut unfinished = false;
     let mut escaped = false;
     let mut decoded = String::new();
-    let shell = buffer.starts_with('!');
+    let shell = buffer.trim_start().starts_with('!');
     let mut previous = None;
     let mut chars = buffer.char_indices().peekable();
     while let Some((index, ch)) = chars.next() {
@@ -37,7 +38,9 @@ pub fn completion_token(buffer: &str, cursor: usize) -> Option<CompletionToken<'
             && chars
                 .peek()
                 .is_some_and(|&(_, next)| next.is_alphanumeric());
-        if !escaped && (quote.is_none() || unfinished) && ch.is_whitespace() {
+        let separator =
+            ch.is_whitespace() || (shell && matches!(ch, ';' | '|' | '&' | '<' | '>' | '(' | ')'));
+        if !escaped && (quote.is_none() || unfinished) && separator {
             quote = None;
             unfinished = false;
             if cursor <= index {

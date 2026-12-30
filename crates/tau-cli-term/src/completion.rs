@@ -682,15 +682,19 @@ pub fn build_candidates_with_rules(
     buffer: &str,
     cursor: usize,
 ) -> Vec<Candidate> {
-    if buffer.starts_with('!') {
-        let selector_end = buffer.find(char::is_whitespace).unwrap_or(buffer.len());
-        if cursor <= selector_end {
+    let view = buffer.trim_start();
+    let leading_len = buffer.len() - view.len();
+    let shell = view.starts_with('!');
+    if shell {
+        let selector_end = leading_len + view.find(char::is_whitespace).unwrap_or(view.len());
+        if (leading_len + 1..=selector_end).contains(&cursor) {
             return data.remote_candidates(buffer, cursor, None);
+        }
+        if cursor <= leading_len {
+            return Vec::new();
         }
     }
     if first_non_whitespace_starts_command(buffer) {
-        let leading_len = buffer.len() - buffer.trim_start().len();
-        let view = &buffer[leading_len..];
         if cursor < leading_len {
             return Vec::new();
         }
@@ -705,7 +709,7 @@ pub fn build_candidates_with_rules(
         return Vec::new();
     };
     let Some(rule) = rules.matching_rule(&token) else {
-        return if buffer.starts_with('!') {
+        return if shell {
             Vec::new()
         } else {
             emoji::candidates(buffer, cursor)

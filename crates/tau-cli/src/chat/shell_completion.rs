@@ -110,10 +110,11 @@ fn quiet_snapshot<'a>(
 }
 
 fn path_targets(client: &Client, buffer: &str) -> Vec<Target> {
-    let selector_end = buffer.find(char::is_whitespace).unwrap_or(buffer.len());
-    let selected = buffer
-        .starts_with('!')
-        .then(|| buffer[..selector_end].trim_start_matches('!'));
+    let view = buffer.trim_start();
+    let selected = view
+        .strip_prefix("!!")
+        .or_else(|| view.strip_prefix('!'))
+        .map(|rest| &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())]);
     client
         .endpoints()
         .filter(|endpoint| {
@@ -252,13 +253,16 @@ impl ShellCompletion {
             let mut state = this.state.lock().expect(MUTEX_POISONED);
             let generation = handle.completion_refresh_generation();
             state.menu_generation = Some(generation);
-            let selector_end = buffer.find(char::is_whitespace).unwrap_or(buffer.len());
             if fuzzy.is_none() {
                 state.invalidate();
-                let bangs = if buffer.starts_with("!!") { "!!" } else { "!" };
-                let Some(prefix) = buffer.get(bangs.len()..cursor) else {
+                let view = buffer.trim_start();
+                let leading_len = buffer.len() - view.len();
+                let bangs = if view.starts_with("!!") { "!!" } else { "!" };
+                let Some(prefix) = buffer.get(leading_len + bangs.len()..cursor) else {
                     return Vec::new();
                 };
+                let selector_end =
+                    leading_len + view.find(char::is_whitespace).unwrap_or(view.len());
                 state.selector_prefix = Some(prefix.to_owned());
                 return client
                     .endpoints()
@@ -271,8 +275,12 @@ impl ShellCompletion {
                         Candidate {
                             label: format!("{bangs}{}", endpoint.target.instance),
                             description: "Execute in this extension instance".to_owned(),
-                            cursor: value.len(),
-                            replacement: format!("{value}{}", buffer[selector_end..].trim_start()),
+                            cursor: leading_len + value.len(),
+                            replacement: format!(
+                                "{}{value}{}",
+                                &buffer[..leading_len],
+                                buffer[selector_end..].trim_start()
+                            ),
                             middle_fit_label: false,
                             acceptance: None,
                         }
@@ -399,16 +407,19 @@ fn token(buffer: &str, cursor: usize) -> Option<Token<'_>> {
 
 /// Escape one path as a single shell word without evaluating its contents.
 fn quote(value: &str) -> String {
-    value
-        .chars()
-        .flat_map(|ch| {
-            if ch.is_alphanumeric() || matches!(ch, '/' | '.' | '_' | '-' | '~') {
-                vec![ch]
-            } else {
-                vec!['\\', ch]
+    let mut word = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if ch == '\n' {
+            // Outside quotes, backslash-newline is removed by the shell.
+            word.push_str("'\n'");
+        } else {
+            if !ch.is_alphanumeric() && !matches!(ch, '/' | '.' | '_' | '-' | '~') {
+                word.push('\\');
             }
-        })
-        .collect()
+            word.push(ch);
+        }
+    }
+    word
 }
 
 #[cfg(test)]
