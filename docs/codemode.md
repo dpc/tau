@@ -493,16 +493,19 @@ pending work or unread results in any of its VMs. When the owner next wakes,
 Tau tells it which VMs lost their state.
 
 Each VM can queue up to 8 snippets, with a 32 KiB limit per snippet. The harness
-admits at most 1,024 live nested calls per VM and per session. Each VM
-has separate budgets for updates and unread terminals: 1,024 entries each,
-with up to 4 MiB for updates and 8 MiB for unread terminals. Both byte limits
-count event fields and escaping in compact JSON. To stay within the terminal
-limits, the VM discards consumed snapshots before evicting the oldest unread
-completion. Each Python VM uses spare terminal capacity to keep up to 32
-consumed snapshots through the next two snippets. These snapshots don't
-block idle VM reclamation. If the VM evicts a Python future's terminal
-result, awaiting that future returns a `ToolError`. In Scheme, `wait`
-returns a tool error, and `select` raises an error for an expired handle.
+admits at most 1,024 live nested calls per VM and per session. Each VM has
+separate budgets for updates and terminal results: 1,024 entries each, with up
+to 4 MiB for updates and 8 MiB for terminal results. Both byte limits count event
+fields and escaping in compact JSON. In Python, unread results and consumed
+snapshots share the terminal result budget. That budget leaves room for agents
+to recall results they still need while capping resource use in extreme cases.
+Consumed snapshots survive snippet handoffs and remain available through `recall`
+until the VM evicts them or the harness reclaims the VM. When the VM needs
+space, it evicts the oldest consumed snapshots first, then the oldest unread
+results if needed. Snapshots don't prevent idle VM reclamation. If the VM evicts
+a Python future's terminal result, awaiting that future returns a `ToolError`.
+In Scheme, `wait` returns a tool error, and `select` raises an error for an
+expired handle.
 
 The harness checks the caps only when admitting a new VM and keeps idle
 VMs and their state even at the caps. Reuse an existing `vm_id` to keep

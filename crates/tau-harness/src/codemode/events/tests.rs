@@ -508,11 +508,11 @@ fn group_commit_respects_cancellation_and_fifo_eviction_during_preview() {
 }
 
 #[test]
-fn recall_expires_by_snippet_and_borrows_only_spare_terminal_space() {
+fn recall_keeps_consumed_results_across_handoffs_until_entry_pressure() {
     let mut ev = start(8, 64, 4096);
-    let value = json!({"result":"snapshot"});
-    for id in 1..=512 {
+    for id in 1..=64 {
         let h = admit(&mut ev);
+        let value = json!({"result":id});
         ev.arrive(h, Some(value.clone()), true);
         assert_eq!(
             resolve(&mut ev, &[h], &[])
@@ -520,40 +520,66 @@ fn recall_expires_by_snippet_and_borrows_only_spare_terminal_space() {
                 .expect("terminal fixture")["ok"][2],
             value
         );
-        assert_eq!(ev.recall(id)["ok"], value);
-    }
-    assert!(
-        ev.recall(480)["error"]
-            .as_str()
-            .expect("terminal fixture")
-            .contains("outside retention")
-    );
-    assert_eq!(ev.recall(481)["ok"], value);
-    ev.idle();
-    assert!(ev.reclaimable());
-    for _ in 0..2 {
-        ev.handoff();
-        assert_eq!(ev.recall(512)["ok"], value);
         ev.idle();
+        assert!(ev.reclaimable());
+        ev.handoff();
     }
-    ev.handoff();
-    assert!(ev.recall(512)["error"].is_string());
+    for id in 1..=64 {
+        assert_eq!(ev.recall(id)["ok"], json!({"result":id}));
+    }
+    assert!(ev.pending_calls().is_empty());
+    assert_eq!(
+        resolve(&mut ev, &[1], &[])
+            .try_recv()
+            .expect("already consumed")["ok"][2],
+        json!({"error":"tool result already consumed"})
+    );
 
-    let mut ev = start(3, 3, 48);
-    let [a, b, c] = [admit(&mut ev), admit(&mut ev), admit(&mut ev)];
-    for h in [a, b] {
+    // A new unread result makes room by dropping the oldest snapshot, even
+    // though it was just recalled.
+    assert_eq!(ev.recall(1)["ok"], json!({"result":1}));
+    let h = admit(&mut ev);
+    ev.arrive(h, Some(json!({"result":h})), true);
+    assert_eq!(
+        ev.recall(1)["error"],
+        "tool handle 1 outside retention window"
+    );
+    for id in 2..=h {
+        assert_eq!(ev.recall(id)["ok"], json!({"result":id}));
+    }
+    assert_eq!(ev.pending_calls(), BTreeSet::from([h]));
+}
+
+#[test]
+fn recall_evicts_consumed_snapshots_before_unread_results_under_byte_pressure() {
+    let value = json!({"result":"snapshot"});
+    let budget = 3 * serde_json::to_vec(&value).expect("encode fixture").len();
+    let mut ev = start(8, 8, budget);
+    let [a, b, c, d, e, f] = std::array::from_fn(|_| admit(&mut ev));
+    for h in [a, b, c] {
         ev.arrive(h, Some(value.clone()), true);
     }
-    resolve(&mut ev, &[b], &[])
-        .recv()
-        .expect("terminal fixture");
-    assert_eq!(ev.recall(b)["ok"], value);
-    ev.arrive(c, Some(value.clone()), true);
-    assert!(ev.recall(b)["error"].is_string());
-    for h in [a, c] {
+    // Consume C first: eviction follows consumption order, not handle order.
+    for h in [c, b] {
+        resolve(&mut ev, &[h], &[])
+            .try_recv()
+            .expect("terminal fixture");
         assert_eq!(ev.recall(h)["ok"], value);
     }
-    assert_eq!(ev.pending_calls(), BTreeSet::from([a, c]));
+    ev.arrive(d, Some(value.clone()), true);
+    assert!(ev.recall(c)["error"].is_string());
+    assert_eq!(ev.recall(b)["ok"], value);
+    ev.arrive(e, Some(value.clone()), true);
+    assert!(ev.recall(b)["error"].is_string());
+    assert_eq!(ev.recall(a)["ok"], value);
+
+    // Once there are no snapshots left, the oldest unread result gives way.
+    ev.arrive(f, Some(value.clone()), true);
+    assert!(ev.recall(a)["error"].is_string());
+    assert_eq!(ev.pending_calls(), BTreeSet::from([d, e, f]));
+    for h in [d, e, f] {
+        assert_eq!(ev.recall(h)["ok"], value);
+    }
 }
 
 #[test]

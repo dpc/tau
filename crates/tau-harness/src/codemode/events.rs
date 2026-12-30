@@ -17,7 +17,8 @@ pub(super) struct Limits {
     pub(super) max_entries: usize,
     /// Compact JSON budget for best-effort updates.
     pub(super) update_bytes: usize,
-    /// Independent budget for unread results, including across idle feeds.
+    /// Budget for unread results and consumed snapshots, including across idle
+    /// feeds.
     pub(super) terminal_bytes: usize,
 }
 
@@ -69,10 +70,8 @@ pub(super) struct Events {
     log: log::Log,
     /// Consumed Python snapshots borrow unused terminal capacity. Unlike
     /// unread results, they never pin the VM or satisfy another await.
-    recent: VecDeque<(u64, Item)>,
+    recent: VecDeque<Item>,
     recent_bytes: usize,
-    /// Count actual snippet handoffs, including snippets without tools.
-    turn: u64,
     /// Missing handles at or below this frontier may have expired rather than
     /// been consumed.
     expired_through: u64,
@@ -103,7 +102,6 @@ impl Events {
             log: Default::default(),
             recent: Default::default(),
             recent_bytes: 0,
-            turn: 0,
             expired_through: 0,
             expired: Default::default(),
             live: Default::default(),
@@ -118,8 +116,6 @@ impl Events {
 
     /// Begin the next feed without disturbing its predecessor’s terminals.
     pub(super) fn handoff(&mut self) {
-        self.turn += 1;
-        self.trim_recent();
         self.active = true;
         self.canceled = false;
     }
@@ -243,15 +239,10 @@ impl Events {
     }
 
     fn trim_recent(&mut self) {
-        while let Some((turn, _)) = self.recent.front() {
-            if self.turn - turn <= 2
-                && self.recent.len() <= 32
-                && self.entries[1] + self.recent.len() <= self.limits.max_entries
-                && self.bytes[1] + self.recent_bytes <= self.limits.terminal_bytes
-            {
-                break;
-            }
-            let (_, item) = self.recent.pop_front().expect("recent result");
+        while self.recent.len() > self.limits.max_entries - self.entries[1]
+            || self.recent_bytes > self.limits.terminal_bytes - self.bytes[1]
+        {
+            let item = self.recent.pop_front().expect("recent result");
             self.recent_bytes -= item.payload.len();
         }
     }
@@ -261,7 +252,7 @@ impl Events {
         if let Some(item) = self
             .queue
             .iter()
-            .chain(self.recent.iter().map(|(_, item)| item))
+            .chain(&self.recent)
             .find(|e| e.terminal && e.handle == handle)
         {
             let event: Value = serde_json::from_slice(&item.payload).expect("retained terminal");
@@ -456,9 +447,10 @@ impl Events {
                 let item = self.remove(i);
                 let event = serde_json::from_slice(&item.payload).expect("retained event JSON");
                 if item.terminal {
+                    // Transfer custody within the same budget; total usage is
+                    // unchanged.
                     self.recent_bytes += item.payload.len();
-                    self.recent.push_back((self.turn, item));
-                    self.trim_recent();
+                    self.recent.push_back(item);
                 }
                 event
             };
