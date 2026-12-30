@@ -1005,7 +1005,6 @@ fn provider_preparation_waits_without_context_and_executes_fresh_selected_head()
         peel_inner_event(&frame.frame),
         Some(Event::AgentProviderAttemptReleaseRequested(_))
     )));
-    append_user_message_via_event(&mut h, "s1", "arrived during preparation");
     h.handle_extension_event_inner(
         &source,
         Event::ProviderProfileEpochReported(tau_proto::ProviderProfileEpochReport {
@@ -1014,30 +1013,35 @@ fn provider_preparation_waits_without_context_and_executes_fresh_selected_head()
         }),
     )
     .expect("profile");
-    for stage in [
-        tau_proto::ProviderAttemptAdmissionStage::Prepared,
-        tau_proto::ProviderAttemptAdmissionStage::Ready,
-    ] {
-        h.handle_extension_event_inner(
-            &source,
-            Event::ProviderAttemptAdmissionReported(tau_proto::ProviderAttemptAdmissionReport {
-                admission_id: preparation.admission_id.clone(),
-                provider: preparation.model.provider.clone(),
-                profile_epoch: 1,
-                stage,
-            }),
-        )
-        .expect("admission");
-    }
-    let execution = frames
+    use tau_proto::ProviderAttemptAdmissionStage::{Prepared, Ready};
+    report_admission(&mut h, &source, &preparation, 1, Prepared);
+    assert_eq!(
+        event_log_count(&h, |event| matches!(
+            event,
+            Event::AgentInferenceDispatchStarted(_)
+                | Event::AgentPromptStarted(_)
+                | Event::AgentPromptCreated(_)
+        )),
+        0
+    );
+    assert!(!frames.lock().expect("frames").iter().any(|frame| matches!(
+        peel_inner_event(&frame.frame),
+        Some(Event::AgentProviderAttemptExecuteRequested(_))
+    )));
+    append_user_message_via_event(&mut h, "s1", "arrived during preparation");
+    report_admission(&mut h, &source, &preparation, 1, Ready);
+    report_admission(&mut h, &source, &preparation, 1, Ready);
+    let executions = frames
         .lock()
         .expect("frames")
         .iter()
-        .find_map(|frame| match peel_inner_event(&frame.frame) {
+        .filter_map(|frame| match peel_inner_event(&frame.frame) {
             Some(Event::AgentProviderAttemptExecuteRequested(execute)) => Some(execute.clone()),
             _ => None,
         })
-        .expect("single-use finite execution");
+        .collect::<Vec<_>>();
+    assert_eq!(executions.len(), 1);
+    let execution = &executions[0];
     assert_eq!(execution.admission_id, preparation.admission_id);
     assert_eq!(
         execution.prompt.agent_prompt_id,

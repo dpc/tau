@@ -114,7 +114,7 @@ fn reserved_successor_sequence(
         let restored_agent_id = agent_id.clone();
         let restored_transaction_id = transaction_id.clone();
         let unstarted = cut == "failure";
-        h = quiet_standalone_provider_harness_for_with_start_reason_storage_mode_and_hook(
+        h = standalone_harness_with_catalog(
             "s1",
             &state,
             tau_proto::SessionStartReason::Resume,
@@ -142,11 +142,14 @@ fn reserved_successor_sequence(
                         if failed.transaction_id == restored_transaction_id
                             && failed.reason == tau_proto::StandaloneCompactionFailureReason::RouteFailed
                 )), "startup route absence must not terminalize the successor");
-                assert!(h.provider_runtime.model_routes.contains_key(&"test/model".into()));
+                let captured = "test/model".into();
+                assert_eq!(h.provider_runtime.model_routes.contains_key(&captured), !missing_route);
+                assert_eq!(h.provider_runtime.model_info.contains_key(&captured), !missing_route);
                 if missing_route {
-                    h.provider_runtime.model_routes.remove(&"test/model".into());
+                    assert!(h.provider_runtime.model_routes.contains_key(&"test/replacement".into()));
                 }
             })),
+            if missing_route { StandaloneTestCatalog::Absent } else { StandaloneTestCatalog::Present },
         )
         .expect("resume");
         let events = event_log_events(&h);

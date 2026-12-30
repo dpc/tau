@@ -218,11 +218,14 @@ impl Harness {
         }
     }
 
-    /// Replaces obsolete initial preparation after model or route selection.
-    /// Dispatch selection retains captured model authority for durable owners;
-    /// claimed grants must remain attached to their already selected
-    /// checkpoint.
+    /// Initial preparations follow selection. Standalone transactions already
+    /// own their model and attempt, but may still need a new admission source.
     pub(super) fn refresh_unclaimed_provider_attempt(&mut self, cid: &AgentId) {
+        if self.standalone_preparation_lost_route(cid) {
+            self.release_provider_attempt_for_agent(cid);
+            self.checkpoint_or_send_prompt(cid, None);
+            return;
+        }
         let Some(pending) = self.unclaimed_provider_attempt(cid) else {
             return;
         };
@@ -237,6 +240,43 @@ impl Harness {
         }
         self.release_provider_attempt_for_agent(cid);
         self.checkpoint_or_send_prompt(cid, activation_cut);
+    }
+
+    // Running covers preparation through execution. Standalone attempts never
+    // claim an ordinary grant, so guard both pending and committed starts.
+    fn standalone_preparation_lost_route(&self, cid: &AgentId) -> bool {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
+            return false;
+        };
+        let path_crate_agent::ActivationDispatchState::Running {
+            active_attempt_id,
+            model,
+            ..
+        } = &agent.dispatch.activation_dispatch
+        else {
+            return false;
+        };
+        let Some(pending) = self.prompt_coordination.provider_admission.pending.get(cid) else {
+            return false;
+        };
+        &pending.request.agent_prompt_id == active_attempt_id
+            && self.provider_runtime.model_routes.get(model) != Some(&pending.source)
+            && !self
+                .prompt_coordination
+                .prompt_runtime
+                .pending_dispatches
+                .contains(active_attempt_id)
+            && self
+                .session_runtime
+                .agent_store
+                .agent(pending.request.agent_id.as_str())
+                .is_some_and(|tree| tree.prompt_started(active_attempt_id).is_none())
+    }
+
+    /// A manual UI start must carry through an activation already waiting for
+    /// credentials, even though the projected turn is still idle.
+    pub(super) fn has_initial_provider_preparation(&self, cid: &AgentId) -> bool {
+        self.unclaimed_provider_attempt(cid).is_some()
     }
 
     // Standalone attempts can own a checkpoint without claiming an ordinary

@@ -3137,7 +3137,8 @@ impl Harness {
         if !matches!(state, Some(crate::agent::ActivationDispatchState::None)) {
             return;
         }
-        if self.settle_dormant_delegate_receipt(cid)
+        if self.ui_compaction_start_pending(cid)
+            || self.settle_dormant_delegate_receipt(cid)
             || !self.agent_can_start_deferred_inference_dispatch(cid)
         {
             return;

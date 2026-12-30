@@ -4408,6 +4408,10 @@ impl Harness {
                     return;
                 }
 
+                // Transfer admission only once the standalone start commits.
+                if self.has_initial_provider_preparation(&cid) {
+                    self.release_provider_attempt_for_agent(&cid);
+                }
                 if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                     if let Some(tree) = self
                         .session_runtime

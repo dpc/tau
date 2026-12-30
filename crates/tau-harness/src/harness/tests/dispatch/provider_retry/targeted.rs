@@ -190,6 +190,26 @@ fn check_checkpoint(site: FailureSite, target: Target) {
         }),
         usize::from(should_cancel)
     );
+    if should_cancel {
+        assert_eq!(
+            event_log_count(&h, |event| match (site, event) {
+                (FailureSite::Initial, Event::AgentPromptTerminated(t)) =>
+                    t.agent_prompt_id == next
+                        && t.reason == tau_proto::AgentPromptTerminationReason::Canceled,
+                (FailureSite::OutputLength, Event::ProviderResponseFinished(r)) =>
+                    r.agent_prompt_id == next
+                        && matches!(
+                            r.output_length_disposition,
+                            tau_proto::OutputLengthDisposition::ContinuationTerminal {
+                                outcome: tau_proto::OutputLengthContinuationOutcome::Cancelled,
+                                ..
+                            }
+                        ),
+                _ => false,
+            }),
+            1
+        );
+    }
     assert!(
         h.agent_runtime.agent_registry.agents[&cid]
             .dispatch

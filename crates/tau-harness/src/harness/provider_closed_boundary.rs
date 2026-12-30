@@ -145,6 +145,37 @@ impl Harness {
             }
             _ => false,
         };
+        self.pending_boundary_event(target_cid, owns_request)
+    }
+
+    /// A late grant cannot start a new episode ahead of an already planned UI
+    /// start. Unlike a rejected request terminal, that start takes over the
+    /// activation and releases the grant when it commits.
+    pub(super) fn ui_compaction_start_pending(&self, cid: &AgentId) -> bool {
+        let Some(key) = self.queued_ui_request(cid) else {
+            return false;
+        };
+        let is_start = |event: &Event| {
+            matches!(event,
+            Event::AgentStandaloneCompactionStarted(started)
+                if key.belongs_to(&started.agent_id)
+                    && matches!(&started.trigger,
+                        tau_proto::StandaloneCompactionTrigger::ManualUi { request_id }
+                        if request_id == key.request_id()))
+        };
+        self.prompt_coordination
+            .compaction_runtime
+            .rejected_ui_boundary_facts
+            .get(cid)
+            .is_some_and(is_start)
+            || self.pending_boundary_event(cid, is_start)
+    }
+
+    fn pending_boundary_event(
+        &self,
+        target_cid: &AgentId,
+        owns_request: impl Fn(&Event) -> bool,
+    ) -> bool {
         self.runtime_io
             .publication
             .pending_intercept
@@ -269,6 +300,7 @@ impl Harness {
         let ui_request = accepted.request.is_ui_request();
         let ui_resume_inference = ui_request
             && (owner.is_some()
+                || self.has_initial_provider_preparation(target_cid)
                 || !matches!(target.turn.turn_state, AgentTurnState::Idle)
                 || !target.dispatch.pending_prompts.is_empty());
         let blocked_recovery = self
