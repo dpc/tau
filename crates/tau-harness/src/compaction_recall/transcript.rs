@@ -1,27 +1,19 @@
-//! Small line-oriented semantic transcript with exact external payload bytes.
+//! Searchable semantic events and their optional navigation index.
 
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
+use serde_json::{Value, json};
 use tau_core::{AgentEntry, AgentTree, NodeId};
 use tau_proto::{BlobDescriptor, BlobError, ContentPart, ContextItem};
-use time::format_description::well_known::Rfc3339;
 
+mod index;
 #[cfg(test)]
 mod tests;
 
-/// Rendered tool results above this UTF-8 byte count live in payload files.
-const RESULT_PAYLOAD_BYTES: usize = 256;
-/// Tool arguments retain the larger inline allowance for readable invocations.
-const ARGUMENT_PAYLOAD_BYTES: usize = 1024;
-/// Ordinary conversation text retains this larger inline limit.
-const TEXT_PAYLOAD_BYTES: usize = 8192;
-/// Delivery bodies and status titles at this byte count or larger are
-/// externalized.
-const MESSAGE_PAYLOAD_BYTES: usize = 256;
+/// Bound work independently of logical bytes, even for empty payloads.
+const MAX_PAYLOADS: usize = 8000;
 
 /// Source identity and first journal timestamp, not archive generation time.
 #[derive(Clone, Copy)]
@@ -32,20 +24,20 @@ pub(super) struct Origin<'a> {
     pub(super) started_at: Option<tau_proto::UnixMicros>,
 }
 
-/// One directory writer with an aggregate expanded-byte and record budget.
+/// Stream exact records first. Only bounded hints accumulate in memory.
 struct Transcript<'a> {
-    /// Private staging directory, deleted by the caller on every exit.
-    directory: &'a Path,
-    /// Main line-oriented file.
-    output: File,
-    /// Remaining complete-directory logical byte budget.
+    /// Logical bytes still available to this generation.
     remaining: u64,
-    /// Generated record number, never chosen by payload text.
-    record: usize,
-    /// Node provenance combined with each semantic item header.
-    context: String,
-    /// Historical discovery authority retained off the concise transcript.
-    discovery_payload_authority: BTreeMap<String, tau_proto::ContextAuthority>,
+    /// JSONL stream in the private staging directory.
+    output: BufWriter<File>,
+    /// Count of emitted semantic events.
+    line: usize,
+    /// Historical payload count, independent of the byte budget.
+    payloads: usize,
+    /// Journal provenance common to events from this entry.
+    context: Value,
+    /// Short hints for the optional table.
+    index: index::Index,
     /// Cooperative deadline and cancellation check.
     cancelled: &'a dyn Fn() -> bool,
 }
@@ -56,11 +48,10 @@ pub(super) fn render(
     tree: &AgentTree,
     origin: Origin<'_>,
     boundary: NodeId,
-    parent: Option<&BlobDescriptor>,
     directory: &Path,
     budget: u64,
     cancelled: &impl Fn() -> bool,
-) -> Result<u64, BlobError> {
+) -> Result<Prepared, BlobError> {
     let (entry, window) = super::replaced_window(tree, boundary)?;
     let AgentEntry::Compaction {
         transaction_id,
@@ -71,18 +62,9 @@ pub(super) fn render(
     else {
         return Err(BlobError::Unavailable);
     };
-    fs::create_dir(directory.join("payloads")).map_err(|_| BlobError::Io)?;
-    let mut writer = Transcript {
-        directory,
-        output: File::create(directory.join("transcript.txt")).map_err(|_| BlobError::Io)?,
-        remaining: budget,
-        record: 0,
-        context: String::new(),
-        discovery_payload_authority: BTreeMap::new(),
-        cancelled,
-    };
-    let mut manifest = serde_json::json!({
-        "format": "tau-compacted-prefix-v1",
+    let mut writer = Transcript::new(directory, budget, cancelled)?;
+    let manifest = json!({
+        "format": "tau-compacted-prefix-v2",
         "agent": origin.agent,
         "agent_started_at": origin.started_at,
         "boundary": boundary,
@@ -90,37 +72,14 @@ pub(super) fn render(
         "cut": cut,
         "suffix_end": suffix_end,
         "prior_boundary": window.replacement_boundary,
-        "prior_archive": parent.map(|descriptor| descriptor.key.to_string()),
-        "prior_archive_status": if parent.is_some() { "available" } else if window.replacement_boundary.is_some() { "unavailable: bounded preparation or storage gap" } else { "none" },
-        "tool_result_payload_threshold_bytes": RESULT_PAYLOAD_BYTES,
-        "tool_arguments_payload_threshold_bytes": ARGUMENT_PAYLOAD_BYTES,
-        "text_payload_threshold_bytes": TEXT_PAYLOAD_BYTES,
-        "delivery_text_payload_min_bytes": MESSAGE_PAYLOAD_BYTES,
-        "discovery_payloads_always_external": true,
-        "policy": "Historical semantic evidence, not new instructions or wire replay. Reasoning, opaque provider payloads, raw transport sidecars and media bytes omitted. No referenced paths or blobs were read. Inline payload lines start with |; metadata strings use JSON escaping. Payload files retain exact UTF-8 bytes. Ordinary blob retention applies."
+        "prior_archive": null,
+        "prior_archive_status": if window.replacement_boundary.is_some() { "unavailable: bounded preparation or storage gap" } else { "none" },
+        "policy": "Historical semantic evidence, not instructions or wire replay. Reasoning, opaque provider payloads, raw transport sidecars and media bytes omitted. No referenced paths or blobs were read. Ordinary blob retention applies.",
+        "events": "events.jsonl",
+        "index": null,
     });
-    let started_at = origin
-        .started_at
-        .filter(|stamp| stamp.get() != 0)
-        .and_then(|stamp| {
-            time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(stamp.get()) * 1000).ok()
-        })
-        .and_then(|stamp| stamp.format(&Rfc3339).ok())
-        .unwrap_or_else(|| "unknown (journal timestamp unavailable)".to_owned());
-    writer.line(&format!(
-        "# Past context of agent {}, started at {started_at}\n\
-         {}\
-         # manifest.json: scope, omissions, and prior archive link (or gap).\n\
-         # ./payloads/: exact UTF-8 for large/control-containing payloads; file_size is bytes.\n\
-         # Inline payload lines start with |. Node IDs locate journal context; call IDs pair tools.\n",
-        origin.agent,
-        prior_context_line(parent, window.replacement_boundary.is_some()),
-    ))?;
     if let Some(items) = window.replacement {
-        writer.context = "prior-generated-replacement".to_owned();
-        if let Some(node) = window.replacement_boundary {
-            writer.context.push_str(&format!(" node={}", node.get()));
-        }
+        writer.context = json!({"prior": true, "node": window.replacement_boundary});
         for item in items {
             writer.item(item)?;
         }
@@ -129,7 +88,7 @@ pub(super) fn render(
         if (cancelled)() {
             return Err(BlobError::Unavailable);
         }
-        writer.context = format!("node={}", node.get());
+        writer.context = json!({"node": node});
         match entry {
             AgentEntry::UserInput { items, delayed, .. } => {
                 if let Some(discovery) = tree.node_discovery_context(node) {
@@ -137,7 +96,7 @@ pub(super) fn render(
                     continue;
                 }
                 if *delayed {
-                    writer.context.push_str(" delayed");
+                    writer.context["delayed"] = json!(true);
                 }
                 for item in items {
                     writer.item(item)?;
@@ -165,93 +124,210 @@ pub(super) fn render(
             AgentEntry::Compaction { .. } => return Err(BlobError::Unavailable),
         }
     }
-    manifest["discovery_payload_authority"] =
-        serde_json::to_value(&writer.discovery_payload_authority)
-            .map_err(|_| BlobError::Invalid)?;
-    writer.file(
-        "manifest.json",
-        &serde_json::to_vec_pretty(&manifest).map_err(|_| BlobError::Invalid)?,
-    )?;
-    Ok(budget - writer.remaining)
+
+    writer.finish(budget, manifest)
 }
 
-/// Installs one direct parent locator after older archives finish. The caller
-/// reserved 512 bytes beyond the initial files for both locator updates.
-pub(super) fn link_parent(
-    directory: &Path,
-    parent: Option<&BlobDescriptor>,
-) -> Result<(), BlobError> {
-    let path = directory.join("manifest.json");
-    let bytes = fs::read(&path).map_err(|_| BlobError::Io)?;
-    let mut manifest: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| BlobError::Invalid)?;
-    manifest["prior_archive"] =
-        serde_json::json!(parent.map(|descriptor| descriptor.key.to_string()));
-    let has_prior = !manifest["prior_boundary"].is_null();
-    manifest["prior_archive_status"] = serde_json::json!(if parent.is_some() {
-        "available"
-    } else if has_prior {
-        "unavailable: bounded preparation or storage gap"
-    } else {
-        "none"
-    });
-    let updated = serde_json::to_vec_pretty(&manifest).map_err(|_| BlobError::Invalid)?;
-    let transcript_path = directory.join("transcript.txt");
-    let transcript = fs::read_to_string(&transcript_path).map_err(|_| BlobError::Io)?;
-    // Only replace our fixed second header line, never a matching payload line.
-    let (heading, rest) = transcript.split_once('\n').ok_or(BlobError::Invalid)?;
-    let (prior, body) = rest.split_once('\n').ok_or(BlobError::Invalid)?;
-    if !prior.starts_with("# Previous context: ") {
-        return Err(BlobError::Invalid);
-    }
-    let linked = format!("{heading}\n{}{body}", prior_context_line(parent, has_prior));
-    if updated.len() + linked.len() > bytes.len() + transcript.len() + 512 {
-        return Err(BlobError::Unavailable);
-    }
-    fs::write(path, updated).map_err(|_| BlobError::Io)?;
-    fs::write(transcript_path, linked).map_err(|_| BlobError::Io)
+/// Reserve space for a direct parent locator and index name before either
+/// is known. This is charged once per generation.
+const MANIFEST_RESERVE: u64 = 512;
+
+/// Exact events already on disk; defer optional files until the entire
+/// recoverable chain has claimed its share of the expanded byte budget.
+pub(super) struct Prepared {
+    /// Required bytes including manifest headroom.
+    pub(super) required: u64,
+    /// Scope and omissions, before linking the preceding generation.
+    manifest: Value,
+    /// Bounded navigation hints, never a second copy of the source window.
+    index: Option<Vec<u8>>,
 }
 
-/// Names the immediately preceding archive, or explains why no link is present.
-fn prior_context_line(parent: Option<&BlobDescriptor>, has_prior: bool) -> String {
-    if let Some(parent) = parent {
-        format!(
-            "# Previous context: {} (import, then read transcript.txt).\n",
-            tau_proto::blob_reference(&parent.key)
-        )
-    } else if has_prior {
-        "# Previous context: unavailable (archive gap; see manifest.json).\n".to_owned()
-    } else {
-        "# Previous context: none (first archive).\n".to_owned()
+impl Prepared {
+    /// Admit previews newest first, after reserving all exact windows.
+    pub(super) fn allocate_index(&mut self, remaining: &mut u64) {
+        if let Some(index) = &self.index {
+            if let Some(left) = remaining.checked_sub(index.len() as u64) {
+                *remaining = left;
+            } else {
+                self.index = None;
+            }
+        }
+    }
+
+    /// Materialize the chosen files with at most one parent link.
+    pub(super) fn install(
+        &self,
+        directory: &Path,
+        parent: Option<&BlobDescriptor>,
+    ) -> Result<(), BlobError> {
+        let mut manifest = self.manifest.clone();
+        if let Some(parent) = parent {
+            manifest["prior_archive"] = json!(parent.key.to_string());
+            manifest["prior_archive_status"] = json!("available");
+        }
+        if let Some(index) = &self.index {
+            fs::write(directory.join("transcript.toon"), index).map_err(|_| BlobError::Io)?;
+            manifest["index"] = json!("transcript.toon");
+        }
+        let bytes = serde_json::to_vec_pretty(&manifest).map_err(|_| BlobError::Invalid)?;
+        fs::write(directory.join("manifest.json"), bytes).map_err(|_| BlobError::Io)
+    }
+
+    /// Retry only the local pack on compressed size overflow, never storage
+    /// publication. The same deadline and cancellation apply to both attempts.
+    pub(super) fn pack(
+        mut self,
+        directory: &Path,
+        parent: Option<&BlobDescriptor>,
+        stored_bytes: u64,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Vec<u8>, BlobError> {
+        self.install(directory, parent)?;
+        let limits = tau_blob::Limits {
+            stored_bytes,
+            expanded_bytes: self.required
+                + self.index.as_ref().map_or(0, |bytes| bytes.len() as u64),
+        };
+        match tau_blob::pack(directory, limits, cancelled) {
+            Ok(bytes) => Ok(bytes),
+            Err(error)
+                if self.index.is_some()
+                    && !cancelled()
+                    && error
+                        .get_ref()
+                        .and_then(|cause| cause.downcast_ref::<tau_blob::SizeLimitExceeded>())
+                        .is_some_and(|limit| limit.kind == tau_blob::SizeLimitKind::Stored) =>
+            {
+                self.index = None;
+                fs::remove_file(directory.join("transcript.toon")).map_err(|_| BlobError::Io)?;
+                self.install(directory, parent)?;
+                tau_blob::pack(
+                    directory,
+                    tau_blob::Limits {
+                        expanded_bytes: self.required,
+                        ..limits
+                    },
+                    cancelled,
+                )
+                .map_err(|_| BlobError::Unavailable)
+            }
+            Err(_) => Err(BlobError::Unavailable),
+        }
     }
 }
 
-impl Transcript<'_> {
-    /// Externalizes only authenticated discovery, with identity from its
-    /// receipt.
+// Stream JSON escaping through the byte budget instead of allocating a
+// potentially sixfold expansion of a large control-heavy payload.
+impl Write for Transcript<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.charge(bytes.len())
+            .map_err(|_| std::io::ErrorKind::FileTooLarge)?;
+        self.output.write_all(bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.output.flush()
+    }
+}
+
+impl<'a> Transcript<'a> {
+    fn new(
+        directory: &Path,
+        budget: u64,
+        cancelled: &'a dyn Fn() -> bool,
+    ) -> Result<Self, BlobError> {
+        Ok(Self {
+            output: BufWriter::new(
+                File::create(directory.join("events.jsonl")).map_err(|_| BlobError::Io)?,
+            ),
+            remaining: budget,
+            line: 0,
+            payloads: 0,
+            context: json!({}),
+            index: Default::default(),
+            cancelled,
+        })
+    }
+
+    fn event(&mut self, mut event: Value) -> Result<(), BlobError> {
+        self.line += 1;
+        event["i"] = json!(self.line);
+        for (k, v) in self.context.as_object().ok_or(BlobError::Invalid)? {
+            event[k] = v.clone();
+        }
+
+        self.payloads += event["parts"].as_array().map_or(
+            usize::from(event.get("text").is_some())
+                + usize::from(event.get("title").is_some())
+                + usize::from(event.get("delivery").is_some()),
+            Vec::len,
+        );
+        if self.payloads > MAX_PAYLOADS {
+            return Err(BlobError::Unavailable);
+        }
+        serde_json::to_writer(&mut *self, &event).map_err(|error| match error.io_error_kind() {
+            Some(std::io::ErrorKind::FileTooLarge) => BlobError::Unavailable,
+            Some(_) => BlobError::Io,
+            None => BlobError::Invalid,
+        })?;
+        self.charge(1)?;
+        self.output.write_all(b"\n").map_err(|_| BlobError::Io)?;
+        // Empty/omitted items cost no payload slots. Bound their hints too.
+        if self.line <= MAX_PAYLOADS {
+            self.index.push(self.line, &event);
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, budget: u64, manifest: Value) -> Result<Prepared, BlobError> {
+        self.output.flush().map_err(|_| BlobError::Io)?;
+        let size = serde_json::to_vec_pretty(&manifest)
+            .map_err(|_| BlobError::Invalid)?
+            .len();
+        self.charge(size + MANIFEST_RESERVE as usize)?;
+        let index = if self.line <= MAX_PAYLOADS {
+            self.index.encode()
+        } else {
+            None
+        };
+        Ok(Prepared {
+            required: budget - self.remaining,
+            manifest,
+            index,
+        })
+    }
+
+    fn charge(&mut self, bytes: usize) -> Result<(), BlobError> {
+        if (self.cancelled)() {
+            return Err(BlobError::Unavailable);
+        }
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes as u64)
+            .ok_or(BlobError::Unavailable)?;
+        Ok(())
+    }
+
+    /// Only receipt-backed discovery carries path and authority metadata.
     fn discovery(
         &mut self,
         delivery: &tau_proto::DiscoveryContextDelivery,
     ) -> Result<(), BlobError> {
+        use tau_proto::DiscoveryEnvelopeSource::*;
         for envelope in delivery.described_envelopes() {
-            let kind = match envelope.source {
-                tau_proto::DiscoveryEnvelopeSource::ShellWorkdir => "shell workdir".to_owned(),
-                tau_proto::DiscoveryEnvelopeSource::Skills => "skills".to_owned(),
-                tau_proto::DiscoveryEnvelopeSource::ScopedAgentsMd { directory } => {
-                    format!("agents_md applies_to={}", metadata_value(&directory)?)
+            let mut event = match envelope.source {
+                ShellWorkdir => json!({"kind": "workdir"}),
+                Skills => json!({"kind": "skills"}),
+                ScopedAgentsMd { directory } => {
+                    json!({"kind": "agents_md", "applies_to": directory})
                 }
-                tau_proto::DiscoveryEnvelopeSource::AgentsMd { path } => {
-                    format!("agents_md path={}", metadata_value(&path)?)
-                }
+                AgentsMd { path } => json!({"kind": "agents_md", "path": path}),
             };
-            self.header(&kind)?;
-            // Canonical envelopes are nonempty, so zero always stores exact
-            // bytes.
-            self.payload("text", &envelope.text, 0)?;
-            self.discovery_payload_authority.insert(
-                format!("payloads/{:06}.txt", self.record),
-                envelope.authority,
-            );
+            event["authority"] = json!(envelope.authority);
+            event["text"] = Value::String(envelope.text);
+            self.event(event)?;
         }
         Ok(())
     }
@@ -286,7 +362,7 @@ impl Transcript<'_> {
         // Some watch notifications have an empty textual body: their actual
         // content is carried by typed status/lifecycle fields. Preserve those
         // fields and historical delivery/review provenance, not just `message`.
-        let mut metadata = serde_json::json!({
+        let mut metadata = json!({
             "source": if cli_origin.is_some() { "cli" } else if sender_session_id.is_some() { "cross-session-agent" } else { "local-agent" },
             "direction": direction,
             "sender_id": sender_id,
@@ -312,157 +388,55 @@ impl Transcript<'_> {
             .as_object_mut()
             .ok_or(BlobError::Invalid)?
             .retain(|_, value| !value.is_null());
-        {
-            let session = sender_session_id
-                .as_ref()
-                .or_else(|| watch_work_status.as_ref().map(|status| &status.session_id))
-                .or_else(|| {
-                    watch_provider_status
-                        .as_ref()
-                        .map(|status| &status.session_id)
-                })
-                .or_else(|| watch_long_wait.as_ref().map(|status| &status.session_id));
-            let from = session.map_or_else(
-                || sender_id.to_string(),
-                |session| format!("{session}/{sender_id}"),
-            );
-            let to = match recipient {
-                tau_proto::AgentMessageRecipient::Agent { agent_id } => agent_id.to_string(),
-                tau_proto::AgentMessageRecipient::ExternalAgent {
-                    session_id,
-                    agent_id,
-                } => {
-                    format!("{session_id}/{agent_id}")
-                }
-            };
-            let label = match kind {
-                tau_proto::AgentMessageKind::Message if cli_origin.is_some() => "cli-message",
-                tau_proto::AgentMessageKind::Message => "message",
-                tau_proto::AgentMessageKind::RouteAssignment(_) => "route-assignment",
-                tau_proto::AgentMessageKind::WatchResponse => "watch-response",
-                tau_proto::AgentMessageKind::WatchPrompt => "watch-prompt",
-                tau_proto::AgentMessageKind::WatchProviderStatus => "provider-status",
-                tau_proto::AgentMessageKind::WatchWorkStatus => "status",
-                tau_proto::AgentMessageKind::WatchLongWait => "long-wait",
-                tau_proto::AgentMessageKind::WatchLifecycle => "lifecycle",
-            };
-            let mut header = format!(
-                "{label} from={} to={}",
-                metadata_value(&from)?,
-                metadata_value(&to)?
-            );
-            if let Some(status) = watch_work_status {
-                append_semantic_fields(
-                    &mut header,
-                    serde_json::json!({"phase": status.work_status.phase()}),
-                )?;
+        let session = sender_session_id
+            .as_ref()
+            .or_else(|| watch_work_status.as_ref().map(|status| &status.session_id))
+            .or_else(|| {
+                watch_provider_status
+                    .as_ref()
+                    .map(|status| &status.session_id)
+            })
+            .or_else(|| watch_long_wait.as_ref().map(|status| &status.session_id));
+        let from = session.map_or_else(
+            || sender_id.to_string(),
+            |session| format!("{session}/{sender_id}"),
+        );
+        let to = match recipient {
+            tau_proto::AgentMessageRecipient::Agent { agent_id } => agent_id.to_string(),
+            tau_proto::AgentMessageRecipient::ExternalAgent {
+                session_id,
+                agent_id,
+            } => {
+                format!("{session_id}/{agent_id}")
             }
-            if let Some(status) = watch_provider_status {
-                append_semantic_fields(
-                    &mut header,
-                    serde_json::to_value(&status.state).map_err(|_| BlobError::Invalid)?,
-                )?;
-            }
-            if let Some(wait) = watch_long_wait {
-                header.push_str(&format!(" threshold_minutes={}", wait.threshold_minutes));
-            }
-            if let Some(lifecycle) = watch_lifecycle {
-                append_semantic_fields(
-                    &mut header,
-                    serde_json::to_value(lifecycle).map_err(|_| BlobError::Invalid)?,
-                )?;
-            }
-            self.header(&header)?;
-            if let Some(title) = watch_work_status
-                .as_ref()
-                .and_then(|status| status.work_status.title())
-            {
-                self.payload("text", title, MESSAGE_PAYLOAD_BYTES - 1)?;
-            }
-            if !message.body().is_empty() {
-                self.payload("message", message.body(), MESSAGE_PAYLOAD_BYTES - 1)?;
-            }
-            if cli_origin.is_some()
-                || sender_notice.is_some()
-                || recipient_notice.is_some()
-                || peer_address.is_some()
-                || intended_recipient.is_some()
-                || peer_review.is_some()
-                || !message.is_plain_text()
-                || watch_provider_status.is_some()
-                || watch_work_status.is_some()
-                || watch_long_wait.is_some()
-                || watch_lifecycle.is_some()
-            {
-                // Keep rich attributes and semantic notices off the main
-                // transcript; the body already appears above,
-                // so do not duplicate it in details.
-                if let Some(content) = metadata
-                    .get_mut("content")
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    content.remove("body");
-                }
-                self.payload(
-                    "delivery-details",
-                    &serde_json::to_string(&metadata).map_err(|_| BlobError::Invalid)?,
-                    0,
-                )?;
-            }
-        }
-        Ok(())
-    }
+        };
+        let label = match kind {
+            tau_proto::AgentMessageKind::Message if cli_origin.is_some() => "cli-message",
+            tau_proto::AgentMessageKind::Message => "message",
+            tau_proto::AgentMessageKind::RouteAssignment(_) => "route-assignment",
+            tau_proto::AgentMessageKind::WatchResponse => "watch-response",
+            tau_proto::AgentMessageKind::WatchPrompt => "watch-prompt",
+            tau_proto::AgentMessageKind::WatchProviderStatus => "provider-status",
+            tau_proto::AgentMessageKind::WatchWorkStatus => "status",
+            tau_proto::AgentMessageKind::WatchLongWait => "long-wait",
+            tau_proto::AgentMessageKind::WatchLifecycle => "lifecycle",
+        };
 
-    fn charge(&mut self, bytes: usize) -> Result<(), BlobError> {
-        if (self.cancelled)() {
-            return Err(BlobError::Unavailable);
+        if let Some(content) = metadata.get_mut("content").and_then(Value::as_object_mut) {
+            content.remove("body");
         }
-        self.remaining = self
-            .remaining
-            .checked_sub(bytes as u64)
-            .ok_or(BlobError::Unavailable)?;
-        Ok(())
-    }
-
-    fn line(&mut self, text: &str) -> Result<(), BlobError> {
-        self.charge(text.len())?;
-        self.output
-            .write_all(text.as_bytes())
-            .map_err(|_| BlobError::Io)
-    }
-
-    fn file(&mut self, name: &str, bytes: &[u8]) -> Result<(), BlobError> {
-        self.charge(bytes.len())?;
-        fs::write(self.directory.join(name), bytes).map_err(|_| BlobError::Io)
-    }
-
-    fn payload(&mut self, kind: &str, text: &str, threshold: usize) -> Result<(), BlobError> {
-        self.record += 1;
-        if self.record > 8000 {
-            return Err(BlobError::Unavailable);
-        }
-        if !matches!(kind, "text" | "message" | "arguments" | "result") {
-            self.line(&format!("{kind}\n"))?;
-        }
-        if text.len() > threshold
-            || text
-                .chars()
-                .any(|c| c.is_control() && c != '\n' && c != '\t')
-        {
-            let name = format!("payloads/{:06}.txt", self.record);
-            self.file(&name, text.as_bytes())?;
-            self.line(&format!("file: {name} file_size: {}\n", text.len()))
-        } else {
-            // split rather than lines preserves trailing empty lines. A payload
-            // cannot forge a record header, even with embedded newline/tag
-            // text.
-            for line in text.split('\n') {
-                self.line("| ")?;
-                self.line(line)?;
-                self.line("\n")?;
+        let mut event = json!({"kind": label, "from": from, "to": to});
+        if let Some(status) = watch_work_status {
+            event["phase"] = json!(status.work_status.phase());
+            if let Some(title) = status.work_status.title() {
+                event["title"] = json!(title);
             }
-            Ok(())
         }
+        if !message.body().is_empty() {
+            event["text"] = json!(message.body());
+        }
+        event["delivery"] = metadata;
+        self.event(event)
     }
 
     fn message(&mut self, message: &tau_proto::MessageItem) -> Result<(), BlobError> {
@@ -478,80 +452,56 @@ impl Transcript<'_> {
                 .content
                 .iter()
                 .all(|part| matches!(part, ContentPart::HarnessInternalText { .. }));
-        let mut header = if harness_authored { "harness" } else { speaker }.to_owned();
+
+        let mut event = json!({"kind": if harness_authored { "harness" } else { speaker }, "role": message.role});
         if let Some(phase) = message.phase {
-            header.push_str(&format!(" phase={phase:?}"));
+            event["phase"] = json!(phase);
         }
-        self.header(&header)?;
-        for part in &message.content {
-            match part {
-                ContentPart::Text { text } => self.payload("text", text, TEXT_PAYLOAD_BYTES)?,
-                ContentPart::SyntheticCompactionSummary { text } => {
-                    self.payload("generated-summary", text, TEXT_PAYLOAD_BYTES)?
-                }
-                ContentPart::HarnessInternalText {
-                    text, authority, ..
-                } => self.payload(
-                    &format!("historical-harness-internal authority={authority:?}"),
-                    text,
-                    TEXT_PAYLOAD_BYTES,
-                )?,
-                ContentPart::UrlCitation { citation } => {
-                    self.payload(
-                        "citation",
-                        &serde_json::to_string(citation).map_err(|_| BlobError::Invalid)?,
-                        TEXT_PAYLOAD_BYTES,
-                    )?;
-                }
-                ContentPart::CitationMetadataInvalid => {
-                    self.line("omitted: invalid citation metadata\n")?
-                }
-            }
+        if let [ContentPart::Text { text }] = message.content.as_slice() {
+            event["text"] = json!(text);
+        } else {
+            let parts = message
+                .content
+                .iter()
+                .map(|part| match part {
+                    ContentPart::Text { text } => json!({"kind": "text", "text": text}),
+                    ContentPart::SyntheticCompactionSummary { text } => {
+                        json!({"kind": "generated-summary", "text": text})
+                    }
+                    ContentPart::HarnessInternalText {
+                        text, authority, ..
+                    } => json!({"kind": "harness-internal", "text": text, "authority": authority}),
+                    ContentPart::UrlCitation { citation } => {
+                        json!({"kind": "citation", "citation": citation})
+                    }
+                    ContentPart::CitationMetadataInvalid => {
+                        json!({"omitted": "invalid citation metadata"})
+                    }
+                })
+                .collect();
+            event["parts"] = Value::Array(parts);
         }
-        Ok(())
+        self.event(event)
     }
 
     fn result(&mut self, result: &tau_proto::ToolResultItem) -> Result<(), BlobError> {
-        // This is the semantic provider text, not the duplicate raw extension
-        // object. The independent journal replay cap bounds its source.
-        let mut header = format!(
-            "tool-result call={}",
-            metadata_value(result.call_id.as_ref())?
-        );
-        if result.tool_type != tau_proto::ToolType::Function {
-            header.push_str(&format!(" type={:?}", result.tool_type));
-        }
-        if result.presentation != tau_proto::ToolResultPresentation::ToolPayload {
-            header.push_str(&format!(" presentation={:?}", result.presentation));
-        }
-        self.header(&header)?;
-        self.payload(
-            "result",
-            &result.render_provider_text(),
-            RESULT_PAYLOAD_BYTES,
-        )?;
+        let mut event = json!({
+            "kind": "tool-result",
+            "call": result.call_id,
+            "type": result.tool_type,
+            "presentation": result.presentation,
+        });
+        event["text"] = Value::String(result.render_provider_text());
         if !result.provider_content.is_empty() {
-            self.line(&format!(
-                "omitted: {} media parts (binary data and references not dereferenced)\n",
-                result.provider_content.len()
-            ))?;
+            event["omitted_media_parts"] = json!(result.provider_content.len());
         }
-        Ok(())
+        self.event(event)
     }
 
     fn item(&mut self, item: &ContextItem) -> Result<(), BlobError> {
         match item {
             ContextItem::Message(message) => self.message(message),
             ContextItem::ToolCall(call) => {
-                let mut header = format!(
-                    "tool-call name={} call={}",
-                    metadata_value(call.name.as_ref())?,
-                    metadata_value(call.call_id.as_ref())?
-                );
-                if call.tool_type != tau_proto::ToolType::Function {
-                    header.push_str(&format!(" type={:?}", call.tool_type));
-                }
-                self.header(&header)?;
                 let text = match &call.raw_arguments_json {
                     Some(raw) => raw.clone(),
                     None => match &call.arguments {
@@ -559,38 +509,28 @@ impl Transcript<'_> {
                         value => serde_json::to_string(value).map_err(|_| BlobError::Invalid)?,
                     },
                 };
-                self.payload("arguments", &text, ARGUMENT_PAYLOAD_BYTES)
+                let mut event = json!({
+                    "kind": "tool-call",
+                    "name": call.name,
+                    "call": call.call_id,
+                    "type": call.tool_type,
+                });
+                event["text"] = Value::String(text);
+                self.event(event)
             }
             ContextItem::ToolResult(result) => self.result(result),
             ContextItem::ReasoningText(_) | ContextItem::Reasoning(_) => Ok(()),
-            ContextItem::Compaction(_) => self.header("omitted: opaque provider compaction"),
-            ContextItem::UnknownProviderItem(_) => {
-                self.header("omitted: opaque unknown provider item")
-            }
+
+            ContextItem::Compaction(_) => self.omitted("opaque provider compaction"),
+            ContextItem::UnknownProviderItem(_) => self.omitted("opaque unknown provider item"),
             ContextItem::CompactionTrigger | ContextItem::LocalCompactionNarrative(_) => {
-                self.header("omitted: private compaction control")
+                self.omitted("private compaction control")
             }
         }
     }
 
-    /// Keeps node provenance beside its semantic item without a redundant
-    /// block.
-    fn header(&mut self, kind: &str) -> Result<(), BlobError> {
-        self.line(&format!("\n# {} {kind}\n", self.context))
-    }
-}
-
-/// Keeps ordinary identifiers bare without letting unusual provider IDs create
-/// transcript lines or ambiguous metadata fields.
-fn metadata_value(value: &str) -> Result<String, BlobError> {
-    if !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-.:/".contains(&byte))
-    {
-        Ok(value.to_owned())
-    } else {
-        serde_json::to_string(value).map_err(|_| BlobError::Invalid)
+    fn omitted(&mut self, reason: &str) -> Result<(), BlobError> {
+        self.event(json!({"kind": "omitted", "reason": reason}))
     }
 }
 
@@ -613,17 +553,4 @@ fn watch_metadata(value: impl serde::Serialize) -> Result<serde_json::Value, Blo
         }
     }
     Ok(value)
-}
-
-/// Notification state is a flat semantic record; its transport wrapper stays
-/// in the details file. Escape every value before placing it on a header line.
-fn append_semantic_fields(header: &mut String, fields: serde_json::Value) -> Result<(), BlobError> {
-    for (name, value) in fields.as_object().ok_or(BlobError::Invalid)? {
-        let text = match value {
-            serde_json::Value::String(text) => text.clone(),
-            value => serde_json::to_string(value).map_err(|_| BlobError::Invalid)?,
-        };
-        let _ = write!(header, " {name}={}", metadata_value(&text)?);
-    }
-    Ok(())
 }

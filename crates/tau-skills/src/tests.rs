@@ -976,6 +976,7 @@ const BUILT_IN_SKILL_NAMES: &[&str] = &[
     "tau-self-knowledge-roles",
     "tau-self-knowledge-skills",
     "tau-self-knowledge-context-management",
+    "tau-self-knowledge-pre-compaction-record",
     "tau-self-knowledge-blobs",
     "tau-self-knowledge-trust-and-data",
     "tau-self-knowledge-extension-authoring",

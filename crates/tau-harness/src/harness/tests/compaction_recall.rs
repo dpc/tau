@@ -199,6 +199,8 @@ fn recall_precedes_resumed_inference_and_completion_is_exactly_once() {
             .family()
             .matches_whole(notice)
     );
+    assert!(notice.contains("events.jsonl"));
+    assert!(notice.contains("tau-self-knowledge-pre-compaction-record"));
     assert_eq!(notice.matches("<tau-blob:").count(), 1);
     assert!(h.send_prompt_to_agent_for(&cid).is_none());
     assert_eq!(

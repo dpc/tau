@@ -318,6 +318,10 @@ const BUILT_IN_SKILL_SOURCES: &[BuiltInSkillSource] = &[
         content: include_str!("../self-knowledge/tau-self-knowledge-context-management.md"),
     },
     BuiltInSkillSource {
+        diagnostic_path: "tau-self-knowledge-pre-compaction-record.md",
+        content: include_str!("../self-knowledge/tau-self-knowledge-pre-compaction-record.md"),
+    },
+    BuiltInSkillSource {
         diagnostic_path: "tau-self-knowledge-blobs.md",
         content: include_str!("../self-knowledge/tau-self-knowledge-blobs.md"),
     },

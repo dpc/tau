@@ -1642,6 +1642,7 @@ dependencies = [
  "rustix 0.38.44",
  "serde",
  "serde_json",
+ "serde_toon_format",
  "signal-hook",
  "socket2",
  "tempfile",

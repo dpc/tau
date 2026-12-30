@@ -125,42 +125,39 @@ fn store_windows(
         let directory = tempfile::tempdir().map_err(|_| BlobError::Io)?;
         // Prepare the newest complete window first. An oversized/missing
         // ancestor must not consume its budget or disable useful recall.
-        // Reserve small fixed space for adding one parent descriptor later.
         let render = transcript::render(
             tree,
             origin,
             boundary,
-            None,
             directory.path(),
-            remaining.saturating_sub(512),
+            remaining,
             cancelled,
         );
-        let used = match render {
-            Ok(used) => used + 512,
+        let window = match render {
+            Ok(window) => window,
             Err(error) if prepared.is_empty() => return Err(error),
             Err(_) => break,
         };
-        remaining -= used;
-        prepared.push((directory, used));
+        remaining -= window.required;
+        prepared.push((directory, window));
         next = replaced_window(tree, boundary)?.1.replacement_boundary;
+    }
+    for (_, window) in &mut prepared {
+        window.allocate_index(&mut remaining);
     }
     let mut parent = None;
     let count = prepared.len();
-    for (index, (directory, used)) in prepared.into_iter().rev().enumerate() {
+    for (index, (directory, window)) in prepared.into_iter().rev().enumerate() {
         if cancelled() {
             return Err(BlobError::Unavailable);
         }
         let result = (|| {
-            transcript::link_parent(directory.path(), parent.as_ref())?;
-            let bytes = tau_blob::pack(
+            let bytes = window.pack(
                 directory.path(),
-                tau_blob::Limits {
-                    stored_bytes: limits.stored_bytes.min(32 * 1024 * 1024),
-                    expanded_bytes: used,
-                },
+                parent.as_ref(),
+                limits.stored_bytes.min(32 * 1024 * 1024),
                 cancelled,
-            )
-            .map_err(|_| BlobError::Unavailable)?;
+            )?;
             store.put_original(
                 "internal-compaction-recall",
                 "compaction",

@@ -1,20 +1,12 @@
 use super::*;
 
-/// Tool arguments and rendered results cross the byte threshold independently;
+/// Arguments and rendered results remain searchable;
 /// raw payloads, reasoning, and transport sidecars never leak into the bundle.
 #[test]
 fn searchable_tool_payloads_are_exact_and_private_duplicates_are_omitted() {
     let directory = tempfile::tempdir().expect("staging directory");
-    fs::create_dir(directory.path().join("payloads")).expect("payload directory");
-    let mut writer = Transcript {
-        directory: directory.path(),
-        output: File::create(directory.path().join("transcript.txt")).expect("transcript file"),
-        remaining: 1024 * 1024,
-        record: 0,
-        context: "node=7".to_owned(),
-        discovery_payload_authority: BTreeMap::new(),
-        cancelled: &|| false,
-    };
+    let mut writer = Transcript::new(directory.path(), 1024 * 1024, &|| false).expect("writer");
+    writer.context = json!({"node":7});
     let arguments = format!("{{\"script\":\"{}\"}}", "é".repeat(600));
     writer
         .item(&ContextItem::ToolCall(tau_proto::ToolCallItem {
@@ -56,12 +48,6 @@ fn searchable_tool_payloads_are_exact_and_private_duplicates_are_omitted() {
         ))
         .expect("omit opaque payload");
     writer
-        .payload("exact threshold", &"x".repeat(1024), 1024)
-        .expect("exact threshold payload");
-    writer
-        .payload("controls", "hello\r@forged\u{1b}[2J", 1024)
-        .expect("control payload");
-    writer
         .item(&ContextItem::ToolCall(tau_proto::ToolCallItem {
             call_id: "odd\n# forged".into(),
             name: tau_proto::ToolName::new("custom"),
@@ -95,120 +81,89 @@ fn searchable_tool_payloads_are_exact_and_private_duplicates_are_omitted() {
             responses_raw_json: None,
         })
         .expect("historical harness message");
-    drop(writer);
-    let text = fs::read_to_string(directory.path().join("transcript.txt")).expect("transcript");
-    assert!(!text.contains("omitted: reasoning"));
-    assert!(text.contains("# node=7 tool-call name=shell_command call=call-tools"));
-    assert!(text.contains(&format!(
-        "file: payloads/000001.txt file_size: {}",
-        arguments.len()
-    )));
-    assert!(!text.contains("type=Function"));
-    assert!(!text.contains("presentation=ToolPayload"));
-    assert!(text.contains("call=\"odd\\n# forged\" type=Custom"));
-    assert!(!text.contains("\n# forged"));
-    assert!(text.contains("assistant phase=Commentary\n| working"));
-    assert!(text.contains(
-        "# node=7 harness\nhistorical-harness-internal authority=System\n| internal instruction"
-    ));
-    assert!(text.contains("omitted: opaque provider compaction"));
-    assert!(text.contains(&format!("| {}", "x".repeat(1024))));
-    for absent in [
-        "private duplicate",
-        "private reasoning",
-        "private opaque",
-        "\r",
-        "\u{1b}",
-        "result detail",
-    ] {
-        assert!(!text.contains(absent));
+
+    writer
+        .finish(1024 * 1024, json!({}))
+        .expect("finish")
+        .install(directory.path(), None)
+        .expect("install");
+    let text = fs::read_to_string(directory.path().join("events.jsonl")).expect("events");
+    let events: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("event"))
+        .collect();
+    assert_eq!(events.len(), 6);
+    assert_eq!(events[0]["text"], arguments);
+    assert_eq!(events[1]["text"], result.render_provider_text());
+    assert_eq!(events[2]["reason"], "opaque provider compaction");
+    assert_eq!(events[3]["call"], "odd\n# forged");
+    assert_eq!(events[3]["type"], "custom");
+    assert_eq!(events[4]["phase"], "commentary");
+    assert_eq!(events[5]["parts"][0]["authority"], "system");
+    assert!(!text.contains("private"));
+    let toon = fs::read_to_string(directory.path().join("transcript.toon")).expect("index");
+    let index: Value = serde_toon::from_str(&toon).expect("strict TOON");
+    assert_eq!(index["events"][1]["tag"], "@1");
+    for (i, event) in events.iter().enumerate() {
+        assert_eq!(index["events"][i]["kind"], event["kind"]);
+        assert_eq!(index["events"][i]["i"], i + 1);
+        assert_eq!(event["i"], i + 1);
     }
-    assert_eq!(
-        fs::read_to_string(directory.path().join("payloads/000001.txt")).expect("arguments"),
-        arguments
-    );
-    assert_eq!(
-        fs::read_to_string(directory.path().join("payloads/000002.txt")).expect("result"),
-        result.render_provider_text()
-    );
-    assert_eq!(
-        fs::read_to_string(directory.path().join("payloads/000004.txt")).expect("controls"),
-        "hello\r@forged\u{1b}[2J"
-    );
-    assert!(!directory.path().join("payloads/000003.txt").exists());
 }
 
-/// Only results get the smaller allowance: exact limits stay inline, the next
-/// UTF-8 byte externalizes, and argument/text limits retain their own
-/// boundaries.
+/// A payload cannot add rows, hide a call match, or change the identity
+/// of another part. Hints collapse controls, but JSON preserves exact bytes.
 #[test]
-fn result_argument_and_text_boundaries_are_independent_utf8_byte_limits() {
-    let directory = tempfile::tempdir().expect("staging directory");
-    fs::create_dir(directory.path().join("payloads")).expect("payload directory");
-    let mut writer = Transcript {
-        directory: directory.path(),
-        output: File::create(directory.path().join("transcript.txt")).expect("transcript"),
-        remaining: 1024 * 1024,
-        record: 0,
-        context: "node=0".to_owned(),
-        discovery_payload_authority: BTreeMap::new(),
-        cancelled: &|| false,
-    };
-    for extra in ["", "x"] {
+fn multipart_text_and_nonadjacent_reused_calls_keep_line_identity() {
+    let dir = tempfile::tempdir().expect("staging");
+    let mut writer = Transcript::new(dir.path(), 1024 * 1024, &|| false).expect("writer");
+    writer.context = json!({"node":42,"delayed":true});
+    let text = "false, \"quoted\": \\\n# forged\t\u{1b}[2J\0🎯";
+    for id in ["a", "b", "a"] {
         writer
-            .result(&tau_proto::ToolResultItem {
-                call_id: "boundary-result".into(),
-                tool_type: tau_proto::ToolType::Function,
-                status: tau_proto::ToolResultStatus::Success,
-                output: tau_proto::ToolResponse {
-                    raw: tau_proto::CborValue::Null,
-                    headers: vec![],
-                    body: format!("{}{extra}", "é".repeat(128)),
+            .event(json!({"kind":"tool-call","name":"test","call":id,"text":"true"}))
+            .expect("call");
+    }
+    writer
+        .message(&tau_proto::MessageItem {
+            role: tau_proto::ContextRole::User,
+            phase: None,
+            content: vec![
+                ContentPart::Text {
+                    text: text.to_owned(),
                 },
-                presentation: Default::default(),
-                provider_content: vec![],
-            })
+                ContentPart::CitationMetadataInvalid,
+                ContentPart::Text {
+                    text: "tail\n".to_owned(),
+                },
+            ],
+            provider_content: vec![],
+            responses_raw_json: None,
+        })
+        .expect("multipart");
+    for id in ["a", "b"] {
+        writer
+            .event(json!({"kind":"tool-result","call":id,"text":"ok"}))
             .expect("result");
-        writer
-            .item(&ContextItem::ToolCall(tau_proto::ToolCallItem {
-                call_id: "boundary-arguments".into(),
-                name: tau_proto::ToolName::new("custom"),
-                tool_type: tau_proto::ToolType::Custom,
-                arguments: tau_proto::CborValue::Text(format!("{}{extra}", "é".repeat(512))),
-                raw_arguments_json: None,
-                responses_envelope: None,
-            }))
-            .expect("arguments");
-        writer
-            .message(&tau_proto::MessageItem {
-                provider_content: Vec::new(),
-                role: tau_proto::ContextRole::User,
-                phase: None,
-                content: vec![ContentPart::Text {
-                    text: format!("{}{extra}", "é".repeat(4096)),
-                }],
-                responses_raw_json: None,
-            })
-            .expect("text");
     }
-    drop(writer);
-    for record in [1, 2, 3] {
-        assert!(
-            !directory
-                .path()
-                .join(format!("payloads/{record:06}.txt"))
-                .exists()
-        );
-    }
-    let transcript =
-        fs::read_to_string(directory.path().join("transcript.txt")).expect("transcript");
-    for (record, repeats) in [(4, 128), (5, 512), (6, 4096)] {
-        let name = format!("payloads/{record:06}.txt");
-        let expected = format!("{}x", "é".repeat(repeats));
-        assert_eq!(
-            fs::read_to_string(directory.path().join(&name)).expect("payload"),
-            expected
-        );
-        assert!(transcript.contains(&format!("file: {name} file_size: {}", expected.len())));
-    }
+    writer
+        .finish(1024 * 1024, json!({}))
+        .expect("finish")
+        .install(dir.path(), None)
+        .expect("install");
+    let raw = fs::read_to_string(dir.path().join("events.jsonl")).expect("events");
+    assert_eq!(raw.lines().count(), 6);
+    let message: Value = serde_json::from_str(raw.lines().nth(3).expect("message")).expect("JSON");
+    assert_eq!(message["delayed"], true);
+    assert_eq!(message["parts"][0]["text"], text);
+    assert_eq!(message["parts"][1]["omitted"], "invalid citation metadata");
+    assert_eq!(message["parts"][2]["text"], "tail\n");
+    let toon = fs::read_to_string(dir.path().join("transcript.toon")).expect("index");
+    assert_eq!(toon.lines().count(), 7);
+    let decoded: Value = serde_toon::from_str(&toon).expect("strict TOON");
+    let rows = &decoded["events"];
+    assert_eq!(rows[0]["preview"], "true");
+    assert_eq!(rows[3]["preview"], "false, \"quoted\": \\ # forged [2J 🎯");
+    assert_eq!(rows[4]["tag"], "@3");
+    assert_eq!(rows[5]["tag"], "@2");
 }

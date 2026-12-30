@@ -119,67 +119,72 @@ fn render(tree: &AgentTree, agent: &AgentId, boundary: NodeId) -> (tempfile::Tem
             started_at: None,
         },
         boundary,
-        None,
         dir.path(),
         1024 * 1024,
         &|| false,
     )
-    .expect("render window");
-    let text = std::fs::read_to_string(dir.path().join("transcript.txt")).expect("transcript");
+    .expect("render window")
+    .install(dir.path(), None)
+    .expect("install");
+    let text = std::fs::read_to_string(dir.path().join("events.jsonl")).expect("transcript");
     (dir, text)
 }
 
-/// The archive identifies its source rather than generation time and provides
-/// navigation without debug wrappers or empty/default metadata.
+fn events(text: &str) -> Vec<serde_json::Value> {
+    text.lines()
+        .map(|line| serde_json::from_str(line).expect("event"))
+        .collect()
+}
+
+/// The manifest identifies the source, and the optional index never crowds
+/// out exact evidence when only the required files fit.
 #[test]
-fn transcript_header_identifies_agent_start_and_keeps_node_navigation() {
+fn transcript_identifies_agent_start_and_prioritizes_events() {
     let mut fixture = Fixture::new();
     let cut = fixture.text("original detail");
     let boundary = fixture.compact(cut, summary("replacement"));
-    let dir = tempfile::tempdir().expect("staging");
-    transcript::render(
-        &fixture.tree,
-        transcript::Origin {
-            agent: &fixture.agent,
-            started_at: Some(tau_proto::UnixMicros::new(1_700_000_000_000_000)),
-        },
-        boundary,
-        None,
-        dir.path(),
-        1024 * 1024,
-        &|| false,
-    )
-    .expect("render dated archive");
-    let text = std::fs::read_to_string(dir.path().join("transcript.txt")).expect("transcript");
-    assert!(
-        text.starts_with("# Past context of agent recall-test, started at 2023-11-14T22:13:20Z\n")
-    );
-    assert!(text.contains("manifest.json"));
-    assert!(text.contains("./payloads/"));
-    assert!(text.contains("# Previous context: none (first archive).\n"));
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.path().join("manifest.json")).expect("manifest"))
-            .expect("manifest JSON");
-    assert_eq!(manifest["tool_result_payload_threshold_bytes"], 256);
-    assert_eq!(manifest["tool_arguments_payload_threshold_bytes"], 1024);
-    assert_eq!(manifest["text_payload_threshold_bytes"], 8192);
-    assert!(manifest.get("tool_payload_threshold_bytes").is_none());
-    assert!(text.contains("node=0"));
-    assert!(text.contains("user\n| original detail"));
-    for absent in [
-        "Historical evidence",
-        "Tau compacted-prefix recall",
-        "NodeId(",
-        "@000",
-        "phase=None",
-        "delayed=false",
-        "discovery=false",
-        "source=null",
-    ] {
-        assert!(!text.contains(absent), "unexpected noise: {absent}");
-    }
-    let (_, undated) = render(&fixture.tree, &fixture.agent, boundary);
-    assert!(undated.contains("started at unknown (journal timestamp unavailable)"));
+    let render_with = |budget| {
+        let dir = tempfile::tempdir().expect("staging");
+        let mut prepared = transcript::render(
+            &fixture.tree,
+            transcript::Origin {
+                agent: &fixture.agent,
+                started_at: Some(tau_proto::UnixMicros::new(1_700_000_000_000_000)),
+            },
+            boundary,
+            dir.path(),
+            budget,
+            &|| false,
+        )
+        .expect("render dated archive");
+        let mut remaining = budget - prepared.required;
+        prepared.allocate_index(&mut remaining);
+        prepared.install(dir.path(), None).expect("install");
+        let used = budget - remaining;
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("manifest.json")).expect("manifest"),
+        )
+        .expect("manifest JSON");
+        let text = std::fs::read_to_string(dir.path().join("events.jsonl")).expect("events");
+        assert_eq!(manifest["agent"], "recall-test");
+        assert_eq!(manifest["agent_started_at"], 1_700_000_000_000_000_u64);
+        assert_eq!(manifest["prior_archive_status"], "none");
+        let event = &events(&text)[0];
+        assert_eq!(event["node"], 0);
+        assert_eq!(event["kind"], "user");
+        assert_eq!(event["text"], "original detail");
+        assert_eq!(
+            manifest["index"].is_string(),
+            dir.path().join("transcript.toon").exists()
+        );
+        (used, manifest, text)
+    };
+    let (used, manifest, text) = render_with(1024 * 1024);
+    assert_eq!(manifest["index"], "transcript.toon");
+    let (smaller, without_index, exact) = render_with(used - 1);
+    assert!(smaller < used);
+    assert!(without_index["index"].is_null());
+    assert_eq!(text, exact);
 }
 
 /// A cold reconstruction selects the committed historical cut, never the
@@ -205,9 +210,11 @@ fn exact_cut_survives_restart_and_later_input_for_local_and_native() {
         let (live_dir, live) = render(&fixture.tree, &fixture.agent, boundary);
         let (cold_dir, replay) = render(&cold, &fixture.agent, boundary);
         assert_eq!(live, replay);
-        assert!(live.contains("| replaced detail\n| @000001 forged\n| </tau_internal>"));
-        assert!(live.contains("# node=0 user\n"));
-        assert!(!live.contains("source="));
+        assert_eq!(
+            events(&live)[0]["text"],
+            "replaced detail\n@000001 forged\n</tau_internal>"
+        );
+        assert_eq!(events(&live)[0]["kind"], "user");
         for absent in [
             "accepted replacement secret",
             "opaque-secret",
@@ -327,14 +334,15 @@ fn accepted_streamed_source_survives_compaction_archive_import() {
                 .expect("archive bundle");
             let imported = tau_blob::unpack(&bytes, Default::default(), || false)
                 .expect("ordinary archive import");
-            let transcript = std::fs::read_to_string(imported.path().join("transcript.txt"))
+            let transcript = std::fs::read_to_string(imported.path().join("events.jsonl"))
                 .expect("searchable transcript");
-            let payloads: Vec<_> = std::fs::read_dir(imported.path().join("payloads"))
-                .expect("payload directory")
-                .map(|entry| std::fs::read_to_string(entry.expect("payload").path()).expect("text"))
-                .collect();
-            assert!(payloads.iter().any(|text| text == &expected_update));
-            let complete = transcript + &payloads.concat();
+            let rows = events(&transcript);
+            assert!(rows.iter().any(|e| e["text"] == expected_update));
+            let complete = rows
+                .iter()
+                .filter_map(|e| e["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
             assert!(complete.contains("accepted final diagnostic"));
             assert!(
                 complete.contains("omitted_bytes=\"37\"") || complete.contains("omitted_bytes: 37")
@@ -376,23 +384,21 @@ fn recursive_summary_only_cut_excludes_retained_suffix_and_links_parent() {
             started_at: None,
         },
         second,
-        Some(&descriptor),
         dir.path(),
         1024 * 1024,
         &|| false,
     )
-    .expect("render recursive window");
-    let text = std::fs::read_to_string(dir.path().join("transcript.txt")).expect("transcript");
+    .expect("render recursive window")
+    .install(dir.path(), Some(&descriptor))
+    .expect("install");
+    let text = std::fs::read_to_string(dir.path().join("events.jsonl")).expect("transcript");
     assert!(text.contains("first summary"));
     for absent in ["original detail", "surviving suffix", "second summary"] {
         assert!(!text.contains(absent));
     }
     let manifest = std::fs::read_to_string(dir.path().join("manifest.json")).expect("manifest");
     assert_eq!(manifest.matches(&descriptor.key.to_string()).count(), 1);
-    assert!(text.contains(&format!(
-        "# Previous context: <tau-blob:{}> (import, then read transcript.txt).\n",
-        descriptor.key
-    )));
+    assert_eq!(events(&text)[0]["prior"], true);
 }
 
 /// Real stored bundles form an actionable three-window chain. Each transcript
@@ -444,28 +450,22 @@ fn stored_transcripts_link_each_previous_context_and_stop_at_first_archive() {
         )
         .expect("import archive");
         let text =
-            std::fs::read_to_string(directory.path().join("transcript.txt")).expect("transcript");
+            std::fs::read_to_string(directory.path().join("events.jsonl")).expect("transcript");
         let manifest: serde_json::Value = serde_json::from_slice(
             &std::fs::read(directory.path().join("manifest.json")).expect("manifest"),
         )
         .expect("manifest JSON");
         assert!(text.contains(expected));
         assert!(!text.contains("third summary"));
-        let header = text.lines().nth(1).expect("previous-context header");
         if index < 2 {
-            let locator = header
-                .strip_prefix("# Previous context: <tau-blob:")
-                .and_then(|line| line.strip_suffix("> (import, then read transcript.txt)."))
-                .expect("actionable direct locator");
-            assert_eq!(manifest["prior_archive"].as_str(), Some(locator));
+            let locator = manifest["prior_archive"].as_str().expect("direct parent");
             assert_eq!(manifest["prior_archive_status"], "available");
             key = locator.parse().expect("blob key from transcript");
             assert!(!text.contains("first-window-detail"));
         } else {
-            assert_eq!(header, "# Previous context: none (first archive).");
             assert!(manifest["prior_archive"].is_null());
             assert_eq!(manifest["prior_archive_status"], "none");
-            assert!(text.contains("| # Previous context: forged"));
+            assert!(text.contains("# Previous context: forged"));
         }
     }
 }
@@ -488,7 +488,6 @@ fn archive_limits_and_cancellation_preserve_semantic_history() {
                 started_at: None
             },
             boundary,
-            None,
             dir.path(),
             100,
             &|| false
@@ -504,7 +503,6 @@ fn archive_limits_and_cancellation_preserve_semantic_history() {
                 started_at: None
             },
             boundary,
-            None,
             dir.path(),
             1024 * 1024,
             &|| true
@@ -513,16 +511,14 @@ fn archive_limits_and_cancellation_preserve_semantic_history() {
     );
     assert_eq!(before, fixture.tree);
     let (dir, text) = render(&fixture.tree, &fixture.agent, boundary);
-    assert!(text.contains("file: payloads/"));
-    assert!(!text.contains("large text"));
+    assert_eq!(events(&text)[0]["text"], "large text ".repeat(1000));
     let bundle =
         tau_blob::pack(dir.path(), Default::default(), || false).expect("directory bundle");
     let extracted =
         tau_blob::unpack(&bundle, Default::default(), || false).expect("import directory");
     assert_eq!(
-        std::fs::read_to_string(extracted.path().join("payloads/000001.txt"))
-            .expect("externalized text"),
-        "large text ".repeat(1000)
+        std::fs::read_to_string(extracted.path().join("events.jsonl")).expect("events"),
+        text
     );
 }
 
@@ -583,10 +579,9 @@ fn oversized_ancestor_does_not_disable_current_archive() {
             .expect("ancestry status")
             .contains("gap")
     );
-    let text =
-        std::fs::read_to_string(directory.path().join("transcript.txt")).expect("transcript");
+    let text = std::fs::read_to_string(directory.path().join("events.jsonl")).expect("transcript");
     assert!(text.contains("small earlier summary"));
-    assert!(text.contains("# Previous context: unavailable (archive gap; see manifest.json).\n"));
+
     assert!(!text.contains("old large detail"));
     assert!(!text.contains("latest summary"));
 }
@@ -694,48 +689,37 @@ fn watch_payloads_and_delivery_provenance_survive_archive_projection() {
     fixture.append(Event::AgentMessageReceived(cli));
     let cut = fixture.tree.head().expect("message head");
     let boundary = fixture.compact(cut, summary("replacement"));
-    let (directory, text) = render(&fixture.tree, &fixture.agent, boundary);
-    assert!(text.contains("status from=watch-session/peer-source to=recall-test phase=blocked\n| waiting for exact source detail\n"));
-    assert!(text.contains("threshold_minutes=23"));
-    assert!(text.contains("provider-status from=watch-session/peer-source to=recall-test"));
-    for semantic in [
-        "phase=retrying",
-        "category=usage_window",
-        "attempt=3",
-        "next_retry_delay_secs=419322",
-    ] {
-        assert!(
-            text.contains(semantic),
-            "missing provider status: {semantic}"
-        );
-    }
-    assert!(text.contains("reason=restored_delegation_route_lost"));
-    assert!(text.contains("state=stopped"));
-    assert!(text.contains("cli-message from=peer-source to=recall-test"));
-    assert!(!text.contains("message-delivery"));
-    assert!(!text.contains("| {\"source\":"));
-    assert!(!text.contains("\ndelivery\n"));
+    let (_, text) = render(&fixture.tree, &fixture.agent, boundary);
+    let rows = events(&text);
+    assert!(rows.iter().any(|e| e["kind"] == "status"
+        && e["from"] == "watch-session/peer-source"
+        && e["phase"] == "blocked"
+        && e["title"] == "waiting for exact source detail"));
+    assert!(
+        rows.iter()
+            .any(|e| e["kind"] == "provider-status" && e["from"] == "watch-session/peer-source")
+    );
+    assert!(rows.iter().any(|e| e["kind"] == "cli-message"
+        && e["from"] == "peer-source"
+        && e["to"] == "recall-test"));
     for absent in [
         "subscription_id",
         "status_epoch",
         "\"initial\":false",
         "\"message_id\"",
-        ":null",
     ] {
         assert!(
             !text.contains(absent),
             "unexpected delivery bookkeeping: {absent}"
         );
     }
-    let details = std::fs::read_dir(directory.path().join("payloads"))
-        .expect("payloads")
-        .map(|entry| {
-            std::fs::read_to_string(entry.expect("payload entry").path()).expect("payload")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let complete = text + &details;
+    let complete = text;
     for expected in [
+        "\"phase\":\"retrying\"",
+        "\"category\":\"usage_window\"",
+        "\"attempt\":3",
+        "\"next_retry_delay_secs\":419322",
+        "\"state\":\"stopped\"",
         "waiting for exact source detail",
         "\"phase\":\"blocked\"",
         "\"threshold_minutes\":23",
@@ -821,30 +805,31 @@ fn discovery_archives_keep_typed_sources_and_exact_payloads_after_replay() {
     let (live_dir, live) = render(&fixture.tree, &fixture.agent, boundary);
     let (cold_dir, replayed) = render(&cold, &fixture.agent, boundary);
     assert_eq!(live, replayed);
-    assert!(live.contains("| <skills>\n| ordinary user text"));
-    assert_eq!(live.matches(" skills\n").count(), 2);
-    assert!(live.contains(" agents_md path=\"/repo/odd\\n\\\"/AGENTS.md\"\n"));
-    assert!(!live.contains("role="));
-    assert!(!live.contains("source="));
-    assert!(!live.contains("advertisement"));
-    assert!(!live.contains("instructions </agents_md>"));
-    for (index, envelope) in discovery.render_envelopes().iter().enumerate() {
-        let name = format!("payloads/{:06}.txt", index + 2);
-        assert!(live.contains(&format!("file: {name} file_size: {}", envelope.len())));
-        for directory in [&live_dir, &cold_dir] {
-            assert_eq!(
-                std::fs::read_to_string(directory.path().join(&name)).expect("discovery payload"),
-                *envelope
-            );
-            let manifest: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(directory.path().join("manifest.json")).expect("manifest"),
-            )
-            .expect("manifest JSON");
-            assert_eq!(
-                manifest["discovery_payload_authority"][&name],
-                serde_json::json!(discovery.described_envelopes()[index].authority),
-            );
-        }
+    let rows = events(&live);
+    assert_eq!(rows[0]["kind"], "user");
+    assert!(
+        rows[0]["text"]
+            .as_str()
+            .expect("user text")
+            .starts_with("<skills>\nordinary user text")
+    );
+    assert_eq!(rows.iter().filter(|row| row["kind"] == "skills").count(), 2);
+    assert!(
+        rows.iter()
+            .any(|row| row["kind"] == "agents_md" && row["path"] == "/repo/odd\n\"/AGENTS.md")
+    );
+    for (index, envelope) in discovery.described_envelopes().iter().enumerate() {
+        assert_eq!(rows[index + 1]["text"], envelope.text);
+        assert_eq!(
+            rows[index + 1]["authority"],
+            serde_json::json!(envelope.authority)
+        );
+    }
+    for directory in [&live_dir, &cold_dir] {
+        let toon =
+            std::fs::read_to_string(directory.path().join("transcript.toon")).expect("index");
+        assert!(!toon.contains("advertisement"));
+        assert!(!toon.contains("instructions </agents_md>"));
     }
 }
 
@@ -881,19 +866,16 @@ fn peer_address_survives_cold_recall() {
             peer_address: Some(a), recipient: tau_proto::AgentMessageRecipient::ExternalAgent { agent_id, .. }, ..
         }) if a == &address && agent_id.as_str() == "main")
         );
-        let (dir, text) = render(tree, &f.agent, boundary);
+        let (_, text) = render(tree, &f.agent, boundary);
         assert!(!text.contains("outbound"));
-        assert!(text.contains("message from=remote/peer-source to=recall-test"));
-        let details = std::fs::read_to_string(dir.path().join("payloads/000002.txt"))
-            .expect("delivery details");
-        assert!(details.contains("bare_entrypoint"));
+        assert_eq!(events(&text)[0]["from"], "remote/peer-source");
+        assert!(text.contains("bare_entrypoint"));
     }
 }
 
-/// Peer bodies use an inclusive 256-byte cutoff without changing watch or user
-/// text handling. Rich metadata stays recoverable without duplicating the body.
+/// Peer routes, UTF-8 bodies and rich metadata survive without duplication.
 #[test]
-fn peer_message_bodies_use_compact_routes_and_inclusive_byte_threshold() {
+fn peer_message_bodies_keep_routes_and_metadata() {
     let mut fixture = Fixture::new();
     let user_text = "user".repeat(80);
     fixture.text(&user_text);
@@ -926,43 +908,23 @@ fn peer_message_bodies_use_compact_routes_and_inclusive_byte_threshold() {
         fixture.tree.head().expect("message node"),
         summary("replacement"),
     );
-    let (directory, text) = render(&fixture.tree, &fixture.agent, boundary);
-    assert!(text.contains("message from=peer-source to=recall-test"));
-    assert!(text.contains("message from=peer-session/peer-source to=recall-test"));
-    assert!(text.contains(&format!("| {short}\n")));
-    assert!(text.contains(&format!("| {user_text}\n")));
-    assert!(text.contains("watch-response from=peer-source to=recall-test"));
-    assert!(!text.contains(&watch_text));
-    assert_eq!(
-        std::fs::read_to_string(directory.path().join("payloads/000005.txt"))
-            .expect("watch response body"),
-        watch_text
-    );
-    assert!(text.contains("| rich body\n"));
-    assert!(text.contains("delivery-details\nfile:"));
-    assert!(!text.contains("preserved topic"));
-    assert_eq!(
-        std::fs::read_to_string(directory.path().join("payloads/000003.txt"))
-            .expect("256-byte body"),
-        exact
-    );
-    assert_eq!(
-        std::fs::read_to_string(directory.path().join("payloads/000004.txt"))
-            .expect("257-byte body"),
-        longer
-    );
-    assert!(!directory.path().join("payloads/000002.txt").exists());
-    let details = std::fs::read_to_string(directory.path().join("payloads/000007.txt"))
-        .expect("rich metadata");
-    assert!(details.contains("preserved topic"));
-    assert!(!details.contains("rich body"));
+    let (_, text) = render(&fixture.tree, &fixture.agent, boundary);
+    let rows = events(&text);
+    assert_eq!(rows[0]["text"], user_text);
+    assert_eq!(rows[1]["from"], "peer-source");
+    assert_eq!(rows[1]["text"], short);
+    assert_eq!(rows[2]["from"], "peer-session/peer-source");
+    assert_eq!(rows[2]["text"], exact);
+    assert_eq!(rows[3]["text"], longer);
+    assert_eq!(rows[4]["kind"], "watch-response");
+    assert_eq!(rows[4]["text"], watch_text);
+    assert_eq!(rows[5]["text"], "rich body");
+    assert_eq!(text.matches("rich body").count(), 1);
+    assert!(text.contains("preserved topic"));
 }
 
-/// Every prose-bearing delivery uses the same byte boundary, including watched
-/// responses/prompts and CLI messages, rather than falling back to general
-/// text.
 #[test]
-fn delivery_prose_has_one_inclusive_utf8_byte_boundary() {
+fn delivery_hints_bound_utf8_without_losing_evidence() {
     for (kind, cli, label) in [
         (tau_proto::AgentMessageKind::Message, false, "message"),
         (tau_proto::AgentMessageKind::Message, true, "cli-message"),
@@ -988,16 +950,100 @@ fn delivery_prose_has_one_inclusive_utf8_byte_boundary() {
             let boundary =
                 fixture.compact(fixture.tree.head().expect("head"), summary("replacement"));
             let (directory, text) = render(&fixture.tree, &fixture.agent, boundary);
-            assert!(text.contains(&format!("{label} from=peer-source to=recall-test")));
-            assert!(!text.contains("| {\"source\":"));
-            let path = directory.path().join("payloads/000001.txt");
-            if bytes < 256 {
-                assert!(text.contains(&format!("| {body}\n")));
-                assert!(!path.exists());
-            } else {
-                assert!(!text.contains(&body));
-                assert_eq!(std::fs::read_to_string(path).expect("body payload"), body);
-            }
+            let rows = events(&text);
+            assert_eq!(rows[0]["kind"], label);
+            assert_eq!(rows[0]["text"], body);
+            let toon =
+                std::fs::read_to_string(directory.path().join("transcript.toon")).expect("index");
+            let index: serde_json::Value = serde_toon::from_str(&toon).expect("strict TOON");
+            let preview = index["events"][0]["preview"].as_str().expect("preview");
+            assert!(preview.ends_with('…'));
+            assert!(preview.len() <= 75);
+        }
+    }
+}
+
+/// An optional preview must not consume another window's exact evidence
+/// or push the newest compressed archive over its independent stored cap.
+#[test]
+fn tight_storage_preserves_exact_windows_before_previews() {
+    let mut fixture = Fixture::new();
+    let cut = fixture.text("older evidence");
+    let first = fixture.compact(cut, summary("prior summary"));
+    let second = fixture.compact(first, summary("new summary"));
+    let origin = transcript::Origin {
+        agent: &fixture.agent,
+        started_at: None,
+    };
+    let prepare = |boundary| {
+        let dir = tempfile::tempdir().expect("staging");
+        let window = transcript::render(
+            &fixture.tree,
+            origin,
+            boundary,
+            dir.path(),
+            1024 * 1024,
+            &|| false,
+        )
+        .expect("render");
+        (dir, window)
+    };
+    let (old_dir, mut old) = prepare(first);
+    let (_, new) = prepare(second);
+    let exact_budget = old.required + new.required;
+    old.allocate_index(&mut 0);
+    let bytes = old
+        .pack(old_dir.path(), None, 1024 * 1024, &|| false)
+        .expect("no-index pack");
+    let root = tempfile::tempdir().expect("blob store");
+    let mut store = BlobStore::new(root.path());
+    let stored = store_windows(
+        &mut store,
+        &fixture.tree,
+        origin,
+        first,
+        tau_blob::Limits {
+            stored_bytes: bytes.len() as u64,
+            ..Default::default()
+        },
+        &|| false,
+    )
+    .expect("retry without index");
+    let chain = store_windows(
+        &mut store,
+        &fixture.tree,
+        origin,
+        second,
+        tau_blob::Limits {
+            expanded_bytes: exact_budget,
+            ..Default::default()
+        },
+        &|| false,
+    )
+    .expect("exact chain fits");
+    for (descriptor, expected) in [(stored.clone(), "older evidence"), (chain, "prior summary")] {
+        let mut download = tau_client::BlobDownload::new(descriptor.key);
+        while let Some(op) = download.next_op() {
+            download
+                .accept(
+                    store
+                        .execute("test", "test", op, crate::blob_worker::unix_now())
+                        .expect("download"),
+                )
+                .expect("accept");
+        }
+        let bytes = download.into_bytes().expect("archive");
+        let directory = tau_blob::unpack(&bytes, Default::default(), || false).expect("unpack");
+        assert!(!directory.path().join("transcript.toon").exists());
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(directory.path().join("manifest.json")).expect("manifest"),
+        )
+        .expect("JSON");
+        assert!(manifest["index"].is_null());
+        let text = std::fs::read_to_string(directory.path().join("events.jsonl")).expect("events");
+        assert!(text.contains(expected));
+        if expected == "prior summary" {
+            assert_eq!(manifest["prior_archive"], stored.key.to_string());
         }
     }
 }
