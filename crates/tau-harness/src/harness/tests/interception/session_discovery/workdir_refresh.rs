@@ -8,7 +8,7 @@ use super::*;
 use crate::harness::interception::PostCommitContinuation;
 use crate::harness::tests::compaction_recall;
 use crate::harness::tests::dispatch::{
-    enable_remote_compaction_for_test_model, provider_text_response,
+    enable_remote_compaction_for_test_model, provider_text_response, shared_test_tool_spec,
     standalone_compaction_success_response,
 };
 use crate::harness::tests::lifecycle::reasoning_only_length_response;
@@ -1306,10 +1306,41 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
         let tmp = TempDir::new().expect("tempdir");
         let mut h = echo_harness(tmp.path()).expect("harness");
         h.config.accepted_harness_settings.startup.codemode = Codemode::ExecOnly.into();
-        h.provider_runtime
+        h.install_internal_tool_handlers(Vec::new());
+        connect_ready_configured_extension(
+            &mut h,
+            "optional",
+            "optional",
+            tau_proto::ClientKind::Tool,
+        );
+        connect_ready_configured_extension(&mut h, "reader", "reader", tau_proto::ClientKind::Tool);
+        for kind in ["image", "audio"] {
+            let mut spec = shared_test_tool_spec(&format!("read_{kind}"));
+            spec.tags = [
+                format!("blob:read:{kind}"),
+                format!("provider-content:{kind}"),
+            ]
+            .map(tau_proto::ToolTag::new)
+            .to_vec();
+            spec.background_support = Some(tau_proto::BackgroundSupport::Never);
+            h.tool_routing
+                .registry
+                .register(&crate::test_connection_id("reader"), spec);
+        }
+        let model = h
+            .provider_runtime
             .model_info
             .get_mut(&"echo/model".into())
-            .expect("echo model")
+            .expect("echo model");
+        model.supported_tool_types.push(tau_proto::ToolType::Custom);
+        model.input_modalities.push(tau_proto::InputModality::Image);
+        model
+            .tool_result_modalities
+            .push(tau_proto::InputModality::Image);
+        model
+            .tags
+            .push(tau_proto::ModelTag::new(tau_proto::AUDIO_RESULTS_TAG));
+        model
             .hosted_tool_capabilities
             .push(tau_proto::ProviderHostedToolCapability::WebSearch {
                 access_modes: vec![tau_proto::ProviderWebSearchAccess::Cached],
@@ -1320,6 +1351,7 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
         register_discovery_test_provider(&mut h, "one");
         let role = h.config.selected_role.clone();
         let policy = h.config.available_roles.get_mut(&role).expect("role");
+        policy.enable_tools.push(ToolName::new("exec"));
         policy.web_tools = serde_json::from_value(serde_json::json!({
             "search": {"unavailable": "omit", "candidates": {
                 "hosted": {"enable": true, "priority": 10, "kind": "model_provider", "access": "cached"}
@@ -1335,7 +1367,10 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
                 priority: tau_proto::PromptPriority::new(90),
                 text: tau_proto::PromptContent::new(format!(
                     "{{{{#if (array_contains model.tags \"test:route-update\")}}}}{ROUTE_UPDATE_INSTRUCTIONS}{{{{/if}}}}\n\
-                     {{{{#if (tool_available capabilities.tools \"web_search\")}}}}{HOSTED_SEARCH_INSTRUCTIONS}{{{{/if}}}}"
+                     {{{{#if (tool_available capabilities.tools \"web_search\")}}}}{HOSTED_SEARCH_INSTRUCTIONS}{{{{/if}}}}\n\
+                     active={{{{extension_active capabilities.extensions \"optional\"}}}} \
+                     enabled={{{{extension_enabled capabilities.extensions \"late\"}}}} \
+                     image={{{{capabilities.tools.print_image}}}} audio={{{{capabilities.tools.audio}}}}"
                 )),
             });
         let cid = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
@@ -1404,6 +1439,14 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
             .tags
             .push(tau_proto::ModelTag::new("test:route-update"));
         current_model.hosted_tool_capabilities.clear();
+        current_model
+            .tags
+            .retain(|tag| tag.as_str() != tau_proto::AUDIO_RESULTS_TAG);
+        current_model
+            .tags
+            .push(tau_proto::ModelTag::new(tau_proto::BACKGROUND_IMAGES_TAG));
+        h.handle_disconnect(&crate::test_connection_id("optional"));
+        connect_ready_configured_extension(&mut h, "late", "late", tau_proto::ClientKind::Tool);
         let new = skill(&tmp.path().join("new.md"), "new", None);
         refresh_reply(&mut h, &agent, "one", revision, vec![user, new]);
         assert!(
@@ -1440,6 +1483,9 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
         assert!(!delivered.system_prompt.contains("<name>old</name>"));
         assert!(!delivered.system_prompt.contains(ROUTE_UPDATE_INSTRUCTIONS));
         assert!(delivered.system_prompt.contains(HOSTED_SEARCH_INSTRUCTIONS));
+        let initial = "active=true enabled=false image=false audio=true";
+        assert!(original.system_prompt.contains(initial));
+        assert!(delivered.system_prompt.contains(initial));
         assert_eq!(event_log_events(&h).iter().filter(|event| matches!(
             event, Event::AgentPromptStarted(started) if started.agent_prompt_id == original.agent_prompt_id
         )).count(), 1);
@@ -1473,6 +1519,10 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
         let next = read_nth_prompt_created(&h, 1);
         assert_eq!(next.model, original.model);
         assert!(next.system_prompt.contains(ROUTE_UPDATE_INSTRUCTIONS));
+        assert!(
+            next.system_prompt
+                .contains("active=false enabled=true image=true audio=false")
+        );
         assert!(next.hosted_tools.is_empty());
         assert!(!next.system_prompt.contains(HOSTED_SEARCH_INSTRUCTIONS));
         h.shutdown().expect("shutdown");

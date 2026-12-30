@@ -6,7 +6,7 @@
 use tau_config::settings::{Codemode, CodemodeSelection, Interpreter};
 
 use super::catalog_window::CatalogWindow;
-use super::prompt_discovery_render::PromptModelMetadata;
+use super::prompt_discovery_render::PromptRenderMetadata;
 #[cfg(test)]
 use super::prompt_materialization_timing::note_count_work;
 use super::prompt_materialization_timing::{
@@ -240,6 +240,8 @@ pub(super) struct MaterializedPromptSurface {
     exec_catalog: super::catalog_window::ExecCatalog,
     /// Original render inputs retained without repeating one-shot accounting.
     pub(super) discovery_render: super::prompt_discovery_render::PromptDiscoveryRender,
+    /// Media grants selected alongside the template capabilities.
+    media_grants: super::prompt_discovery_render::MediaGrants,
     /// Selected grant identities for live outbound checks only; never frozen.
     route_backings: Vec<tau_proto::ToolSpec>,
     /// Authorized and selected ordinary tool metadata.
@@ -1663,6 +1665,7 @@ impl Harness {
         let MaterializedPromptSurface {
             exec_catalog,
             mut discovery_render,
+            media_grants,
             route_backings,
             status_enabled,
             attention_enabled,
@@ -1692,7 +1695,7 @@ impl Harness {
                 compact_copy = slot.clone();
                 &mut compact_copy
             };
-            let metadata = &mut discovery_render.model_metadata;
+            let metadata = &mut discovery_render.metadata;
             if let Some(window) = catalog.as_mut().filter(|_| metadata.exec_catalog.is_some()) {
                 window.project(through, &mut context, &mut tools, exec_catalog);
             } else {
@@ -1909,14 +1912,12 @@ impl Harness {
                         .then(|| (spec.name.clone(), provider.connection_id.clone()))
                 })
                 .collect();
-            for media in [tau_proto::ToolMedia::Image, tau_proto::ToolMedia::Audio] {
-                if let Some(grant) = self.print_grant(&model, &tool_specs, media) {
-                    self.prompt_coordination
-                        .prompt_runtime
-                        .tool_routing
-                        .print_grants
-                        .insert((agent_prompt_id.clone(), media), grant);
-                }
+            for (media, grant) in media_grants {
+                self.prompt_coordination
+                    .prompt_runtime
+                    .tool_routing
+                    .print_grants
+                    .insert((agent_prompt_id.clone(), media), grant);
             }
             self.prompt_coordination
                 .prompt_runtime
@@ -2070,7 +2071,7 @@ impl Harness {
                 Some(&prompt.agent_id),
                 &render.capabilities,
                 Some(&prompt.model),
-                &render.model_metadata,
+                &render.metadata,
                 !prompt.hosted_tools.is_empty(),
                 provenance,
                 &providers,
@@ -2676,12 +2677,10 @@ impl Harness {
                     .elapsed(),
             );
         }
-        let mut model_metadata =
-            PromptModelMetadata::capture(self.provider_runtime.model_info.get(model));
-        model_metadata.exec_catalog = previous
+        let (mut metadata, media_grants) = PromptRenderMetadata::capture(self, Some(model), &specs);
+        metadata.exec_catalog = previous
             .filter(|window| {
-                window.hosted == hosted_tools
-                    && window.incremental == model_metadata.incremental_tools()
+                window.hosted == hosted_tools && window.incremental == metadata.incremental_tools()
             })
             .map(|window| window.baseline.clone());
         let rendered = self
@@ -2691,7 +2690,7 @@ impl Harness {
                 context_agent_id,
                 &capability_specs,
                 Some(model),
-                &model_metadata,
+                &metadata,
                 !hosted_tools.is_empty(),
                 contains_payload_envelope_provenance_projection,
                 &providers,
@@ -2701,6 +2700,7 @@ impl Harness {
             .map_err(PromptSurfaceError::Render)?;
         Ok(MaterializedPromptSurface {
             exec_catalog: rendered.exec_catalog,
+            media_grants,
             route_backings,
             discovery_render: super::prompt_discovery_render::PromptDiscoveryRender {
                 revision: context_agent_id
@@ -2712,7 +2712,7 @@ impl Harness {
                     })
                     .map_or(0, |frozen| frozen.revision),
                 role: role_name.to_owned(),
-                model_metadata,
+                metadata,
                 capabilities: capability_specs,
                 providers: providers.into_iter().cloned().collect(),
                 effective_names: effective_tool_names,
@@ -2796,16 +2796,14 @@ impl Harness {
         let providers = self.sorted_prompt_tool_providers();
         let effective_tool_names =
             self.prompt_capability_selectors(self.codemode(model), tool_specs);
-        let model_metadata = PromptModelMetadata::capture(
-            model.and_then(|id| self.provider_runtime.model_info.get(id)),
-        );
+        let (metadata, _) = PromptRenderMetadata::capture(self, model, tool_specs);
         self.try_build_system_prompt_for_role_and_agent_with_snapshot(
             role_name,
             agent_id,
             context_agent_id,
             tool_specs,
             model,
-            &model_metadata,
+            &metadata,
             false,
             contains_payload_envelope_provenance_projection,
             &providers,
@@ -2824,7 +2822,7 @@ impl Harness {
         context_agent_id: Option<&tau_proto::AgentId>,
         tool_specs: &[tau_proto::ToolSpec],
         model: Option<&ModelId>,
-        model_metadata: &PromptModelMetadata,
+        metadata: &PromptRenderMetadata,
         hosted_search: bool,
         contains_payload_envelope_provenance_projection: bool,
         providers: &[&tau_core::ToolProvider],
@@ -2836,7 +2834,7 @@ impl Harness {
             context_agent_id,
             tool_specs,
             model,
-            model_metadata,
+            metadata,
             hosted_search,
             contains_payload_envelope_provenance_projection,
             providers,
@@ -2854,7 +2852,7 @@ impl Harness {
         context_agent_id: Option<&tau_proto::AgentId>,
         tool_specs: &[tau_proto::ToolSpec],
         model: Option<&ModelId>,
-        model_metadata: &PromptModelMetadata,
+        metadata: &PromptRenderMetadata,
         hosted_search: bool,
         contains_payload_envelope_provenance_projection: bool,
         providers: &[&tau_core::ToolProvider],
@@ -2911,7 +2909,7 @@ impl Harness {
         }
         .with_role_group(&role_group)
         .with_session_cwd(&self.session_runtime.project_root)
-        .with_model(model, &model_metadata.tags)
+        .with_model(model, &metadata.tags)
         .with_payload_envelope_provenance_notice(payload_envelope_provenance_notice.as_deref());
         let agent_context = self
             .prompt_coordination
@@ -2931,20 +2929,11 @@ impl Harness {
             .map(|spec| self.tool_model_visible_name(spec).to_string())
             .chain(hosted_search.then(|| "web_search".to_owned()))
             .peekable();
-        let parallel = model_metadata.parallel_tool_calls && direct.peek().is_some();
+        let parallel = metadata.parallel_tool_calls && direct.peek().is_some();
         let mut capabilities = path_crate_prompt::PromptCapabilities::new(
             direct,
-            self.extensions.enabled_names.iter().cloned().chain(
-                self.extensions
-                    .entries
-                    .values()
-                    .map(|entry| entry.name.to_string()),
-            ),
-            self.extensions
-                .entries
-                .values()
-                .filter(|entry| entry.state == path_crate_extension::ExtensionState::Ready)
-                .map(|entry| entry.name.to_string()),
+            metadata.enabled.iter().cloned(),
+            metadata.active.iter().cloned(),
         )
         .with_parallel_tool_calls(parallel);
         // During discovery refresh the snapshot is frozen, but catalog
@@ -3025,7 +3014,7 @@ impl Harness {
                 })
                 .collect();
             catalog.sort_unstable();
-            capabilities.tools.exec_catalog = model_metadata
+            capabilities.tools.exec_catalog = metadata
                 .exec_catalog
                 .clone()
                 .unwrap_or_else(|| catalog.join("\n"));
@@ -3037,12 +3026,8 @@ impl Harness {
                     .iter()
                     .any(|name| name == alias.as_str())
             });
-            capabilities.tools.print_image = model
-                .and_then(|model| self.print_grant(model, tool_specs, tau_proto::ToolMedia::Image))
-                .is_some();
-            capabilities.tools.audio = model
-                .and_then(|model| self.print_grant(model, tool_specs, tau_proto::ToolMedia::Audio))
-                .is_some();
+            capabilities.tools.print_image = metadata.media.contains(&tau_proto::ToolMedia::Image);
+            capabilities.tools.audio = metadata.media.contains(&tau_proto::ToolMedia::Audio);
             if let Some((alias, command_arg)) = shell_example {
                 capabilities.tools.exec_shell = Some(alias.to_string());
                 capabilities.tools.exec_shell_command_arg = Some(command_arg);
