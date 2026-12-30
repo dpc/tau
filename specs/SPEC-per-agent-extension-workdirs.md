@@ -54,10 +54,12 @@ no causal ordering, so a persistent setter must complete before a dependent
 call in a later turn.
 
 At the first writable inference, passive ToolData reports each visible shell's
-path and status before any discovery advertisements. Later inferences append
-only states that differ from the last surviving receipt for that agent and
-instance; returning from B to A therefore reports A again. An opaque summary
-does not count as a receipt. The static guidance does not contain the paths.
+path and status as part of the discovery receipt. Within a receipt, built-in
+skill advertisements precede workdir context, which precedes file discovery.
+Later inferences append only states that differ from the last surviving receipt
+for that agent and instance; returning from B to A therefore reports A again.
+An opaque summary does not count as a receipt. The static guidance does not
+contain the paths.
 The update identifies the visible workdir tool. It does not enumerate configured
 instance identities or repeat tool discovery. When the effective role/model hides
 the workdir capability, its shell-workdir guidance is also absent. The guidance

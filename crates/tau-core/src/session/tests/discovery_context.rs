@@ -79,6 +79,15 @@ fn discovery_receipts_follow_live_replay_and_compaction_suffix() {
     assert_eq!(live.discovery_context_receipts(live.head()), vec![&first]);
     let mut second = discovery_delivery("agents:/first/AGENTS.md", "second");
     second.updated.push("agents:/first/AGENTS.md".to_owned());
+    let builtin = tau_proto::DiscoveryContextItem {
+        applies_to: None,
+        authority: tau_proto::ContextAuthority::System,
+        identity: "skill:builtin".to_owned(),
+        version: "builtin-v1".to_owned(),
+        content: "Embedded guidance".to_owned(),
+    };
+    second.scope.push(builtin.reference());
+    second.items.push(builtin);
     append(
         &mut live,
         Event::ProviderResponseFinished(tool_calling_response(
@@ -115,6 +124,45 @@ fn discovery_receipts_follow_live_replay_and_compaction_suffix() {
     assert_eq!(
         live.discovery_context_receipts(live.head()),
         vec![&first, &second]
+    );
+    let window = live.active_provider_window(live.head());
+    assert_eq!(
+        window
+            .transcript
+            .first()
+            .map(|(node, _)| AgentHead::Node(*node)),
+        Some(first_cut)
+    );
+    let Some((_, AgentEntry::UserInput { items, .. })) = window.transcript.last() else {
+        panic!("expected the second receipt after the tool round");
+    };
+    let messages = items
+        .iter()
+        .map(|item| match item {
+            ContextItem::Message(message) => match message.content.as_slice() {
+                [ContentPart::Text { text }] => (message.role.clone(), text.as_str()),
+                other => panic!("expected one discovery envelope: {other:?}"),
+            },
+            other => panic!("expected discovery message: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        [
+            (
+                ContextRole::System,
+                "<skills>\n* `builtin` - Embedded guidance\n</skills>"
+            ),
+            (
+                ContextRole::ToolData,
+                "<workdir tool=\"workdir\" status=\"available\">\n/second\n</workdir>"
+            ),
+            (
+                ContextRole::ToolData,
+                "<agents_md path=\"/first/AGENTS.md\" updated=\"true\">\nsecond\n</agents_md>"
+            ),
+        ],
+        "ordering applies within one receipt without moving it across earlier events"
     );
     let second_head = AgentHead::Node(live.head().expect("second receipt"));
     append(

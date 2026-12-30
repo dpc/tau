@@ -430,14 +430,39 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
         .expect("initial");
     let mut prompt = read_nth_prompt_created(&h, 0);
     let initial = prompt.context.flatten_iter().collect::<Vec<_>>();
-    let first_state = initial.iter().position(|item| matches!(item,
-        tau_proto::ContextItem::Message(m) if m.role == tau_proto::ContextRole::ToolData &&
-        matches!(&m.content[..], [tau_proto::ContentPart::Text {text}] if text.ends_with(">\n/project-a\n</workdir>"))));
+    let discovery = initial
+        .iter()
+        .filter_map(|item| match item {
+            tau_proto::ContextItem::Message(message) => match message.content.as_slice() {
+                [tau_proto::ContentPart::Text { text }] => {
+                    Some((message.role.clone(), text.as_str()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .filter_map(|(role, text)| {
+            ["<skills", "<workdir", "<agents_md"]
+                .into_iter()
+                .find(|tag| text.starts_with(tag))
+                .map(|tag| (role, tag, text))
+        })
+        .collect::<Vec<_>>();
+    use tau_proto::ContextRole::{System, ToolData};
     assert!(
-        first_state.is_some_and(|index| index <= 1),
-        "initial workdir precedes catalog: {initial:?}"
+        matches!(
+            discovery.as_slice(),
+            [(System, "<skills", _), (ToolData, "<workdir", workdir), (_, "<skills", _), ..]
+                if workdir.ends_with(">\n/project-a\n</workdir>")
+        ),
+        "initial workdir follows built-in skills and precedes file discovery: {discovery:?}"
     );
-    assert!(!prompt.system_prompt.contains("/project-a"));
+    assert!(discovery.iter().any(|(_, tag, _)| *tag == "<agents_md"));
+    let system_prompt = prompt.system_prompt.clone();
+    assert!(!system_prompt.contains("/project-a"));
+    for (_, _, text) in &discovery {
+        assert!(!system_prompt.contains(without_context_time(text).as_ref()));
+    }
     // A preference change during the tool round must not replace the model
     // that owns its continuation or hide that owner's visible shell state.
     let other = tau_proto::ModelId::from("test/no-tools");
@@ -506,6 +531,11 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
             u64::try_from(index + 2).expect("count")
         );
         prompt = read_nth_prompt_created(&h, index + 1);
+        assert_eq!(prompt.system_prompt, system_prompt);
+        assert!(
+            prompt.context.flatten().starts_with(&initial),
+            "continuations keep the initial transcript prefix intact"
+        );
         let terminal = event_log_events(&h)
             .into_iter()
             .find_map(|event| match event {

@@ -132,11 +132,10 @@ impl DiscoveryContextDelivery {
         &self,
         time: crate::UnixMicros,
     ) -> Vec<crate::RenderedDiscoveryEnvelope> {
-        use std::fmt::Write as _;
-
         use crate::{DiscoveryEnvelopeSource, RenderedDiscoveryEnvelope};
 
         let mut envelopes = Vec::new();
+        self.append_skill_envelopes(&mut envelopes, crate::ContextAuthority::System, time);
         for workdir in &self.workdirs {
             let text = crate::WORKDIR_PAYLOAD_ENVELOPE
                 .render_attributed(
@@ -156,42 +155,10 @@ impl DiscoveryContextDelivery {
             });
         }
         for authority in [
-            crate::ContextAuthority::System,
             crate::ContextAuthority::User,
             crate::ContextAuthority::ToolData,
         ] {
-            let mut skills = String::new();
-            let mut notices = String::new();
-            for item in self.items.iter().filter(|item| item.authority == authority) {
-                let updated = self.updated.contains(&item.identity);
-                if let Some(name) = item.identity.strip_prefix("skill:") {
-                    if self.notice_only && updated {
-                        let _ = writeln!(notices, "* `{name}`");
-                        continue;
-                    }
-                    let marker = if updated { " (updated)" } else { "" };
-                    let _ = writeln!(skills, "* `{name}`{marker} - {}", item.content);
-                }
-            }
-            if !skills.is_empty() {
-                envelopes.push(RenderedDiscoveryEnvelope {
-                    authority,
-                    source: DiscoveryEnvelopeSource::Skills,
-                    text: crate::SKILLS_PAYLOAD_ENVELOPE
-                        .with_time(crate::SKILLS_PAYLOAD_ENVELOPE.render(&skills), time),
-                });
-            }
-            if !notices.is_empty() {
-                let family = crate::SKILLS_PAYLOAD_ENVELOPE;
-                let text = family
-                    .render_attributed(&[("updated", "true".into())], &notices)
-                    .expect("registered skills update");
-                envelopes.push(RenderedDiscoveryEnvelope {
-                    authority,
-                    source: DiscoveryEnvelopeSource::Skills,
-                    text: family.with_time(text, time),
-                });
-            }
+            self.append_skill_envelopes(&mut envelopes, authority, time);
         }
         for item in &self.items {
             if let Some(path) = item.identity.strip_prefix("agents:") {
@@ -227,6 +194,50 @@ impl DiscoveryContextDelivery {
             }
         }
         envelopes
+    }
+
+    fn append_skill_envelopes(
+        &self,
+        envelopes: &mut Vec<crate::RenderedDiscoveryEnvelope>,
+        authority: crate::ContextAuthority,
+        time: crate::UnixMicros,
+    ) {
+        use std::fmt::Write as _;
+
+        use crate::{DiscoveryEnvelopeSource, RenderedDiscoveryEnvelope};
+
+        let mut skills = String::new();
+        let mut notices = String::new();
+        for item in self.items.iter().filter(|item| item.authority == authority) {
+            let updated = self.updated.contains(&item.identity);
+            if let Some(name) = item.identity.strip_prefix("skill:") {
+                if self.notice_only && updated {
+                    let _ = writeln!(notices, "* `{name}`");
+                    continue;
+                }
+                let marker = if updated { " (updated)" } else { "" };
+                let _ = writeln!(skills, "* `{name}`{marker} - {}", item.content);
+            }
+        }
+        if !skills.is_empty() {
+            envelopes.push(RenderedDiscoveryEnvelope {
+                authority,
+                source: DiscoveryEnvelopeSource::Skills,
+                text: crate::SKILLS_PAYLOAD_ENVELOPE
+                    .with_time(crate::SKILLS_PAYLOAD_ENVELOPE.render(&skills), time),
+            });
+        }
+        if !notices.is_empty() {
+            let family = crate::SKILLS_PAYLOAD_ENVELOPE;
+            let text = family
+                .render_attributed(&[("updated", "true".into())], &notices)
+                .expect("registered skills update");
+            envelopes.push(RenderedDiscoveryEnvelope {
+                authority,
+                source: DiscoveryEnvelopeSource::Skills,
+                text: family.with_time(text, time),
+            });
+        }
     }
 }
 
