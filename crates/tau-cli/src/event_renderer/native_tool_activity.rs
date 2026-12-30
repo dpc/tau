@@ -72,11 +72,12 @@ impl EventRenderer {
     }
 
     /// Removes unfinished transient native-tool rows owned by a terminal prompt
-    /// without synthesizing completion or durable tool history.
+    /// without synthesizing completion or durable tool history. Returns whether
+    /// there were unfinished calls to remove.
     pub(super) fn retire_provider_native_tools_for_prompt(
         &mut self,
         prompt_id: &tau_proto::AgentPromptId,
-    ) {
+    ) -> bool {
         let keys = self
             .transcript
             .runtime
@@ -85,6 +86,7 @@ impl EventRenderer {
             .filter(|(owner, _)| owner == prompt_id)
             .cloned()
             .collect::<Vec<_>>();
+        let retired = !keys.is_empty();
         for key in keys {
             if let Some(state) = self.transcript.runtime.native_tool_calls.remove(&key) {
                 if let Some(block_id) = state.block_id {
@@ -95,5 +97,6 @@ impl EventRenderer {
                 }
             }
         }
+        retired
     }
 }

@@ -1579,6 +1579,87 @@ fn presentation_fact_classes_are_exactly_the_canonical_visible_set() {
     );
 }
 
+/// If steering replaces a queued row before the redraw worker can capture
+/// it, the flushed frame must not claim to have shown the queued state.
+#[test]
+fn steering_before_redraw_flushes_only_steered_receipt() {
+    const CHILD: &str = "TAU_TEST_STEERING_RECEIPT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // Isolate the global subscriber so the raw redraw thread sees it
+        // without modifying the tracing subscriber of other tests.
+        let output = Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "event_renderer::tests::steering_before_redraw_flushes_only_steered_receipt",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("steering receipt test process");
+        let logs = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{logs}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let receipts = logs
+            .lines()
+            .filter(|line| {
+                line.contains("selected presentation mutation frame written and flushed")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(receipts.len(), 1, "{logs}");
+        assert!(receipts[0].contains("delivery_id=2"), "{logs}");
+        assert!(
+            receipts[0].contains("agent.prompt_steered/prompt_steered"),
+            "{logs}"
+        );
+        return;
+    }
+
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_env_filter("tau_cli_term_raw::frontend_progress=trace")
+        .init();
+    let (_term, handle, vt) = crate::tests::setup(100, 24);
+    let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+    let agent_id = agent_id("main");
+    renderer.switch_agent(agent_id.clone());
+    let text = "steering replacement";
+    handle.with_redraw_suppressed(|| {
+        renderer.handle_socket_delivery(
+            &tau_proto::Event::AgentPromptQueued(tau_proto::AgentPromptQueued {
+                agent_id: agent_id.clone(),
+                text: text.to_owned(),
+                message_class: tau_proto::PromptMessageClass::User,
+                retain_on_user_cancel: false,
+            }),
+            tau_proto::UnixMicros::new(1),
+            RendererDeliveryId::new(1),
+        );
+        renderer.handle_socket_delivery(
+            &tau_proto::Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+                internal_content: None,
+                delayed: false,
+                self_compaction_terminal: None,
+                inference_activation: false,
+                submission_source: tau_proto::PromptSubmissionSource::HumanUi,
+                agent_id,
+                text: text.to_owned(),
+                trusted_internal_spans: Vec::new(),
+                message_class: tau_proto::PromptMessageClass::User,
+                internal_kind: None,
+                ctx_id: None,
+            }),
+            tau_proto::UnixMicros::new(2),
+            RendererDeliveryId::new(2),
+        );
+    });
+    handle.redraw_sync();
+    assert!(vt.screen_contains(100, text));
+    assert!(!vt.screen_contains(100, "steering replacement (queued)"));
+}
+
 /// Selected user-visible prompt folds register mutations, while internal
 /// no-visible-change folds and off-screen agent folds remain ineligible.
 #[test]
@@ -2102,7 +2183,7 @@ fn presentation_mutation_eligibility_covers_every_canonical_fold() {
     let expected = [
         (1, Class::PromptQueued, false),
         (2, Class::PromptSubmitted, true),
-        (3, Class::PromptSteered, false),
+        (3, Class::PromptSteered, true),
         (4, Class::ResponseUpdated, false),
         (5, Class::ResponseFinished, true),
         (6, Class::ResponseUpdated, false),
@@ -6298,6 +6379,150 @@ fn agent_activity_clear_resets_active_prompt_ids() {
 
     activity.finish_prompt(&later_prompt, &[]);
     assert!(!activity.is_in_progress());
+}
+
+fn failed_prompt_start(failed: &tau_proto::ProviderAttemptFailed) -> tau_proto::AgentPromptStarted {
+    tau_proto::AgentPromptStarted {
+        compaction_recall_blob: None,
+        agent_prompt_id: failed.agent_prompt_id.clone(),
+        agent_id: failed.agent_id.clone(),
+        session_id: "s1".parse().expect("session"),
+        model: "test/model".parse().expect("model"),
+        model_params: None,
+        outer_turn_id: None,
+        operation: tau_proto::PromptOperation::Inference,
+        originator: tau_proto::PromptOriginator::User,
+        ctx_id: None,
+    }
+}
+
+/// Backoff remains busy, but after the exact successor settles neither the
+/// Ctrl-D guard nor watch fallback may retain the failed attempt.
+#[test]
+fn retry_handoff_clears_activity_after_successor_finishes() {
+    let mut renderer = renderer_for_agent_id_tests();
+    let main = agent_id("main");
+    renderer.switch_agent(main.clone());
+    let failed = crate::tests::retryable_attempt_failure("ap-failed", "ap-successor");
+    let started = failed_prompt_start(&failed);
+    let in_progress = renderer.agent_in_progress_state();
+    let busy = || in_progress.load(path_std_sync_atomic::Ordering::Relaxed);
+
+    renderer.handle(&tau_proto::Event::AgentPromptStarted(started.clone()));
+    renderer.handle(&tau_proto::Event::ProviderAttemptFailed(failed.clone()));
+    assert!(busy(), "backoff is still work");
+    assert!(renderer.agent_has_active_prompt_for_test(&main));
+    // Settle the retry in a detached transcript: the Ctrl-D guard includes
+    // off-screen work, not just the currently selected agent.
+    renderer.switch_agent(agent_id("other"));
+    renderer.handle(&tau_proto::Event::AgentPromptStarted(
+        tau_proto::AgentPromptStarted {
+            agent_prompt_id: failed.retry.successor_agent_prompt_id.clone(),
+            ..started.clone()
+        },
+    ));
+    assert!(busy(), "the successor is still running");
+    renderer.handle(&tau_proto::Event::ProviderResponseFinished(
+        crate::tests::finished_response("ap-successor", Vec::new()),
+    ));
+    assert!(!busy());
+    assert!(!renderer.agent_has_active_prompt_for_test(&main));
+
+    // Replay has the durable failure and successor start, but has no
+    // transient provider receipt tracking the failed ID. The handoff
+    // must not dismiss an unrelated optimistic submission in that snapshot.
+    let mut replay = renderer_for_agent_id_tests();
+    replay.switch_agent(main.clone());
+    let replay_event = |renderer: &mut EventRenderer, id, event| {
+        renderer.handle_replay_socket_delivery(
+            &event,
+            tau_proto::UnixMicros::new(id),
+            RendererDeliveryId::new(id),
+        );
+    };
+    replay_event(
+        &mut replay,
+        1,
+        tau_proto::Event::AgentPromptStarted(started.clone()),
+    );
+    replay_event(
+        &mut replay,
+        2,
+        tau_proto::Event::ProviderAttemptFailed(failed.clone()),
+    );
+    replay
+        .transcript
+        .status
+        .agent_activity
+        .mark_optimistic_submission();
+    replay_event(
+        &mut replay,
+        3,
+        tau_proto::Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
+            agent_prompt_id: failed.retry.successor_agent_prompt_id,
+            ..started
+        }),
+    );
+    assert!(replay.transcript.status.agent_activity.is_in_progress());
+    assert!(!replay.transcript.status.agent_activity.has_active_prompts());
+    assert!(!replay.agent_has_active_prompt_for_test(&main));
+}
+
+/// The successor's first fact can be its terminal. In that case the selected
+/// watcher must stop showing activity from the failed detached predecessor.
+#[test]
+fn retry_canceled_before_dispatch_clears_selected_watch_row() {
+    let failed = crate::tests::retryable_attempt_failure("ap-failed", "ap-successor");
+    let started = failed_prompt_start(&failed);
+    let mut continuation = crate::tests::finished_response("ap-successor", Vec::new());
+    continuation.output_length_disposition =
+        tau_proto::OutputLengthDisposition::ContinuationTerminal {
+            outer_turn_id: tau_proto::AgentOuterTurnId::for_prompt(&failed.agent_prompt_id),
+            source_agent_prompt_id: "ap-length".parse().expect("source prompt"),
+            ordinal: 1,
+            outcome: tau_proto::OutputLengthContinuationOutcome::Cancelled,
+            outer_turn_finish_owed: false,
+        };
+
+    for terminal in [
+        tau_proto::Event::AgentPromptTerminated(tau_proto::AgentPromptTerminated {
+            agent_id: failed.agent_id.clone(),
+            agent_prompt_id: failed.retry.successor_agent_prompt_id.clone(),
+            reason: tau_proto::AgentPromptTerminationReason::Canceled,
+            originator: tau_proto::PromptOriginator::User,
+            automatic_compaction_decision: None,
+        }),
+        tau_proto::Event::ProviderResponseFinished(continuation),
+    ] {
+        let (_term, handle, vt) = crate::tests::setup(100, 24);
+        let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+        let manager = agent_id("manager");
+        renderer.switch_agent(manager.clone());
+        renderer.handle(&tau_proto::Event::AgentWatchesUpdated(
+            tau_proto::AgentWatchesUpdated {
+                session_id: started.session_id.clone(),
+                watcher_id: manager,
+                watched_agent_ids: vec![failed.agent_id.clone()],
+                changed_agent_id: Some(failed.agent_id.clone()),
+                cause: tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
+            },
+        ));
+        renderer.handle(&tau_proto::Event::AgentPromptStarted(started.clone()));
+        renderer.handle(&tau_proto::Event::ProviderAttemptFailed(failed.clone()));
+        handle.redraw_sync();
+        assert!(vt.screen_contains(100, "@main"));
+        assert!(vt.screen_contains(100, "@1"));
+
+        renderer.handle(&terminal);
+        handle.redraw_sync();
+        assert!(!vt.screen_contains(100, "@main"), "{}", terminal.name());
+        assert!(!vt.screen_contains(100, "@1"), "{}", terminal.name());
+        assert!(
+            !renderer
+                .agent_in_progress_state()
+                .load(path_std_sync_atomic::Ordering::Relaxed)
+        );
+    }
 }
 
 /// Ensures the real embedded harness tool/continuation event sequence leaves

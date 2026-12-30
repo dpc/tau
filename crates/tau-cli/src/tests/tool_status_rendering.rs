@@ -7326,6 +7326,88 @@ fn provider_finished_retires_unfinished_native_tool_row() {
     assert!(!vt.screen_contains(100, "web_search"));
 }
 
+/// Backoff closes unfinished native calls without waiting for a successor
+/// or erasing completed native tool history.
+#[test]
+fn retry_backoff_retires_only_unfinished_native_tool_rows() {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+    let predecessor = "ap-native-before-retry";
+    let successor = "ap-native-after-retry";
+    let start = native_tool_started_update(predecessor);
+    let complete = |event: &Event, args: &str| {
+        let Event::ProviderResponseUpdated(mut update) = event.clone() else {
+            panic!("expected native tool update");
+        };
+        let status = update.status.as_mut().expect("native tool status");
+        status.text.clear();
+        let tool = status.native_tool.as_mut().expect("native tool");
+        tool.phase = tau_proto::ProviderNativeToolPhase::Completed;
+        tool.display.status = tau_proto::ToolUseStatus::Success;
+        tool.display.status_text = "ok".to_owned();
+        tool.display.args = args.to_owned();
+        Event::ProviderResponseUpdated(update)
+    };
+    renderer.handle(&start);
+    renderer.handle(&complete(&start, "completed search"));
+    let Event::ProviderResponseUpdated(mut unfinished) = start else {
+        panic!("expected native tool update");
+    };
+    unfinished
+        .status
+        .as_mut()
+        .and_then(|status| status.native_tool.as_mut())
+        .expect("native tool")
+        .call_id = "ws_2".to_owned();
+    let unfinished = Event::ProviderResponseUpdated(unfinished);
+    renderer.handle(&unfinished);
+    sync(&handle);
+    let running = format!("web_search {}", tau_proto::PROGRESS_INDICATOR_TEXT);
+    assert!(vt.screen_contains(100, &running));
+    assert!(vt.screen_contains(100, "completed search"));
+
+    let failed = crate::tests::retryable_attempt_failure(predecessor, successor);
+    let backoff = Event::ProviderResponseUpdated(ProviderResponseUpdated {
+        agent_prompt_id: failed.agent_prompt_id.clone(),
+        agent_id: failed.agent_id.clone(),
+        deltas: Vec::new(),
+        compaction: None,
+        status: Some(tau_proto::ProviderResponseStatusUpdate {
+            text: "next attempt in about 10s".to_owned(),
+            clear_response: true,
+            retry: Some(tau_proto::ProviderRetryStatus {
+                category: failed.retry.category,
+                attempt: 1,
+                next_retry_delay_secs: 10,
+            }),
+            native_tool: None,
+        }),
+        response_stats: None,
+        originator: tau_proto::PromptOriginator::User,
+    });
+    let previous_frame = vt.frame_generation();
+    renderer.handle(&Event::ProviderAttemptFailed(failed));
+    let frame = vt.wait_for_frame_after(previous_frame);
+    assert!(!frame.iter().any(|row| row.contains(&running)), "{frame:?}");
+    renderer.handle(&backoff);
+    sync(&handle);
+    assert!(vt.screen_contains(100, "next attempt in about 10s"));
+    assert!(vt.screen_contains(100, "completed search"));
+    assert!(!vt.screen_contains(100, &running));
+
+    renderer.handle(&Event::ProviderPromptSubmitted(
+        tau_proto::ProviderPromptSubmitted {
+            agent_prompt_id: test_agent_prompt_id(successor),
+            originator: tau_proto::PromptOriginator::User,
+        },
+    ));
+    renderer.handle(&complete(&unfinished, "obsolete completion"));
+    sync(&handle);
+    assert!(vt.screen_contains(100, "completed search"));
+    assert!(!vt.screen_contains(100, "obsolete completion"));
+    assert!(!vt.screen_contains(100, "next attempt in about 10s"));
+}
+
 /// Prompt cancellation must remove an unfinished native live row even when no
 /// provider terminal or typed native completion arrives.
 #[test]

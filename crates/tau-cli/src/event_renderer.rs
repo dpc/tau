@@ -2085,8 +2085,10 @@ impl EventRenderer {
             .terminal_agent_prompts
             .insert(agent_prompt_id.clone());
         self.remove_active_agent_prompt(agent_prompt_id);
-        self.render_model_status_if_present();
-        self.refresh_watched_agent_blocks();
+        if !self.resources.handle.is_detached() {
+            self.render_model_status_if_present();
+            self.refresh_watched_agent_blocks();
+        }
     }
 
     fn remove_active_agent_prompt(&mut self, agent_prompt_id: &tau_proto::AgentPromptId) {
@@ -5346,25 +5348,9 @@ impl EventRenderer {
                 });
             return;
         }
-        let previous_activity = matches!(
-            event,
-            Event::AgentCompacted(_) | Event::AgentStandaloneCompactionFailed(_)
-        )
-        .then(|| {
-            (
-                target_agent_id.clone(),
-                self.side_agent_activity_input(&target_agent_id),
-            )
-        });
         self.with_hidden_agent(target_agent_id, |this| {
             this.handle_recorded_at_for_visible_agent(prepared, recorded_at);
         });
-        if previous_activity
-            .is_some_and(|(id, before)| before != self.side_agent_activity_input(&id))
-        {
-            self.refresh_watched_agent_blocks();
-            self.render_model_status_if_present();
-        }
         self.publish_editor_conversation_context();
     }
 
@@ -5375,6 +5361,7 @@ impl EventRenderer {
         target_agent_id: tau_proto::AgentId,
         fold: impl FnOnce(&mut Self),
     ) {
+        let previous_activity = self.side_agent_activity_input(&target_agent_id);
         let visible_agent_id = self.selection.displayed_agent_id.clone();
         let visible_state =
             self.take_visible_agent_state_with_output(tau_cli_term::OutputSnapshot::default());
@@ -5394,11 +5381,28 @@ impl EventRenderer {
         let target_output = self.resources.handle.take_detached();
         tracing::trace!(target: "tau_cli::frontend_progress", agent_id = %target_agent_id, blocks = target_output.block_count(), "hidden presentation updated");
         let target_state = self.take_visible_agent_state_with_output(target_output);
+        let activity_changed =
+            previous_activity != self.side_agent_activity_input(&target_agent_id);
         self.selection
             .agents_ui_state
             .insert(target_agent_id, target_state);
         self.restore_renderer_bookkeeping(visible_state);
         self.selection.displayed_agent_id = visible_agent_id;
+        if activity_changed {
+            // A detached fold may settle fallback activity after the
+            // pre-fold metadata pass, notably if a retry successor is
+            // canceled before it starts. Publish only the selected watch and
+            // status projection, never the detached terminal content.
+            let handle = self.resources.handle.terminal_handle();
+            handle.with_redraw_suppressed(|| {
+                self.refresh_watched_agent_blocks();
+                if self.transcript.runtime.model_status_block.is_some() {
+                    self.render_model_status();
+                } else if self.hidden_finalization_in_progress {
+                    self.resources.handle.redraw();
+                }
+            });
+        }
     }
 
     fn handle_recorded_at_for_hidden_no_agent(

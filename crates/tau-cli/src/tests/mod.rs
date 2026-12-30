@@ -813,6 +813,37 @@ fn provider_response_delta_update(
     }
 }
 
+/// Builds a transport failure with an exact reserved successor for the main
+/// agent.
+pub(crate) fn retryable_attempt_failure(
+    predecessor: &str,
+    successor: &str,
+) -> tau_proto::ProviderAttemptFailed {
+    let agent_prompt_id = test_agent_prompt_id(predecessor);
+    tau_proto::ProviderAttemptFailed {
+        retry: tau_proto::ProviderRetryPlan {
+            episode_id: agent_prompt_id.clone(),
+            successor_agent_prompt_id: test_agent_prompt_id(successor),
+            failed_attempts: 1,
+            previous_delay_millis: 0,
+            current_delay_millis: 10_000,
+            category: tau_proto::ProviderRetryCategory::Transport,
+            delay_millis: 10_000,
+            not_before_unix_millis: 10_000,
+        },
+        agent_id: agent_id("main"),
+        agent_prompt_id,
+        dispatch_to_first_semantic_us: None,
+        error: None,
+        usage: None,
+        estimated_api_cost_rates: None,
+        estimated_api_cost_increment: None,
+        backend: None,
+        provider_response_id: None,
+        ws_pool_delta: None,
+    }
+}
+
 pub(crate) fn finished_response(
     agent_prompt_id: &str,
     output_items: Vec<ContextItem>,

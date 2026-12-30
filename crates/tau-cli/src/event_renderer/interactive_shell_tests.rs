@@ -48,6 +48,78 @@ fn reserve(client: &shell::Client, slots: &Arc<ShellAdmission>, line: &str) -> S
         .expect("reservation")
 }
 
+/// A late shell start must append to its own transcript, even when an
+/// unrelated active row shares the visible waiting row's block ID.
+#[test]
+fn shell_start_uses_waiting_row_anchors_only_in_selected_transcript() {
+    for detached in [false, true] {
+        let (_term, handle, vt) = crate::tests::setup(100, 24);
+        let mut renderer = crate::tests::marker_test_renderer(handle.clone());
+        let session = "session".parse::<tau_proto::SessionId>().expect("session");
+        let owner = "first".parse::<tau_proto::AgentId>().expect("agent");
+        let mut client = shell::Client::new(session.clone());
+        advertise(&mut client, "remote");
+        let slots = Arc::new(ShellAdmission::default());
+        renderer.switch_agent(owner.clone());
+        renderer
+            .enqueue_interactive_shell(reserve(&client, &slots, LINE), Some(owner.clone()))
+            .expect("enqueue first");
+        let request = renderer
+            .start_next_interactive_shell(&mut client)
+            .expect("dispatch")
+            .expect("request");
+        if detached {
+            renderer.switch_agent("second".parse().expect("agent"));
+        }
+        renderer
+            .enqueue_interactive_shell(
+                reserve(&client, &slots, "!remote echo waiting-shell"),
+                Some(owner.clone()),
+            )
+            .expect("enqueue second");
+        let marker = handle.new_block("marker", "");
+        handle.remove_block(marker);
+        renderer.show_interactive_shell_queue();
+        if detached {
+            renderer.with_hidden_agent(owner.clone(), |renderer| {
+                let output = &renderer.resources.handle;
+                // Advance the detached allocator to the row allocated just
+                // before the visible queue row, without placing filler rows.
+                assert!((0..64).any(|_| {
+                    let filler = output.new_block("filler", "");
+                    output.remove_block(filler);
+                    filler == marker
+                }));
+                let row = output.new_block("unrelated", "detached sibling");
+                output.push_above_active(row);
+            });
+        }
+        renderer.handle(&tau_proto::Event::UiShellCommand(
+            tau_proto::UiShellCommand {
+                session_id: session,
+                command_id: request.context.request_id.parse().expect("command ID"),
+                command: "printf running-shell".to_owned(),
+                include_in_context: true,
+                target_agent_id: Some(owner.clone()),
+            },
+        ));
+        handle.redraw_sync();
+        let (first, second) = if detached {
+            assert!(!vt.screen_contains(100, "running-shell"));
+            renderer.switch_agent(owner);
+            handle.redraw_sync();
+            ("detached sibling", "running-shell")
+        } else {
+            ("running-shell", "waiting-shell")
+        };
+        let screen = vt.screen_text(100).join("\n");
+        assert!(
+            screen.find(first).expect("first row") < screen.find(second).expect("second row"),
+            "{screen}"
+        );
+    }
+}
+
 fn stage(
     intent: &mut SelectionIntent,
     submission: ShellSubmission,

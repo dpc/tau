@@ -95,12 +95,19 @@ impl EventRenderer {
                     .entry(failed.agent_prompt_id.clone())
                     .or_default();
                 state.retry_successor = Some(failed.retry.successor_agent_prompt_id.clone());
-                if state.provider_receipt.is_some()
+                let pending_response = if state.provider_receipt.is_some()
                     && state.live_response_is_pending_indicator
                     && let Some(block_id) = state.response_block_id.take()
                 {
                     state.live_response_is_pending_indicator = false;
                     self.resources.handle.remove_block(block_id);
+                    true
+                } else {
+                    false
+                };
+                let native_tools =
+                    self.retire_provider_native_tools_for_prompt(&failed.agent_prompt_id);
+                if pending_response || native_tools {
                     self.resources.handle.redraw();
                 }
                 true
@@ -145,6 +152,11 @@ impl EventRenderer {
             self.watches
                 .finished_provider_prompts
                 .insert(predecessor.clone());
+            self.transcript
+                .status
+                .agent_activity
+                .finish_prompt_if_active(&predecessor, &[]);
+            self.mark_agent_prompt_inactive(&predecessor);
             self.retire_provider_native_tools_for_prompt(&predecessor);
             let state = self
                 .transcript

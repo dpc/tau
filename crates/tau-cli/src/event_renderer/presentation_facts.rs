@@ -101,7 +101,7 @@ impl PresentationFactClass {
     fn invalidates(self) -> tau_cli_term::PresentationInvalidation {
         let none = tau_cli_term::PresentationInvalidation::none();
         match self {
-            Self::PromptSubmitted => none.with(Self::PromptQueued.key()),
+            Self::PromptSubmitted | Self::PromptSteered => none.with(Self::PromptQueued.key()),
             Self::ResponseFinished => none.with(Self::ResponseUpdated.key()),
             Self::PromptTerminated => none
                 .with(Self::PromptQueued.key())
@@ -121,7 +121,10 @@ impl PresentationFactClass {
     pub(super) const fn invalidates_pending(self) -> bool {
         matches!(
             self,
-            Self::PromptSubmitted | Self::ResponseFinished | Self::PromptTerminated
+            Self::PromptSubmitted
+                | Self::PromptSteered
+                | Self::ResponseFinished
+                | Self::PromptTerminated
         )
     }
 }

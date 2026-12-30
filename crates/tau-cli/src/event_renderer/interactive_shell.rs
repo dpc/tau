@@ -104,12 +104,16 @@ impl EventRenderer {
         }
     }
 
-    /// Place the submitting attachment's running row above its waiting rows.
+    /// Place the running row above waiting rows in the selected transcript.
     pub(super) fn place_running_shell_row(&self, command_id: &ShellCommandId, row: BlockId) {
-        if self.interactive_shell.active.as_deref() == Some(command_id.as_str())
+        let handle = &self.resources.handle;
+        // Waiting rows belong to the selected output. A detached transcript
+        // can independently allocate the same block IDs.
+        if !handle.is_detached()
+            && self.interactive_shell.active.as_deref() == Some(command_id.as_str())
             && self.has_waiting_interactive_shell()
         {
-            self.resources.handle.push_above_active_before_any(
+            handle.push_above_active_before_any(
                 row,
                 self.interactive_shell
                     .waiting
@@ -117,7 +121,7 @@ impl EventRenderer {
                     .filter_map(|entry| entry.row),
             );
         } else {
-            self.resources.handle.push_above_active(row);
+            handle.push_above_active(row);
         }
     }
 

@@ -79,7 +79,6 @@ impl AgentActivity {
     }
 
     /// Finishes a provider prompt only if this snapshot already tracks it.
-    #[cfg(test)]
     pub(crate) fn finish_prompt_if_active(
         &mut self,
         agent_prompt_id: &AgentPromptId,
