@@ -54,10 +54,13 @@ impl ReasoningItemRun {
 }
 
 fn is_material_completion(slot: &OutputItemAccumulator, item: &Value) -> bool {
-    let expected_kind = match slot {
-        OutputItemAccumulator::Message(_) => is_responses_assistant_message(item),
-        OutputItemAccumulator::ToolCall(_) => tool_type_from_output_item(item).is_some(),
+    match slot {
+        OutputItemAccumulator::Message(message) => {
+            !message.text.is_empty() && is_responses_assistant_message(item)
+        }
+        OutputItemAccumulator::ToolCall(_) => {
+            tool_type_from_output_item(item).is_some() && slot.materializes_context_item()
+        }
         _ => false,
-    };
-    expected_kind && slot.materializes_context_item()
+    }
 }

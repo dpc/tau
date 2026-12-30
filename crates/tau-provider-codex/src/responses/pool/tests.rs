@@ -3134,3 +3134,96 @@ fn forwarded_chatgpt_pool_separates_unix_endpoints() {
     let second = pool_key_for(&config, "agent", tau_proto::PromptOriginator::User);
     assert_ne!(first, second);
 }
+
+#[test]
+fn silent_final_survives_lite_anchor_and_fresh_socket_replay() {
+    use serde_json::json;
+    use tau_proto::{
+        AssistantResponseBlock, ContentPart, ContextBlock, MessagePhase, UserInputBlock,
+    };
+    let (addr, server) = spawn_fake_codex_server();
+    let mut config = make_config(&format!("http://{addr}/backend-api"), Some("acc"));
+    config.mode = ResponsesMode::LiteCompatibility;
+    config.supports_encrypted_reasoning = true;
+    let output = [
+        json!({"type":"message","id":"m0","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"note"}]}),
+        json!({"type":"reasoning","id":"r1","encrypted_content":"fixture","summary":[]}),
+        json!({"type":"message","id":"m2","role":"assistant","status":"completed","phase":"final_answer","content":[{"type":"output_text","text":"","annotations":[]}]}),
+    ];
+    let mut events: Vec<_> = output.iter().enumerate().map(|(index,item)| json!({"type":"response.output_item.done","output_index":index,"item":item})).collect();
+    events
+        .push(json!({"type":"response.completed","response":{"id":"resp_silent","output":output}}));
+    server.lock_state().scripted_events = Some(events);
+    let mut pool = WsPool::new();
+    let initial = user_msg("H");
+    let state = run_context_turn(
+        &mut pool,
+        &config,
+        "session-silent",
+        "sp-first",
+        context(std::slice::from_ref(&initial)),
+    );
+    server.lock_state().scripted_events = None;
+    let snapshot = state.output_items_snapshot();
+    let finished = state.into_output_items();
+    for items in [&snapshot, &finished] {
+        let [
+            ContextItem::Message(note),
+            ContextItem::Reasoning(reasoning),
+            ContextItem::Message(silent),
+        ] = items.as_slice()
+        else {
+            panic!("expected note, reasoning and silent final")
+        };
+        assert_eq!(note.phase, Some(MessagePhase::Commentary));
+        assert_eq!(reasoning.raw_json(), output[1].to_string());
+        assert_eq!(silent.phase, Some(MessagePhase::FinalAnswer));
+        assert_eq!(
+            silent.content,
+            vec![ContentPart::Text {
+                text: String::new()
+            }]
+        );
+        assert_eq!(
+            silent.responses_raw_json.as_ref(),
+            Some(&output[2].to_string())
+        );
+    }
+    let next = block_context(vec![
+        ContextBlock::UserInput(UserInputBlock {
+            items: vec![initial],
+        }),
+        ContextBlock::AssistantResponse(AssistantResponseBlock {
+            provider_response_id: Some("resp_silent".into()),
+            backend: None,
+            output_items: finished,
+            usage: None,
+        }),
+        ContextBlock::UserInput(UserInputBlock {
+            items: vec![user_msg("Q")],
+        }),
+    ]);
+    run_context_turn(&mut pool, &config, "session-silent", "sp-next", next);
+    run_context_turn(
+        &mut WsPool::new(),
+        &config,
+        "session-silent",
+        "sp-fresh",
+        next,
+    );
+    let state = server.lock_state();
+    let delta = &state.requests[1];
+    assert_eq!(delta["previous_response_id"], "resp_silent");
+    assert_eq!(delta["input"].as_array().expect("input array").len(), 1);
+    assert_eq!(delta["input"][0]["content"][0]["text"], "Q");
+    let full = &state.requests[2];
+    assert!(full.get("previous_response_id").is_none());
+    let input = full["input"].as_array().expect("input array");
+    let prefix = state.requests[0]["input"].as_array().expect("input array");
+    assert!(input.starts_with(prefix));
+    assert_eq!(&input[prefix.len()..input.len() - 1], &output);
+    assert_eq!(
+        input.last().expect("new user item")["content"][0]["text"],
+        "Q"
+    );
+}

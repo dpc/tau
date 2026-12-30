@@ -4028,3 +4028,22 @@ fn tool_reconciliation_retained_limit_matches_live_slots() {
         }
     }
 }
+
+#[test]
+fn silent_completion_is_history_not_progress_or_continuation() {
+    let added = r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":""}]}}"#;
+    let stub = r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","phase":"final_answer","content":[]}}"#;
+    let done = r#"{"type":"response.output_item.done","output_index":1,"item":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":""}]}}"#;
+    for events in [&[added][..], &[added, stub], &[added, stub, done, done]] {
+        let state =
+            replay_messages(crate::ResponseMode::Ordinary, events).expect("ordinary stream");
+        assert!(!state.has_semantic_progress());
+        assert!(!state.has_timed_semantic_output());
+        assert!(!state.requests_continuation());
+        assert_eq!(state.aggregate_assistant_text(), "");
+        assert_eq!(
+            state.into_output_items().len(),
+            usize::from(events.contains(&done))
+        );
+    }
+}

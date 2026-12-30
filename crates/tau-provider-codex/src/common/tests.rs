@@ -379,6 +379,7 @@ fn into_output_items_moves_message_and_raw_sidecar_buffers() {
         .push(OutputItemAccumulator::Message(MessageAccumulator {
             text,
             phase: Some(tau_proto::MessagePhase::FinalAnswer),
+            completed_text_part: true,
             responses_raw_json: Some(raw),
             citations: Vec::new(),
         }));

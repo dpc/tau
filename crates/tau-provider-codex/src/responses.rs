@@ -1928,7 +1928,10 @@ fn apply_output_item_message(
         state.set_message_text_at(output_index, &text);
     }
     if kind.is_done() {
-        state.set_message_responses_raw_json_at(output_index, raw_item_json);
+        let has_text_part = item["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(is_responses_text_part));
+        state.complete_message_at(output_index, raw_item_json, has_text_part);
         state.set_message_citations_at(output_index, citations_from_message_item(item));
     }
     Ok(true)

@@ -72,6 +72,7 @@ pub(crate) mod common;
 mod compact_prompt;
 mod hosted_action_guard;
 pub mod oauth;
+mod output_conservation;
 pub(crate) mod quota;
 mod request_rejection_reason;
 mod response_accounting;
@@ -1753,6 +1754,9 @@ fn submit_response_debug_with(
     capture: Option<&CodexDebugCapture>,
     submit: impl FnOnce(tau_provider::debug_capture_writer::ProviderDebugCapture),
 ) {
+    if let Some(capture) = capture {
+        output_conservation::check(response, capture);
+    }
     if !enabled {
         return;
     }

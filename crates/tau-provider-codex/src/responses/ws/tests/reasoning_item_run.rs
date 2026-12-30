@@ -66,7 +66,7 @@ fn reasoning_item_run_stops_before_late_terminal_without_retry() {
     frames.push(completion(
         MAX_REASONING_ITEM_RUN + 3,
         &json!({
-            "type": "message", "role": "assistant", "content": []
+            "type": "message", "role": "assistant", "phase":"final_answer","content": [{"type":"output_text","text":""}]
         }),
     ));
     // The excess item has no encrypted content, but still counts.

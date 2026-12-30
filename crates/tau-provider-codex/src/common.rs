@@ -607,6 +607,8 @@ pub struct MessageAccumulator {
     pub text: String,
     /// Optional Responses assistant message phase captured for this item.
     pub phase: Option<tau_proto::MessagePhase>,
+    /// A done item supplied a recognized text part, even if it was silent.
+    pub completed_text_part: bool,
     /// Raw Responses assistant message item used for replay fidelity.
     pub responses_raw_json: Option<String>,
     /// Validated semantic citation metadata for the accumulated text.
@@ -949,11 +951,18 @@ impl ToolCallAccumulator {
     }
 }
 
+impl MessageAccumulator {
+    // A silent completion is a replay boundary, not semantic progress.
+    fn belongs_in_history(&self) -> bool {
+        self.completed_text_part || !self.text.is_empty()
+    }
+}
+
 impl OutputItemAccumulator {
     fn context_item(&self) -> Option<ContextItem> {
         match self {
             OutputItemAccumulator::Empty => None,
-            OutputItemAccumulator::Message(message) => (!message.text.is_empty()).then(|| {
+            OutputItemAccumulator::Message(message) => message.belongs_in_history().then(|| {
                 assistant_text_item_with_phase_and_raw(
                     message.text.clone(),
                     message.phase,
@@ -976,7 +985,7 @@ impl OutputItemAccumulator {
     fn into_context_item(self) -> Option<ContextItem> {
         match self {
             Self::Empty | Self::Compaction(None) => None,
-            Self::Message(message) => (!message.text.is_empty()).then(|| {
+            Self::Message(message) => message.belongs_in_history().then(|| {
                 assistant_text_item_with_phase_and_raw(
                     message.text,
                     message.phase,
@@ -994,7 +1003,7 @@ impl OutputItemAccumulator {
     pub(crate) fn materializes_context_item(&self) -> bool {
         match self {
             OutputItemAccumulator::Empty | OutputItemAccumulator::Compaction(None) => false,
-            OutputItemAccumulator::Message(message) => !message.text.is_empty(),
+            OutputItemAccumulator::Message(message) => message.belongs_in_history(),
             OutputItemAccumulator::ToolCall(call) => {
                 call.name.len() <= tau_proto::ToolName::MAX_LEN
                     && tau_proto::ToolName::try_new(call.name.clone()).is_some()
@@ -1332,12 +1341,15 @@ impl StreamState {
     }
 
     /// Stores the raw Responses assistant message item for one output index.
-    pub(crate) fn set_message_responses_raw_json_at(
+    pub(crate) fn complete_message_at(
         &mut self,
         output_index: usize,
         raw_json: Option<&str>,
+        has_text_part: bool,
     ) {
-        self.message_at_mut(output_index).responses_raw_json = raw_json.map(str::to_owned);
+        let message = self.message_at_mut(output_index);
+        message.responses_raw_json = raw_json.map(str::to_owned);
+        message.completed_text_part = has_text_part;
     }
 
     /// Replace one message slot's validated semantic citation metadata.
