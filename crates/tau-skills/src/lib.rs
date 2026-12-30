@@ -224,6 +224,16 @@ pub enum SkillContentPreparationError {
 }
 
 impl LoadedSkillContent {
+    /// Check truncated input using only complete lines, so the read cut
+    /// cannot turn the start of a longer line into a closing fence.
+    fn has_truncated_frontmatter(&self) -> bool {
+        self.truncated
+            && self
+                .raw
+                .rfind('\n')
+                .is_some_and(|end| has_unclosed_frontmatter(&self.raw[..=end]))
+    }
+
     /// Prepare an invocation-sized prefix, preserving the diagnostic used by
     /// search, explicit invocation, and discovery sampling.
     pub fn prepare_for_invocation(self) -> Result<PreparedSkillContent, String> {
@@ -237,7 +247,7 @@ impl LoadedSkillContent {
 
     /// Preserve the raw loaded text and derive its model-facing body.
     pub fn prepare(self) -> Result<PreparedSkillContent, SkillContentPreparationError> {
-        if self.truncated && has_unclosed_frontmatter(&self.raw) {
+        if self.has_truncated_frontmatter() {
             return Err(SkillContentPreparationError::FrontmatterTruncated);
         }
         let parsed = parse_context_frontmatter(&self.raw);
@@ -1439,7 +1449,7 @@ fn read_skill_discovery_content(path: &Path) -> Result<LoadedSkillContent, Skill
             message: format!("failed to read: {error}"),
         }
     })?;
-    if loaded.truncated && has_unclosed_frontmatter(&loaded.raw) {
+    if loaded.has_truncated_frontmatter() {
         let total_bytes = loaded.total_bytes;
         return Err(SkillDiagnostic {
             path: path.to_owned(),

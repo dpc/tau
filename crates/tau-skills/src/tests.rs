@@ -18,26 +18,31 @@ fn repository_tool_verification_skills() -> Vec<Skill> {
     let skills_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(".agents/skills");
-    let result = load_skills_from_skill_dirs(&[SkillDir {
-        path: skills_dir,
-        add_to_prompt_by_default: true,
-        source_precedence: None,
-    }]);
+    let focused_prefix = format!("{TOOL_VERIFICATION_ROOT}-");
+    let mut family_dirs: Vec<_> = fs::read_dir(skills_dir)
+        .expect("read repository skills directory")
+        .map(|entry| entry.expect("read repository skill entry"))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            (name == TOOL_VERIFICATION_ROOT || name.starts_with(&focused_prefix))
+                .then(|| entry.path())
+                .filter(|path| path.is_dir())
+                .map(|path| SkillDir {
+                    path,
+                    add_to_prompt_by_default: true,
+                    source_precedence: None,
+                })
+        })
+        .collect();
+    family_dirs.sort_by(|left, right| left.path.cmp(&right.path));
+    let result = load_skills_from_skill_dirs(&family_dirs);
     assert!(
         result.diagnostics.is_empty(),
-        "repository skills must load cleanly: {:?}",
+        "repository verification skills must load cleanly: {:?}",
         result.diagnostics
     );
-    result
-        .skills
-        .into_iter()
-        .filter(|skill| {
-            skill.name == TOOL_VERIFICATION_ROOT
-                || skill
-                    .name
-                    .starts_with(&format!("{TOOL_VERIFICATION_ROOT}-"))
-        })
-        .collect()
+    result.skills
 }
 
 // -- Frontmatter parsing ------------------------------------------------
@@ -961,6 +966,46 @@ fn load_from_dirs_skips_oversized_unclosed_frontmatter() {
         diagnostic.kind == DiagnosticKind::Skipped
             && diagnostic.message.contains("discovery read limit")
     }));
+}
+
+#[test]
+fn load_from_dirs_requires_a_complete_closing_fence_at_discovery_limit() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let skill_dir = tmp.path().join("boundary");
+    fs::create_dir_all(&skill_dir).expect("mkdir");
+    let path = skill_dir.join("SKILL.md");
+    let header = "---\nname: boundary\ndescription: Fixture skill\n# ";
+    // Leave exactly three bytes on the final line of the bounded fragment.
+    let padding = "x".repeat(MAX_SKILL_DISCOVERY_BYTES - header.len() - "\n---".len());
+    let prefix = format!("{header}{padding}\n---");
+
+    fs::write(&path, format!("{prefix}extra: value\n---\n")).expect("write split fence");
+    let result = load_skills_from_dirs(&[tmp.path().to_owned()]);
+    assert!(result.skills.is_empty());
+    assert!(result.diagnostics.iter().any(|diagnostic| {
+        diagnostic.path == path
+            && diagnostic.kind == DiagnosticKind::Skipped
+            && diagnostic.message.contains("discovery read limit")
+    }));
+    assert!(matches!(
+        read_skill_file_prefix(&path, MAX_SKILL_DISCOVERY_BYTES)
+            .expect("read truncated skill")
+            .prepare(),
+        Err(SkillContentPreparationError::FrontmatterTruncated)
+    ));
+
+    fs::write(&path, &prefix).expect("write real EOF fence");
+    let result = load_skills_from_dirs(&[tmp.path().to_owned()]);
+    assert_eq!(result.skills.len(), 1);
+    assert_eq!(result.skills[0].name, "boundary");
+    assert!(result.diagnostics.is_empty());
+
+    fs::write(&path, format!("{header}{}\n---\nBody", &padding[1..]))
+        .expect("write terminated fence");
+    let result = load_skills_from_dirs(&[tmp.path().to_owned()]);
+    assert_eq!(result.skills.len(), 1);
+    assert_eq!(result.skills[0].name, "boundary");
+    assert!(result.diagnostics.is_empty());
 }
 
 const BUILT_IN_SKILL_NAMES: &[&str] = &[
