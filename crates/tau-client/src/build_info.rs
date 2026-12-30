@@ -94,9 +94,9 @@ macro_rules! package_build_identity {
             revision: $crate::build_info::revision(
                 option_env!("TAU_PACKAGE_GIT_REVISION"),
                 match option_env!("TAU_PACKAGE_GIT_DIRTY") {
-                    Some("true") => Some(true),
-                    Some("false") => Some(false),
-                    _ => None,
+                    ::core::option::Option::Some("true") => ::core::option::Option::Some(true),
+                    ::core::option::Option::Some("false") => ::core::option::Option::Some(false),
+                    _ => ::core::option::Option::None,
                 },
             ),
         }

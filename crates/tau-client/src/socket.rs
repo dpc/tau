@@ -54,6 +54,9 @@ struct State {
     slots: HashMap<u64, Slot>,
     /// At most 512 frames; each stream may spend only one send credit.
     queue: VecDeque<Request>,
+    /// One-shot test signal emitted under the state lock before parking.
+    #[cfg(test)]
+    before_endpoint_wait: Option<std::sync::mpsc::Sender<()>>,
 }
 
 #[derive(Default)]
@@ -355,6 +358,10 @@ impl Endpoint {
                     }
                 }
                 return Ok(value);
+            }
+            #[cfg(test)]
+            if let Some(parked) = state.before_endpoint_wait.take() {
+                parked.send(()).expect("test waiting for endpoint to park");
             }
             state = if let Some(deadline) = deadline {
                 let remaining = deadline

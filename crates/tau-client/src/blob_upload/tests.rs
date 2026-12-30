@@ -75,15 +75,15 @@ fn rejected_responses_do_not_advance_upload() {
         .accept(BlobValue::Written { next_offset: 8 })
         .expect("chunk response");
     let before = upload.next_op();
-    for (bytes, size) in [(b"original".as_slice(), 7), (b"different".as_slice(), 8)] {
-        let descriptor = BlobDescriptor::new(
-            tau_proto::BlobKey::from_digest(blake3::hash(bytes).to_hex().as_str())
-                .expect("valid key"),
-            size,
-        )
+    let descriptor = BlobDescriptor::from_bytes(b"original", upload.identity.clone())
         .expect("bounded descriptor");
+    let mut wrong_size = descriptor.clone();
+    wrong_size.size = tau_proto::BlobSize::new(7).expect("bounded size");
+    let wrong_key = BlobDescriptor::from_bytes(b"altered!", upload.identity.clone())
+        .expect("bounded descriptor for different bytes of the same length");
+    for invalid in [wrong_size, wrong_key] {
         assert_eq!(
-            upload.accept(BlobValue::Descriptor(descriptor)),
+            upload.accept(BlobValue::Descriptor(invalid)),
             Err(BlobError::Integrity)
         );
         assert_eq!(upload.next_op(), before);
@@ -91,11 +91,6 @@ fn rejected_responses_do_not_advance_upload() {
     }
     assert_eq!(upload.accept(BlobValue::Done), Err(BlobError::Invalid));
     assert_eq!(upload.next_op(), before);
-    let descriptor = BlobDescriptor::from_bytes(
-        b"original",
-        tau_proto::BlobIdentity::metadata(None, None).expect("metadata"),
-    )
-    .expect("bounded descriptor");
     upload
         .accept(BlobValue::Descriptor(descriptor.clone()))
         .expect("final response");

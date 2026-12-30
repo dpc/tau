@@ -15,9 +15,7 @@ impl Stream {
                 return Ok(Some(((), None)));
             }
             s.finished = true;
-            if s.eof {
-                self.0.client.0.sockets.changed.notify_all();
-            }
+            self.0.client.0.sockets.changed.notify_all();
             Ok(Some(((), Some(Op::Stream(Frame::Fin)))))
         })
     }
