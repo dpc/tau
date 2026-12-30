@@ -845,23 +845,35 @@ fn resolved_summary_config(model: &ResponsesModel) -> Option<SummaryCompactionCo
 }
 
 fn validate_responses_narrative_output(
-    items: Vec<tau_proto::ContextItem>,
+    mut items: Vec<tau_proto::ContextItem>,
     config: SummaryCompactionConfig,
 ) -> Result<
     tau_proto::ContextItem,
     crate::local_summary_validation_error::LocalSummaryValidationError,
 > {
-    // Public Responses represents one reasoning stream twice: visible bounded
-    // reasoning text and an opaque provider replay item. The summary validator
-    // bounds and discards the text; discard its replay-only twin before
-    // applying the shared one-message semantic contract.
-    super::chat_completions::validate_resolved_narrative_output(
-        items
-            .into_iter()
-            .filter(|item| !matches!(item, tau_proto::ContextItem::Reasoning(_)))
-            .collect(),
-        config,
-    )
+    // Full reasoning is already present as ReasoningText. Only summary_text
+    // needs to be counted here, before discarding the opaque replay item.
+    let mut summary_bytes = 0_u64;
+    for item in &items {
+        if let tau_proto::ContextItem::Reasoning(item) = item {
+            for part in tau_proto::cbor_array_field(item.value(), "summary")
+                .into_iter()
+                .flatten()
+            {
+                if tau_proto::cbor_field(part, "type").and_then(tau_proto::CborValue::as_text)
+                    == Some("summary_text")
+                {
+                    let text = tau_proto::cbor_field(part, "text")
+                        .and_then(tau_proto::CborValue::as_text)
+                        .ok_or_else(|| "summary compactor returned invalid reasoning".to_owned())?;
+                    summary_bytes =
+                        summary_bytes.saturating_add(u64::try_from(text.len()).unwrap_or(u64::MAX));
+                }
+            }
+        }
+    }
+    items.retain(|item| !matches!(item, tau_proto::ContextItem::Reasoning(_)));
+    super::chat_completions::validate_resolved_narrative_output(items, config, summary_bytes)
 }
 
 fn invalid_compaction(

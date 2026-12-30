@@ -9,6 +9,30 @@ use super::*;
 use crate::image_tools::tests::{started, with_transport};
 
 #[test]
+fn search_status_preserves_fitting_labels_and_truncates_at_complete_boundaries() {
+    use tau_provider_codex::search::Command;
+
+    let label = |query| {
+        SearchDisplay::new(&Command::Query(query))
+            .state(ToolUseStatus::InProgress, "")
+            .args
+    };
+    for bytes in 62..=64 {
+        for suffix in ['x', 'y'] {
+            let query = format!("{}{suffix}", "q".repeat(bytes - 1));
+            assert_eq!(label(query.clone()), query);
+        }
+    }
+    assert_eq!(label("q".repeat(65)), format!("{}…", "q".repeat(61)));
+    let prefix = "q".repeat(60);
+    assert_eq!(label(format!("{prefix}éab")), format!("{prefix}éab"));
+    assert_eq!(label(format!("{prefix}éabc")), format!("{prefix}…"));
+    let prefix = "q".repeat(56);
+    assert_eq!(label(format!("{prefix}\n")), format!("{prefix}\\u{{000A}}"));
+    assert_eq!(label(format!("{prefix}\nx")), format!("{prefix}…"));
+}
+
+#[test]
 fn standalone_search_rejections_explain_the_constraint_before_loading_credentials() {
     let cases = [
         (

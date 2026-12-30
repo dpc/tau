@@ -97,9 +97,24 @@ impl ImageRuntime for Runtime {
     }
     fn start_available_image(
         &mut self,
+        call: ImageCall,
+        originals: Vec<Vec<u8>>,
+        handle: &ClientHandle,
+    ) -> ClientResult<()> {
+        self.start_available_image_with(call, originals, handle, std::thread::Builder::spawn)
+    }
+}
+
+impl Runtime {
+    fn start_available_image_with(
+        &mut self,
         mut call: ImageCall,
         originals: Vec<Vec<u8>>,
         handle: &ClientHandle,
+        spawn: impl FnOnce(
+            std::thread::Builder,
+            Box<dyn FnOnce() + Send>,
+        ) -> std::io::Result<std::thread::JoinHandle<()>>,
     ) -> ClientResult<()> {
         if call.expired() {
             return call.time_out(handle);
@@ -113,16 +128,21 @@ impl ImageRuntime for Runtime {
             self.wake.clone(),
         );
         let prompt = std::mem::take(&mut call.prompt);
+        let worker_id = id.clone();
+        let task = move || {
+            let result = adapter::execute(&cmd, prompt, originals, &cancel, deadline);
+            let _ = tx.send(Completion::Generated(worker_id, result));
+            wake.wake();
+        };
+        let Ok(worker) = spawn(std::thread::Builder::new(), Box::new(task)) else {
+            return call.report_error("image command setup failed", handle);
+        };
+        // This loop owns completion consumption, so even a result queued
+        // during spawn cannot be consumed until these registrations exist.
         call.phase = Phase::Generating;
         self.tools.calls.insert(id.clone(), call);
         self.tools.workers.insert(id.clone());
-        let key = id.clone();
-        let worker = std::thread::spawn(move || {
-            let result = adapter::execute(&cmd, prompt, originals, &cancel, deadline);
-            let _ = tx.send(Completion::Generated(id, result));
-            wake.wake();
-        });
-        self.jobs.insert(key, worker);
+        self.jobs.insert(id, worker);
         Ok(())
     }
 }

@@ -204,6 +204,110 @@ esac
     job.join().expect("peer exited");
 }
 
+/// A refused worker start terminates one call without disturbing another
+/// call's generation and publication.
+#[test]
+fn worker_start_refusal_does_not_reserve_capacity_or_interrupt_another_call() {
+    use std::sync::{Arc, mpsc};
+
+    use super::super::{ImageRuntime as _, ImageTools, Phase};
+
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let bytes = png();
+    let seed = dir.path().join("seed.png");
+    std::fs::write(&seed, &bytes).expect("write PNG fixture");
+    let cp = std::env::split_paths(&std::env::var_os("PATH").expect("test PATH"))
+        .map(|path| path.join("cp"))
+        .find(|path| path.is_file())
+        .expect("fixture executable available");
+    let frames = with_transport(|handle, wake| {
+        let (tx, completions) = mpsc::channel();
+        let mut state = super::Runtime {
+            tools: ImageTools::default(),
+            command: Arc::new(vec![cp.display().to_string(), seed.display().to_string()]),
+            tx,
+            wake,
+            jobs: Default::default(),
+        };
+        let mut live = call(Phase::Availability);
+        live.started.call_id = "live".into();
+        state
+            .start_available_image(live, Vec::new(), handle)
+            .expect("dispatch unrelated call");
+
+        let mut refused = call(Phase::Availability);
+        refused.started.call_id = "refused".into();
+        let refused_id = refused.started.call_id.clone();
+        state
+            .start_available_image_with(refused, Vec::new(), handle, |_, _| {
+                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+            })
+            .expect("report spawn refusal");
+        assert!(!state.tools.calls.contains_key(&refused_id));
+        assert!(!state.tools.workers.contains(&refused_id));
+        assert!(!state.jobs.contains_key(&refused_id));
+
+        let super::Completion::Generated(id, result) = completions
+            .recv_timeout(Duration::from_secs(5))
+            .expect("unrelated worker completion")
+        else {
+            panic!("unexpected completion");
+        };
+        assert_eq!(id.as_str(), "live");
+        assert_eq!(result.as_deref(), Ok(bytes.as_slice()));
+        state
+            .tools
+            .generated_result(id, result.map_err(str::to_owned), handle)
+            .expect("begin unrelated upload");
+        for value in [
+            BlobValue::Upload {
+                upload: "u".parse().expect("upload id"),
+            },
+            BlobValue::Written {
+                next_offset: bytes.len() as u64,
+            },
+            BlobValue::Descriptor(descriptor(&bytes)),
+        ] {
+            let request_id = state.tools.requests.keys().next().expect("request").clone();
+            state
+                .handle_image_blob_result(
+                    BlobResult {
+                        request_id,
+                        result: Ok(value),
+                    },
+                    handle,
+                )
+                .expect("finish unrelated upload");
+        }
+    });
+    let terminals = frames
+        .iter()
+        .filter_map(|frame| match frame {
+            In::Emit(emit) => match emit.event.as_ref() {
+                Event::ToolErrorReported(error) => {
+                    assert_eq!(
+                        error.details,
+                        Some(
+                            tau_proto::ToolOutput::new()
+                                .body("image command setup failed")
+                                .into_cbor()
+                                .expect("fixed setup diagnostic")
+                        )
+                    );
+                    Some((error.call_id.as_str(), Some(error.message.as_str())))
+                }
+                Event::ToolResultReported(result) => Some((result.call_id.as_str(), None)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        terminals,
+        [("refused", Some("image-generation-failed")), ("live", None)]
+    );
+}
+
 /// The child and its descendant hold the readiness pipe open. EOF after
 /// cancellation proves both were stopped, not just the immediate wrapper.
 #[test]

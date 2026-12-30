@@ -2004,6 +2004,15 @@ fn run_summary_terminal_fixture(
 ) -> PromptAttemptOutcome {
     let model: ResponsesModel =
         serde_json::from_value(serde_json::json!({"id":"test-model"})).expect("model");
+    run_summary_terminal_fixture_for_model(&model, compact, prefix, terminal)
+}
+
+fn run_summary_terminal_fixture_for_model(
+    model: &ResponsesModel,
+    compact: bool,
+    prefix: &str,
+    terminal: &str,
+) -> PromptAttemptOutcome {
     let mut prompt = crate::openai_tests::prompt();
     if compact {
         prompt.operation = tau_proto::PromptOperation::StandaloneCompaction;
@@ -2018,12 +2027,84 @@ fn run_summary_terminal_fixture(
     let body = format!("{prefix}data: {terminal}\n\n");
     run_loopback_attempt(
         &prompt,
-        &model,
+        model,
         &format!(
             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         ),
     )
+}
+
+/// Count decoded summaries and projected full reasoning exactly once, without
+/// applying the private compaction cap to ordinary reasoning replay.
+#[test]
+fn local_summary_enforces_responses_reasoning_byte_limit() {
+    use tau_proto::{ContextItem, ProviderFailureKind, ProviderStopReason};
+
+    let model: ResponsesModel = serde_json::from_value(serde_json::json!({
+        "id": "test-model", "local_summary_compaction": {"max_output_bytes": 12}
+    }))
+    .expect("model");
+    for (full, summary) in [("", "ééééé\n\""), ("full", "ééé\n\"")] {
+        assert_eq!(full.len() + summary.len(), 12);
+        for over_limit in [false, true] {
+            let tail = if over_limit { "x" } else { "" };
+            let reasoning = serde_json::json!({
+                "type": "reasoning", "id": "r1",
+                "content": [{"type": "reasoning_text", "text": full}],
+                "summary": [{"type": "summary_text", "text": summary},
+                            {"type": "summary_text", "text": tail}]
+            });
+            for with_narrative in [false, true] {
+                let mut output = vec![reasoning.clone()];
+                if with_narrative {
+                    output.push(serde_json::json!({
+                        "type": "message", "role": "assistant", "content":
+                        [{"type": "output_text", "text": "checkpoint"}]
+                    }));
+                }
+                let terminal = serde_json::json!({
+                    "type": "response.completed",
+                    "response": {"id": "final", "output": output,
+                        "usage": {"input_tokens": 11, "output_tokens": 7, "total_tokens": 18}}
+                })
+                .to_string();
+                let outcome = run_summary_terminal_fixture_for_model(&model, true, "", &terminal);
+                if !over_limit && with_narrative {
+                    let PromptAttemptOutcome::Finished(finished) = outcome else {
+                        panic!("bounded reasoning and narrative must be accepted");
+                    };
+                    assert_eq!(finished.stop_reason, ProviderStopReason::EndTurn);
+                    assert!(matches!(finished.output_items.as_slice(),
+                        [ContextItem::LocalCompactionNarrative(item)] if item.narrative == "checkpoint"));
+                } else {
+                    let PromptAttemptOutcome::Terminal { finished, .. } = outcome else {
+                        panic!("unusable local summary must report a terminal error");
+                    };
+                    assert_eq!(
+                        finished.failure_kind,
+                        Some(if over_limit {
+                            ProviderFailureKind::RequestRejected
+                        } else {
+                            ProviderFailureKind::LocalSummaryUnusable
+                        })
+                    );
+                    assert!(finished.output_items.is_empty());
+                }
+                if over_limit && with_narrative {
+                    let PromptAttemptOutcome::Finished(finished) =
+                        run_summary_terminal_fixture_for_model(&model, false, "", &terminal)
+                    else {
+                        panic!("ordinary reasoning is not subject to the private limit");
+                    };
+                    let raw = reasoning.to_string();
+                    assert!(finished.output_items.iter().any(|item| matches!(
+                        item, ContextItem::Reasoning(item) if item.raw_json() == raw
+                    )));
+                }
+            }
+        }
+    }
 }
 
 /// Known refusal evidence must survive discarded reasoning in local summaries,

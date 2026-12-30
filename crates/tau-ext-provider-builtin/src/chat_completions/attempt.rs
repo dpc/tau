@@ -472,7 +472,8 @@ fn validate_local_summary_terminal(
     config: SummaryCompactionConfig,
 ) -> Result<Vec<tau_proto::ContextItem>, LocalSummaryValidationError> {
     if continuation.is_empty() && stop == tau_proto::ProviderStopReason::EndTurn {
-        return validate_resolved_narrative_output(items.to_vec(), config).map(|item| vec![item]);
+        return validate_resolved_narrative_output(items.to_vec(), config, 0)
+            .map(|item| vec![item]);
     }
     let mut narrative = String::new();
     let mut reasoning_bytes = 0_u64;
@@ -583,26 +584,20 @@ fn lower_prompt_cache_ttl(
     }
 }
 
+/// Validate a completed local summary, including any reasoning counted by the
+/// caller outside the projected items.
 pub(crate) fn validate_resolved_narrative_output(
     items: Vec<tau_proto::ContextItem>,
     config: SummaryCompactionConfig,
+    mut reasoning_bytes: u64,
 ) -> Result<tau_proto::ContextItem, LocalSummaryValidationError> {
     let mut message = None;
-    let mut reasoning_bytes = 0_u64;
     for item in &items {
         match item {
             tau_proto::ContextItem::Message(item) if message.is_none() => message = Some(item),
             tau_proto::ContextItem::ReasoningText(item) => {
                 reasoning_bytes = reasoning_bytes
-                    .checked_add(u64::try_from(item.text.len()).unwrap_or(u64::MAX))
-                    .ok_or_else(|| {
-                        "summary compactor reasoning exceeds its byte limit".to_owned()
-                    })?;
-                if config.max_output_bytes() < reasoning_bytes {
-                    return Err("summary compactor reasoning exceeds its byte limit"
-                        .to_owned()
-                        .into());
-                }
+                    .saturating_add(u64::try_from(item.text.len()).unwrap_or(u64::MAX));
             }
             _ => {
                 return Err("summary compactor returned unsupported output"
@@ -610,6 +605,11 @@ pub(crate) fn validate_resolved_narrative_output(
                     .into());
             }
         }
+    }
+    if reasoning_bytes > config.max_output_bytes() {
+        return Err("summary compactor reasoning exceeds its byte limit"
+            .to_owned()
+            .into());
     }
     let Some(message) = message else {
         return Err(LocalSummaryValidationError::MissingNarrative);
@@ -656,6 +656,7 @@ fn validate_narrative_output(
             .validated_for(tau_proto::TokenCount::new(8_192))
             .expect("test compaction config limits are valid")
             .expect("test compaction context is positive"),
+        0,
     )
 }
 

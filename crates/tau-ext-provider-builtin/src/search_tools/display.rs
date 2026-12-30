@@ -66,17 +66,20 @@ fn preview(text: &str) -> String {
     const MAX_BYTES: usize = 64;
     const ELLIPSIS: &str = "…";
     let mut label = String::new();
+    let mut ellipsis_boundary = 0;
     for ch in text.chars() {
-        let start = label.len();
         if tau_proto::requires_visible_escape(ch) {
             let _ = write!(label, "\\u{{{:04X}}}", ch as u32);
         } else {
             label.push(ch);
         }
-        if label.len() > MAX_BYTES - ELLIPSIS.len() {
-            label.truncate(start);
+        if label.len() > MAX_BYTES {
+            label.truncate(ellipsis_boundary);
             label.push_str(ELLIPSIS);
             break;
+        }
+        if label.len() <= MAX_BYTES - ELLIPSIS.len() {
+            ellipsis_boundary = label.len();
         }
     }
     label
