@@ -4028,16 +4028,16 @@
         "nixpkgs": "nixpkgs_6"
       },
       "locked": {
-        "lastModified": 1797729973,
-        "narHash": "sha256-+JM1rLlAdkYA9FgOCh2CV76KX6O4hocdWwsBRsRy3Gk=",
+        "lastModified": 1798605215,
+        "narHash": "sha256-oSzrCbcIYO2wX+2PtJ4B5RyC8+aUlpvuqj1AsUqmb/k=",
         "ref": "refs/heads/master",
-        "rev": "5dc36c24c573e149e00a7f553d18aabc0279f1ea",
-        "revCount": 70,
+        "rev": "44915304cfc84a84685a004810e33c29dd43c32b",
+        "revCount": 71,
         "type": "git",
         "url": "https://radicle.dpc.pw/zeY514sMfgDNMC8czs3C1V1MFsaH.git"
       },
       "original": {
-        "rev": "5dc36c24c573e149e00a7f553d18aabc0279f1ea",
+        "rev": "44915304cfc84a84685a004810e33c29dd43c32b",
         "type": "git",
         "url": "https://radicle.dpc.pw/zeY514sMfgDNMC8czs3C1V1MFsaH.git"
       }
