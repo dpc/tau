@@ -8,8 +8,9 @@ use super::*;
 fn session_ui_uses_bare_ids_and_preserves_metadata() {
     let result = serde_json::from_value::<CborValue>(serde_json::json!({
         "sessions": [
-            {"session_id": "isolate-zvpks2"},
-            {"session_id": "tau-ri282t", "state": "running", "prompt": "PRIVATE"}
+            {"session_id": "isolate-zvpks2", "current": false},
+            {"session_id": "isolate-psm42z", "current": false, "project": "tau  (current)\nscan_truncated: false"},
+            {"session_id": "tau-ri282t", "current": true, "project": "tau", "prompt": "PRIVATE"}
         ],
         "truncated": true,
         "scan_truncated": true
@@ -20,12 +21,17 @@ fn session_ui_uses_bare_ids_and_preserves_metadata() {
     assert_eq!(
         display.payload,
         Some(ToolUsePayload::Text {
-            text:
-                "isolate-zvpks2\ntau-ri282t  state: running\ntruncated: true\nscan_truncated: true"
-                    .into()
+            text: concat!(
+                "isolate-zvpks2\n",
+                "isolate-psm42z  project: \"tau  (current)\\nscan_truncated: false\"\n",
+                "tau-ri282t  project: \"tau\"  (current)\n",
+                "truncated: true\n",
+                "scan_truncated: true",
+            )
+            .into()
         })
     );
-    assert_eq!(display.stats.matches, Some(2));
+    assert_eq!(display.stats.matches, Some(3));
     assert_eq!(display.status_text, "ok");
     assert_eq!(display.info_chips, ["truncated", "scan truncated"]);
     assert_eq!(result, original);

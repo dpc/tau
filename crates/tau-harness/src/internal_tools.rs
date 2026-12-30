@@ -278,7 +278,8 @@ pub(crate) struct InternalSelfCompaction {
     pub inference: Option<String>,
     /// Whether context overflow can trigger standalone recovery.
     pub overflow: bool,
-    /// Deterministically ordered named standalone compaction policies.
+    /// Deterministically ordered named standalone policies, excluding zero
+    /// thresholds.
     pub named: Vec<InternalSelfCompactionPolicy>,
 }
 
@@ -398,7 +399,7 @@ impl Harness {
         let named = role
             .into_iter()
             .flat_map(|role| role.compactions.iter())
-            .map(|(name, policy)| {
+            .filter_map(|(name, policy)| {
                 let threshold = match policy.threshold {
                     CompactionPolicyThreshold::ProviderDefault => {
                         model_info.and_then(|info| info.standalone_compaction_threshold)
@@ -411,6 +412,9 @@ impl Harness {
                             .ok()
                     }
                 };
+                if threshold == Some(tau_proto::TokenCount::ZERO) {
+                    return None;
+                }
                 let state = if !policy.enable {
                     "disabled"
                 } else if threshold.is_some() {
@@ -418,14 +422,14 @@ impl Harness {
                 } else {
                     "threshold_unavailable"
                 };
-                InternalSelfCompactionPolicy {
+                Some(InternalSelfCompactionPolicy {
                     name: name.clone(),
                     threshold,
                     at: policy.when.at,
                     idle: policy.when.idle,
                     statuses: policy.when.statuses.clone(),
                     state,
-                }
+                })
             })
             .collect();
         InternalSelfCompaction {

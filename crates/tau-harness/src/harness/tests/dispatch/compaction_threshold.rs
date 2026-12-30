@@ -88,6 +88,65 @@ fn reserve_equal_to_context_window_does_not_gain_zero_threshold_authority() {
     h.shutdown().expect("shutdown");
 }
 
+/// Self-information only reports actionable named thresholds, including when
+/// the legal input limit is smaller than the advertised context window.
+#[test]
+fn self_info_omits_reserve_equal_to_input_limit() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    enable_test_role_tools(&mut h, &["self_info"]);
+    let model_info = h
+        .provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("test model");
+    model_info.context_window = tau_proto::TokenCount::new(120);
+    model_info.max_input_tokens = Some(tau_proto::TokenCount::new(100));
+    let role = h
+        .config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("selected role");
+    role.compactions.clear();
+    for (name, reserve) in [("full-reserve", 100), ("positive-threshold", 90)] {
+        role.compactions.insert(
+            name.to_owned(),
+            tau_config::settings::CompactionPolicy {
+                threshold: path_tau_config_settings::CompactionPolicyThreshold::Reserve(reserve),
+                enable: true,
+                when: path_tau_config_settings::ContextPolicyWhen::default(),
+            },
+        );
+    }
+
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inspect self".to_owned()))
+        .expect("dispatch prompt");
+    let prompt = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_tool_response(
+        &prompt,
+        "inspect-compaction",
+        "self_info",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("run self-info");
+    let output = event_log_events(&h)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::ToolResult(result) if result.call_id.as_str() == "inspect-compaction" => {
+                result.result.as_text().map(ToOwned::to_owned)
+            }
+            _ => None,
+        })
+        .expect("self-info result");
+    let named_rows: Vec<_> = output
+        .lines()
+        .filter(|line| line.ends_with(" at=before_inference"))
+        .collect();
+    assert_eq!(named_rows, ["compaction: threshold=10 at=before_inference"]);
+    h.shutdown().expect("shutdown");
+}
+
 /// Outer-turn policy authority is frozen when the provider prompt is built, so
 /// an in-flight model metadata update cannot reinterpret a reserve boundary.
 #[test]

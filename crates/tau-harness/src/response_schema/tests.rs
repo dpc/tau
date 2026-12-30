@@ -4,14 +4,25 @@ use super::ResponseValidator;
 fn object_keywords_ignore_key_order() {
     let cases = [
         (
+            "const",
             r#"{"const":{"outer":{"a":1,"b":2},"other":0}}"#,
             r#"{"other":0,"outer":{"b":2,"a":1}}"#,
+            r#"{"other":0,"outer":{"b":3,"a":1}}"#,
         ),
-        (r#"{"enum":[{"b":2,"a":1},{"a":3}]}"#, r#"{"a":1,"b":2}"#),
+        (
+            "enum",
+            r#"{"enum":[{"b":2,"a":1},{"a":3}]}"#,
+            r#"{"a":1,"b":2}"#,
+            r#"{"a":1,"b":3}"#,
+        ),
     ];
-    for (schema, answer) in cases {
+    for (keyword, schema, answer, mismatch) in cases {
         let (_, validator) = ResponseValidator::compile(schema).expect("valid object schema");
         assert_eq!(validator.validate(answer), Ok(()), "{schema}");
+        let error = validator
+            .validate(mismatch)
+            .expect_err("changed object value must fail");
+        assert!(error.starts_with(&format!("{keyword} failed")), "{error}");
     }
 }
 

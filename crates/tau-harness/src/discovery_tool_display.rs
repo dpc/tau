@@ -28,20 +28,33 @@ pub fn discovery_tool_display(result: &CborValue, kind: DiscoveryKind) -> ToolUs
         _ => &[],
     };
     let mut lines = Vec::new();
+    let fields: &[&str] = match kind {
+        DiscoveryKind::Agents => &["agent_id", "session_id", "role", "group", "state"],
+        DiscoveryKind::Sessions => &["session_id", "project"],
+    };
     for row in rows {
-        let fields = ["agent_id", "session_id", "role", "group", "state"];
-        let parts = fields
-            .into_iter()
-            .filter_map(|key| {
+        let mut parts = fields
+            .iter()
+            .filter_map(|&key| {
                 tau_proto::cbor_text_field(row, key).map(|value| {
-                    if matches!(kind, DiscoveryKind::Sessions) && key == "session_id" {
-                        value.to_owned()
-                    } else {
-                        format!("{key}: {value}")
+                    match (kind, key) {
+                        (DiscoveryKind::Sessions, "session_id") => value.to_owned(),
+                        // Basenames may contain newlines or resemble the
+                        // marker.
+                        (DiscoveryKind::Sessions, "project") => format!("{key}: {value:?}"),
+                        _ => format!("{key}: {value}"),
                     }
                 })
             })
             .collect::<Vec<_>>();
+        if matches!(kind, DiscoveryKind::Sessions)
+            && matches!(
+                tau_proto::cbor_field(row, "current"),
+                Some(CborValue::Bool(true))
+            )
+        {
+            parts.push("(current)".to_owned());
+        }
         if !parts.is_empty() {
             lines.push(parts.join("  "));
         }
