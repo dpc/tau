@@ -62,20 +62,56 @@ fn stage_schema_is_exact_and_fixed() {
     assert_eq!(stages.map(MaterializationStage::index), [0, 1, 2, 3, 4, 5]);
 }
 
+#[derive(Clone, Default)]
+struct TimingEvents(Arc<Mutex<Vec<serde_json::Value>>>);
+
+#[derive(Default)]
+struct Fields(serde_json::Map<String, serde_json::Value>);
+
+impl tracing::field::Visit for Fields {
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.0.insert(field.name().into(), value.into());
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.insert(field.name().into(), value.into());
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.record_str(field, &format!("{value:?}"));
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for TimingEvents {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if event.metadata().target() == "tau_harness::prompt_materialization" {
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            self.0.lock().expect("events").push(fields.0.into());
+        }
+    }
+}
+
+fn timing_event(attempt: impl FnOnce()) -> serde_json::Value {
+    use tracing_subscriber::prelude::*;
+
+    let events = TimingEvents::default();
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(events.clone()), attempt);
+    let mut records = events.0.lock().expect("events");
+    assert_eq!(records.len(), 1, "{records:?}");
+    let mut record = records.pop().expect("one record");
+    for name in ["checkpoint_to_bus_elapsed_us", "residual_us"] {
+        assert!(record[name].take().is_u64(), "{name}");
+    }
+    record
+}
+
 /// The enabled diagnostic emits only fixed scalars, keeps pre-checkpoint
 /// fields outside the exact post-checkpoint sum, and excludes every class
 /// of sensitive production input.
 #[test]
 fn enabled_trace_is_content_free_and_post_checkpoint_total_is_disjoint() {
-    let bytes = Arc::new(Mutex::new(Vec::new()));
-    let writer = Arc::clone(&bytes);
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .without_time()
-        .with_ansi(false)
-        .with_writer(move || TraceWriter(Arc::clone(&writer)))
-        .finish();
-    tracing::subscriber::with_default(subscriber, || {
+    let event = timing_event(|| {
         let mut pre = PrecheckpointMaterializationTiming::enabled().expect("enabled");
         pre.set_runnable_selection(Duration::from_micros(11));
         pre.set_preflight(Duration::from_micros(13));
@@ -96,53 +132,41 @@ fn enabled_trace_is_content_free_and_post_checkpoint_total_is_disjoint() {
             context_blocks: 3,
             context_items: 5,
             images: 1,
-            recipients: 1,
+            recipients: 7,
         });
-        std::hint::black_box([
-            "PROMPT_CANARY",
-            "SCHEMA_CANARY",
-            "RAW_ARGS_CANARY",
-            "IMAGE_CANARY",
-            "/PATH/CANARY",
-            "SECRET_CANARY",
-            "PROVIDER_CANARY",
-            "IDENTIFIER_CANARY",
-        ]);
         timing.finish_success();
     });
-    let trace = String::from_utf8(bytes.lock().expect("trace lock").clone()).expect("UTF-8 trace");
-    assert!(trace.contains("checkpoint_to_bus_stage_total_us=156"));
-    assert!(trace.contains("runnable_selection_us=11"));
-    assert!(trace.contains("preflight_us=13"));
-    assert!(trace.contains("branch_context_us=17"));
-    assert!(trace.contains("copy_fanout_us=37"));
-    for canary in [
-        "PROMPT_CANARY",
-        "SCHEMA_CANARY",
-        "RAW_ARGS_CANARY",
-        "IMAGE_CANARY",
-        "/PATH/CANARY",
-        "SECRET_CANARY",
-        "PROVIDER_CANARY",
-        "IDENTIFIER_CANARY",
-    ] {
-        assert!(!trace.contains(canary), "leaked {canary}");
-    }
+    assert_eq!(
+        event,
+        serde_json::json!({
+            "message": "content-free prompt materialization timing",
+            "result_class": "bus_admitted",
+            "checkpoint_to_bus_stage_total_us": 156,
+            "checkpoint_to_bus_elapsed_us": null,
+            "residual_us": null,
+            "runnable_selection_us": 11,
+            "preflight_us": 13,
+            "branch_context_us": 17,
+            "tools_schema_us": 19,
+            "fragments_skills_context_us": 23,
+            "handlebars_render_us": 29,
+            "accounting_us": 31,
+            "copy_fanout_us": 37,
+            "tool_count": 2,
+            "schema_bytes": 101,
+            "context_block_count": 3,
+            "context_item_count": 5,
+            "image_count": 1,
+            "recipient_count": 7,
+        })
+    );
 }
 
 /// Dropping incomplete work emits one failure record with only completed
 /// disjoint work and no wall-clock threshold assertion.
 #[test]
 fn incomplete_attempt_emits_one_failure_without_timing_thresholds() {
-    let bytes = Arc::new(Mutex::new(Vec::new()));
-    let writer = Arc::clone(&bytes);
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .without_time()
-        .with_ansi(false)
-        .with_writer(move || TraceWriter(Arc::clone(&writer)))
-        .finish();
-    tracing::subscriber::with_default(subscriber, || {
+    let event = timing_event(|| {
         let pre = PrecheckpointMaterializationTiming::enabled().expect("enabled");
         let timing = PromptMaterializationTiming::after_checkpoint(Some(pre)).expect("timing");
         timing.record(
@@ -150,7 +174,6 @@ fn incomplete_attempt_emits_one_failure_without_timing_thresholds() {
             Duration::from_micros(7),
         );
     });
-    let trace = String::from_utf8(bytes.lock().expect("trace lock").clone()).expect("UTF-8 trace");
-    assert_eq!(trace.matches("failed_or_stale").count(), 1);
-    assert!(trace.contains("checkpoint_to_bus_stage_total_us=7"));
+    assert_eq!(event["result_class"], "failed_or_stale");
+    assert_eq!(event["checkpoint_to_bus_stage_total_us"], 7);
 }

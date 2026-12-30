@@ -84,7 +84,7 @@ fn dispatch(h: &mut Harness) -> AgentPromptCreated {
     read_nth_prompt_created(h, 0)
 }
 
-fn previews(h: &mut Harness) -> (String, String, Vec<String>) {
+pub(super) fn previews(h: &mut Harness) -> (String, String, Vec<String>) {
     let frames = connect_test_client(h, "preview", tau_proto::ClientKind::Ui);
     let id = crate::test_connection_id("preview");
     let role = h.config.selected_role.clone();

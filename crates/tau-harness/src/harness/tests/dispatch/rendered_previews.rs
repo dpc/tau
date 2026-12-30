@@ -301,6 +301,61 @@ fn rendered_preview_context_timeout_cleans_up_agent() {
     );
 }
 
+/// Both text previews must project competing ordinary search aliases before
+/// validating names, just as live dispatch does.
+#[test]
+fn rendered_prompt_previews_keep_standalone_and_external_search() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let model: tau_proto::ModelId = "test/model".into();
+    let owner = h.provider_runtime.model_routes[&model].clone();
+    h.provider_runtime
+        .model_info
+        .get_mut(&model)
+        .expect("model")
+        .tags
+        .push(tau_proto::ModelTag::new(
+            tau_proto::StandaloneSearch::MODEL_TAG,
+        ));
+    let role = h
+        .config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("role");
+    role.enable_tools.push(ToolName::new("web_search"));
+    role.prompt_override = Some("search-preview".into());
+    h.prompt_coordination.context_discovery.system_prompt_templates.insert(
+        "search-preview".into(),
+        "{{agent_id}} native={{tool_available capabilities.tools \"web_search\"}} external={{tool_available capabilities.tools \"web_search_external\"}}".into(),
+    );
+    for (name, connection, scope) in [
+        (
+            tau_proto::StandaloneSearch::tool_name(&model.provider),
+            owner,
+            Some(model.provider.clone()),
+        ),
+        (
+            ToolName::new("websearch_hybrid_search"),
+            crate::test_connection_id("external"),
+            None,
+        ),
+    ] {
+        let mut tool = shared_test_tool_spec(name.as_str());
+        tool.model_visible_name = Some(ToolName::new("web_search"));
+        tool.tags
+            .push(tau_proto::ToolTag::new(tau_proto::WEB_SEARCH_TOOL_TAG));
+        tool.provider_scope = scope;
+        h.tool_routing.registry.register(&connection, tool);
+    }
+    let (system, full, _) = shell_allowlist::previews(&mut h);
+    for prompt in [system, full] {
+        assert!(
+            prompt.contains("dev-preview-agent native=true external=true"),
+            "{prompt}"
+        );
+    }
+}
+
 /// Developer tool previews must expose the same post-policy ordinary/hosted
 /// surface as live dispatch for native replacement, ordinary fallback, and
 /// unavailable exact-route metadata.
@@ -510,6 +565,9 @@ fn rendered_tool_preview_without_model_metadata_projects_managed_fetch_family() 
     register_managed_fetch_backings(&mut h);
     enable_public_fetch_name(&mut h, &role);
     h.provider_runtime.model_info.clear();
+    let preview = request_rendered_prompt(&mut h, &role, false);
+    assert_eq!(preview.error, None);
+    assert!(preview.prompt.is_some());
     let requester = crate::test_connection_id("provisional-web-preview");
     let frames = connect_test_client(&mut h, requester.as_str(), tau_proto::ClientKind::Ui);
 

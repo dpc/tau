@@ -2455,41 +2455,50 @@ impl Harness {
         &self,
         role_name: &str,
         context_agent_id: &tau_proto::AgentId,
-    ) -> Result<String, handlebars::RenderError> {
+    ) -> Result<String, PromptSurfaceError> {
         let model = model_for_role(
             &self.config.accepted_harness_settings.provider_aliases,
             &self.provider_runtime.model_info,
             &self.config.available_roles,
             role_name,
         );
-        let specs = self.gather_effective_tool_specs_for_role_model(role_name, model.as_ref());
-        self.build_system_prompt_for_role_preview_with_snapshot(
-            role_name,
-            context_agent_id,
-            &specs,
-            model.as_ref(),
-            false,
-        )
+        self.render_prompt_preview(role_name, context_agent_id, model.as_ref(), false)
+            .map(|(prompt, _)| prompt)
     }
 
-    /// Renders a preview from one already-resolved model and tool snapshot.
-    pub(super) fn build_system_prompt_for_role_preview_with_snapshot(
+    /// Project tools before rendering, retaining the same selection for
+    /// discovery workdirs.
+    pub(super) fn render_prompt_preview(
         &self,
         role_name: &str,
         context_agent_id: &tau_proto::AgentId,
-        specs: &[tau_proto::ToolSpec],
         model: Option<&ModelId>,
         includes_discovery: bool,
-    ) -> Result<String, handlebars::RenderError> {
+    ) -> Result<(String, Vec<tau_proto::ToolSpec>), PromptSurfaceError> {
         let preview_agent_id = crate::parse_agent_id(RENDERED_PROMPT_PREVIEW_AGENT_ID);
-        self.try_build_system_prompt_for_role_and_agent(
-            role_name,
-            Some(&preview_agent_id),
-            Some(context_agent_id),
-            specs,
-            model,
-            includes_discovery,
-        )
+        if let Some(model) = model {
+            let surface = self.exact_preview_surface(
+                role_name,
+                &preview_agent_id,
+                context_agent_id,
+                model,
+                includes_discovery,
+            )?;
+            return Ok((surface.system_prompt, surface.tool_specs));
+        }
+
+        let specs = self.provisional_preview_specs(role_name, context_agent_id)?;
+        let prompt = self
+            .try_build_system_prompt_for_role_and_agent(
+                role_name,
+                Some(&preview_agent_id),
+                Some(context_agent_id),
+                &specs,
+                None,
+                includes_discovery,
+            )
+            .map_err(PromptSurfaceError::Render)?;
+        Ok((prompt, specs))
     }
 
     /// Resolve and render one provider-visible prompt surface from a single
@@ -2550,13 +2559,13 @@ impl Harness {
         .map(MaterializedPromptSurface::into_tool_surface)
     }
 
-    /// Timed form of prompt-surface preparation used only by live provider
-    /// materialization.
+    /// The template identity can be synthetic in previews. Always use the
+    /// actual context owner for authorization and handoff projection.
     #[allow(clippy::too_many_arguments)]
     fn prepare_prompt_surface_for_dispatch_timed(
         &self,
         role_name: &str,
-        agent_id: Option<&tau_proto::AgentId>,
+        template_agent_id: Option<&tau_proto::AgentId>,
         context_agent_id: Option<&tau_proto::AgentId>,
         model: &ModelId,
         hide_tool_capabilities: bool,
@@ -2573,7 +2582,7 @@ impl Harness {
             &providers,
         );
         let mut withheld_names = HashSet::new();
-        self.project_handoff_tools(agent_id, &mut specs);
+        self.project_handoff_tools(context_agent_id, &mut specs);
         // Provisioning checks public aliases. Remember the projected name if
         // an identity veto removes either backing needed for the native pair.
         if let Some(role) = self.config.available_roles.get(role_name)
@@ -2584,7 +2593,7 @@ impl Harness {
             && let Some(info) = self.provider_runtime.model_info.get(model)
             && specs.iter().any(|spec| {
                 self.tool_model_visible_name(spec).as_str() == "web_search"
-                    && !self.tool_identity_is_authorized(&spec.name, agent_id)
+                    && !self.tool_identity_is_authorized(&spec.name, context_agent_id)
             })
         {
             let mut reachable = specs.clone();
@@ -2596,7 +2605,7 @@ impl Harness {
             }
         }
         specs.retain(|spec| {
-            if self.tool_identity_is_authorized(&spec.name, agent_id) {
+            if self.tool_identity_is_authorized(&spec.name, context_agent_id) {
                 true
             } else {
                 withheld_names.insert(self.tool_model_visible_name(spec).clone());
@@ -2686,7 +2695,7 @@ impl Harness {
         let rendered = self
             .try_build_system_prompt_for_role_and_agent_with_snapshot_timed(
                 role_name,
-                agent_id,
+                template_agent_id,
                 context_agent_id,
                 &capability_specs,
                 Some(model),
@@ -2735,11 +2744,21 @@ impl Harness {
     pub(super) fn prepare_provisional_tool_surface_for_preview(
         &self,
         role_name: &str,
+        agent_id: &tau_proto::AgentId,
     ) -> Result<Vec<ToolDefinition>, PromptSurfaceError> {
+        let specs = self.provisional_preview_specs(role_name, agent_id)?;
+        Ok(self.tool_definitions_from_specs(self.codemode(None), &specs))
+    }
+
+    fn provisional_preview_specs(
+        &self,
+        role_name: &str,
+        agent_id: &tau_proto::AgentId,
+    ) -> Result<Vec<tau_proto::ToolSpec>, PromptSurfaceError> {
         let mode = self.codemode(None);
         let mut specs = self.gather_effective_tool_specs_for_role_model(role_name, None);
-        self.project_handoff_tools(None, &mut specs);
-        specs.retain(|spec| self.tool_identity_is_authorized(&spec.name, None));
+        self.project_handoff_tools(Some(agent_id), &mut specs);
+        specs.retain(|spec| self.tool_identity_is_authorized(&spec.name, Some(agent_id)));
         if let Some(policy) = self
             .config
             .available_roles
@@ -2756,7 +2775,7 @@ impl Harness {
         if let Some(name) = duplicate_model_visible_tool_name(&specs) {
             return Err(PromptSurfaceError::DuplicateToolName(name.to_string()));
         }
-        Ok(self.tool_definitions_from_specs(mode, &specs))
+        Ok(specs)
     }
 
     /// Resolves the same exact-route surface as live dispatch for a developer
@@ -2767,6 +2786,17 @@ impl Harness {
         context_agent_id: &tau_proto::AgentId,
         model: &ModelId,
     ) -> Result<MaterializedPromptSurface, PromptSurfaceError> {
+        self.exact_preview_surface(role_name, context_agent_id, context_agent_id, model, false)
+    }
+
+    fn exact_preview_surface(
+        &self,
+        role_name: &str,
+        template_agent_id: &tau_proto::AgentId,
+        context_agent_id: &tau_proto::AgentId,
+        model: &ModelId,
+        includes_discovery: bool,
+    ) -> Result<MaterializedPromptSurface, PromptSurfaceError> {
         if !self.provider_runtime.model_info.contains_key(model) {
             return Err(PromptSurfaceError::WebUnavailable(format!(
                 "cannot preview provider-visible tools for exact route `{model}`: model capability metadata is unavailable"
@@ -2774,11 +2804,11 @@ impl Harness {
         }
         self.prepare_prompt_surface_for_dispatch_timed(
             role_name,
-            Some(context_agent_id),
+            Some(template_agent_id),
             Some(context_agent_id),
             model,
             false,
-            false,
+            includes_discovery,
             None,
             None,
         )
@@ -2955,7 +2985,7 @@ impl Harness {
                         .tool_routing
                         .registry
                         .resolve_provider(spec.name.as_str())?;
-                    let projection = self.exec_eligible(spec, provider, agent_id)?;
+                    let projection = self.exec_eligible(spec, provider, context_agent_id)?;
                     let alias = self.tool_model_visible_name(spec);
                     if spec.tags.iter().any(|tag| tag.as_str() == "shell:exec") {
                         catalog_shell_owners

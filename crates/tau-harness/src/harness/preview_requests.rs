@@ -165,20 +165,10 @@ impl Harness {
                     request_id,
                     ..
                 } => {
-                    let mut specs =
-                        self.gather_effective_tool_specs_for_role_model(&role, model.as_ref());
-                    specs.retain(|spec| {
-                        self.tool_identity_is_authorized(&spec.name, Some(agent_id))
-                    });
                     let result = self
-                        .build_system_prompt_for_role_preview_with_snapshot(
-                            &role,
-                            agent_id,
-                            &specs,
-                            model.as_ref(),
-                            false,
-                        )
-                        .map_err(|error| format!("failed to render system prompt: {error}"));
+                        .render_prompt_preview(&role, agent_id, model.as_ref(), false)
+                        .map(|(prompt, _)| prompt)
+                        .map_err(preview_error);
                     self.send_rendered_system_prompt(&connection_id, request_id, result);
                 }
                 PendingRenderedPrompt::Prompt {
@@ -187,20 +177,19 @@ impl Harness {
                     enable_agents_md,
                     ..
                 } => {
-                    let mut specs =
-                        self.gather_effective_tool_specs_for_role_model(&role, model.as_ref());
-                    specs.retain(|spec| {
-                        self.tool_identity_is_authorized(&spec.name, Some(agent_id))
-                    });
-                    let result = self
-                        .build_system_prompt_for_role_preview_with_snapshot(
-                            &role,
-                            agent_id,
-                            &specs,
-                            model.as_ref(),
-                            true,
-                        )
-                        .map_err(|error| format!("failed to render system prompt: {error}"));
+                    let (prompt, specs) =
+                        match self.render_prompt_preview(&role, agent_id, model.as_ref(), true) {
+                            Ok(rendered) => rendered,
+                            Err(error) => {
+                                self.send_rendered_prompt(
+                                    &connection_id,
+                                    request_id,
+                                    None,
+                                    Err(preview_error(error)),
+                                );
+                                continue;
+                            }
+                        };
                     let discovery = self
                         .session_runtime
                         .agent_store
@@ -227,7 +216,7 @@ impl Harness {
                                 updated: Vec::new(),
                             }
                         });
-                    self.send_rendered_prompt(&connection_id, request_id, discovery, result);
+                    self.send_rendered_prompt(&connection_id, request_id, discovery, Ok(prompt));
                 }
                 PendingRenderedPrompt::Tools {
                     connection_id,
@@ -238,18 +227,9 @@ impl Harness {
                         self.prepare_prompt_surface_for_preview(&role, agent_id, model)
                             .map(MaterializedPromptSurface::into_tool_surface)
                             .map(|(tools, hosted_tools)| (tools, hosted_tools, Vec::new()))
-                            .map_err(|error| match error {
-                                PromptSurfaceError::DuplicateToolName(name) => format!(
-                                    "effective tool surface contains duplicate model-visible name `{name}`"
-                                ),
-                                PromptSurfaceError::Render(error) => {
-                                    format!("failed to render system prompt: {error}")
-                                }
-                                PromptSurfaceError::WebUnavailable(error)
-                                | PromptSurfaceError::RequiredToolsUnavailable(error) => error,
-                            })
+                            .map_err(preview_error)
                     } else {
-                        self.prepare_provisional_tool_surface_for_preview(&role)
+                        self.prepare_provisional_tool_surface_for_preview(&role, agent_id)
                             .map(|tools| {
                                 (
                                     tools,
@@ -259,16 +239,7 @@ impl Harness {
                                     )],
                                 )
                             })
-                            .map_err(|error| match error {
-                                PromptSurfaceError::DuplicateToolName(name) => format!(
-                                    "effective tool surface contains duplicate model-visible name `{name}`"
-                                ),
-                                PromptSurfaceError::Render(error) => {
-                                    format!("failed to render system prompt: {error}")
-                                }
-                                PromptSurfaceError::WebUnavailable(error)
-                                | PromptSurfaceError::RequiredToolsUnavailable(error) => error,
-                            })
+                            .map_err(preview_error)
                     };
                     self.send_rendered_tools(&connection_id, request_id, result);
                 }
@@ -975,6 +946,19 @@ impl std::io::Write for ReplyByteBudget {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+fn preview_error(error: PromptSurfaceError) -> String {
+    match error {
+        PromptSurfaceError::DuplicateToolName(name) => {
+            format!("effective tool surface contains duplicate model-visible name `{name}`")
+        }
+        PromptSurfaceError::Render(error) => {
+            format!("failed to render system prompt: {error}")
+        }
+        PromptSurfaceError::WebUnavailable(error)
+        | PromptSurfaceError::RequiredToolsUnavailable(error) => error,
     }
 }
 

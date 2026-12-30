@@ -45,7 +45,7 @@ fn discovery_receipts_follow_live_replay_and_compaction_suffix() {
             event,
             parent: AgentEventParent::InheritHead,
             fold_semantics: AgentJournalFoldSemantics::CommitOrder,
-            recorded_at: UnixMicros::default(),
+            recorded_at: UnixMicros::new((records.len() as u64 + 1) * 1_000_000),
         };
         tree.apply_persisted_record(&record).expect("live append");
         records.push(record);
@@ -77,6 +77,23 @@ fn discovery_receipts_follow_live_replay_and_compaction_suffix() {
     );
     let first_cut = AgentHead::Node(live.head().expect("initial"));
     assert_eq!(live.discovery_context_receipts(live.head()), vec![&first]);
+    let initial = live.active_provider_window(live.head());
+    let Some((_, AgentEntry::UserInput { items, .. })) = initial.transcript.first() else {
+        panic!("expected initial receipt");
+    };
+    assert_eq!(
+        discovery_messages(items),
+        [
+            (
+                ContextRole::ToolData,
+                "<workdir time=\"1970-01-01T00:00:01Z\" tool=\"workdir\" status=\"available\">\n/first\n</workdir>"
+            ),
+            (
+                ContextRole::ToolData,
+                "<agents_md time=\"1970-01-01T00:00:01Z\" path=\"/first/AGENTS.md\">\nfirst\n</agents_md>"
+            ),
+        ]
+    );
     let mut second = discovery_delivery("agents:/first/AGENTS.md", "second");
     second.updated.push("agents:/first/AGENTS.md".to_owned());
     let builtin = tau_proto::DiscoveryContextItem {
@@ -136,34 +153,7 @@ fn discovery_receipts_follow_live_replay_and_compaction_suffix() {
     let Some((_, AgentEntry::UserInput { items, .. })) = window.transcript.last() else {
         panic!("expected the second receipt after the tool round");
     };
-    let messages = items
-        .iter()
-        .map(|item| match item {
-            ContextItem::Message(message) => match message.content.as_slice() {
-                [ContentPart::Text { text }] => (message.role.clone(), text.as_str()),
-                other => panic!("expected one discovery envelope: {other:?}"),
-            },
-            other => panic!("expected discovery message: {other:?}"),
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        messages,
-        [
-            (
-                ContextRole::System,
-                "<skills>\n* `builtin` - Embedded guidance\n</skills>"
-            ),
-            (
-                ContextRole::ToolData,
-                "<workdir tool=\"workdir\" status=\"available\">\n/second\n</workdir>"
-            ),
-            (
-                ContextRole::ToolData,
-                "<agents_md path=\"/first/AGENTS.md\" updated=\"true\">\nsecond\n</agents_md>"
-            ),
-        ],
-        "ordering applies within one receipt without moving it across earlier events"
-    );
+    assert_second_receipt(items);
     let second_head = AgentHead::Node(live.head().expect("second receipt"));
     append(
         &mut live,
@@ -235,6 +225,11 @@ fn discovery_receipts_follow_live_replay_and_compaction_suffix() {
         let receipts = live.discovery_context_receipts(live.head());
         if name == "ct-discovery-prefix" {
             assert_eq!(receipts, vec![&second]);
+            let retained = live.active_provider_window(live.head());
+            let Some((_, AgentEntry::UserInput { items, .. })) = retained.transcript.last() else {
+                panic!("expected retained receipt");
+            };
+            assert_second_receipt(items);
         } else {
             assert!(
                 receipts.is_empty(),
@@ -242,4 +237,38 @@ fn discovery_receipts_follow_live_replay_and_compaction_suffix() {
             );
         }
     }
+}
+
+fn discovery_messages(items: &[ContextItem]) -> Vec<(ContextRole, &str)> {
+    items
+        .iter()
+        .map(|item| match item {
+            ContextItem::Message(message) => match message.content.as_slice() {
+                [ContentPart::Text { text }] => (message.role.clone(), text.as_str()),
+                other => panic!("expected one discovery envelope: {other:?}"),
+            },
+            other => panic!("expected discovery message: {other:?}"),
+        })
+        .collect()
+}
+
+fn assert_second_receipt(items: &[ContextItem]) {
+    assert_eq!(
+        discovery_messages(items),
+        [
+            (
+                ContextRole::System,
+                "<skills time=\"1970-01-01T00:00:04Z\">\n* `builtin` - Embedded guidance\n</skills>"
+            ),
+            (
+                ContextRole::ToolData,
+                "<workdir time=\"1970-01-01T00:00:04Z\" tool=\"workdir\" status=\"available\">\n/second\n</workdir>"
+            ),
+            (
+                ContextRole::ToolData,
+                "<agents_md time=\"1970-01-01T00:00:04Z\" path=\"/first/AGENTS.md\" updated=\"true\">\nsecond\n</agents_md>"
+            ),
+        ],
+        "ordering applies within one receipt without moving it across earlier events"
+    );
 }

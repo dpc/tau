@@ -253,7 +253,7 @@ impl LoadedSkillContent {
         let parsed = parse_context_frontmatter(&self.raw);
         let warnings = skill_frontmatter_warnings(&parsed);
         let body = parsed.body;
-        let model_body = strip_model_context_comments(body).into_owned();
+        let model_body = strip_comment_blocks(body, self.truncated).into_owned();
         let body = body.to_owned();
         Ok(PreparedSkillContent {
             frontmatter_warning: (!warnings.is_empty()).then(|| warnings.join("; ")),
@@ -451,6 +451,11 @@ pub fn strip_frontmatter(content: &str) -> &str {
 /// candidate containing a closing delimiter followed by prose, or one left
 /// open at end of input, is preserved verbatim.
 pub fn strip_model_context_comments(body: &str) -> Cow<'_, str> {
+    strip_comment_blocks(body, false)
+}
+
+/// A read limit cannot prove that the rest of a closing line is whitespace.
+fn strip_comment_blocks(body: &str, truncated: bool) -> Cow<'_, str> {
     let mut candidate_start = None;
     let mut copied_through = 0;
     let mut filtered = String::new();
@@ -469,7 +474,7 @@ pub fn strip_model_context_comments(body: &str) -> Cow<'_, str> {
             && let Some(close_start) = line_body.find("-->")
         {
             let after_close = &line_body[close_start + "-->".len()..];
-            if after_close.trim().is_empty() {
+            if (!truncated || line.ends_with('\n')) && after_close.trim().is_empty() {
                 filtered.push_str(&body[copied_through..comment_start]);
                 copied_through = line_end;
             }

@@ -1635,6 +1635,22 @@ fn preserves_line_endings_and_final_newline_state() {
     assert_eq!(strip_model_context_comments(body), "before\r\nafter");
 }
 
+/// Only a newline or true EOF proves a comment is standalone.
+#[test]
+fn bounded_skill_comment_requires_complete_closing_line() {
+    let prefix = "visible\n<!-- note\n-->";
+    for (suffix, extra, expected) in [
+        (" trailing prose", 0, prefix),
+        ("\nmore", 1, "visible\n"),
+        ("", 0, "visible\n"),
+    ] {
+        let skill = read_skill_text_prefix(&format!("{prefix}{suffix}"), prefix.len() + extra)
+            .prepare_for_invocation()
+            .expect("prepare skill");
+        assert_eq!(skill.model_body, expected);
+    }
+}
+
 /// Preparation must retain the complete bounded source including frontmatter
 /// while exposing distinct raw-body and model-facing projections.
 #[test]
