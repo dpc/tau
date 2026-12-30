@@ -136,7 +136,7 @@ impl FsRegistryGeneration {
 
 #[cfg(test)]
 #[derive(Debug)]
-struct ConfigurePauseForTest {
+struct LockPauseForTest {
     reached: path_std_sync::mpsc::Sender<()>,
     resume: path_std_sync::mpsc::Receiver<()>,
 }
@@ -243,8 +243,15 @@ struct DirLockInner {
     changed: Condvar,
     fs_backend: Mutex<Option<FsLockBackend>>,
     backend_gate: Mutex<()>,
+    /// Serialize manual grant publication with ordinary unlock, independently
+    /// of backend reconfiguration. Never held while queued.
+    manual_publication: Mutex<()>,
     #[cfg(test)]
-    configure_pause: Mutex<Option<ConfigurePauseForTest>>,
+    observe_unlock: Mutex<Option<path_std_sync::mpsc::Sender<()>>>,
+    #[cfg(test)]
+    before_retirement: Mutex<Option<LockPauseForTest>>,
+    #[cfg(test)]
+    configure_pause: Mutex<Option<LockPauseForTest>>,
     #[cfg(test)]
     observe_admission: Mutex<Option<path_std_sync::mpsc::Sender<()>>>,
 }
@@ -769,6 +776,19 @@ impl DirLockManager {
             .map(|_| ())
     }
 
+    /// Take both guards in admission order. Both backends drop the pair
+    /// before waiting, then reacquire it before committing a queued grant.
+    fn manual_admission(&self) -> (MutexGuard<'_, ()>, MutexGuard<'_, ()>) {
+        (self.backend_admission_gate(), self.manual_publication())
+    }
+
+    fn manual_publication(&self) -> MutexGuard<'_, ()> {
+        self.inner
+            .manual_publication
+            .lock()
+            .expect("manual publication")
+    }
+
     /// Admit a manual request and capture its first blocker atomically.
     fn acquire_manual_snapshot<F>(
         &self,
@@ -785,7 +805,7 @@ impl DirLockManager {
         if lifecycle.is_some_and(ToolLifecycle::manual_admission_revoked) {
             return Err(ManualLockAcquireError::Cancelled);
         }
-        let admission_guard = self.backend_admission_gate();
+        let admission_guard = self.manual_admission();
         if let Some(backend) = self.fs_backend() {
             return backend.acquire_manual(
                 FsManualAcquireRequest {
@@ -863,7 +883,7 @@ impl DirLockManager {
                 if admission.is_none() {
                     // Like automatic grants, revalidate in gate -> state order.
                     drop(state);
-                    admission = Some(self.backend_admission_gate());
+                    admission = Some(self.manual_admission());
                     state = self.inner.state.lock().expect("dir lock state poisoned");
                     continue;
                 }
@@ -934,6 +954,57 @@ impl DirLockManager {
     /// Release one exact manual lock held by `owner` for `dir`.
     pub(crate) fn unlock_manual(&self, owner: &AgentId, dir: &Path) -> Result<(), String> {
         self.unlock_manual_with_scope(owner, dir, UnlockOwnerScope::CurrentInstance, None)
+    }
+
+    fn unlock_and_retire(
+        &self,
+        tx: &Output,
+        caller: &AgentId,
+        owner: &UnlockOwner,
+        dir: &Path,
+    ) -> Result<(), String> {
+        let expected = tx
+            .dispatch
+            .as_ref()
+            .and_then(|dispatch| dispatch.grants.get(dir))
+            .copied();
+        // The backend may already expose a grant whose receipt is still being
+        // published. Wait for publication, not admission, and exclude a
+        // replacement until the removed grant's receipt is retired.
+        #[cfg(test)]
+        if let Some(observer) = self.inner.observe_unlock.lock().expect("test hook").take() {
+            assert!(matches!(
+                self.inner.manual_publication.try_lock(),
+                Err(path_std_sync::TryLockError::WouldBlock)
+            ));
+            observer.send(()).expect("unlock observer");
+        }
+        let _publication = self.manual_publication();
+        self.unlock_manual_with_scope(&owner.agent_id, dir, owner.scope, expected)?;
+        #[cfg(test)]
+        if let Some(pause) = self
+            .inner
+            .before_retirement
+            .lock()
+            .expect("test hook")
+            .take()
+        {
+            pause.reached.send(()).expect("backend removed");
+            pause
+                .resume
+                .recv_timeout(Duration::from_secs(5))
+                .expect("replacement admission");
+            assert!(matches!(
+                self.inner.manual_publication.try_lock(),
+                Err(path_std_sync::TryLockError::WouldBlock)
+            ));
+        }
+        if &owner.agent_id == caller
+            && let Some(writer) = &tx.grant_writer
+        {
+            writer.released(tx, dir);
+        }
+        Ok(())
     }
 
     fn unlock_manual_with_scope(
@@ -1594,23 +1665,8 @@ fn dispatch_dir_lock_unlock(
         }
     };
 
-    let writer = tx
-        .grant_writer
-        .as_ref()
-        .filter(|_| owner.agent_id == invoke.agent_id);
-    let key = writer.and_then(|writer| writer.key(&request.dir));
-    let expected = tx
-        .dispatch
-        .as_ref()
-        .and_then(|dispatch| dispatch.grants.get(&request.dir))
-        .copied();
-    let unlock_result =
-        manager.unlock_manual_with_scope(&owner.agent_id, &request.dir, owner.scope, expected);
-    match unlock_result {
+    match manager.unlock_and_retire(tx, &invoke.agent_id, &owner, &request.dir) {
         Ok(()) => {
-            if let (Some(writer), Some(key)) = (writer, key) {
-                writer.released(tx, &request.dir, key);
-            }
             send_dir_lock_result(&invoke, tx, &request, Change::Released(request.dir.clone()));
         }
         Err(message) => send_event(

@@ -237,6 +237,10 @@ Other targets cover equivalent foreground and bounded-drain behavior;
 Windows-only changes are compiled for Windows when practical. See
 [`SPEC-tau-ext-shell-process-lifecycle`](specs/SPEC-tau-ext-shell-process-lifecycle.md).
 
+`overlapping_unlock_retires_only_the_publishing_grant` races ordinary unlock
+against immediate and queued receipt publication on both backends. Replay
+should report a lost replacement grant, never the unlocked one.
+
 Directory-lock tests cover manual and automatic lifecycle, ancestry conflicts,
 path-local FIFO fairness, same-owner rules, cancellation, cleanup, force unlock,
 backend parity, lease reaping, reconfiguration, cross-instance identity, adaptive

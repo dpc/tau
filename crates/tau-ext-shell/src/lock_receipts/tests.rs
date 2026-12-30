@@ -40,7 +40,7 @@ fn replay_warns_only_for_an_outstanding_grant_from_a_reset_owner() {
         drain(&rx).as_slice(),
         [Event::ExtensionContextReady(_)]
     ));
-    writer.released(&tx, path, writer.key(path).expect("current grant"));
+    writer.released(&tx, path);
     let [Event::AgentMetadataUnsetRequest(unset)]: [Event; 1] =
         drain(&rx).try_into().expect("exactly one emitted event")
     else {

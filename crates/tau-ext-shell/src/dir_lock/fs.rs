@@ -403,7 +403,7 @@ impl FsLockBackend {
         on_wait: F,
         on_grant: impl FnOnce(),
         policy: LockWaitPolicy,
-        admission_guard: MutexGuard<'_, ()>,
+        admission_guard: (MutexGuard<'_, ()>, MutexGuard<'_, ()>),
     ) -> Result<tau_proto::ObservationId, ManualLockAcquireError>
     where
         F: FnOnce(Option<super::WaitBlocker>),
@@ -546,7 +546,7 @@ impl FsLockBackend {
                     return Err(ManualLockAcquireError::Abandoned(lock));
                 }
                 FsManualOutcome::NeedsAdmission => {
-                    admission_guard = Some(request.manager.backend_admission_gate());
+                    admission_guard = Some(request.manager.manual_admission());
                     continue;
                 }
                 FsManualOutcome::Waiting(blocker) => {

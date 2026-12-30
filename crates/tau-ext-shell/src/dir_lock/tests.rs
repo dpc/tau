@@ -50,6 +50,147 @@ fn blocker_source_bounds_and_escapes_path_headers() {
     assert!(!text.contains('\u{1b}'));
 }
 
+/// An unscoped unlock starts after backend insertion but before receipt
+/// publication. Replay must see only a subsequent, still-held replacement.
+#[test]
+fn overlapping_unlock_retires_only_the_publishing_grant() {
+    use tau_proto::{ExtensionContextReady, HarnessInputMessage};
+
+    use crate::lock_receipts::LockReceipts;
+
+    for filesystem in [false, true] {
+        for queued in [false, true] {
+            let temp = tempfile::tempdir().expect("registry");
+            let manager = if filesystem {
+                filesystem_lock_manager(temp.path())
+            } else {
+                DirLockManager::default()
+            };
+            let dir = path("/project");
+            let owner = UnlockOwner {
+                agent_id: agent_id("owner"),
+                scope: UnlockOwnerScope::CurrentInstance,
+            };
+            let ready = ExtensionContextReady {
+                session_id: "session".parse().expect("session"),
+                agent_id: owner.agent_id.clone(),
+                agent_initialization_id: "init".parse().expect("initialization"),
+            };
+            let instance = "shell".parse().expect("instance");
+            let (out, rx) = path_std_sync::mpsc::channel();
+            let mut tx = Output::channel(out);
+            let mut receipts = LockReceipts::default();
+            let writer = receipts.writer(&instance, &ready.session_id, &owner.agent_id);
+            tx.grant_writer = Some(writer.clone());
+            if queued {
+                manager
+                    .acquire_manual(
+                        "block".into(),
+                        agent_id("other"),
+                        dir.clone(),
+                        || unreachable!(),
+                    )
+                    .expect("blocker");
+            }
+            let (start, wait) = path_std_sync::mpsc::channel();
+            let (observe, unlocking) = path_std_sync::mpsc::channel();
+            let (reached, removed) = path_std_sync::mpsc::channel();
+            let (admitting, resume) = path_std_sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                let release = scope.spawn(|| {
+                    wait.into_iter().next().expect("start unlock");
+                    manager
+                        .unlock_and_retire(&tx, &owner.agent_id, &owner, &dir)
+                        .expect("ordinary unlock");
+                });
+                manager
+                    .acquire_manual_snapshot(
+                        "first".into(),
+                        owner.agent_id.clone(),
+                        dir.clone(),
+                        |_| {
+                            manager
+                                .unlock_and_retire(
+                                    &tx,
+                                    &owner.agent_id,
+                                    &UnlockOwner {
+                                        agent_id: agent_id("other"),
+                                        scope: UnlockOwnerScope::CurrentInstance,
+                                    },
+                                    &dir,
+                                )
+                                .expect("release blocker")
+                        },
+                        || {
+                            *manager.inner.observe_unlock.lock().expect("observer") = Some(observe);
+                            *manager.inner.before_retirement.lock().expect("pause") =
+                                Some(LockPauseForTest { reached, resume });
+                            start.send(()).expect("signal unlock");
+                            unlocking
+                                .recv_timeout(Duration::from_secs(5))
+                                .expect("overlapping unlock");
+                            writer.acquired(&tx, &dir);
+                        },
+                        (LockWaitPolicy::default(), None),
+                    )
+                    .expect("first grant");
+                removed
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("backend removed");
+                *manager.inner.observe_admission.lock().expect("observer") = Some(admitting);
+                manager
+                    .acquire_manual_snapshot(
+                        "replacement".into(),
+                        owner.agent_id.clone(),
+                        dir.clone(),
+                        |_| unreachable!(),
+                        || writer.acquired(&tx, &dir),
+                        (LockWaitPolicy::default(), None),
+                    )
+                    .expect("replacement");
+                release.join().expect("join unlock");
+            });
+            let next = || match rx.try_recv().expect("outbound frame") {
+                HarnessInputMessage::Emit(emit) => *emit.event,
+                _ => panic!("expected event"),
+            };
+            let Event::AgentMetadataSetRequest(first) = next() else {
+                panic!("missing receipt")
+            };
+            let Event::AgentMetadataUnsetRequest(unset) = next() else {
+                panic!("missing retirement")
+            };
+            let Event::AgentMetadataSetRequest(second) = next() else {
+                panic!("missing replacement")
+            };
+            assert_eq!(first.key, unset.key);
+            let mut replay = LockReceipts::default();
+            replay.restore(&instance, &first);
+            replay.unset(&unset);
+            replay
+                .ready(&tx, &instance, ready.clone())
+                .expect("resume after unlock");
+            assert!(matches!(next(), Event::ExtensionContextReady(_)));
+
+            replay.restore(&instance, &second);
+            replay
+                .ready(&tx, &instance, ready)
+                .expect("resume with replacement");
+            let Event::ExtPassiveContextAppendRequest(loss) = next() else {
+                panic!("missing loss")
+            };
+            assert!(
+                second.key.as_str().ends_with(
+                    loss.operation_id
+                        .strip_prefix("lock-loss:")
+                        .expect("loss operation")
+                )
+            );
+            assert!(rx.try_iter().next().is_none());
+        }
+    }
+}
+
 /// Admission captures the actual ancestor/descendant blocker before a callback
 /// can release it; both backends preserve cancellation and holder identity.
 #[test]
@@ -2448,7 +2589,7 @@ fn queued_grant_serializes_with_backend_reconfigure(from_filesystem: bool, manua
     let (reached, reached_rx) = path_std_sync::mpsc::channel();
     let (resume_tx, resume) = path_std_sync::mpsc::channel();
     *manager.inner.configure_pause.lock().expect("test hook") =
-        Some(ConfigurePauseForTest { reached, resume });
+        Some(LockPauseForTest { reached, resume });
     let configure = std::thread::spawn({
         let manager = manager.clone();
         move || manager.configure(&config)

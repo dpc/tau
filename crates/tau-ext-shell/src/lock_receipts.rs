@@ -84,8 +84,6 @@ impl GrantWriter {
         let key =
             AgentMetadataKey::new(format!("{}{}", self.prefix, tau_shell_interaction::nonce()));
         let mut grants = self.grants.0.lock().expect("owner grants");
-        // Only a confirmed unlock retires a recorded grant. Another worker
-        // may publish its acquisition after this worker has released the path.
         grants.insert(path.to_owned(), key.clone());
         emit(
             tx,
@@ -99,23 +97,12 @@ impl GrantWriter {
         );
     }
 
-    /// Snapshot before unlock so a late retirement cannot erase a new grant.
-    pub(crate) fn key(&self, path: &Path) -> Option<AgentMetadataKey> {
-        self.grants
-            .0
-            .lock()
-            .expect("owner grants")
-            .get(path)
-            .cloned()
-    }
-
-    /// Retire only the grant observed before a successful ordinary release.
-    pub(crate) fn released(&self, tx: &Output, path: &Path, key: AgentMetadataKey) {
+    /// Retire the removed grant while publication still excludes replacement.
+    pub(crate) fn released(&self, tx: &Output, path: &Path) {
         let mut grants = self.grants.0.lock().expect("owner grants");
-        if grants.get(path) == Some(&key) {
-            grants.remove(path);
+        if let Some(key) = grants.remove(path) {
+            retire(tx, self.agent.clone(), key);
         }
-        retire(tx, self.agent.clone(), key);
     }
 }
 
