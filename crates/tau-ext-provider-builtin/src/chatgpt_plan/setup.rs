@@ -471,15 +471,16 @@ fn authenticate(
         AsyncListener::from_std(listener)?
     };
     let callback = runtime.block_on(receive_callback(&listener, authorization))?;
-    let restart = callback.restart(listener.local_addr()?.port(), &host, crate::now_ms())?;
+    let retry = callback.retry_registration();
     let credential = match runtime.block_on(client.exchange(callback)) {
         Ok(credential) => credential,
         Err(tau_provider_chatgpt::Error::InvalidGrant) => {
+            let (authorization, url) =
+                retry.start(listener.local_addr()?.port(), &host, crate::now_ms())?;
             eprintln!(
-                "The authorization code expired or was rejected. The issued registration is retained for one fresh sign-in:\n{}",
-                restart.1
+                "The authorization code expired or was rejected. The issued registration is retained for one fresh sign-in:\n{url}"
             );
-            let callback = runtime.block_on(receive_callback(&listener, restart.0))?;
+            let callback = runtime.block_on(receive_callback(&listener, authorization))?;
             runtime.block_on(client.exchange(callback))?
         }
         Err(error) => return Err(error.into()),

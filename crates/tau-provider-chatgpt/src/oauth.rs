@@ -54,14 +54,14 @@ impl Client {
                 ("resource", RESOURCE),
             ])
             .await?;
+        let received_at_ms = now_ms()?;
         let keys = self.keys().await?;
-        let now_ms = now_ms()?;
         let identity = identity::verify(
             tokens.id_token.as_deref().ok_or(Error::InvalidIdentity)?,
             &keys,
             &callback.client_id,
             Some(&callback.authorization.nonce),
-            now_ms,
+            now_ms()?,
         )?;
         if callback
             .authorization
@@ -75,13 +75,14 @@ impl Client {
             callback.client_id,
             identity,
             tokens,
-            now_ms,
+            received_at_ms,
         ))
     }
 
     /// Exchange once under the caller's exclusive renewable-session claim.
     /// A network failure may consume the old token and must not be retried.
     pub async fn refresh(&self, current: &Credential) -> Result<Credential, Error> {
+        let refresh_token = current.refresh_token()?;
         if current.refresh_deferred(now_ms()?) {
             return Err(Error::RefreshDeferred);
         }
@@ -89,10 +90,11 @@ impl Client {
             .token(&[
                 ("grant_type", "refresh_token"),
                 ("client_id", current.client_id()),
-                ("refresh_token", current.refresh_token()?),
+                ("refresh_token", refresh_token),
                 ("resource", RESOURCE),
             ])
             .await?;
+        let received_at_ms = now_ms()?;
         if tokens.refresh_token.is_none() {
             return Err(Error::InvalidResponse);
         }
@@ -109,7 +111,7 @@ impl Client {
             }
         }
         let mut refreshed = current.clone();
-        refreshed.replace(tokens, now_ms()?);
+        refreshed.replace(tokens, received_at_ms);
         Ok(refreshed)
     }
 
@@ -191,8 +193,7 @@ impl Client {
     }
 }
 
-/// Timestamp token receipt rather than request start so a slow exchange does
-/// not make a freshly issued identity look future-dated.
+/// Read the current wall clock for bearer lifetime and identity verification.
 fn now_ms() -> Result<u64, Error> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

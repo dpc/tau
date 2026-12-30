@@ -19,6 +19,17 @@ use tokio::runtime::Builder;
 mod tests;
 
 const DEFERRED: &str = "ChatGPT access token cannot be renewed yet; retry later";
+const SIGN_IN_AGAIN: &str = "ChatGPT access token expired and cannot be renewed; sign in again";
+
+/// Distinguish a temporarily deferred renewal from an expired nonrenewable
+/// grant.
+fn refresh_status(error: tau_provider_chatgpt::Error) -> &'static str {
+    match error {
+        tau_provider_chatgpt::Error::RefreshDeferred => DEFERRED,
+        tau_provider_chatgpt::Error::InvalidGrant => SIGN_IN_AGAIN,
+        _ => "ChatGPT access token is unusable; sign in again",
+    }
+}
 
 /// One-shot Secret result or a wakeup for a canceled read.
 pub(crate) type Sender = mpsc::Sender<Option<ExtensionDataResultPayload>>;
@@ -115,7 +126,7 @@ impl Session {
             .map_err(|_| "ChatGPT plan permission is disabled; sign in with plan usage enabled")?;
         if !current
             .needs_refresh(crate::now_ms())
-            .map_err(|_| DEFERRED)?
+            .map_err(refresh_status)?
         {
             return Ok(current);
         }
@@ -171,7 +182,7 @@ impl Session {
             .map_err(|_| "ChatGPT plan permission is disabled")?;
         if authoritative
             .needs_refresh(crate::now_ms())
-            .map_err(|_| DEFERRED)?
+            .map_err(refresh_status)?
         {
             return Err("ChatGPT renewed access token expires too soon for inference");
         }

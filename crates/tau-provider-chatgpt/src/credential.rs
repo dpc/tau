@@ -48,7 +48,7 @@ impl Credential {
         client_id: String,
         identity: Identity,
         tokens: TokenResponse,
-        now_ms: u64,
+        received_at_ms: u64,
     ) -> Self {
         let mut credential = Self {
             version: 0,
@@ -62,12 +62,12 @@ impl Credential {
             expires_at_ms: 0,
             earliest_refresh_at_ms: None,
         };
-        credential.replace(tokens, now_ms);
+        credential.replace(tokens, received_at_ms);
         credential
     }
 
     /// Install a fully checked rotation without changing registration identity.
-    pub(crate) fn replace(&mut self, tokens: TokenResponse, now_ms: u64) {
+    pub(crate) fn replace(&mut self, tokens: TokenResponse, received_at_ms: u64) {
         self.scopes = tokens
             .scope
             .split_ascii_whitespace()
@@ -79,7 +79,7 @@ impl Credential {
             self.id_token = tokens.id_token;
         }
         self.earliest_refresh_at_ms = tokens.earliest_refresh_at_ms;
-        self.expires_at_ms = now_ms.saturating_add(tokens.expires_in.saturating_mul(1000));
+        self.expires_at_ms = received_at_ms.saturating_add(tokens.expires_in.saturating_mul(1000));
     }
 
     /// Parse a protected record without granting authority to malformed state.
@@ -149,8 +149,16 @@ impl Credential {
     }
 
     /// Keep using an unexpired bearer inside the normal 30-second renewal
-    /// window if the issuer does not yet allow an exchange.
+    /// window if the grant is nonrenewable or the issuer does not yet allow
+    /// an exchange. An expired nonrenewable grant requires sign-in.
     pub fn needs_refresh(&self, now_ms: u64) -> Result<bool, Error> {
+        if self.refresh_token.is_none() {
+            return if now_ms < self.expires_at_ms {
+                Ok(false)
+            } else {
+                Err(Error::InvalidGrant)
+            };
+        }
         if self.refresh_deferred(now_ms) {
             return if now_ms < self.expires_at_ms {
                 Ok(false)

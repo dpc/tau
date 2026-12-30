@@ -30,6 +30,8 @@ pub struct Authorization {
     client_id: Option<String>,
     /// Validated subject required on a returning sign-in.
     pub(crate) subject: Option<String>,
+    /// Whether this attempt explicitly requests the consent prompt.
+    request_consent: bool,
     /// Authorization deadline in Unix milliseconds.
     expires_at_ms: u64,
 }
@@ -92,6 +94,7 @@ impl Authorization {
             redirect_uri: format!("http://127.0.0.1:{port}/auth/callback"),
             client_id: client.map(str::to_owned),
             subject: subject.map(str::to_owned),
+            request_consent,
             expires_at_ms: now_ms.saturating_add(10 * 60 * 1000),
         };
         let mut url = Url::parse(&format!("{ISSUER}/api/accounts/authorize"))
@@ -177,11 +180,31 @@ impl Authorization {
 }
 
 impl Callback {
-    /// Prepare a fresh browser transaction for an invalid code grant without
-    /// registering a second client or treating an unverified subject as saved.
-    /// The caller must use it only after abandoning this callback's code.
-    pub fn restart(
-        &self,
+    /// Retain registration and consent intent before consuming the callback.
+    pub fn retry_registration(&self) -> RetryRegistration {
+        RetryRegistration {
+            client_id: self.client_id.clone(),
+            subject: self.authorization.subject.clone(),
+            request_consent: self.authorization.request_consent,
+        }
+    }
+}
+
+/// Details for one fresh browser attempt after an invalid code grant.
+pub struct RetryRegistration {
+    /// Issued client, including when the first attempt used dynamic
+    /// registration.
+    client_id: String,
+    /// Saved subject, if already verified by an earlier sign-in.
+    subject: Option<String>,
+    /// Original consent prompt choice.
+    request_consent: bool,
+}
+
+impl RetryRegistration {
+    /// Start the retry's own callback window after abandoning the first code.
+    pub fn start(
+        self,
         port: u16,
         host_id: &str,
         now_ms: u64,
@@ -190,8 +213,8 @@ impl Callback {
             port,
             host_id,
             Some(&self.client_id),
-            self.authorization.subject.as_deref(),
-            false,
+            self.subject.as_deref(),
+            self.request_consent,
             now_ms,
         )
     }

@@ -63,11 +63,15 @@ fn code_exchange_and_refresh_use_issued_client_and_granted_scopes() {
     let issuer = format!("http://{}", listener.local_addr().expect("address"));
     let expected_redirect = params["redirect_uri"].clone();
     let peer = std::thread::spawn(move || {
-        for index in 0..3 {
+        let mut key_requests_at = Vec::new();
+        for index in 0..4 {
             let (mut socket, _) = listener.accept().expect("request");
             let (line, body) = request(&mut socket);
-            let response = if index == 1 {
+            let response = if index % 2 == 1 {
                 assert!(line.starts_with("GET /.well-known/jwks.json "));
+                key_requests_at.push(now_ms().expect("key request timestamp"));
+                // Make receipt of the keys observably later than token receipt.
+                std::thread::sleep(Duration::from_millis(20));
                 keys.clone()
             } else {
                 assert!(line.starts_with("POST /api/accounts/oauth/token "));
@@ -94,15 +98,15 @@ fn code_exchange_and_refresh_use_issued_client_and_granted_scopes() {
                     "token_type":"Bearer", "expires_in":3600,
                     "scope":if index == 0 {"openid email"} else {crate::PLAN_SCOPE}
                 });
-                if index == 0 {
-                    reply["id_token"] = token.clone().into();
-                } else {
+                reply["id_token"] = token.clone().into();
+                if index == 2 {
                     reply["earliest_refresh_at"] = ((now / 1000 + 3590) as f64 + 0.0625).into();
                 }
                 reply.to_string()
             };
             write!(socket, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response}", response.len()).expect("response");
         }
+        key_requests_at
     });
     let network = tau_provider::OutboundNetworkPolicy::from_environment(Default::default(), None);
     let client = Client::at_issuer(&network, &issuer).expect("client");
@@ -121,7 +125,15 @@ fn code_exchange_and_refresh_use_issued_client_and_granted_scopes() {
     assert_eq!(rotated.refresh_token(), Ok("second-refresh"));
     assert_eq!(rotated.subject(), credential.subject());
     assert_eq!(rotated.client_id(), "oaiapp_test");
-    peer.join().expect("peer");
+    let key_requests_at = peer.join().expect("peer");
+    for (credential, key_request_at) in [&credential, &rotated].into_iter().zip(key_requests_at) {
+        let record = serde_json::to_value(credential).expect("record");
+        let expires_at = record["expires_at_ms"].as_u64().expect("bearer expiry");
+        assert!(
+            expires_at <= key_request_at + 3_600_000,
+            "JWKS latency must not extend the bearer lifetime"
+        );
+    }
     let start = (now / 1000 + 3590) * 1000 + 63;
     let saved = Credential::decode(&rotated.encode().expect("encode")).expect("decode");
     assert_eq!(saved.needs_refresh(start - 1), Ok(false));

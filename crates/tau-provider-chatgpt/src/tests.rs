@@ -234,7 +234,11 @@ fn rejected_initial_code_retains_registration_but_replaces_transaction() {
     ))
     .expect("callback");
     let callback = first.callback(&callback, now).expect("issued registration");
-    let (retry, retry_url) = callback.restart(12346, "host", now).expect("restart");
+    let retry = callback.retry_registration();
+    drop(callback);
+    // A slow failing exchange must not spend any of the retry window.
+    let offered_at = now + 25_000;
+    let (retry, retry_url) = retry.start(12346, "host", offered_at).expect("restart");
     let retry_pairs = retry_url
         .query_pairs()
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -251,11 +255,49 @@ fn rejected_initial_code_retains_registration_but_replaces_transaction() {
     .expect("fresh callback");
     assert_eq!(
         retry
-            .callback(&callback, now)
+            .callback(&callback, offered_at + 599_999)
             .expect("returning issued client")
             .client_id,
         "oaiapp_test"
     );
+}
+
+#[test]
+fn rejected_returning_code_retains_consent_choice_and_subject() {
+    for request_consent in [false, true] {
+        let (first, url) = Authorization::new(
+            12345,
+            "host",
+            Some(("oaiapp_test", "saved-subject")),
+            request_consent,
+            0,
+        )
+        .expect("authorize");
+        let mut callback =
+            url::Url::parse("http://127.0.0.1:12345/auth/callback").expect("callback URL");
+        let (_, state) = url
+            .query_pairs()
+            .find(|(name, _)| name == "state")
+            .expect("state");
+        callback
+            .query_pairs_mut()
+            .append_pair("state", &state)
+            .append_pair("code", "abandoned");
+        let callback = first.callback(&callback, 1).expect("saved registration");
+        let (retry, url) = callback
+            .retry_registration()
+            .start(12345, "host", 2)
+            .expect("restart");
+        let pairs = url
+            .query_pairs()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            pairs.get("prompt").map(|s| s.as_ref()),
+            request_consent.then_some("consent")
+        );
+        assert_eq!(pairs["client_id"], "oaiapp_test");
+        assert_eq!(retry.subject.as_deref(), Some("saved-subject"));
+    }
 }
 
 /// Returning login cannot replace its workspace registration through callback
@@ -378,4 +420,30 @@ fn issuer_refresh_window_is_bound_to_one_generation() {
             .get("earliest_refresh_at_ms")
             .is_none()
     );
+}
+
+#[test]
+fn nonrenewable_plan_bearer_remains_usable_until_its_exact_expiry() {
+    let tokens = TokenResponse::parse(
+        &serde_json::to_vec(&json!({
+            "access_token":"access", "token_type":"Bearer", "expires_in":60,
+            "scope":PLAN_SCOPE, "earliest_refresh_at":120,
+        }))
+        .expect("JSON"),
+    )
+    .expect("plan grant without offline access");
+    let now = now_ms();
+    let identity = crate::identity::verify(
+        &signed(&claims(now)),
+        &keys(),
+        "oaiapp_test",
+        Some("nonce"),
+        now,
+    )
+    .expect("identity");
+    let credential = Credential::from_login("oaiapp_test".into(), identity, tokens, 0);
+    assert_eq!(credential.access_token(), Ok("access"));
+    assert_eq!(credential.needs_refresh(30_000), Ok(false));
+    assert_eq!(credential.needs_refresh(59_999), Ok(false));
+    assert_eq!(credential.needs_refresh(60_000), Err(Error::InvalidGrant));
 }

@@ -580,15 +580,22 @@ fn timed_out_publication_fences_claimants_through_reply_or_shutdown() {
 }
 
 #[test]
-fn deferred_refresh_neither_exchanges_nor_suppresses_the_generation() {
+fn deferred_and_nonrenewable_grants_neither_exchange_nor_suppress_the_generation() {
     let mut runtime = test_runtime(SharedTraceWriter::default());
     let root = tempfile::tempdir().expect("root");
-    for expired in [true, false] {
+    for (renewable, expired) in [(true, true), (true, false), (false, true), (false, false)] {
         let reader = session(&runtime, root.path());
         let expiry = if expired { 0 } else { crate::now_ms() + 25_000 };
         let mut record =
             serde_json::to_value(credential("selected", "current", expiry)).expect("record");
-        record["earliest_refresh_at_ms"] = (crate::now_ms() + 60_000).into();
+        // Exercise the unexpired nonrenewable grant without a refresh bound:
+        // only the absence of a refresh token should stop early renewal.
+        if renewable || expired {
+            record["earliest_refresh_at_ms"] = (crate::now_ms() + 60_000).into();
+        }
+        if !renewable {
+            record["refresh_token"] = serde_json::Value::Null;
+        }
         let worker = std::thread::spawn(move || {
             reader.credential_with_exchange(
                 &credential("selected", "old", 0),
@@ -606,7 +613,10 @@ fn deferred_refresh_neither_exchanges_nor_suppresses_the_generation() {
         );
         let result = worker.join().expect("worker");
         if expired {
-            assert_eq!(result.expect_err("expired"), DEFERRED);
+            assert_eq!(
+                result.expect_err("expired"),
+                if renewable { DEFERRED } else { SIGN_IN_AGAIN }
+            );
         } else {
             assert_eq!(result.expect("still usable").access_token(), Ok("current"));
         }
