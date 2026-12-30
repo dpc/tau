@@ -39,7 +39,7 @@ pub(super) fn queue(h: &mut Harness, id: &tau_proto::AgentId, text: &str) {
 }
 
 /// An empty immediate submission is an activation command, not prompt content.
-fn flush(h: &mut Harness, id: &tau_proto::AgentId) {
+pub(super) fn flush(h: &mut Harness, id: &tau_proto::AgentId) {
     submit_with_delivery(
         h,
         id,

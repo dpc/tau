@@ -264,6 +264,24 @@ fn min_foreground_deadline_backgrounds_once_when_due() {
     assert!(machine.is_backgrounded(&"slow".into()));
 }
 
+#[test]
+fn unrepresentable_minimum_runs_foreground_until_completion() {
+    let mut machine = ToolTurnMachine::default();
+    let owner = cid("foreground");
+    machine.push(
+        owner.clone(),
+        call("slow"),
+        BackgroundSupport::MinForegroundSeconds(u64::MAX),
+    );
+    let (pending, action) = machine.pop_dispatchable(Instant::now()).expect("dispatch");
+    assert_eq!(action, ForegroundAction::None);
+    assert!(machine.any_in_flight_for(&owner));
+    assert!(machine.provisional_round_for(&owner).is_none());
+    assert!(machine.next_background_deadline().is_none());
+    assert!(machine.mark_complete(&pending.invocation.id));
+    assert!(machine.is_empty());
+}
+
 /// Time spent queued buys no minimum or fallback time. Staggered dispatches
 /// retain separate anchors, and a completed long-minimum sibling no longer
 /// delays the remaining short-minimum call.

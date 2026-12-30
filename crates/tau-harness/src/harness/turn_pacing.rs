@@ -101,7 +101,7 @@ impl Harness {
         for cid in due {
             // A continuation can already own a wake. Fold through its normal
             // publication path while checkpoint selection is still held,
-            // including passive arrivals.
+            // including passive arrivals but not separate submission owners.
             if self.has_deferred_prompt_dispatch_for(&cid)
                 && self
                     .agent_runtime
@@ -115,7 +115,7 @@ impl Harness {
                         ) && !agent.dispatch.pending_prompts.is_empty()
                     })
             {
-                self.fold_pending_prompts_as_steered(&cid);
+                self.fold_tool_continuation_input(&cid);
             }
             if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                 agent.dispatch.turn_not_before = None;

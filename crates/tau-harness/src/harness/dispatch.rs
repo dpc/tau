@@ -686,7 +686,7 @@ impl Harness {
 
     /// The mixed cohort ends before the next independently owned submission.
     /// Re-evaluate after recall or skill preprocessing changes the queue.
-    pub(super) fn ordinary_queued_suffix_len(&self, cid: &AgentId) -> usize {
+    pub(super) fn queued_steer_len(&self, cid: &AgentId, tool_continuation: bool) -> usize {
         self.agent_runtime
             .agent_registry
             .agents
@@ -697,7 +697,13 @@ impl Harness {
                     .dispatch
                     .pending_prompts
                     .iter()
-                    .take_while(|p| !Self::has_separate_submission_owner(p))
+                    .take_while(|p| {
+                        // InitialPromptSubmission installs next_prompt even for
+                        // a steer. Only a tool continuation has no submission
+                        // owner of its own that this would overwrite.
+                        (tool_continuation && p.initial_prompt_correlation.is_some())
+                            || !Self::has_separate_submission_owner(p)
+                    })
                     .count()
             })
     }

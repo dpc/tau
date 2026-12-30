@@ -791,15 +791,12 @@ impl Harness {
         }
 
         let remaining: std::collections::HashSet<ToolCallId> =
-            remaining_calls.iter().cloned().collect();
+            remaining_calls.into_iter().collect();
         let cancelled = self
             .tool_routing
             .tool_runtime
             .tool_turn
-            .cancel_queued_for(cid, &remaining);
-        if cancelled.len() != remaining_calls.len() {
-            return;
-        }
+            .preempt_queued_round(cid, &remaining);
         for (call_id, tool_name, tool_type) in cancelled {
             self.tool_routing
                 .tool_runtime

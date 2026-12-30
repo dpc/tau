@@ -819,6 +819,70 @@ fn submit_correlated_ui(
     .expect("queue correlated UI prompt");
 }
 
+#[test]
+fn turn_floor_preserves_correlated_submission_across_tool_continuations() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let schema = serde_json::json!({"type": "integer"});
+    let role = h.role_name_for_agent_id(&cid);
+    h.config.available_roles.get_mut(&role).expect("role").tools = Some(Vec::new());
+    h.config
+        .accepted_harness_settings
+        .agent_timing
+        .min_turn_time = Duration::from_secs(1);
+    submit_ui(&mut h, &id, "first");
+    for index in 0..2 {
+        let prompt = read_nth_prompt_created(&h, index);
+        let route = h.provider_runtime.model_routes[&prompt.model].clone();
+        h.process_provider_response_finished_report(
+            &route,
+            provider_tool_response(
+                &prompt,
+                &format!("fast-{index}"),
+                "unregistered_delivery_tool",
+                CborValue::Map(Vec::new()),
+            ),
+            None,
+        );
+        let deadline = h.next_turn_floor().expect("tool response floor");
+        if index == 0 {
+            submit_correlated_ui(&mut h, &id, Duration::ZERO, &schema);
+            submit_ui(&mut h, &id, "trailing-input");
+        }
+        drive_turn_floor(&mut h, deadline);
+        let continuation = read_nth_prompt_created(&h, index + 1);
+        assert!(continuation.response_schema.is_none());
+        let pending = &h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_prompts;
+        assert_eq!(
+            pending.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+            ["correlated", "trailing-input"]
+        );
+    }
+    h.config
+        .accepted_harness_settings
+        .agent_timing
+        .min_turn_time = Duration::ZERO;
+    let last = read_nth_prompt_created(&h, 2);
+    h.handle_provider_response_finished(provider_text_response(
+        &last.agent_prompt_id,
+        id,
+        "visible answer",
+    ))
+    .expect("finish");
+    let next = read_nth_prompt_created(&h, 3);
+    assert_eq!(next.ctx_id.as_deref(), Some("selected-ui-context"));
+    assert_eq!(next.response_schema, Some(Box::new(schema)));
+    let context = serde_json::to_string(&next.context).expect("context");
+    assert!(
+        context.find("correlated").expect("submission")
+            < context.find("trailing-input").expect("suffix")
+    );
+}
+
 /// A later ready input pulls both kinds of predecessor without changing
 /// whether they can own a provider request.
 #[test]

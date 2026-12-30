@@ -50,6 +50,9 @@ impl Harness {
         let mut observations = Vec::new();
         for prompt in &mut agent.dispatch.pending_prompts {
             prompt.source = match prompt.source {
+                // Advice rides an independently authorized turn, even on manual
+                // flush.
+                PendingPromptSource::TurnAdvisory => continue,
                 PendingPromptSource::PassiveBackgroundCompletion => {
                     PendingPromptSource::ActivatingBackgroundCompletion
                 }

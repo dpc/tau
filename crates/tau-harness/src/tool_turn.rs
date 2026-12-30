@@ -241,6 +241,17 @@ struct ForegroundTiming {
     fallback_at: Instant,
 }
 
+impl ForegroundTiming {
+    /// A minimum beyond the clock range leaves the call foreground-only.
+    fn from_minimum(now: Instant, seconds: u64) -> Option<Self> {
+        Some(Self {
+            dispatched_at: now,
+            eligible_at: now.checked_add(path_std_time::Duration::from_secs(seconds))?,
+            fallback_at: now.checked_add(path_std_time::Duration::from_secs(seconds.max(15)))?,
+        })
+    }
+}
+
 impl ToolTurnMachine {
     /// Enqueue one tool invocation at the back of the turn queue.
     #[cfg(test)]
@@ -550,6 +561,25 @@ impl ToolTurnMachine {
         })
     }
 
+    /// Message preemption is all-or-nothing. A malformed sibling can still
+    /// own a pending error publication without ever entering the queue.
+    pub(crate) fn preempt_queued_round(
+        &mut self,
+        conversation_id: &AgentId,
+        remaining: &HashSet<ToolCallId>,
+    ) -> Vec<(ToolCallId, ToolName, ToolType)> {
+        let queued: HashSet<_> = self
+            .pending_tool_invocations
+            .iter()
+            .filter(|pending| &pending.conversation_id == conversation_id)
+            .map(|pending| &pending.invocation.id)
+            .collect();
+        if !remaining.iter().all(|id| queued.contains(id)) {
+            return Vec::new();
+        }
+        self.cancel_queued_for(conversation_id, remaining)
+    }
+
     /// Remove all queued invocations for `conversation_id` whose call id is in
     /// `remaining`.
     pub(crate) fn cancel_queued_for(
@@ -647,11 +677,7 @@ impl ToolTurnMachine {
                 },
             ),
             BackgroundSupport::MinForegroundSeconds(seconds) => (
-                Some(ForegroundTiming {
-                    dispatched_at: now,
-                    eligible_at: now + path_std_time::Duration::from_secs(seconds),
-                    fallback_at: now + path_std_time::Duration::from_secs(seconds.max(15)),
-                }),
+                ForegroundTiming::from_minimum(now, seconds),
                 ForegroundAction::None,
             ),
             BackgroundSupport::Never => (None, ForegroundAction::None),

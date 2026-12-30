@@ -25,18 +25,21 @@ pub(super) enum PromptFoldDisposition {
 /// Which queued entries a fold may claim.
 #[derive(Clone, Copy)]
 enum PromptFoldScope {
-    /// The existing whole-queue policy for a native continuation or fresh
-    /// input.
+    /// The existing whole-queue policy for unrestricted folds.
     All,
     /// Following entries up to the next independently owned submission.
     OrdinarySuffix,
+    /// Native tool continuations can also take a correlated bootstrap.
+    ToolContinuation,
 }
 
 impl PromptFoldScope {
     fn limit(self, harness: &Harness, cid: &AgentId) -> usize {
         match self {
             Self::All => usize::MAX,
-            Self::OrdinarySuffix => harness.ordinary_queued_suffix_len(cid),
+            Self::OrdinarySuffix | Self::ToolContinuation => {
+                harness.queued_steer_len(cid, matches!(self, Self::ToolContinuation))
+            }
         }
     }
 }
@@ -1628,7 +1631,7 @@ impl Harness {
                     return;
                 }
             }
-            self.fold_pending_prompts_as_steered(cid);
+            self.fold_tool_continuation_input(cid);
             // If folding the steered prompts parked any of them in
             // interception (e.g. an extension intercepting
             // `agent.prompt_steered`), defer the agent dispatch
@@ -1890,12 +1893,9 @@ impl Harness {
     /// caller) picks them up alongside the tool results without any
     /// extra wiring on the prompt-assembly side.
     ///
-    /// Called from `maybe_complete_agent_turn` only — fresh prompts
-    /// arriving on an idle conversation go through
-    /// `dispatch_prompt_for_agent`, which already publishes its
-    /// own `AgentPromptSubmitted`. Folding here exists specifically to
-    /// give queued prompts a chance to ride the next per-round prompt
-    /// rather than waiting for the whole turn to terminate.
+    /// Use this only when the caller may claim the whole queue. Native
+    /// tool continuations use `fold_tool_continuation_input` instead to
+    /// leave independent response owners queued.
     pub(super) fn fold_pending_prompts_as_steered(&mut self, cid: &AgentId) {
         self.fold_pending_prompts_as_steered_with_completion(cid, None);
     }
@@ -1906,6 +1906,11 @@ impl Harness {
         completion: Option<AgentPublishCompletion>,
     ) -> PromptFoldDisposition {
         self.fold_pending_prompts_with_scope(cid, completion, PromptFoldScope::All)
+    }
+
+    /// Fold input whose steering completion preserves any response owner.
+    pub(super) fn fold_tool_continuation_input(&mut self, cid: &AgentId) {
+        self.fold_pending_prompts_with_scope(cid, None, PromptFoldScope::ToolContinuation);
     }
 
     /// Fold the eligible suffix only after the selected queued input commits.

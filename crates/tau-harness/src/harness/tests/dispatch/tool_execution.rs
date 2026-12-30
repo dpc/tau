@@ -69,12 +69,120 @@ fn finish_patch(h: &mut Harness) {
     assert_eq!(tool_result_count(h, "patch"), 1);
 }
 
+/// A malformed sibling awaiting canonical admission is still a member of
+/// the round, but cannot be cancelled by removing queued invocations.
+#[test]
+fn message_preemption_preserves_queued_call_until_sibling_error_commits() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    connect_ready_configured_extension(
+        &mut h,
+        "patch-owner",
+        "patch-owner",
+        tau_proto::ClientKind::Tool,
+    );
+    let owner = crate::test_connection_id("patch-owner");
+    h.tool_routing
+        .registry
+        .register(&owner, instant_background_test_tool_spec("slow_work"));
+    h.tool_routing.registry.register(
+        &owner,
+        scheduled_test_tool_spec("apply_test_patch", tau_proto::BackgroundSupport::Never),
+    );
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("work".into()))
+        .expect("dispatch");
+    let prompt = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_tool_response(
+        &prompt,
+        "slow",
+        "slow_work",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("background call");
+    assert!(
+        h.tool_routing
+            .tool_runtime
+            .tool_turn
+            .is_backgrounded(&"slow".into())
+    );
+    let next = read_nth_prompt_created(&h, 1);
+    connect_test_tool(&mut h, "error-interceptor");
+    h.handle_extension_event(
+        "error-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::PROVIDER_TOOL_ERROR,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("park malformed call");
+    let mut response = provider_tool_response(
+        &next,
+        "patch",
+        "apply_test_patch",
+        CborValue::Map(Vec::new()),
+    );
+    response.output_items.extend_from_within(..);
+    assert!(
+        h.tool_routing
+            .registry
+            .unregister(&owner, "apply_test_patch")
+    );
+    let spec = scheduled_test_tool_spec("apply_test_patch", tau_proto::BackgroundSupport::Never);
+    h.extensions
+        .activation_staging
+        .entry(owner.clone())
+        .or_default()
+        .tool_registrations
+        .push(tau_proto::ToolRegistrationDeclared {
+            tool: spec.clone(),
+            tool_group: None,
+            prompt_fragment: None,
+        });
+    h.handle_provider_response_finished(response)
+        .expect("mixed round");
+    assert!(
+        matches!(h.runtime_io.publication.pending_intercept.as_ref().map(|p| &p.event),
+        Some(Event::ProviderToolError(e)) if e.message.contains("duplicate"))
+    );
+    assert_eq!(h.tool_routing.tool_runtime.tool_turn.pending_len(), 1);
+    h.preempt_queued_tool_calls_for_message_received(&cid);
+    h.handle_extension_event(
+        "error-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("commit sibling error");
+    h.extensions.activation_staging.remove(&owner);
+    h.tool_routing.registry.register(&owner, spec);
+    h.drain_pending_tool_invocations()
+        .expect("release queued call");
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::ToolStarted(t) if t.call_id.as_str() == "patch")
+        ),
+        1
+    );
+    finish_patch(&mut h);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        3
+    );
+}
+
 #[test]
 fn repetitive_tool_advisory_does_not_wake_sibling_wait() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     let cid = start_patch_round(&mut h, true, true);
     finish_patch(&mut h);
+    assert!(h.input_wait_pending_for(&cid));
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    super::queued_user_prompt::flush(&mut h, &id);
     assert!(h.input_wait_pending_for(&cid));
     assert_eq!(tool_result_count(&h, "sibling"), 0);
     let timeout = h.next_input_wait_deadline().expect("wait deadline");
