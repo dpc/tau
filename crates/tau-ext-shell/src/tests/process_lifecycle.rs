@@ -2,12 +2,8 @@
 
 use super::*;
 
-/// Exercise parent selection, real process capture and replay through the
-/// same authorization and recording boundaries as production.
 #[test]
-fn exec_shell_capture_replays() -> std::io::Result<()> {
-    use tau_vcr::VcrMode::{RecordIfMissing, ReplayOnly};
-
+fn exec_shell_split_capture() -> std::io::Result<()> {
     let cap = tau_proto::MAX_EXEC_CAPTURE_BYTES;
     for (command, stdout, stderr, overflow) in [
         (
@@ -42,63 +38,51 @@ fn exec_shell_capture_replays() -> std::io::Result<()> {
         ),
     ] {
         let dir = TempDir::new()?;
-        let marker = dir.path().join("executed");
-        let command = format!("touch '{}'; {command}", marker.display());
-        let run =
-            |mode, nested: bool| -> Result<tau_proto::ToolOutput, crate::display::ToolFailure> {
-                let Event::ToolStarted(mut invoke) = tool_started(
-                    "split",
-                    GPT_SHELL_TOOL_NAME,
-                    cbor_map(vec![("cmd", command.clone().into())]),
-                    "main",
-                ) else {
-                    unreachable!()
-                };
-                invoke.parent_call_id = nested.then(|| "exec".into());
-                let config = path_crate_config::ShellConfig::default();
-                let (mut world, cwd) = world_after_shell_authorization(
-                    &mut invoke,
-                    &config,
-                    Some(tau_vcr::VcrConfig::new(mode, dir.path())),
-                    dir.path().to_owned(),
-                )?;
-                let (tx, _rx) = path_std_sync::mpsc::channel();
-                let CommandOutcome::Finished(output) =
-                    path_crate_tools_shell::run_command_cancellable_for_tool(
-                        path_crate_tools_shell::ShellInvocation {
-                            surface: path_crate_tools::ShellSurface::ChatGpt,
-                            output_stream: Some(
-                                path_crate_tools_shell::OutputStreamCapture::new(
-                                    crate::Output::channel(tx),
-                                    invoke.call_id.clone(),
-                                    invoke.tool_name.clone(),
-                                )
-                                .expect("output stream"),
-                            ),
-                            call_id: invoke.call_id.as_str(),
-                            arguments: &invoke.arguments,
-                            authorized_cwd: cwd.as_deref(),
-                        },
-                        &config,
-                        path_crate_tools_shell::ShellCommandMode::READ_WRITE_HIDDEN,
-                        false,
-                        None,
-                        &mut world,
-                    )?
-                else {
-                    panic!("finished")
-                };
-                world.finish_shell(&invoke)?;
-                let mut result = output.result;
-                tau_proto::ToolReportView::Aggregate
-                    .select(&mut result)
-                    .expect("select aggregate");
-                Ok(tau_proto::ToolOutput::from_cbor(&result).expect("explicit output"))
-            };
-        let live = run(RecordIfMissing, true).expect("record");
-        fs::remove_file(&marker)?;
-        assert!(run(ReplayOnly, false).is_err());
-        let replay = run(ReplayOnly, true).expect("replay");
+
+        let Event::ToolStarted(mut invoke) = tool_started(
+            "split",
+            GPT_SHELL_TOOL_NAME,
+            cbor_map(vec![("cmd", command.into())]),
+            "main",
+        ) else {
+            unreachable!()
+        };
+        invoke.parent_call_id = Some("exec".into());
+        let config = path_crate_config::ShellConfig::default();
+        let (mut world, cwd) =
+            world_after_shell_authorization(&mut invoke, &config, dir.path().to_owned())
+                .expect("authorize");
+        let (tx, _rx) = path_std_sync::mpsc::channel();
+        let CommandOutcome::Finished(output) =
+            path_crate_tools_shell::run_command_cancellable_for_tool(
+                path_crate_tools_shell::ShellInvocation {
+                    surface: path_crate_tools::ShellSurface::ChatGpt,
+                    output_stream: Some(
+                        path_crate_tools_shell::OutputStreamCapture::new(
+                            crate::Output::channel(tx),
+                            invoke.call_id.clone(),
+                            invoke.tool_name.clone(),
+                        )
+                        .expect("output stream"),
+                    ),
+                    arguments: &invoke.arguments,
+                    authorized_cwd: cwd.as_deref(),
+                },
+                &config,
+                path_crate_tools_shell::ShellCommandMode::READ_WRITE_HIDDEN,
+                false,
+                None,
+                &mut world,
+            )
+            .expect("execute")
+        else {
+            panic!("finished")
+        };
+        let mut result = output.result;
+        tau_proto::ToolReportView::Aggregate
+            .select(&mut result)
+            .expect("select aggregate");
+        let live = tau_proto::ToolOutput::from_cbor(&result).expect("explicit output");
         let streams: tau_proto::ShellCapture =
             tau_proto::cbor_field(live.machine_data().expect("aggregate"), "shell_capture")
                 .expect("split streams")
@@ -108,41 +92,16 @@ fn exec_shell_capture_replays() -> std::io::Result<()> {
         assert_eq!(streams.stderr, stderr);
         assert_eq!(streams.truncated, overflow);
         assert!(streams.valid_utf8);
-        assert!(live.machine_data() == replay.machine_data());
-        assert_eq!(live.body_text(), replay.body_text());
-        let side = dir.path().join("split.shell-output");
-        let mut bytes = fs::read(&side)?;
         let saved =
             |output: &tau_proto::ToolOutput| output.retention().and_then(|r| r.saved.clone());
         if overflow {
-            let (
-                Some(tau_proto::SavedArtifact::Available(a)),
-                Some(tau_proto::SavedArtifact::Available(b)),
-            ) = (saved(&live), saved(&replay))
-            else {
+            let Some(tau_proto::SavedArtifact::Available(a)) = saved(&live) else {
                 panic!("saved rendering")
             };
-            assert_ne!(a.path, b.path);
-            assert!(
-                !fs::read_to_string(dir.path().join("split.yaml"))?
-                    .contains(a.path.to_str().expect("UTF-8 path"))
-            );
-            assert!(fs::read(a.path)? == fs::read(b.path)?);
-            *bytes.last_mut().expect("rendering") ^= 1;
-            fs::write(&side, &bytes)?;
-            let damaged = run(ReplayOnly, true).expect("replay with damaged rendering");
-            assert!(damaged.machine_data() == live.machine_data());
-            assert_eq!(saved(&damaged), Some(tau_proto::SavedArtifact::Unavailable));
+            assert!(!fs::read(a.path)?.is_empty());
         } else {
             assert_eq!(saved(&live), None);
-            assert_eq!(saved(&replay), None);
         }
-        bytes[0] ^= 1;
-        fs::write(&side, bytes)?;
-        assert!(run(RecordIfMissing, true).is_err());
-        fs::remove_file(side)?;
-        assert!(run(RecordIfMissing, true).is_err());
-        assert!(!marker.exists());
     }
     Ok(())
 }
@@ -399,7 +358,6 @@ fn shell_tool_enforced_read_only_mode_bind_mounts_cwd_read_only() {
 
     let mut world = path_crate_tools_world::ShellWorld::real();
     let output = match path_crate_tools::shell::run_command_cancellable(
-        "enforced_ro_test",
         &args,
         &path_crate_config::ShellConfig::default(),
         path_crate_tools_shell::ShellCommandMode::visible(
@@ -685,13 +643,10 @@ fn user_shell_context_modes_enforce_the_same_allowlist() {
     }
 }
 
-/// Ensures denial happens before RecordIfMissing can create an empty cassette
-/// and before ReplayOnly can report missing or malformed VCR state, even when
-/// the denial legitimately includes `vcr` in the workdir.
 #[test]
-fn shell_allowlist_denial_never_opens_vcr_state() {
+fn shell_allowlist_denial_includes_workdir() {
     let workdir = tempfile::Builder::new()
-        .prefix("vcr-workdir-")
+        .prefix("test-workdir-")
         .tempdir()
         .expect("workdir");
     let config: path_crate_config::ShellConfig = serde_json::from_value(serde_json::json!({
@@ -703,13 +658,13 @@ fn shell_allowlist_denial_never_opens_vcr_state() {
     .expect("config");
     let invoke = || {
         let mut invoke = match tool_started(
-            "deny-before-vcr",
+            "deny-before-spawn",
             SHELL_TOOL_NAME,
             cbor_map(vec![
                 ("command", CborValue::Text("printf denied".to_owned())),
                 ("cwd", CborValue::Text(workdir.path().display().to_string())),
             ]),
-            "vcr-policy-agent",
+            "test-policy-agent",
         ) {
             Event::ToolStarted(invoke) => invoke,
             _ => unreachable!("helper always returns ToolStarted"),
@@ -718,105 +673,15 @@ fn shell_allowlist_denial_never_opens_vcr_state() {
         invoke
     };
     let denial =
-        world_after_shell_authorization(&mut invoke(), &config, None, workdir.path().to_path_buf())
+        world_after_shell_authorization(&mut invoke(), &config, workdir.path().to_path_buf())
             .err()
-            .expect("policy denial without VCR");
+            .expect("policy denial");
     assert!(
         denial
             .explanation()
             .contains("denied by configured allowlist")
     );
-    assert!(denial.explanation().contains("vcr-workdir-"));
-
-    let record_dir = TempDir::new().expect("record dir");
-    let error = world_after_shell_authorization(
-        &mut invoke(),
-        &config,
-        Some(tau_vcr::VcrConfig::new(
-            tau_vcr::VcrMode::RecordIfMissing,
-            record_dir.path(),
-        )),
-        workdir.path().to_path_buf(),
-    )
-    .err()
-    .expect("policy denial precedes recording");
-    assert_eq!(error.explanation(), denial.explanation());
-    assert!(
-        std::fs::read_dir(record_dir.path())
-            .expect("read record dir")
-            .next()
-            .is_none(),
-        "denial must not create a cassette"
-    );
-
-    let invalid_record_dir = TempDir::new().expect("invalid record dir");
-    let mut invalid = match tool_started(
-        "invalid-before-vcr",
-        GPT_SHELL_TOOL_NAME,
-        cbor_map(vec![
-            ("cmd", CborValue::Text("printf allowed".to_owned())),
-            (
-                "workdir",
-                CborValue::Text(workdir.path().display().to_string()),
-            ),
-            ("cwd", CborValue::Text(workdir.path().display().to_string())),
-        ]),
-        "vcr-policy-agent",
-    ) {
-        Event::ToolStarted(invoke) => invoke,
-        _ => unreachable!("helper always returns ToolStarted"),
-    };
-    let error = world_after_shell_authorization(
-        &mut invalid,
-        &config,
-        Some(tau_vcr::VcrConfig::new(
-            tau_vcr::VcrMode::RecordIfMissing,
-            invalid_record_dir.path(),
-        )),
-        workdir.path().to_path_buf(),
-    )
-    .err()
-    .expect("surface validation precedes recording");
-    assert!(error.explanation().contains("`cwd` is not supported"));
-    assert!(
-        std::fs::read_dir(invalid_record_dir.path())
-            .expect("read invalid record dir")
-            .next()
-            .is_none(),
-        "invalid invocation must not create a cassette"
-    );
-
-    for malformed in [false, true] {
-        let replay_dir = TempDir::new().expect("replay dir");
-        if malformed {
-            std::fs::write(
-                replay_dir.path().join("deny-before-vcr.yaml"),
-                "not: [valid",
-            )
-            .expect("write malformed cassette");
-        }
-        let error = world_after_shell_authorization(
-            &mut invoke(),
-            &config,
-            Some(tau_vcr::VcrConfig::new(
-                tau_vcr::VcrMode::ReplayOnly,
-                replay_dir.path(),
-            )),
-            workdir.path().to_path_buf(),
-        )
-        .err()
-        .expect("policy denial precedes replay state");
-        assert_eq!(error.explanation(), denial.explanation());
-        let cassette = replay_dir.path().join("deny-before-vcr.yaml");
-        if malformed {
-            assert_eq!(
-                std::fs::read_to_string(cassette).expect("read unchanged cassette"),
-                "not: [valid",
-            );
-        } else {
-            assert!(!cassette.exists(), "denial must not create a cassette");
-        }
-    }
+    assert!(denial.explanation().contains("test-workdir-"));
 }
 /// Ensures the default overlay bypasses a deterministic hostile pager, while
 /// the explicit opt-out exposes that pager and needs cooperative cancellation.
@@ -1725,7 +1590,6 @@ fn run_captured_cancellable_shell(
                 .expect("capture"),
             ),
             surface: path_crate_tools::ShellSurface::Generic,
-            call_id: "cancel-fixture",
             arguments,
             authorized_cwd: None,
         },

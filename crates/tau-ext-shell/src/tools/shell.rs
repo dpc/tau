@@ -1,6 +1,8 @@
 //! `shell` tool and user-initiated `!`/`!!` command dispatch.
 
-use std::{io as path_std_io, os as path_std_os, sync as path_std_sync, time as path_std_time};
+#[cfg(not(unix))]
+use std::sync as path_std_sync;
+use std::{io as path_std_io, os as path_std_os, time as path_std_time};
 
 use crate::tools as path_crate_tools;
 
@@ -35,13 +37,12 @@ use crate::shell_output_spool::{MAX_SAVED_OUTPUT_BYTES, SavedArtifact};
 use crate::shell_process::ShellProcess;
 #[cfg(unix)]
 use crate::shell_process::ShellStdout;
-use crate::tools::world::{RecordedShellUpdate, ShellWorld, WorldShellOutcome};
+use crate::tools::world::ShellWorld;
 use crate::truncate::{
     MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, truncate_line_oriented_lines_with_byte_limit,
 };
 
 pub(crate) const SLOW_COMMAND_EXEC_TIME_THRESHOLD_SECS: u64 = 5;
-const VCR_REPLAY_SPEEDUP: u64 = 100;
 const MAX_CAPTURED_LINE_BYTES: usize = MAX_SAVED_OUTPUT_BYTES - 128;
 mod user_capture;
 use user_capture::UserCapture;
@@ -198,7 +199,6 @@ pub(crate) enum CommandOutcome {
 /// Generic-shell test adapter for the production cancellable execution path.
 #[cfg(test)]
 pub(crate) fn run_command_cancellable(
-    call_id: &str,
     arguments: &CborValue,
     shell_config: &ShellConfig,
     command_mode: ShellCommandMode,
@@ -209,7 +209,6 @@ pub(crate) fn run_command_cancellable(
     run_command_cancellable_for_tool(
         ShellInvocation {
             surface: path_crate_tools::ShellSurface::Generic,
-            call_id,
             arguments,
             authorized_cwd: None,
             output_stream: None,
@@ -224,15 +223,13 @@ pub(crate) fn run_command_cancellable(
 
 /// Identity and arguments for one shell tool invocation.
 pub(crate) struct ShellInvocation<'a> {
-    /// Optional incremental publisher; absent in final-only recording adapters.
+    /// Optional incremental publisher; absent in final-only adapters.
     pub(crate) output_stream: Option<OutputStreamCapture>,
     /// Provider-facing shell surface selecting its argument dialect.
     pub(crate) surface: crate::tools::ShellSurface,
-    /// Stable tool call id used by recording and replay.
-    pub(crate) call_id: &'a str,
     /// Decoded function arguments for this invocation.
     pub(crate) arguments: &'a CborValue,
-    /// Canonical operational cwd retained from pre-VCR authorization.
+    /// Canonical operational cwd retained from authorization.
     pub(crate) authorized_cwd: Option<&'a Path>,
 }
 
@@ -245,35 +242,8 @@ pub(crate) fn run_command_cancellable_for_tool(
     cancel_rx: Option<mpsc::Receiver<()>>,
     world: &mut ShellWorld,
 ) -> Result<CommandOutcome, ToolFailure> {
-    let mut outcome = run_or_replay_shell(
-        invocation,
-        shell_config,
-        command_mode,
-        enforce_ro_bind,
-        cancel_rx,
-        world,
-    )?;
-    // Decorate only after recording or restoring the exec capture: display
-    // facts may include an ephemeral path.
-    if world.split_capture
-        && let CommandOutcome::Finished(output) = &mut outcome
-    {
-        crate::display::describe_output_limits(&mut output.display, &output.result);
-    }
-    Ok(outcome)
-}
-
-fn run_or_replay_shell(
-    invocation: ShellInvocation<'_>,
-    shell_config: &ShellConfig,
-    command_mode: ShellCommandMode,
-    enforce_ro_bind: bool,
-    cancel_rx: Option<mpsc::Receiver<()>>,
-    world: &mut ShellWorld,
-) -> Result<CommandOutcome, ToolFailure> {
     let ShellInvocation {
         surface,
-        call_id,
         arguments,
         authorized_cwd,
         mut output_stream,
@@ -286,22 +256,7 @@ fn run_or_replay_shell(
     {
         stream.disable_updates();
     }
-    let updates = world.replay_shell_updates();
-    if let Some(outcome) = world.replay_shell_outcome()? {
-        return replay_shell_outcome(call_id, outcome, cancel_rx, output_stream, updates);
-    }
-
-    let started = path_std_time::Instant::now();
-    let recording = if world.is_recording()
-        && let Some(stream) = output_stream.as_mut()
-    {
-        let recording = path_std_sync::Arc::default();
-        stream.record_to(started, path_std_sync::Arc::clone(&recording));
-        Some(recording)
-    } else {
-        None
-    };
-    let outcome = run_command_live_for_surface_with_authorized_cwd(
+    let mut outcome = run_command_live_for_surface_with_authorized_cwd(
         surface,
         arguments,
         shell_config,
@@ -314,25 +269,10 @@ fn run_or_replay_shell(
             output_stream,
         },
     )?;
-    let elapsed_ms = elapsed_millis(started.elapsed());
-    if let Some(recording) = recording {
-        world.record_shell_updates(std::mem::take(
-            &mut *recording.lock().unwrap_or_else(|error| error.into_inner()),
-        ));
-    }
-    if world.is_recording() {
-        let recorded = match &outcome {
-            CommandOutcome::Finished(output) => WorldShellOutcome::Finished {
-                result: output.result.clone(),
-                display: Box::new(output.display.clone()),
-                elapsed_ms,
-                saved_output: None,
-            },
-            CommandOutcome::Cancelled { output } => WorldShellOutcome::Cancelled {
-                output: output.clone(),
-            },
-        };
-        world.record_shell_outcome(recorded);
+    if world.split_capture
+        && let CommandOutcome::Finished(output) = &mut outcome
+    {
+        crate::display::describe_output_limits(&mut output.display, &output.result);
     }
     Ok(outcome)
 }
@@ -392,7 +332,7 @@ struct ShellRunControl {
     output_stream: Option<OutputStreamCapture>,
 }
 
-/// Run one live shell tool call after any pre-replay authorization.
+/// Run one live shell tool call after any authorization.
 fn run_command_live_for_surface_with_authorized_cwd(
     surface: crate::tools::ShellSurface,
     arguments: &CborValue,
@@ -601,7 +541,7 @@ fn run_command_live_for_surface_with_authorized_cwd(
     })))
 }
 
-/// Validate and authorize a shell invocation before any VCR access or spawn.
+/// Validate and authorize a shell invocation before spawn.
 pub(crate) fn prepare_tool_invocation(
     surface: crate::tools::ShellSurface,
     arguments: &CborValue,
@@ -639,127 +579,6 @@ fn validate_surface_arguments(
     optional_argument_text(arguments, surface.directory_argument()).map_err(ToolFailure::from)?;
     optional_argument_bool(arguments, "stream").map_err(ToolFailure::from)?;
     Ok(())
-}
-
-fn replay_shell_outcome(
-    key: &str,
-    outcome: WorldShellOutcome,
-    cancel_rx: Option<mpsc::Receiver<()>>,
-    mut output_stream: Option<OutputStreamCapture>,
-    updates: Vec<RecordedShellUpdate>,
-) -> Result<CommandOutcome, ToolFailure> {
-    let mut previous_ms = 0;
-    let mut bytes = 0usize;
-    if updates.len() > tau_proto::MAX_TOOL_OUTPUT_UPDATES as usize {
-        return Err(ToolFailure::new(
-            "vcr shell output exceeds the batch count limit",
-        ));
-    }
-    // Validate the entire series before exposing any replayed output.
-    for update in &updates {
-        bytes = bytes.saturating_add(update.text.len());
-        if update.text.len() > tau_proto::MAX_TOOL_OUTPUT_CHUNK_BYTES
-            || bytes > tau_proto::MAX_TOOL_OUTPUT_LIVE_BYTES
-            || (update.text.is_empty() && update.omitted_bytes == 0)
-            || update.elapsed_ms < previous_ms
-        {
-            return Err(ToolFailure::new(
-                "vcr shell output has invalid bounded batch data",
-            ));
-        }
-        previous_ms = update.elapsed_ms;
-    }
-    if let WorldShellOutcome::Finished { elapsed_ms, .. } = &outcome
-        && previous_ms > *elapsed_ms
-    {
-        return Err(ToolFailure::new(
-            "vcr shell output occurs after its terminal",
-        ));
-    }
-    previous_ms = 0;
-    for update in updates {
-        let Some(stream) = output_stream.as_mut() else {
-            return Err(ToolFailure::new(
-                "vcr shell output requires a streaming invocation",
-            ));
-        };
-        let delay = path_std_time::Duration::from_millis(
-            (update.elapsed_ms - previous_ms).div_ceil(VCR_REPLAY_SPEEDUP),
-        );
-        if let Some(cancel_rx) = cancel_rx.as_ref() {
-            let deadline = path_std_time::Instant::now() + delay;
-            match cancel_rx.recv_timeout(delay) {
-                Ok(()) => {
-                    return Err(ToolFailure::new(format!(
-                        "vcr replay for {key} cancelled before recorded output"
-                    )));
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    std::thread::sleep(
-                        deadline.saturating_duration_since(path_std_time::Instant::now()),
-                    );
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-        } else {
-            std::thread::sleep(delay);
-        }
-        previous_ms = update.elapsed_ms;
-        stream.replay(update);
-    }
-    match outcome {
-        WorldShellOutcome::Finished {
-            result,
-            display,
-            elapsed_ms,
-            saved_output: _,
-        } => {
-            if cancel_rx.as_ref().is_some_and(|rx| rx.try_recv().is_ok()) {
-                return Err(ToolFailure::new(format!(
-                    "vcr replay for {key} expected finished shell call but cancellation was requested"
-                )));
-            }
-            sleep_for_replay_elapsed(elapsed_ms.saturating_sub(previous_ms));
-            if cancel_rx.as_ref().is_some_and(|rx| rx.try_recv().is_ok()) {
-                return Err(ToolFailure::new(format!(
-                    "vcr replay for {key} expected finished shell call but cancellation was requested"
-                )));
-            }
-            Ok(CommandOutcome::Finished(Box::new(ToolOutput {
-                result,
-                provider_content: Vec::new(),
-                display: *display,
-            })))
-        }
-        WorldShellOutcome::Cancelled { output } => {
-            let Some(cancel_rx) = cancel_rx else {
-                return Err(ToolFailure::new(format!(
-                    "vcr replay for {key} expected shell cancellation but call is not cancellable"
-                )));
-            };
-            match cancel_rx.recv() {
-                Ok(()) => Ok(CommandOutcome::Cancelled { output }),
-                Err(mpsc::RecvError) => Err(ToolFailure::new(format!(
-                    "vcr replay for {key} expected shell cancellation but cancellation channel closed"
-                ))),
-            }
-        }
-    }
-}
-
-fn elapsed_millis(duration: std::time::Duration) -> u64 {
-    u64::try_from(duration.as_millis())
-        .unwrap_or(u64::MAX)
-        .max(1)
-}
-
-fn sleep_for_replay_elapsed(elapsed_ms: u64) {
-    if elapsed_ms == 0 {
-        return;
-    }
-    std::thread::sleep(path_std_time::Duration::from_millis(
-        elapsed_ms.div_ceil(VCR_REPLAY_SPEEDUP),
-    ));
 }
 
 /// Run a user-initiated `!`/`!!` shell command, streaming stdout and

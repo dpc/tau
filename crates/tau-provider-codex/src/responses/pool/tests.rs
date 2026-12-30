@@ -2305,10 +2305,10 @@ fn compact_private_observation_preserves_repair_evidence() {
     );
 }
 
-/// Live and VCR replay callbacks share the same private attempt-observation
-/// seam, while neither publishes compact parser state as response updates.
+/// Live callbacks share the same private attempt-observation
+/// seam without publishing compact parser state as response updates.
 #[test]
-fn compact_attempt_observation_has_live_replay_parity() {
+fn compact_attempt_observation_keeps_parser_updates_private() {
     let mut state = StreamState::new();
     state.record_transport_response_bytes(41);
     crate::responses::apply_event(

@@ -18,7 +18,7 @@ const ERROR_DETAIL_BYTES: usize = 16 * 1024;
 
 /// Exact received prefix plus the latest event when that prefix is truncated.
 ///
-/// This is not VCR recording: overflow never returns a provider error. The
+/// Overflow never returns a provider error. The
 /// response owner submits it after every normal return, before propagating
 /// errors.
 pub(super) struct ResponseCapture {

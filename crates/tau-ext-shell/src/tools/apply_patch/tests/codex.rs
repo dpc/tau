@@ -7,9 +7,7 @@ use super::*;
 
 fn run_patch(dir: &Path, patch: String) -> Result<ToolOutput, ToolFailure> {
     let args = CborValue::Text(patch);
-    let mut world =
-        ShellWorld::for_tool_in_dir("apply_patch", "fixture", &args, None, dir.to_owned(), false)
-            .expect("test shell");
+    let mut world = ShellWorld::new(dir.to_owned(), false);
     apply_patch(&args, &mut world)
 }
 

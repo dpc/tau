@@ -5,7 +5,7 @@ fn captured_response(
     events: &[&str],
     mode: ResponseMode,
     enabled: bool,
-) -> (Result<WsTurnResult, LlmError>, Vec<serde_json::Value>, bool) {
+) -> (Result<StreamState, LlmError>, Vec<serde_json::Value>, bool) {
     let (mut conn, inbound, _outbound) = test_ws_conn();
     for event in events {
         inbound
@@ -29,7 +29,6 @@ fn captured_response(
         "capture-response",
         &request,
         Some(correlation.next_dispatch()),
-        None,
         mode,
         &mut NeverAbort,
         &mut |_| {},
@@ -116,20 +115,12 @@ fn successful_compact_response_retains_exact_terminal() {
     assert!(progress);
     assert_eq!(
         result
-            .state
             .single_compaction_item()
             .expect("compact item")
             .raw_json(),
         r#"{"type":"compaction","id":"cmp_1","encrypted_content":"opaque"}"#
     );
-    assert_eq!(
-        result
-            .state
-            .usage()
-            .expect("usage")
-            .response_received_tokens,
-        2
-    );
+    assert_eq!(result.usage().expect("usage").response_received_tokens, 2);
     assert_eq!(captures[1]["raw_events"], serde_json::json!(events));
     assert_eq!(captures[1]["capture_complete"], true);
     assert_eq!(captures[1]["accepted_terminal"], true);

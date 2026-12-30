@@ -63,13 +63,14 @@ use tungstenite::{
     http as path_tungstenite_http, protocol as path_tungstenite_protocol,
 };
 
+#[cfg(test)]
+use super::apply_parsed_json_event;
 use super::compact_stream::CompactStreamShape;
 use super::response_capture::ResponseCapture;
 use super::{
     CachedResponseAnchor, DEFAULT_PROVIDER_STREAM_IDLE_TIMEOUT, ParsedEventApplication,
-    ParsedEventDisposition, ProviderRawEventStream, ResponsesConfig, apply_parsed_json_event,
-    apply_parsed_json_event_observed, build_ws_envelope, load_provider_stream_cassette_candidates,
-    projected_retained_state_bytes, record_provider_raw_event_after, stream_idle_timeout_error,
+    ParsedEventDisposition, ResponsesConfig, apply_parsed_json_event_observed, build_ws_envelope,
+    projected_retained_state_bytes, stream_idle_timeout_error,
 };
 use crate::cache_diagnostic::warm::WarmObservation;
 use crate::common::{LlmError, PromptPayload, StreamState};
@@ -172,7 +173,7 @@ struct EnvelopeTimeouts {
     absolute: Option<Duration>,
 }
 
-/// Optional recording, evidence, and deadline policy for one envelope run.
+/// Evidence and deadline policy for one envelope run.
 struct EnvelopeExecution<'a> {
     /// Optional private byte-difference attribution for a successful send.
     request_identity: Option<RequestIdentity>,
@@ -182,10 +183,7 @@ struct EnvelopeExecution<'a> {
     /// Exact capture after the enqueue attempt, even on failure; serialization
     /// cannot move cancellation checks.
     after_transport_dispatch: Option<&'a mut dyn FnMut(&super::WsResponseCreate)>,
-    /// VCR stream receiving accepted provider frames.
-    recording_stream: Option<&'a mut ProviderRawEventStream>,
-    /// Best-effort private received-text evidence, independent of VCR
-    /// acceptance.
+    /// Best-effort private received-text evidence.
     response_capture: Option<&'a mut ResponseCapture>,
     /// Parser work allowed for failure evidence.
     evidence_mode: crate::attempt_failure::ProviderEvidenceMode,
@@ -258,19 +256,6 @@ fn websocket_config() -> path_tungstenite_protocol::WebSocketConfig {
     path_tungstenite_protocol::WebSocketConfig::default()
         .max_frame_size(Some(MAX_WS_EVENT_BYTES))
         .max_message_size(Some(MAX_WS_EVENT_BYTES))
-}
-
-fn apply_ws_replay_decoded_event(
-    state: &mut StreamState,
-    decoded: &crate::decoded_event::DecodedEvent<'_>,
-    on_update: &mut impl FnMut(&StreamState),
-) -> Result<bool, LlmError> {
-    if let Some(observation) = crate::quota::parse_ws_event_value(decoded.value()) {
-        state.quota_observation = Some(observation);
-        on_update(state);
-        return Ok(false);
-    }
-    apply_parsed_json_event(state, decoded.value(), decoded.raw_item(), on_update)
 }
 
 type SharedStream = WebSocketStream<reqwest::Upgraded>;
@@ -501,23 +486,6 @@ struct PrewarmBaseline {
     input_prefix: Vec<serde_json::Value>,
 }
 
-pub(super) struct WsTurnResult {
-    pub state: StreamState,
-    pub request_body: Option<serde_json::Value>,
-}
-
-pub(super) fn recorded_request_body(
-    envelope: &impl serde::Serialize,
-    recording: bool,
-) -> Result<Option<serde_json::Value>, LlmError> {
-    if !recording {
-        return Ok(None);
-    }
-    let mut request_body = serde_json::to_value(envelope).map_err(LlmError::Json)?;
-    super::redact_image_data_urls(&mut request_body);
-    Ok(Some(request_body))
-}
-
 impl WsConn {
     /// Reports a finished reader without consuming queued provider events.
     ///
@@ -672,17 +640,15 @@ impl WsConn {
         agent_prompt_id: &str,
         request: &PromptPayload<'_>,
         correlation: Option<crate::attempt_failure::DispatchCorrelation>,
-        recording_stream: Option<&mut ProviderRawEventStream>,
         abort: &mut impl TurnAbort,
         on_dispatched: &mut impl FnMut(Instant),
         on_update: &mut impl FnMut(&StreamState),
-    ) -> Result<WsTurnResult, LlmError> {
+    ) -> Result<StreamState, LlmError> {
         self.run_response(
             config,
             agent_prompt_id,
             request,
             correlation,
-            recording_stream,
             ResponseMode::Ordinary,
             abort,
             on_dispatched,
@@ -703,17 +669,15 @@ impl WsConn {
         agent_prompt_id: &str,
         request: &PromptPayload<'_>,
         correlation: Option<crate::attempt_failure::DispatchCorrelation>,
-        recording_stream: Option<&mut ProviderRawEventStream>,
         abort: &mut impl TurnAbort,
         on_dispatched: &mut impl FnMut(Instant),
         on_update: &mut impl FnMut(&StreamState),
-    ) -> Result<WsTurnResult, LlmError> {
+    ) -> Result<StreamState, LlmError> {
         self.run_response(
             config,
             agent_prompt_id,
             request,
             correlation,
-            recording_stream,
             ResponseMode::Compact,
             abort,
             on_dispatched,
@@ -733,19 +697,17 @@ impl WsConn {
         agent_prompt_id: &str,
         request: &PromptPayload<'_>,
         correlation: Option<crate::attempt_failure::DispatchCorrelation>,
-        recording_stream: Option<&mut ProviderRawEventStream>,
         response_mode: ResponseMode,
         abort: &mut impl TurnAbort,
         on_dispatched: &mut impl FnMut(Instant),
         on_update: &mut impl FnMut(&StreamState),
         private_trace: &mut Option<private_trace::AttemptTrace>,
-    ) -> Result<WsTurnResult, LlmError> {
+    ) -> Result<StreamState, LlmError> {
         self.run_response_with_capture_submit_observed(
             config,
             agent_prompt_id,
             request,
             correlation,
-            recording_stream,
             response_mode,
             abort,
             on_dispatched,
@@ -768,19 +730,17 @@ impl WsConn {
         agent_prompt_id: &str,
         request: &PromptPayload<'_>,
         correlation: Option<crate::attempt_failure::DispatchCorrelation>,
-        recording_stream: Option<&mut ProviderRawEventStream>,
         response_mode: ResponseMode,
         abort: &mut impl TurnAbort,
         on_dispatched: &mut impl FnMut(Instant),
         on_update: &mut impl FnMut(&StreamState),
         capture_submit: impl FnMut(tau_provider::debug_capture_writer::ProviderDebugCapture),
-    ) -> Result<WsTurnResult, LlmError> {
+    ) -> Result<StreamState, LlmError> {
         self.run_response_with_capture_submit_observed(
             config,
             agent_prompt_id,
             request,
             correlation,
-            recording_stream,
             response_mode,
             abort,
             on_dispatched,
@@ -836,33 +796,22 @@ impl WsConn {
         agent_prompt_id: &str,
         request: &PromptPayload<'_>,
         correlation: Option<crate::attempt_failure::DispatchCorrelation>,
-        recording_stream: Option<&mut ProviderRawEventStream>,
         response_mode: ResponseMode,
         abort: &mut impl TurnAbort,
         on_dispatched: &mut impl FnMut(Instant),
         on_update: &mut impl FnMut(&StreamState),
         private_trace: &mut Option<private_trace::AttemptTrace>,
         mut capture_submit: impl FnMut(tau_provider::debug_capture_writer::ProviderDebugCapture),
-    ) -> Result<WsTurnResult, LlmError> {
+    ) -> Result<StreamState, LlmError> {
         super::require_resolved_images(config, request.context)?;
         let lowering_started = private_trace::started(private_trace);
         let anchor_was_available =
             self.cached_response_anchor.is_some() || self.prewarm_baseline.is_some();
         let mut envelope = self.live_envelope(config, request, response_mode);
-        // VCR matches exact request bytes without socket-local catalog
-        // history. Record a reproducible full replay across Lite changes.
-        if recording_stream.is_some()
-            && envelope.body.previous_response_id.is_some()
-            && let Some(anchor) = self.cached_response_anchor.as_ref()
-            && anchor.lite_tools != envelope.body.lite_tools
-        {
-            envelope = build_ws_envelope(config, request, None, None);
-        }
         omit_oversized_media(&mut envelope)?;
         if let (Some(trace), Some(started)) = (private_trace.as_mut(), lowering_started) {
             trace.lowering_finished_from(started);
         }
-        let request_body = recorded_request_body(&envelope, recording_stream.is_some())?;
         let _compact_diagnostic_span = (response_mode == ResponseMode::Compact).then(|| {
             tracing::info_span!(
                 target: crate::LOG_TARGET,
@@ -935,7 +884,6 @@ impl WsConn {
                 ),
                 on_transport_dispatch: Some(&mut on_transport_dispatch),
                 after_transport_dispatch: Some(&mut after_transport_dispatch),
-                recording_stream,
                 response_capture: response_capture.as_mut(),
                 evidence_mode: if request.debug_provider_requests {
                     path_crate_attempt_failure::ProviderEvidenceMode::Persistent
@@ -1014,10 +962,7 @@ impl WsConn {
                 anchor.lite_tools = envelope.body.lite_tools.take();
                 Some(Box::new(anchor))
             });
-        Ok(WsTurnResult {
-            state,
-            request_body,
-        })
+        Ok(state)
     }
 
     /// Sends one non-generating prewarm envelope with an absolute response
@@ -1091,7 +1036,6 @@ impl WsConn {
                 request_identity: None,
                 on_transport_dispatch: Some(&mut on_dispatch),
                 after_transport_dispatch: None,
-                recording_stream: None,
                 response_capture: None,
                 evidence_mode: path_crate_attempt_failure::ProviderEvidenceMode::LiveOnly,
                 timeouts: EnvelopeTimeouts {
@@ -1310,7 +1254,6 @@ impl WsConn {
                         trace.first_input(text.len());
                     }
                     let now = Instant::now();
-                    let delta = now.saturating_duration_since(last_event_at);
                     last_event_at = now;
                     let Some(_) = checked_attempt_response_bytes(
                         state.transport_response_bytes(),
@@ -1324,9 +1267,6 @@ impl WsConn {
                     state.record_transport_response_bytes(text.len());
                     diagnostics.record_frame(text.len(), read_at, now);
                     on_update(&state);
-                    if let Some(stream) = execution.recording_stream.as_deref_mut() {
-                        record_provider_raw_event_after(stream, delta, text.to_string())?;
-                    }
                     let decode_started = private_trace::started(private_trace);
                     let decoded = match DecodedEvent::decode(text.as_ref()) {
                         Ok(decoded) => decoded,
@@ -1855,8 +1795,8 @@ fn serialize_and_enqueue_envelope(
 /// This is local policy, not an inferred universal server or token limit.
 const MAX_ENCODED_REQUEST_BYTES: usize = 16_000_000;
 
-/// Measure only the selected frame, after chaining but before capture or VCR
-/// matching. Omit all typed media together on overflow, leaving opaque replay
+/// Measure only the selected frame, after chaining but before capture.
+/// Omit all typed media together on overflow, leaving opaque replay
 /// intact. The final serializer
 /// still owns admission if the text and omission markers alone are too large.
 fn omit_oversized_media(envelope: &mut super::WsResponseCreate) -> Result<(), LlmError> {
@@ -1946,52 +1886,9 @@ impl Drop for WsConn {
     }
 }
 
-pub(super) fn run_vcr_replay_turn(
-    vcr_config: &tau_vcr::VcrConfig,
-    config: &ResponsesConfig,
-    agent_prompt_id: &str,
-    request: &PromptPayload<'_>,
-    response_mode: ResponseMode,
-    on_update: &mut impl FnMut(&StreamState),
-) -> Result<Option<StreamState>, LlmError> {
-    // VCR has no live socket proof. Try the only two historical live shapes:
-    // causal mismatch/fresh socket sent full context, while a compatible warm
-    // socket sent a transcript-derived chained delta.
-    let full = build_replay_request_body(config, request, None)?;
-    let replay_anchor = CachedResponseAnchor::latest_from_context(request);
-    let chained = build_replay_request_body(config, request, replay_anchor.as_ref())?;
-    let request_bodies = if chained == full {
-        vec![full]
-    } else {
-        vec![full, chained]
-    };
-    let Some(cassette) = load_provider_stream_cassette_candidates(
-        vcr_config,
-        request,
-        agent_prompt_id,
-        tau_proto::ProviderBackendTransport::Websocket,
-        &request_bodies,
-    )?
-    else {
-        return Ok(None);
-    };
-    run_replay(&cassette.stream, response_mode, on_update).map(Some)
-}
-
-fn build_replay_request_body(
-    config: &ResponsesConfig,
-    request: &PromptPayload<'_>,
-    anchor: Option<&CachedResponseAnchor>,
-) -> Result<serde_json::Value, LlmError> {
-    super::require_resolved_images(config, request.context)?;
-    let mut envelope = build_ws_envelope(config, request, anchor, None);
-    omit_oversized_media(&mut envelope)?;
-    let mut request_body = serde_json::to_value(&envelope).map_err(LlmError::Json)?;
-    super::redact_image_data_urls(&mut request_body);
-    Ok(request_body)
-}
-pub(super) fn run_replay(
-    stream: &ProviderRawEventStream,
+#[cfg(test)]
+pub(super) fn parse_frames(
+    stream: &[impl AsRef<str>],
     response_mode: ResponseMode,
     on_update: &mut impl FnMut(&StreamState),
 ) -> Result<StreamState, LlmError> {
@@ -2000,9 +1897,9 @@ pub(super) fn run_replay(
         (response_mode == ResponseMode::Ordinary).then(ReasoningItemRun::default);
     let mut compact_shape =
         (response_mode == ResponseMode::Compact).then(CompactStreamShape::default);
-    for (index, event) in stream.raw_events.iter().enumerate() {
-        let decoded =
-            DecodedEvent::decode(&event.raw).map_err(|_| malformed_text_error(event.raw.len()))?;
+    for (index, event) in stream.iter().enumerate() {
+        let decoded = DecodedEvent::decode(event.as_ref())
+            .map_err(|_| malformed_text_error(event.as_ref().len()))?;
         if let Some(shape) = compact_shape.as_mut() {
             shape.validate(decoded.value())?;
             state.compact_progress_updates = shape.progress_updates;
@@ -2017,15 +1914,16 @@ pub(super) fn run_replay(
                 continue;
             }
         }
-        let terminal = apply_ws_replay_decoded_event(&mut state, &decoded, on_update)?;
+        let terminal =
+            apply_ws_json_event(&mut state, decoded.value(), decoded.raw_item(), on_update)?;
         if let Some(run) = reasoning_item_run.as_mut() {
             run.observe(&state, decoded.value())?;
         }
         if terminal {
-            if index + 1 != stream.raw_events.len() {
+            if index + 1 != stream.len() {
                 return Err(super::replay_unconsumed_frames_error(
                     tau_proto::ProviderBackendTransport::Websocket,
-                    stream.raw_events.len() - index - 1,
+                    stream.len() - index - 1,
                 ));
             }
             return Ok(state);
@@ -2034,7 +1932,7 @@ pub(super) fn run_replay(
     let now = path_std_time::Instant::now();
     Err(super::stream_ended_without_terminal_error(
         tau_proto::ProviderBackendTransport::Websocket,
-        "vcr-replay",
+        "test-frames",
         now,
         now,
         &state,

@@ -65,12 +65,10 @@ the production Hello and subscription path, then completes one ordinary
 deterministic text turn. It adds no protocol override to the compiled fake
 provider.
 
-`VcrFixture` remains opt-in infrastructure for real provider and shell turns.
-It is not sandboxed: it executes a trusted local `tau` binary, uses the user's
-normal provider authentication store, and allows the shell extension to run
-commands with the user's permissions. Only run it with an active VCR mode plus
-`TAU_VCR_DIR` and `TAU_E2E_MODEL`. Cassettes can contain provider traffic,
-prompts, tool calls, shell output, and other local test data.
+The separate opt-in [live image oracle](../../../docs/read-image-fidelity-oracle.md)
+uses one keyless forwarded ChatGPT profile and a pinned universal binary for
+provider-builtin, core-shell and std-utils. Each observation has fresh private
+state. The upstream account owner retains authentication authority.
 
 The deterministic fixture covers Tau's subprocess lifecycle, CBOR protocol,
 Configure/Ready gate, model publication/selection/routing, prompt construction,

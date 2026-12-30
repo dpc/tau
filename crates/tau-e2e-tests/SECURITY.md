@@ -17,7 +17,7 @@ targets a promptless ephemeral agent; a fresh UI recovers its running row, then
 the owning UI cancels it. The ordinary debug trace must retain the public output
 but none of the private marker. No arbitrary test argument becomes shell code or filesystem input.
 
-The deterministic and VCR fixture families have different trust boundaries.
+The deterministic and live image fixture families have different trust boundaries.
 
 The connected-peer fixture runs two private same-UID daemons and allows only
 the control, route, message, and review actions it selects. It seeds historical
@@ -354,10 +354,9 @@ version command, and requests one fresh relative missing directory. The provider
 then joins those two terminals with one bounded plural wait. It adds no
 prompt-derived path, command, environment, or network input.
 
-`VcrFixture` is deliberately non-hermetic. It can use real provider credentials
-and lets `core-shell` execute with the user's permissions. Its cassettes can
-contain prompts, provider traffic, tool calls, output, and local paths. Run and
-share them only under the policy in the crate README.
+The opt-in live image oracle runs a trusted candidate with user permissions and
+a forwarded ChatGPT grant. The selected service receives prompts and fixture
+images and can incur charges. Keep the socket and diagnostics private.
 
 Re-review this boundary when adding scenario actions, subprocesses, environment
 inputs, filesystem reads, network access, live control, concurrency, new tools,

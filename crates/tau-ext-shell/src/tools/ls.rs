@@ -49,7 +49,7 @@ pub(crate) fn run_ls(
             )))
         })?
     {
-        entries.push(render_entry_name(&entry.name, entry.is_dir));
+        entries.push(render_entry_bytes(&entry.name, entry.is_dir));
     }
 
     Ok(render_listing(mode, entries, limit, display_args))
@@ -184,10 +184,6 @@ fn line_oriented_len<'a>(lines: impl IntoIterator<Item = &'a str>) -> usize {
         bytes += line.len();
     }
     bytes + count.saturating_sub(1)
-}
-
-fn render_entry_name(name: &tau_vcr::EscapedBytes, is_dir: bool) -> LsEntry {
-    render_entry_bytes(name.as_slice(), is_dir)
 }
 
 fn render_entry_bytes(bytes: &[u8], is_dir: bool) -> LsEntry {

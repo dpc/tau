@@ -259,7 +259,7 @@ publication or successful compaction installation. `capture_complete` requires
 an accepted terminal and no truncated prefix. Failed/canceled attempts retain only
 the text actually consumed before returning: Tau does not drain unseen backend
 output for diagnostics. Upgrade failures, rejected binary/oversized frames, and
-unread queued messages have no raw text here. Prewarm and VCR replay do not acquire
+unread queued messages have no raw text here. Prewarm does not acquire
 this live-response capture.
 
 These files can contain full provider payloads and must stay private. They use
@@ -1043,8 +1043,7 @@ metadata in requests.
 Transcript replay proves persisted reconstruction, not backend transport
 execution. ChatGPT/Codex request lowering, WebSocket frame parsing, pooling,
 reconnect, cancellation, deadlines, and fallback policy are covered separately
-by focused provider-local transport tests; curated VCR replay remains bounded
-request/parser compatibility evidence.
+by focused provider-local transport tests.
 
 ## Roles
 

@@ -26,8 +26,6 @@ Cancellation and final outer-turn completion retire continuation authority.
 
 Provider output is constrained by
 [SPEC-provider-response-streaming](../../../specs/SPEC-provider-response-streaming.md).
-Curated provider wire evidence follows
-[SPEC-tau-provider-codex-curated-vcr](SPEC-tau-provider-codex-curated-vcr.md).
 
 ## Failed response accounting
 
@@ -147,8 +145,7 @@ The Terra 6.1 audit uses the same modality and native function-output evidence f
 Normal inference, WebSocket, replay, and standalone compaction share this item
 converter. When lowering a request, Tau caps images and audio together at
 24 MiB of canonical inline media bytes and 32 MiB of media-attributable data
-URLs. Tau replaces data URLs with metadata before saving debug request files
-and VCR matching fixtures.
+URLs. Tau replaces data URLs with metadata before saving debug request files.
 
 ## Transport
 
@@ -370,8 +367,7 @@ chaining retain the selected mode without fallback.
 Lite advertises `tools:incremental`. Full replay declares the current tools.
 A matching socket chain prepends a developer `additional_tools` item to the
 suffix for added or changed declarations only. Removal uses the harness notice;
-re-adding a removed name declares it again. VCR recording uses full replay
-when the catalog changes because replay lacks the socket's previous catalog.
+re-adding a removed name declares it again.
 
 Both modes suppress provider-inline `context_management` for this set of models.
 GPT-5.6 and GPT-6 Astra use native standalone compaction in either mode, with a

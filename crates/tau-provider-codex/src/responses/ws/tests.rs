@@ -68,7 +68,6 @@ fn hosted_web_loop_surfaces_terminal_error_without_repair() {
         "ap-hosted-loop",
         &fixture.payload(),
         None,
-        None,
         &mut NeverAbort,
         &mut |_| {},
         &mut |_| {},
@@ -102,15 +101,9 @@ fn replay_messages(
     mode: crate::ResponseMode,
     events: &[&str],
 ) -> Result<super::StreamState, LlmError> {
-    let mut stream = super::ProviderRawEventStream::default();
-    for raw in events
-        .iter()
-        .copied()
-        .chain([r#"{"type":"response.completed"}"#])
-    {
-        super::record_provider_raw_event_after(&mut stream, Duration::ZERO, raw).expect("fixture");
-    }
-    super::run_replay(&stream, mode, &mut |_| {})
+    let mut stream = events.to_vec();
+    stream.push(r#"{"type":"response.completed"}"#);
+    super::parse_frames(&stream, mode, &mut |_| {})
 }
 
 #[test]
@@ -220,8 +213,7 @@ const COMPACT_QUOTA_FRAME: &str = r#"{"type":"codex.rate_limits","plan_type":"pl
 /// compaction, including when the recognized compact item is not slot zero.
 #[test]
 fn native_compaction_replay_ignores_additive_items_and_metadata() {
-    let mut stream = super::ProviderRawEventStream::default();
-    for raw in [
+    let stream = [
         r#"{"type":"future.telemetry","response":"private metadata"}"#,
         r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"future_item"}}"#,
         r#"{"type":"response.output_item.added","output_index":1,"item":{"type":"compaction","id":"cmp_1"}}"#,
@@ -235,11 +227,8 @@ fn native_compaction_replay_ignores_additive_items_and_metadata() {
         r#"{"type":"response.output_item.done","output_index":1,"item":{"type":"compaction","id":"cmp_1","encrypted_content":"sealed"}}"#,
         r#"{"type":"response.metadata","metrics":{"latency":1}}"#,
         r#"{"type":"response.completed"}"#,
-    ] {
-        super::record_provider_raw_event_after(&mut stream, Duration::ZERO, raw)
-            .expect("bounded fixture");
-    }
-    let state = super::run_replay(&stream, crate::ResponseMode::Compact, &mut |_| {})
+    ];
+    let state = super::parse_frames(&stream, crate::ResponseMode::Compact, &mut |_| {})
         .expect("native replay");
     assert!(state.quota_observation.is_some());
     assert_eq!(state.compact_progress_updates, 1);
@@ -269,17 +258,13 @@ fn native_compaction_replay_rejects_known_tools_and_parts() {
         }
     }
     for event in invalid {
-        let mut stream = super::ProviderRawEventStream::default();
-        for raw in [
+        let stream = [
             event.to_string(),
             r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"compaction","id":"cmp_1","encrypted_content":"sealed"}}"#.to_owned(),
             r#"{"type":"response.completed"}"#.to_owned(),
-        ] {
-            super::record_provider_raw_event_after(&mut stream, Duration::ZERO, raw)
-                .expect("fixture");
-        }
+        ];
         assert!(
-            super::run_replay(&stream, crate::ResponseMode::Compact, &mut |_| {}).is_err(),
+            super::parse_frames(&stream, crate::ResponseMode::Compact, &mut |_| {}).is_err(),
             "recognized incompatible event must reject: {}",
             event["type"]
         );
@@ -453,7 +438,6 @@ fn warm_anchor_does_not_synthesize_cache_read_ceiling() {
                 "ap-cache-ceiling",
                 &fixture.payload(),
                 None,
-                None,
                 &mut NeverAbort,
                 &mut |_| {},
                 &mut |_| {},
@@ -461,7 +445,6 @@ fn warm_anchor_does_not_synthesize_cache_read_ceiling() {
             .expect("completed turn");
         assert_eq!(
             result
-                .state
                 .usage()
                 .and_then(|usage| usage.prompt_cache_read_ceiling_tokens),
             None,
@@ -501,7 +484,6 @@ fn compact_turn_validates_shape_while_reporting_private_progress() {
             "ap-compact-shape",
             &fixture.payload(),
             None,
-            None,
             &mut NeverAbort,
             &mut |_| {},
             &mut |state| {
@@ -513,22 +495,18 @@ fn compact_turn_validates_shape_while_reporting_private_progress() {
         )
         .expect("valid compact response");
     assert!(conn.cached_response_anchor.is_none());
-    assert!(result.state.quota_observation.is_some());
-    assert_eq!(result.state.compact_progress_updates, 0);
+    assert!(result.quota_observation.is_some());
+    assert_eq!(result.compact_progress_updates, 0);
 
     assert!(
         observed_semantic_output,
         "the pool needs private semantic progress to prohibit replay"
     );
     assert_eq!(
-        result
-            .state
-            .usage()
-            .map(|usage| usage.response_received_tokens),
+        result.usage().map(|usage| usage.response_received_tokens),
         Some(2),
     );
     let item = result
-        .state
         .into_single_compaction_item()
         .expect("validated compact item");
     assert_eq!(
@@ -561,7 +539,6 @@ fn compact_anchor_rejects_malformed_output_shape() {
         &test_responses_config(),
         "ap-compact-malformed-anchor",
         &fixture.payload(),
-        None,
         None,
         &mut NeverAbort,
         &mut |_| {},
@@ -603,7 +580,6 @@ fn compact_turn_rejects_response_done_terminal() {
         &test_responses_config(),
         "ap-compact-wrong-terminal",
         &fixture.payload(),
-        None,
         None,
         &mut NeverAbort,
         &mut |_| {},
@@ -1008,7 +984,6 @@ fn websocket_response_callback_cancellation_preserves_capture_without_enqueue() 
         "ap-cancel-after-build",
         &request,
         Some(dispatch),
-        None,
         ResponseMode::Ordinary,
         &mut abort,
         &mut |_| {
@@ -1078,7 +1053,6 @@ fn closed_writer_capture(compact: bool) {
             "closed-writer",
             &request,
             Some(dispatch),
-            None,
             if compact {
                 ResponseMode::Compact
             } else {
@@ -1147,7 +1121,6 @@ fn websocket_response_live_path_preserves_capture_enqueue_bytes_and_order() {
         "ap-live-enqueue",
         &request,
         Some(dispatch),
-        None,
         ResponseMode::Ordinary,
         &mut abort,
         &mut |_| {
@@ -1334,7 +1307,7 @@ fn padded_json(json: &str, len: usize) -> String {
     padded
 }
 
-fn run_local_resource_script(script: ServerScript) -> (Result<WsTurnResult, LlmError>, bool, bool) {
+fn run_local_resource_script(script: ServerScript) -> (Result<StreamState, LlmError>, bool, bool) {
     let server = TestWsServer::spawn(script);
     let mut config = test_responses_config();
     config.base_url = server.base_url();
@@ -1351,7 +1324,6 @@ fn run_local_resource_script(script: ServerScript) -> (Result<WsTurnResult, LlmE
         &config,
         "ap-resource",
         &fixture.payload(),
-        None,
         None,
         &mut abort,
         &mut |_| {},
@@ -1385,8 +1357,7 @@ fn live_turn_decodes_each_frame_once_and_preserves_opaque_sidecar() {
     crate::decoded_event::reset_test_counts();
     let state = run_local_resource_script(ServerScript::Frames(vec![quota, item_event, terminal]))
         .0
-        .expect("live turn")
-        .state;
+        .expect("live turn");
     assert_eq!(crate::decoded_event::test_counts(), (3, 3));
     assert!(state.quota_observation.is_some());
     let Some(OutputItemAccumulator::Compaction(Some(item))) = state.output_items.first() else {
@@ -2317,7 +2288,6 @@ fn localhost_ws_round_trip_lowers_and_parses_production_frames() {
             "ap-local-round-trip",
             &request,
             None,
-            None,
             &mut abort,
             &mut |_| {},
             &mut |_| {},
@@ -2348,12 +2318,12 @@ fn localhost_ws_round_trip_lowers_and_parses_production_frames() {
     );
     drop(capture);
 
-    assert_eq!(result.state.aggregate_assistant_text(), "hello");
-    assert_eq!(result.state.response_id.as_deref(), Some("resp_local"));
-    assert_eq!(result.state.input_tokens, Some(11));
-    assert_eq!(result.state.cached_tokens, Some(3));
-    assert_eq!(result.state.output_tokens, Some(7));
-    let output = result.state.into_output_items();
+    assert_eq!(result.aggregate_assistant_text(), "hello");
+    assert_eq!(result.response_id.as_deref(), Some("resp_local"));
+    assert_eq!(result.input_tokens, Some(11));
+    assert_eq!(result.cached_tokens, Some(3));
+    assert_eq!(result.output_tokens, Some(7));
+    let output = result.into_output_items();
     assert_eq!(output.len(), 2);
     let tau_proto::ContextItem::ToolCall(call) = &output[1] else {
         panic!("expected parsed function call");
@@ -2402,7 +2372,6 @@ fn localhost_ws_silent_turn_returns_typed_cancellation() {
                 &config,
                 "ap-local-cancel",
                 &request,
-                None,
                 None,
                 &mut abort,
                 &mut |_| {},
@@ -2460,7 +2429,6 @@ fn localhost_ws_silent_turn_returns_typed_idle_timeout() {
             request_identity: None,
             on_transport_dispatch: None,
             after_transport_dispatch: None,
-            recording_stream: None,
             response_capture: None,
             evidence_mode: path_crate_attempt_failure::ProviderEvidenceMode::LiveOnly,
             timeouts: EnvelopeTimeouts {
@@ -2526,7 +2494,6 @@ fn localhost_ws_controls_do_not_postpone_application_timeout() {
                 request_identity: None,
                 on_transport_dispatch: None,
                 after_transport_dispatch: None,
-                recording_stream: None,
                 response_capture: None,
                 evidence_mode: path_crate_attempt_failure::ProviderEvidenceMode::LiveOnly,
                 timeouts: EnvelopeTimeouts {
@@ -2613,7 +2580,6 @@ fn ws_turn_abort_waker_returns_typed_cancellation_promptly() {
                 "ap-ws-abort",
                 &request,
                 None,
-                None,
                 &mut abort,
                 &mut |_| {},
                 &mut |_| {},
@@ -2667,7 +2633,6 @@ fn ws_turn_returns_idle_timeout_error_after_stalled_frame_stream() {
             request_identity: None,
             on_transport_dispatch: None,
             after_transport_dispatch: None,
-            recording_stream: None,
             response_capture: None,
             evidence_mode: path_crate_attempt_failure::ProviderEvidenceMode::LiveOnly,
             timeouts: EnvelopeTimeouts {
@@ -2727,7 +2692,6 @@ fn ws_metadata_only_frames_then_silence_returns_nonsemantic_idle_timeout() {
             request_identity: None,
             on_transport_dispatch: None,
             after_transport_dispatch: None,
-            recording_stream: None,
             response_capture: None,
             evidence_mode: path_crate_attempt_failure::ProviderEvidenceMode::LiveOnly,
             timeouts: EnvelopeTimeouts {
@@ -2830,7 +2794,6 @@ fn prewarm_absolute_timeout_preempts_queued_nonterminal_frames() {
             request_identity: None,
             on_transport_dispatch: None,
             after_transport_dispatch: None,
-            recording_stream: None,
             response_capture: None,
             evidence_mode: path_crate_attempt_failure::ProviderEvidenceMode::LiveOnly,
             timeouts: EnvelopeTimeouts {
@@ -2872,7 +2835,6 @@ fn malformed_text_frame_counts_bytes_before_protocol_error() {
         &config,
         "ap-malformed",
         &request,
-        None,
         None,
         &mut NeverAbort,
         &mut |_| {},
@@ -2962,8 +2924,7 @@ fn production_attempt_budget_accepts_equality_and_rejects_first_excess() {
     exact.push(terminal);
     let state = run_local_resource_script(ServerScript::Frames(exact))
         .0
-        .expect("exact cumulative attempt limit")
-        .state;
+        .expect("exact cumulative attempt limit");
     assert_eq!(
         state.aggregate_assistant_text(),
         expected,
@@ -3018,7 +2979,6 @@ fn carried_repair_bytes_share_the_production_attempt_budget() {
             "ap-repair-budget",
             &fixture.payload(),
             None,
-            None,
             &mut NeverAbort,
             &mut |_| {},
             &mut |_| {},
@@ -3029,7 +2989,6 @@ fn carried_repair_bytes_share_the_production_attempt_budget() {
             assert_eq!(
                 result
                     .expect("exact carried-repair equality")
-                    .state
                     .transport_response_bytes(),
                 MAX_ATTEMPT_RESPONSE_BYTES
             );
@@ -3482,8 +3441,7 @@ fn production_stream_reaches_exact_retained_limit_and_retires_on_excess() {
 
     let exact = run_local_resource_script(ServerScript::Frames(frames(exact_text)))
         .0
-        .expect("exact production retained-state limit")
-        .state;
+        .expect("exact production retained-state limit");
     assert_eq!(
         exact.admitted_retained_state_bytes(),
         MAX_RETAINED_STATE_BYTES
@@ -3760,7 +3718,6 @@ fn async_control_ping_write_failure_wakes_blocked_response_reader() {
         "ap-ping-write-failure",
         &fixture.payload(),
         None,
-        None,
         &mut NeverAbort,
         &mut |_| {},
         &mut |_| {},
@@ -3824,7 +3781,6 @@ fn writer_failure_preempts_queued_provider_data() {
         "ap-writer-priority",
         &fixture.payload(),
         None,
-        None,
         &mut NeverAbort,
         &mut |_| {},
         &mut |_| updates += 1,
@@ -3863,7 +3819,6 @@ fn cancellation_preempts_queued_provider_data() {
         &config,
         "ap-cancel-priority",
         &fixture.payload(),
-        None,
         None,
         &mut abort,
         &mut |_| {},
@@ -3943,7 +3898,6 @@ fn ws_turn_surfaces_nameless_default_quota_in_both_modes() {
             &config,
             "ap-ws-quota",
             &request,
-            None,
             None,
             &mut abort,
             &mut |_| {},

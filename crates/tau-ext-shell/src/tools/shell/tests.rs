@@ -13,10 +13,6 @@ fn shell_args(command: &str) -> CborValue {
     )])
 }
 
-fn output_text(result: &CborValue) -> &str {
-    crate::test_output::text(result, "output").expect("output body")
-}
-
 #[cfg(unix)]
 #[test]
 fn wake_pipe_endpoints_and_cancel_waiter_clone_are_close_on_exec() {
@@ -659,93 +655,65 @@ fn cancellation_before_first_observation_preserves_real_exit() {
 
 /// Exercise the real pipe coordinator, not only the capture clock: a
 /// nonterminal report arrives while the process is alive, cancellation reaps
-/// it, and VCR replay retains the same output without executing it again.
+/// it without waiting for natural completion.
 #[test]
-fn live_stream_can_cancel_running_shell_and_replay_preserves_batches() {
-    let cassette_dir = tempfile::tempdir().expect("cassette directory");
-    let marker = cassette_dir.path().join("executed");
-    let arguments = shell_args(&format!(
-        "printf ran > '{}'; printf STREAM_SENTINEL; sleep 60; printf NATURAL_EXIT",
-        marker.display()
-    ));
-    for mode in [
-        tau_vcr::VcrMode::RecordIfMissing,
-        tau_vcr::VcrMode::ReplayOnly,
-    ] {
-        let mut world = ShellWorld::for_tool(
-            "shell",
-            "stream-vcr",
-            &arguments,
-            Some(tau_vcr::VcrConfig::new(mode, cassette_dir.path())),
-        )
-        .expect("shell world");
-        let (output_tx, output_rx) = mpsc::channel();
-        let (cancel_tx, cancel_rx) = mpsc::channel();
-        let (done_tx, done_rx) = mpsc::channel();
-        let arguments = arguments.clone();
-        let worker = std::thread::spawn(move || {
-            let outcome = run_command_cancellable_for_tool(
-                ShellInvocation {
-                    surface: path_crate_tools::ShellSurface::Generic,
-                    call_id: "stream-vcr",
-                    arguments: &arguments,
-                    authorized_cwd: None,
-                    output_stream: Some(
-                        OutputStreamCapture::new(
-                            crate::Output::channel(output_tx),
-                            "stream-vcr".into(),
-                            tau_proto::ToolName::new("shell"),
-                        )
-                        .expect("stream capture"),
-                    ),
-                },
-                &ShellConfig::default(),
-                ShellCommandMode::READ_WRITE_HIDDEN,
-                false,
-                Some(cancel_rx),
-                &mut world,
-            );
-            world.finish().expect("finish shell world");
-            done_tx.send(outcome).expect("send outcome");
-        });
-        let message = output_rx.recv_timeout(path_std_time::Duration::from_secs(30));
-        let still_running = done_rx.try_recv().is_err();
-        cancel_tx.send(()).expect("cancel running invocation");
-        let outcome = done_rx
-            .recv_timeout(path_std_time::Duration::from_secs(10))
-            .expect("prompt cancellation")
-            .expect("shell invocation");
-        worker.join().expect("worker");
-        assert!(still_running, "output must precede terminal completion");
-        assert!(matches!(outcome, CommandOutcome::Cancelled { .. }));
-        let tau_proto::HarnessInputMessage::Emit(emit) = message.expect("streamed output") else {
-            panic!("expected output emission");
-        };
-        let tau_proto::Event::ToolOutputReported(report) = *emit.event else {
-            panic!("expected output report");
-        };
-        assert_eq!(report.sequence, 0);
-        assert!(report.text.contains("STREAM_SENTINEL"));
-        assert!(!report.text.contains("NATURAL_EXIT"));
-        assert_eq!(report.omitted_bytes, 0);
-        assert!(
-            output_rx.try_recv().is_err(),
-            "terminal cannot repeat the batch"
+fn live_stream_can_cancel_running_shell() {
+    let mut world = ShellWorld::real();
+    let arguments = shell_args("printf STREAM_SENTINEL; sleep 60; printf NATURAL_EXIT");
+    let (output_tx, output_rx) = mpsc::channel();
+    let (cancel_tx, cancel_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let outcome = run_command_cancellable_for_tool(
+            ShellInvocation {
+                surface: path_crate_tools::ShellSurface::Generic,
+                arguments: &arguments,
+                authorized_cwd: None,
+                output_stream: Some(
+                    OutputStreamCapture::new(
+                        crate::Output::channel(output_tx),
+                        "stream-test".into(),
+                        tau_proto::ToolName::new("shell"),
+                    )
+                    .expect("stream capture"),
+                ),
+            },
+            &ShellConfig::default(),
+            ShellCommandMode::READ_WRITE_HIDDEN,
+            false,
+            Some(cancel_rx),
+            &mut world,
         );
-        if mode == tau_vcr::VcrMode::RecordIfMissing {
-            assert!(marker.exists(), "recording must execute");
-            std::fs::remove_file(&marker).expect("remove live marker");
-        } else {
-            assert!(!marker.exists(), "replay must not execute the command");
-        }
-    }
+        done_tx.send(outcome).expect("send outcome");
+    });
+    let message = output_rx.recv_timeout(path_std_time::Duration::from_secs(30));
+    let still_running = done_rx.try_recv().is_err();
+    cancel_tx.send(()).expect("cancel running invocation");
+    let outcome = done_rx
+        .recv_timeout(path_std_time::Duration::from_secs(10))
+        .expect("prompt cancellation")
+        .expect("shell invocation");
+    worker.join().expect("worker");
+    assert!(still_running, "output must precede terminal completion");
+    assert!(matches!(outcome, CommandOutcome::Cancelled { .. }));
+    let tau_proto::HarnessInputMessage::Emit(emit) = message.expect("streamed output") else {
+        panic!("expected output emission");
+    };
+    let tau_proto::Event::ToolOutputReported(report) = *emit.event else {
+        panic!("expected output report");
+    };
+    assert_eq!(report.sequence, 0);
+    assert!(report.text.contains("STREAM_SENTINEL"));
+    assert!(!report.text.contains("NATURAL_EXIT"));
+    assert_eq!(report.omitted_bytes, 0);
+    assert!(
+        output_rx.try_recv().is_err(),
+        "terminal cannot repeat the batch"
+    );
 }
 
-/// GPT surface validation must run before VCR replay so a cassette cannot
-/// turn the removed legacy `cwd` spelling into a successful invocation.
 #[test]
-fn replay_rejects_legacy_gpt_cwd_without_consuming_outcome() {
-    let cassette_dir = tempfile::tempdir().expect("cassette directory");
+fn rejects_legacy_gpt_cwd() {
     let arguments = CborValue::Map(vec![
         (
             CborValue::Text("cmd".to_owned()),
@@ -756,31 +724,10 @@ fn replay_rejects_legacy_gpt_cwd_without_consuming_outcome() {
             CborValue::Text("/tmp".to_owned()),
         ),
     ]);
-    let record_config =
-        tau_vcr::VcrConfig::new(tau_vcr::VcrMode::RecordIfMissing, cassette_dir.path());
-    let mut recording = ShellWorld::for_tool(
-        crate::tools::GPT_SHELL_TOOL_NAME,
-        "legacy-gpt-cwd",
-        &arguments,
-        Some(record_config),
-    )
-    .expect("recording world");
-    recording.record_shell_outcome(WorldShellOutcome::Cancelled { output: None });
-    recording.finish().expect("finish recording");
-
-    let replay_config = tau_vcr::VcrConfig::new(tau_vcr::VcrMode::ReplayOnly, cassette_dir.path());
-    let mut replay = ShellWorld::for_tool(
-        crate::tools::GPT_SHELL_TOOL_NAME,
-        "legacy-gpt-cwd",
-        &arguments,
-        Some(replay_config),
-    )
-    .expect("replay world");
     let error = run_command_cancellable_for_tool(
         ShellInvocation {
             output_stream: None,
             surface: path_crate_tools::ShellSurface::ChatGpt,
-            call_id: "legacy-gpt-cwd",
             arguments: &arguments,
             authorized_cwd: None,
         },
@@ -788,16 +735,12 @@ fn replay_rejects_legacy_gpt_cwd_without_consuming_outcome() {
         ShellCommandMode::READ_WRITE_HIDDEN,
         false,
         None,
-        &mut replay,
+        &mut ShellWorld::real(),
     )
-    .expect_err("legacy cwd must fail before replay");
+    .expect_err("legacy cwd must fail");
     assert_eq!(
         error.explanation(),
         "argument `cwd` is not supported by `exec_command`; use call-local `workdir`"
-    );
-    assert!(
-        replay.finish().is_err(),
-        "validation failure must not consume the recorded shell outcome"
     );
 }
 
@@ -993,424 +936,6 @@ fn operator_capture_bounds_escaped_recovery_path() {
     assert!(footer.len() <= MAX_OUTPUT_BYTES);
     assert!(footer.contains("saved_output_unavailable: true"));
     assert!(footer.contains("total_bytes: 50000"));
-}
-
-fn record_cancelled_shell(cassette_dir: &std::path::Path, call_id: &str) -> CborValue {
-    let args = shell_args("sleep 10");
-    let (cancel_tx, cancel_rx) = mpsc::channel();
-    let cassette_path = cassette_dir.to_owned();
-    let args_for_thread = args.clone();
-    let call_id = call_id.to_owned();
-    let handle = std::thread::spawn(move || {
-        let mut world = ShellWorld::for_tool(
-            "shell",
-            &call_id,
-            &args_for_thread,
-            Some(tau_vcr::VcrConfig::new(
-                tau_vcr::VcrMode::RecordIfMissing,
-                &cassette_path,
-            )),
-        )?;
-        let outcome = run_command_cancellable(
-            &call_id,
-            &args_for_thread,
-            &ShellConfig::default(),
-            ShellCommandMode::READ_WRITE_HIDDEN,
-            false,
-            Some(cancel_rx),
-            &mut world,
-        );
-        world.finish()?;
-        outcome
-    });
-    std::thread::sleep(path_std_time::Duration::from_millis(25));
-    cancel_tx.send(()).expect("send cancel");
-    let outcome = handle
-        .join()
-        .expect("join recording")
-        .expect("record shell");
-    assert!(matches!(outcome, CommandOutcome::Cancelled { .. }));
-    args
-}
-
-#[test]
-fn shell_vcr_replays_finished_result_without_running_command() {
-    let cassette_dir = tempfile::TempDir::new().expect("cassette dir");
-    let data_dir = tempfile::TempDir::new().expect("data dir");
-    let file = data_dir.path().join("value.txt");
-    std::fs::write(&file, "recorded-output").expect("write recorded value");
-    let args = shell_args(&format!("cat {}", file.display()));
-    let mut world = ShellWorld::for_tool(
-        "shell",
-        "call_shell",
-        &args,
-        Some(tau_vcr::VcrConfig::new(
-            tau_vcr::VcrMode::RecordIfMissing,
-            cassette_dir.path(),
-        )),
-    )
-    .expect("record world");
-    let recorded = run_command_cancellable(
-        "call_shell",
-        &args,
-        &ShellConfig::default(),
-        ShellCommandMode::READ_WRITE_HIDDEN,
-        false,
-        None,
-        &mut world,
-    )
-    .expect("record shell");
-    world.finish().expect("finish recording");
-    assert!(matches!(recorded, CommandOutcome::Finished(_)));
-    let cassette = std::fs::read_to_string(cassette_dir.path().join("call_shell.yaml"))
-        .expect("read cassette");
-    assert!(cassette.contains("op: shell"));
-    std::fs::write(&file, "live-output").expect("write live value");
-
-    let mut world = ShellWorld::for_tool(
-        "shell",
-        "call_shell",
-        &args,
-        Some(tau_vcr::VcrConfig::new(
-            tau_vcr::VcrMode::ReplayOnly,
-            cassette_dir.path(),
-        )),
-    )
-    .expect("replay world");
-    let outcome = run_command_cancellable(
-        "call_shell",
-        &args,
-        &ShellConfig::default(),
-        ShellCommandMode::READ_WRITE_HIDDEN,
-        false,
-        None,
-        &mut world,
-    )
-    .expect("replay shell");
-    world.finish().expect("finish replay");
-
-    let CommandOutcome::Finished(output) = outcome else {
-        panic!("expected finished outcome");
-    };
-    assert_eq!(output_text(&output.result), "out(no_nl) recorded-output");
-}
-
-#[test]
-fn shell_vcr_finished_replay_sleeps_at_scaled_recorded_duration() {
-    let cassette_dir = tempfile::TempDir::new().expect("cassette dir");
-    let args = shell_args("printf live-output");
-    let mut world = ShellWorld::for_tool(
-        "shell",
-        "call_slow_finished_shell",
-        &args,
-        Some(tau_vcr::VcrConfig::new(
-            tau_vcr::VcrMode::RecordIfMissing,
-            cassette_dir.path(),
-        )),
-    )
-    .expect("record world");
-    world.record_shell_outcome(WorldShellOutcome::Finished {
-        result: CborValue::Map(vec![(
-            CborValue::Text("output".to_owned()),
-            CborValue::Text("out(no_nl) recorded-output".to_owned()),
-        )]),
-        display: Box::new(ok_display("recorded")),
-        elapsed_ms: 5_000,
-        saved_output: None,
-    });
-    world.finish().expect("finish recording");
-
-    let mut world = ShellWorld::for_tool(
-        "shell",
-        "call_slow_finished_shell",
-        &args,
-        Some(tau_vcr::VcrConfig::new(
-            tau_vcr::VcrMode::ReplayOnly,
-            cassette_dir.path(),
-        )),
-    )
-    .expect("replay world");
-    let started = path_std_time::Instant::now();
-    let outcome = run_command_cancellable(
-        "call_slow_finished_shell",
-        &args,
-        &ShellConfig::default(),
-        ShellCommandMode::READ_WRITE_HIDDEN,
-        false,
-        None,
-        &mut world,
-    )
-    .expect("replay shell");
-    let elapsed = started.elapsed();
-    world.finish().expect("finish replay");
-
-    assert!(
-        elapsed >= std::time::Duration::from_millis(40),
-        "replay should preserve scaled shell timing, elapsed={elapsed:?}"
-    );
-    let CommandOutcome::Finished(output) = outcome else {
-        panic!("expected finished outcome");
-    };
-    assert_eq!(output_text(&output.result), "out(no_nl) recorded-output");
-}
-
-#[test]
-fn shell_vcr_cancelled_replay_requires_cancel_request() {
-    let cassette_dir = tempfile::TempDir::new().expect("cassette dir");
-    let args = record_cancelled_shell(cassette_dir.path(), "call_cancelled_shell");
-    let (cancel_tx, cancel_rx) = mpsc::channel();
-    let cassette_path = cassette_dir.path().to_owned();
-    let args_for_thread = args.clone();
-    let handle = std::thread::spawn(move || {
-        let mut world = ShellWorld::for_tool(
-            "shell",
-            "call_cancelled_shell",
-            &args_for_thread,
-            Some(tau_vcr::VcrConfig::new(
-                tau_vcr::VcrMode::ReplayOnly,
-                &cassette_path,
-            )),
-        )?;
-        let outcome = run_command_cancellable(
-            "call_cancelled_shell",
-            &args_for_thread,
-            &ShellConfig::default(),
-            ShellCommandMode::READ_WRITE_HIDDEN,
-            false,
-            Some(cancel_rx),
-            &mut world,
-        );
-        world.finish()?;
-        outcome
-    });
-    std::thread::sleep(path_std_time::Duration::from_millis(25));
-    cancel_tx.send(()).expect("send cancel");
-
-    let outcome = handle.join().expect("join replay").expect("replay shell");
-    assert!(matches!(outcome, CommandOutcome::Cancelled { .. }));
-}
-
-#[test]
-fn shell_vcr_records_cancelled_outcome() {
-    let cassette_dir = tempfile::TempDir::new().expect("cassette dir");
-    record_cancelled_shell(cassette_dir.path(), "call_record_cancelled_shell");
-    let cassette =
-        std::fs::read_to_string(cassette_dir.path().join("call_record_cancelled_shell.yaml"))
-            .expect("read cassette");
-    assert!(cassette.contains("op: shell"));
-    assert!(cassette.contains("kind: cancelled"));
-}
-
-#[test]
-fn shell_vcr_cancelled_replay_errors_when_cancellation_channel_closes() {
-    let cassette_dir = tempfile::TempDir::new().expect("cassette dir");
-    let args = record_cancelled_shell(cassette_dir.path(), "call_cancelled_shell");
-    let (cancel_tx, cancel_rx) = mpsc::channel();
-    drop(cancel_tx);
-    let mut world = ShellWorld::for_tool(
-        "shell",
-        "call_cancelled_shell",
-        &args,
-        Some(tau_vcr::VcrConfig::new(
-            tau_vcr::VcrMode::ReplayOnly,
-            cassette_dir.path(),
-        )),
-    )
-    .expect("replay world");
-
-    let error = run_command_cancellable(
-        "call_cancelled_shell",
-        &args,
-        &ShellConfig::default(),
-        ShellCommandMode::READ_WRITE_HIDDEN,
-        false,
-        Some(cancel_rx),
-        &mut world,
-    )
-    .expect_err("missing cancel should fail");
-
-    assert!(error.explanation().contains("expected shell cancellation"));
-}
-
-/// Ensures VCR stores truncated shell rendering in its bounded side
-/// artifact and replay creates a fresh ephemeral path instead of
-/// persisting one.
-#[test]
-fn shell_vcr_regenerates_saved_output_from_side_artifact() {
-    let cassette_dir = tempfile::TempDir::new().expect("cassette dir");
-    let source_dir = tempfile::TempDir::new().expect("source dir");
-    let source_path = source_dir.path().join("output");
-    let saved = "out x\n".repeat(2_000);
-    std::fs::write(&source_path, &saved).expect("write source");
-    let args = CborValue::Map(vec![(
-        CborValue::Text("command".to_owned()),
-        CborValue::Text("printf replay".to_owned()),
-    )]);
-    let mut world = ShellWorld::for_tool(
-        "shell",
-        "saved_vcr",
-        &args,
-        Some(tau_vcr::VcrConfig::new(
-            tau_vcr::VcrMode::RecordIfMissing,
-            cassette_dir.path(),
-        )),
-    )
-    .expect("record world");
-    world.record_shell_outcome(WorldShellOutcome::Finished {
-        result: CborValue::Map(vec![
-            (
-                CborValue::Text("output".to_owned()),
-                CborValue::Text("out x".to_owned()),
-            ),
-            (
-                CborValue::Text("saved_output_path".to_owned()),
-                CborValue::Text(source_path.to_string_lossy().into_owned()),
-            ),
-            (
-                CborValue::Text("saved_output_truncated".to_owned()),
-                CborValue::Bool(true),
-            ),
-            (
-                CborValue::Text("saved_output_bytes".to_owned()),
-                CborValue::Integer((saved.len() as i64).into()),
-            ),
-        ]),
-        display: Box::new(ok_display("recorded")),
-        elapsed_ms: 1,
-        saved_output: None,
-    });
-    world.finish().expect("finish recording");
-    let yaml = std::fs::read_to_string(cassette_dir.path().join("saved_vcr.yaml")).expect("yaml");
-    assert!(!yaml.contains(source_path.to_string_lossy().as_ref()));
-    assert!(!yaml.contains(&saved));
-    assert_eq!(
-        std::fs::read(cassette_dir.path().join("saved_vcr.shell-output")).expect("side artifact"),
-        saved.as_bytes()
-    );
-
-    let mut replay = ShellWorld::for_tool(
-        "shell",
-        "saved_vcr",
-        &args,
-        Some(tau_vcr::VcrConfig::new(
-            tau_vcr::VcrMode::ReplayOnly,
-            cassette_dir.path(),
-        )),
-    )
-    .expect("replay world");
-    let WorldShellOutcome::Finished { result, .. } = replay
-        .replay_shell_outcome()
-        .expect("replay")
-        .expect("outcome")
-    else {
-        panic!("finished outcome");
-    };
-    let CborValue::Map(entries) = result else {
-        panic!("result map");
-    };
-    let replay_path = entries
-        .iter()
-        .find_map(|(key, value)| match (key, value) {
-            (CborValue::Text(key), CborValue::Text(path)) if key == "saved_output_path" => {
-                Some(path)
-            }
-            _ => None,
-        })
-        .expect("fresh output path");
-    assert!(entries.iter().any(|(key, value)| matches!(
-        (key, value),
-        (CborValue::Text(key), CborValue::Bool(true))
-            if key == "saved_output_truncated"
-    )));
-    assert!(entries.iter().any(|(key, value)| {
-        matches!(
-            (key, value),
-            (CborValue::Text(key), CborValue::Integer(bytes))
-                if key == "saved_output_bytes"
-                    && i128::from(*bytes) == saved.len() as i128
-        )
-    }));
-    assert_ne!(replay_path, &source_path.to_string_lossy());
-    assert_eq!(
-        std::fs::read_to_string(replay_path).expect("fresh artifact"),
-        saved
-    );
-    std::fs::remove_file(cassette_dir.path().join("saved_vcr.shell-output"))
-        .expect("remove recorded side artifact");
-    let mut replay = ShellWorld::for_tool(
-        "shell",
-        "saved_vcr",
-        &args,
-        Some(tau_vcr::VcrConfig::new(
-            tau_vcr::VcrMode::ReplayOnly,
-            cassette_dir.path(),
-        )),
-    )
-    .expect("missing-side replay world");
-    let WorldShellOutcome::Finished { result, .. } = replay
-        .replay_shell_outcome()
-        .expect("replay missing side")
-        .expect("outcome")
-    else {
-        panic!("finished");
-    };
-    assert_eq!(
-        tau_proto::cbor_bool_field(&result, "saved_output_unavailable"),
-        Some(true)
-    );
-    assert!(tau_proto::cbor_field(&result, "truncated").is_none());
-}
-
-/// Replay must retain an original spool failure even without native truncation,
-/// rather than silently dropping the only recovery-state header.
-#[test]
-fn shell_vcr_preserves_originally_unavailable_saved_output() {
-    let cassette = tempfile::tempdir().expect("cassette");
-    let args = shell_args("printf short");
-    for mode in [
-        tau_vcr::VcrMode::RecordIfMissing,
-        tau_vcr::VcrMode::ReplayOnly,
-    ] {
-        let mut world = ShellWorld::for_tool(
-            "shell",
-            "unavailable_vcr",
-            &args,
-            Some(tau_vcr::VcrConfig::new(mode, cassette.path())),
-        )
-        .expect("world");
-        if mode == tau_vcr::VcrMode::RecordIfMissing {
-            world.record_shell_outcome(WorldShellOutcome::Finished {
-                result: CborValue::Map(vec![
-                    (
-                        CborValue::Text("output".into()),
-                        CborValue::Text("out short".into()),
-                    ),
-                    (
-                        CborValue::Text("saved_output_unavailable".into()),
-                        CborValue::Bool(true),
-                    ),
-                ]),
-                display: Box::new(ok_display("recorded unavailable spool")),
-                elapsed_ms: 1,
-                saved_output: None,
-            });
-            world.finish().expect("record unavailable");
-        } else {
-            let WorldShellOutcome::Finished { result, .. } = world
-                .replay_shell_outcome()
-                .expect("replay")
-                .expect("recorded result")
-            else {
-                panic!("finished");
-            };
-            let captured = tau_proto::ToolFinalOutput::capture(
-                &result,
-                tau_proto::ProviderToolResultStatus::Success,
-            );
-            assert!(captured.text.contains("saved_output_unavailable: true"));
-            assert!(tau_proto::cbor_field(&result, "truncated").is_none());
-        }
-    }
 }
 
 /// Earlier live batches need a visible file header even when the native total

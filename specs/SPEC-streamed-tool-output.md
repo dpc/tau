@@ -269,8 +269,7 @@ The producer continues draining output and executing the command when output
 exceeds an allowance. It preserves recent diagnostics and reports omissions
 rather than cancelling the process. A private saved-output spool has an
 independent finite cap and truthful complete, truncated, or unavailable metadata;
-it is not durable storage. Shell VCR replay preserves accepted batch order and
-relative timing without executing the command.
+it is not durable storage.
 
 This refines
 [SPEC-terminal-tool-reports-and-canonical-outcomes](SPEC-terminal-tool-reports-and-canonical-outcomes.md)

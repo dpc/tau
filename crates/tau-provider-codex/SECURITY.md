@@ -98,7 +98,8 @@ Prewarm response ids are usable only with the same socket, opaque
 profile/mode/cache identity, exact lowered-request fingerprint, and prefix
 continuation. Cancellation and invalidation generations are rechecked at socket
 publication so stale work cannot reinstall credential-bearing transport state.
-# Provider VCR boundary
+
+# Private provider diagnostics
 
 Ordinary Codex inference and native standalone compaction have a private scalar cache-diagnostic adapter, selected
 by startup-frozen `cache_diagnostics: off|metadata`. Metadata defaults on only
@@ -118,11 +119,7 @@ this diagnostic boundary.
 Raw provider captures are private sensitive test artifacts and may contain
 prompts, credentials, identifiers, reasoning, tool output, or host paths. They
 are stored as private `.json.zst` diagnostics but compression does not redact
-or reduce their sensitivity. They must never be copied directly into the public fixture corpus. Public cassettes
-are synthetic, structurally allowlisted, bounded, and require exact terminal
-and frame consumption through replay-only production loading with no live
-fallback. Fixture publication or replay/capture changes require independent
-privacy review.
+or reduce their sensitivity. Never publish raw captures as fixtures. Changes to capture or fixture publication require independent privacy review.
 
 Failed finite Responses attempts also write a schema-v1
 `responses-attempt-failure` sidecar when provider capture is enabled. The

@@ -181,7 +181,7 @@ may have no canonical successor.
 
 The runtime event log retains committed reports and canonical projections.
 Automatic session debug JSONL omits `exec` child output, including late
-reports and interception replacements. Explicit VCR recordings are separate.
+reports and interception replacements.
 Ordinary non-ephemeral debug JSONL observes attempted projections before
 semantic persistence, so a best-effort row may remain when the semantic store
 rejects the event and runtime publication does not occur. Result-report debug

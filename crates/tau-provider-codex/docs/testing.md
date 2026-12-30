@@ -28,9 +28,7 @@ Ordinary response-chain coverage is separate from prewarm. A gated same-socket
 turn proves that input committed while a response is in flight invalidates that
 response's causal-prefix proof, forces an ordered full replay, and publishes a
 new anchor only after success; companion cases retain compatible incremental
-reuse and tool-result continuation. VCR has no live socket proof and reconstructs
-request shape only: replay-only tests require exact matching against both the
-recordable full-replay shape and the compatible chained-delta shape.
+reuse and tool-result continuation.
 
 Changes to a default route or protocol surface maintain a capability matrix for
 direct function and custom calls, parallel generation, programmatic/code mode,
@@ -43,7 +41,5 @@ modes do not become retry fallbacks without a separately approved decision.
 The reviewed [`compat` request fixtures](../fixtures/compat/README.md) freeze full
 Standard and Lite lowering from production model configuration.
 
-Curated provider evidence follows
-[`SPEC-tau-provider-codex-curated-vcr`](../specs/SPEC-tau-provider-codex-curated-vcr.md).
 Workspace-wide response-streaming guidance remains in
 [`docs/testing.md`](../../../docs/testing.md).

@@ -476,18 +476,6 @@
                 pkgs.util-linux
               ];
               postCheck = ''
-                # Public provider cassettes are a wire-compatibility gate.
-                export TAU_VCR=replay-only
-                export TAU_VCR_DIR="$PWD/crates/tau-provider-codex/fixtures/provider-vcr"
-                export TAU_CURATED_VCR_LANE=1
-                cargo nextest run --locked \
-                   ${testWorkspaceArgs} \
-                   --cargo-profile $CARGO_PROFILE \
-                   --no-tests=fail \
-                   ${nextestReporterArgs} \
-                   -E 'package(dpc-tau-provider-codex) & test(/curated_provider_vcr_replay_only_lane/)'
-                unset TAU_VCR TAU_VCR_DIR TAU_CURATED_VCR_LANE
-
                 # Poison every ambient startup transport. The fixture must ignore
                 # them (including runtime settings reloads and secret discovery)
                 # and still prove its exact extension allowlist.

@@ -1458,7 +1458,6 @@ dependencies = [
  "dpc-tau-socket",
  "dpc-tau-test-support",
  "dpc-tau-util-fs-err",
- "dpc-tau-vcr",
  "fs2",
  "image",
  "nix 0.29.0",
@@ -1520,7 +1519,6 @@ dependencies = [
  "dpc-tau-provider",
  "dpc-tau-shell-interaction",
  "dpc-tau-skills",
- "dpc-tau-vcr",
  "fs2",
  "globset",
  "grep-regex",
@@ -1746,7 +1744,6 @@ dependencies = [
  "blake3",
  "dpc-tau-proto",
  "dpc-tau-provider",
- "dpc-tau-vcr",
  "futures-util",
  "image",
  "lru 0.18.0",
@@ -1756,7 +1753,6 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "serde_yaml_ng",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
@@ -1930,18 +1926,6 @@ name = "dpc-tau-util-fs-err"
 version = "0.1.0"
 dependencies = [
  "fs-err",
- "tempfile",
-]
-
-[[package]]
-name = "dpc-tau-vcr"
-version = "0.2.1"
-dependencies = [
- "fs2",
- "libc",
- "serde",
- "serde_json",
- "serde_yaml_ng",
  "tempfile",
 ]
 

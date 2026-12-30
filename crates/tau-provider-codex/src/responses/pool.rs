@@ -580,13 +580,6 @@ impl Drop for PrewarmReservation<'_> {
     }
 }
 
-enum VcrTurnSetup {
-    Replayed(Box<crate::common::StreamState>),
-    Live {
-        record_config: Option<tau_vcr::VcrConfig>,
-    },
-}
-
 enum CachedSharedTurn {
     Completed(Box<crate::common::StreamState>),
     // The cached socket was already removed from the pool and the `PoolKey`
@@ -611,7 +604,6 @@ struct SharedTurnContext<'a, 'request> {
     config: &'a ResponsesConfig,
     agent_prompt_id: &'a str,
     request: &'a crate::common::PromptPayload<'request>,
-    record_config: Option<&'a tau_vcr::VcrConfig>,
     /// Response event language selected by the caller.
     response_mode: ResponseMode,
 }
@@ -685,73 +677,6 @@ impl WsTurnError {
     }
 }
 
-fn store_ws_vcr_recording(
-    vcr_config: Option<&tau_vcr::VcrConfig>,
-    request: &crate::common::PromptPayload<'_>,
-    agent_prompt_id: &str,
-    request_body: Option<serde_json::Value>,
-    stream: Option<super::ProviderRawEventStream>,
-) -> Result<(), LlmError> {
-    let Some(vcr_config) = vcr_config else {
-        return Ok(());
-    };
-    let (Some(request_body), Some(stream)) = (request_body, stream) else {
-        return Ok(());
-    };
-    let key = super::provider_vcr_key(
-        request,
-        agent_prompt_id,
-        tau_proto::ProviderBackendTransport::Websocket,
-    );
-    let cassette = super::ProviderStreamCassette {
-        version: super::PROVIDER_STREAM_CASSETTE_VERSION,
-        request: request_body,
-        stream,
-    };
-    vcr_config
-        .store()
-        .put(&key, &cassette)
-        .map_err(LlmError::Vcr)
-}
-
-fn prepare_vcr_turn(
-    config: &ResponsesConfig,
-    agent_prompt_id: &str,
-    request: &crate::common::PromptPayload<'_>,
-    response_mode: ResponseMode,
-    on_update: &mut impl FnMut(&crate::common::StreamState),
-) -> Result<VcrTurnSetup, WsTurnError> {
-    let vcr_config = super::load_vcr_config().map_err(WsTurnError::Other)?;
-    let Some(vcr_config) = vcr_config else {
-        return Ok(VcrTurnSetup::Live {
-            record_config: None,
-        });
-    };
-
-    if let Some(state) = super::ws::run_vcr_replay_turn(
-        &vcr_config,
-        config,
-        agent_prompt_id,
-        request,
-        response_mode,
-        on_update,
-    )
-    .map_err(WsTurnError::Other)?
-    {
-        return Ok(VcrTurnSetup::Replayed(Box::new(state)));
-    }
-
-    Ok(VcrTurnSetup::Live {
-        record_config: (vcr_config.mode == tau_vcr::VcrMode::RecordIfMissing).then_some(vcr_config),
-    })
-}
-
-fn recording_stream(
-    record_config: Option<&tau_vcr::VcrConfig>,
-) -> Option<super::ProviderRawEventStream> {
-    record_config.map(|_| super::ProviderRawEventStream::default())
-}
-
 /// Test-only convenience wrapper that wires `checkout` → `WsConn::run_turn` →
 /// `release` together with reopen-on-miss semantics without the production
 /// mutex wrapper.
@@ -771,64 +696,24 @@ pub fn run_turn_through_pool(
     request: &crate::common::PromptPayload<'_>,
     on_update: &mut impl FnMut(&crate::common::StreamState),
 ) -> Result<crate::common::StreamState, WsTurnError> {
-    let vcr_config = super::load_vcr_config().map_err(WsTurnError::Other)?;
-    let vcr_record_config = if let Some(vcr_config) = vcr_config.as_ref() {
-        if let Some(state) = super::ws::run_vcr_replay_turn(
-            vcr_config,
-            config,
-            agent_prompt_id,
-            request,
-            ResponseMode::Ordinary,
-            on_update,
-        )
-        .map_err(WsTurnError::Other)?
-        {
-            return Ok(state);
-        }
-        (vcr_config.mode == tau_vcr::VcrMode::RecordIfMissing).then(|| vcr_config.clone())
-    } else {
-        None
-    };
-
     let key = PoolKey::for_request(config, request);
 
     // First attempt: prefer a warm cached connection so the
     // connection-local chain cache stays useful.
     if let Some(mut conn) = pool.checkout(&key, &config.api_key) {
-        let mut recording_stream = vcr_record_config
-            .as_ref()
-            .map(|_| super::ProviderRawEventStream::default());
         let mut abort = NeverAbort;
         match conn.run_turn(
             config,
             agent_prompt_id,
             request,
             None,
-            recording_stream.as_mut(),
             &mut abort,
             &mut |_| {},
             on_update,
         ) {
-            Ok(turn) => {
-                let state = turn.state;
-                let request_body = turn.request_body;
+            Ok(state) => {
                 pool.release(key, conn);
-                store_ws_vcr_recording(
-                    vcr_record_config.as_ref(),
-                    request,
-                    agent_prompt_id,
-                    request_body,
-                    recording_stream,
-                )
-                .map_err(WsTurnError::Other)?;
                 return Ok(state);
-            }
-            // Recording intentionally does not silently reconnect: a retry can
-            // change the WS request shape (warm `previous_response_id` vs.
-            // fresh full replay), which makes cassette matching ambiguous.
-            Err(other) if vcr_record_config.is_some() => {
-                drop(conn);
-                return Err(WsTurnError::Other(other));
             }
             Err(err) if is_recoverable_ws_error(&err) => {
                 pool.stats.silent_reconnects += 1;
@@ -862,31 +747,17 @@ pub fn run_turn_through_pool(
     )
     .map_err(WsTurnError::Other)?;
     pool.stats.upgrades += 1;
-    let mut recording_stream = vcr_record_config
-        .as_ref()
-        .map(|_| super::ProviderRawEventStream::default());
     match conn.run_turn(
         config,
         agent_prompt_id,
         request,
         None,
-        recording_stream.as_mut(),
         &mut abort,
         &mut |_| {},
         on_update,
     ) {
-        Ok(turn) => {
-            let state = turn.state;
-            let request_body = turn.request_body;
+        Ok(state) => {
             pool.release(key, conn);
-            store_ws_vcr_recording(
-                vcr_record_config.as_ref(),
-                request,
-                agent_prompt_id,
-                request_body,
-                recording_stream,
-            )
-            .map_err(WsTurnError::Other)?;
             Ok(state)
         }
         Err(err) => {
@@ -1017,19 +888,17 @@ pub(crate) fn run_response_through_shared_pool(
     private_trace: &mut Option<private_trace::AttemptTrace>,
 ) -> Result<crate::common::StreamState, WsTurnError> {
     let mut correlation = correlation;
-    let record_config = match prepare_vcr_turn(
-        config,
-        agent_prompt_id,
-        request,
-        response_mode,
-        &mut |state| {
-            observe_attempt_state(&mut correlation, response_mode, on_update, state);
-        },
-    )? {
-        VcrTurnSetup::Replayed(state) => return Ok(*state),
-        VcrTurnSetup::Live { record_config } => record_config,
-    };
-
+    // An old replay-only invocation must never silently run live.
+    if std::env::var_os("TAU_VCR").is_some_and(|mode| {
+        !mode
+            .to_str()
+            .is_some_and(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("off"))
+    }) {
+        return Err(WsTurnError::Other(LlmError::ProviderFailure(
+            tau_proto::ProviderFailureKind::RequestRejected,
+            "TAU_VCR is no longer supported; unset it to run live".to_owned(),
+        )));
+    }
     let session_id = request.session_id.as_str();
     let key = PoolKey::for_request(config, request);
 
@@ -1045,7 +914,6 @@ pub(crate) fn run_response_through_shared_pool(
             config,
             agent_prompt_id,
             request,
-            record_config: record_config.as_ref(),
             response_mode,
         };
         match turn_context.run_cached(
@@ -1067,7 +935,6 @@ pub(crate) fn run_response_through_shared_pool(
                     config,
                     agent_prompt_id,
                     request,
-                    record_config: record_config.as_ref(),
                     response_mode,
                 }
                 .run_fresh(
@@ -1089,7 +956,6 @@ pub(crate) fn run_response_through_shared_pool(
         config,
         agent_prompt_id,
         request,
-        record_config: record_config.as_ref(),
         response_mode,
     }
     .run_fresh(
@@ -1118,7 +984,6 @@ impl<'a, 'request> SharedTurnContext<'a, 'request> {
             return Err(WsTurnError::Canceled);
         }
 
-        let mut stream = recording_stream(self.record_config);
         let mut observation = TurnObservation::default();
         let updates = path_std_cell::RefCell::new(on_update);
         let mut dispatch = correlation
@@ -1135,7 +1000,6 @@ impl<'a, 'request> SharedTurnContext<'a, 'request> {
             self.agent_prompt_id,
             self.request,
             dispatch,
-            stream.as_mut(),
             self.response_mode,
             abort,
             &mut |at| updates.borrow_mut()(crate::StreamUpdate::Dispatched(at)),
@@ -1151,17 +1015,9 @@ impl<'a, 'request> SharedTurnContext<'a, 'request> {
             private_trace,
         ) {
             Ok(turn) => self
-                .release_and_store_recording(conn, turn, stream)
+                .release(conn, turn)
                 .map(Box::new)
                 .map(CachedSharedTurn::Completed),
-            // Recording intentionally does not silently reconnect: a retry can
-            // change the WS request shape (warm `previous_response_id` vs.
-            // fresh full replay), which makes cassette matching ambiguous.
-            Err(other) if self.record_config.is_some() => {
-                drop(conn);
-                self.pool.abandon(&self.key)?;
-                Err(WsTurnError::from_llm_error(other))
-            }
             Err(err)
                 if self.response_mode != ResponseMode::LocalSummary
                     && recovery_decision(&err, observation.semantic_progress)
@@ -1239,7 +1095,6 @@ impl<'a, 'request> SharedTurnContext<'a, 'request> {
             trace.connection_state(if emit_dispatched { "new" } else { "replaced" });
         }
         conn.carry_response_bytes(carried_response_bytes);
-        let mut stream = recording_stream(self.record_config);
         let mut observation = TurnObservation::with_carried_response_bytes(carried_response_bytes);
         let updates = path_std_cell::RefCell::new(on_update);
         match conn.run_response(
@@ -1247,7 +1102,6 @@ impl<'a, 'request> SharedTurnContext<'a, 'request> {
             self.agent_prompt_id,
             self.request,
             dispatch,
-            stream.as_mut(),
             self.response_mode,
             abort,
             &mut |at| {
@@ -1267,12 +1121,11 @@ impl<'a, 'request> SharedTurnContext<'a, 'request> {
             private_trace,
         ) {
             Ok(mut turn) => {
-                turn.state.stale_chain_fallback = stale_chain;
-                self.release_and_store_recording(conn, turn, stream)
+                turn.stale_chain_fallback = stale_chain;
+                self.release(conn, turn)
             }
             Err(err)
-                if self.record_config.is_none()
-                    && self.response_mode != ResponseMode::LocalSummary
+                if self.response_mode != ResponseMode::LocalSummary
                     && repair_budget_available(emit_dispatched)
                     && recovery_decision(&err, observation.semantic_progress)
                         == RecoveryDecision::Repair =>
@@ -1297,23 +1150,12 @@ impl<'a, 'request> SharedTurnContext<'a, 'request> {
         }
     }
 
-    fn release_and_store_recording(
+    fn release(
         self,
         conn: WsConn,
-        turn: super::ws::WsTurnResult,
-        recording_stream: Option<super::ProviderRawEventStream>,
+        state: crate::common::StreamState,
     ) -> Result<crate::common::StreamState, WsTurnError> {
-        let state = turn.state;
-        let request_body = turn.request_body;
         self.pool.release(self.key, conn)?;
-        store_ws_vcr_recording(
-            self.record_config,
-            self.request,
-            self.agent_prompt_id,
-            request_body,
-            recording_stream,
-        )
-        .map_err(WsTurnError::Other)?;
         Ok(state)
     }
 }

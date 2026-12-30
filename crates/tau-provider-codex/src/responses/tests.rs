@@ -575,11 +575,9 @@ fn provider_debug_redaction_removes_image_data_urls() {
     assert_ne!(same_length_distinct["image_url"], value["image_url"]);
 }
 
-/// Ensures the exact WebSocket request object retained by VCR recording is
-/// redacted, not merely the separate replay lookup projection.
 #[test]
-fn websocket_vcr_recording_redacts_image_data_urls() {
-    let envelope = serde_json::json!({
+fn websocket_debug_request_redacts_image_data_urls() {
+    let mut recorded = serde_json::json!({
         "type": "response.create",
         "input": [{
             "type": "input_image",
@@ -587,9 +585,7 @@ fn websocket_vcr_recording_redacts_image_data_urls() {
         }]
     });
 
-    let recorded = ws::recorded_request_body(&envelope, true)
-        .expect("serialize recorded request")
-        .expect("recording body");
+    redact_image_data_urls(&mut recorded);
     assert!(!recorded.to_string().contains("data:image"));
     assert_eq!(
         recorded["input"][0]["image_url"],
@@ -658,52 +654,19 @@ fn response_anchor_from_context(
     None
 }
 
-fn terminal_vcr_stream(response_id: &str) -> ProviderRawEventStream {
-    ProviderRawEventStream {
-        raw_events: vec![ProviderRawEvent {
-            delta_micros: 0,
-            raw: serde_json::json!({
-                "type": "response.completed",
-                "response": {
-                    "id": response_id,
-                    "usage": {
-                        "input_tokens": 1,
-                        "output_tokens": 1,
-                        "input_tokens_details": {"cached_tokens": 0},
-                    },
-                },
-            })
-            .to_string(),
-        }],
-    }
-}
-
-/// VCR replay uses the same one-decode envelope as live WebSocket parsing and
-/// retains exact opaque item bytes.
 #[test]
 fn websocket_replay_decodes_each_event_once_and_preserves_opaque_sidecar() {
     let raw_item = r#"{ "type":"compaction", "summary":{"n":1.2300} }"#;
-    let stream = ProviderRawEventStream {
-        raw_events: vec![
-            ProviderRawEvent {
-                delta_micros: 0,
-                raw: r#"{"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":12.5,"window_minutes":300,"reset_at":1700000000}}}"#.to_owned(),
-            },
-            ProviderRawEvent {
-                delta_micros: 0,
-                raw: format!(
-                    r#"{{"type":"response.output_item.done","output_index":0,"item":{raw_item}}}"#
-                ),
-            },
-            ProviderRawEvent {
-                delta_micros: 0,
-                raw: r#"{"type":"response.completed","response":{"id":"replay-once"}}"#.to_owned(),
-            },
-        ],
-    };
+    let stream = [
+        r#"{"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":12.5,"window_minutes":300,"reset_at":1700000000}}}"#.to_owned(),
+        format!(
+            r#"{{"type":"response.output_item.done","output_index":0,"item":{raw_item}}}"#
+        ),
+        r#"{"type":"response.completed","response":{"id":"replay-once"}}"#.to_owned(),
+    ];
     crate::decoded_event::reset_test_counts();
-    let state =
-        ws::run_replay(&stream, ws::ResponseMode::Ordinary, &mut |_| {}).expect("replayed stream");
+    let state = ws::parse_frames(&stream, ws::ResponseMode::Ordinary, &mut |_| {})
+        .expect("replayed stream");
     assert_eq!(crate::decoded_event::test_counts(), (3, 3));
     assert!(state.quota_observation.is_some());
     let Some(OutputItemAccumulator::Compaction(Some(item))) = state.output_items.first() else {
@@ -1832,135 +1795,6 @@ fn build_request_cached_response_missing_from_context_falls_back_to_full_replay(
     );
     let input = body["input"].as_array().expect("input array");
     assert_eq!(input.len(), 2);
-}
-
-/// Replay-only matching must accept a recorded full request for `C, A, R` even
-/// though the transcript alone could also fabricate a chained response anchor.
-#[test]
-fn websocket_vcr_replays_recorded_causal_mismatch_full_request() {
-    let config = chain_test_config();
-    let request = PromptPayload {
-        system_prompt: "sys",
-        context: Box::leak(Box::new(tau_proto::PromptContext {
-            blocks: vec![
-                tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
-                    items: vec![user_text("C")],
-                }),
-                tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
-                    items: vec![user_text("A committed in flight")],
-                }),
-                tau_proto::ContextBlock::AssistantResponse(tau_proto::AssistantResponseBlock {
-                    provider_response_id: Some("resp_old".to_owned()),
-                    backend: None,
-                    output_items: vec![assistant_text("R")],
-                    usage: None,
-                }),
-            ],
-        })),
-        hosted_tools: &[],
-        tools: &[],
-        params: tau_proto::ModelParams::default(),
-        tool_choice: tau_proto::ToolChoice::default(),
-        compaction: None,
-        originator: &tau_proto::PromptOriginator::User,
-        session_id: &tau_proto::SessionId::parse("vcr-causal-full")
-            .expect("known-safe SessionId must be valid"),
-        agent_id: &tau_proto::AgentId::parse("test-agent").expect("agent id"),
-        debug_provider_requests: false,
-    };
-    let agent_prompt_id = "prompt-causal-full";
-    let recorded_request = serde_json::to_value(build_ws_envelope(&config, &request, None, None))
-        .expect("full request");
-    let temp = tempfile::tempdir().expect("VCR tempdir");
-    let vcr = tau_vcr::VcrConfig::new(tau_vcr::VcrMode::ReplayOnly, temp.path());
-    let key = provider_vcr_key(
-        &request,
-        agent_prompt_id,
-        tau_proto::ProviderBackendTransport::Websocket,
-    );
-    vcr.store()
-        .put(
-            &key,
-            &ProviderStreamCassette {
-                version: PROVIDER_STREAM_CASSETTE_VERSION,
-                request: recorded_request,
-                stream: terminal_vcr_stream("resp_replayed_full"),
-            },
-        )
-        .expect("store full-request cassette");
-
-    let state = ws::run_vcr_replay_turn(
-        &vcr,
-        &config,
-        agent_prompt_id,
-        &request,
-        ws::ResponseMode::Ordinary,
-        &mut |_| {},
-    )
-    .expect("replay full request")
-    .expect("matching cassette");
-    assert_eq!(state.response_id.as_deref(), Some("resp_replayed_full"));
-}
-
-/// Replay-only matching must retain an ordinary recorded `C, R, suffix`
-/// `previous_response_id` delta rather than requiring the full-request
-/// candidate.
-#[test]
-fn websocket_vcr_replays_recorded_compatible_chained_request() {
-    let config = chain_test_config();
-    let request = PromptPayload {
-        system_prompt: "sys",
-        context: context_with_response_id(
-            "resp_old",
-            vec![user_text("C")],
-            vec![assistant_text("R")],
-            vec![user_text("suffix")],
-        ),
-        hosted_tools: &[],
-        tools: &[],
-        params: tau_proto::ModelParams::default(),
-        tool_choice: tau_proto::ToolChoice::default(),
-        compaction: None,
-        originator: &tau_proto::PromptOriginator::User,
-        session_id: &tau_proto::SessionId::parse("vcr-compatible-chain")
-            .expect("known-safe SessionId must be valid"),
-        agent_id: &tau_proto::AgentId::parse("test-agent").expect("agent id"),
-        debug_provider_requests: false,
-    };
-    let anchor = response_anchor_from_context(&request, "resp_old").expect("response anchor");
-    let agent_prompt_id = "prompt-compatible-chain";
-    let recorded_request =
-        serde_json::to_value(build_ws_envelope(&config, &request, Some(&anchor), None))
-            .expect("chained request");
-    let temp = tempfile::tempdir().expect("VCR tempdir");
-    let vcr = tau_vcr::VcrConfig::new(tau_vcr::VcrMode::ReplayOnly, temp.path());
-    let key = provider_vcr_key(
-        &request,
-        agent_prompt_id,
-        tau_proto::ProviderBackendTransport::Websocket,
-    );
-    vcr.store()
-        .put(
-            &key,
-            &ProviderStreamCassette {
-                version: PROVIDER_STREAM_CASSETTE_VERSION,
-                request: recorded_request,
-                stream: terminal_vcr_stream("resp_replayed_chain"),
-            },
-        )
-        .expect("store chained-request cassette");
-
-    let state = ws::run_vcr_replay_turn(
-        &vcr,
-        &config,
-        agent_prompt_id,
-        &request,
-        ws::ResponseMode::Ordinary,
-        &mut |_| {},
-    )
-    .expect("replay chained request")
-    .expect("matching cassette");
-    assert_eq!(state.response_id.as_deref(), Some("resp_replayed_chain"));
 }
 
 /// Regression: `prompt_cache_key` must still ride along on chained
@@ -3250,184 +3084,13 @@ fn ws_envelope_omits_responses_lite_metadata_in_standard_mode() {
     assert_eq!(body["parallel_tool_calls"], true);
 }
 
-/// VCR replay validates the exact mode-specific request body: a matching mode
-/// succeeds while the opposite mode fails loudly rather than replaying across
-/// protocol surfaces.
-#[test]
-fn provider_cassette_validation_separates_responses_modes() {
-    let mut standard = chain_test_config();
-    standard.model_id = "gpt-5.6-sol".into();
-    standard.mode = ResponsesMode::Standard;
-    let mut lite = standard.clone();
-    lite.mode = ResponsesMode::LiteCompatibility;
-    let request = basic_prompt_payload();
-    let standard_body =
-        serde_json::to_value(build_request(&standard, &request, None)).expect("standard body");
-    let lite_body = serde_json::to_value(build_request(&lite, &request, None)).expect("Lite body");
-    let mut stream = ProviderRawEventStream::default();
-    record_provider_raw_event_after(
-        &mut stream,
-        Duration::ZERO,
-        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
-    )
-    .expect("record terminal");
-    let cassette = ProviderStreamCassette {
-        version: PROVIDER_STREAM_CASSETTE_VERSION,
-        request: standard_body.clone(),
-        stream,
-    };
-
-    validate_provider_stream_cassette_candidates(
-        "mode-test",
-        &cassette,
-        std::slice::from_ref(&standard_body),
-    )
-    .expect("matching mode");
-    assert!(matches!(
-        validate_provider_stream_cassette_candidates(
-            "mode-test",
-            &cassette,
-            std::slice::from_ref(&lite_body),
-        ),
-        Err(LlmError::Vcr(tau_vcr::VcrError::RequestMismatch { .. }))
-    ));
-}
-
-/// Provider cassette validation must enforce every resource bound before
-/// replay so malformed evidence cannot consume unbounded memory or time.
-#[test]
-fn provider_cassette_validation_rejects_resource_limit_violations() {
-    let request = serde_json::json!({"model": "synthetic"});
-    let cases = [
-        ProviderRawEventStream::default(),
-        ProviderRawEventStream {
-            raw_events: vec![ProviderRawEvent {
-                delta_micros: MAX_PROVIDER_CASSETTE_DELTA_MICROS + 1,
-                raw: "{}".to_owned(),
-            }],
-        },
-        ProviderRawEventStream {
-            raw_events: vec![ProviderRawEvent {
-                delta_micros: 0,
-                raw: "x".repeat(MAX_PROVIDER_CASSETTE_FRAME_BYTES + 1),
-            }],
-        },
-        ProviderRawEventStream {
-            raw_events: vec![
-                ProviderRawEvent {
-                    delta_micros: 0,
-                    raw: "{}".to_owned(),
-                };
-                MAX_PROVIDER_CASSETTE_EVENTS + 1
-            ],
-        },
-        ProviderRawEventStream {
-            raw_events: vec![
-                ProviderRawEvent {
-                    delta_micros: 0,
-                    raw: "x".repeat(MAX_PROVIDER_CASSETTE_RAW_BYTES / 4 + 1),
-                };
-                4
-            ],
-        },
-    ];
-    for stream in cases {
-        let cassette = ProviderStreamCassette {
-            version: PROVIDER_STREAM_CASSETTE_VERSION,
-            request: request.clone(),
-            stream,
-        };
-        assert!(matches!(
-            validate_provider_stream_cassette_candidates(
-                "limits",
-                &cassette,
-                std::slice::from_ref(&request),
-            ),
-            Err(LlmError::Vcr(tau_vcr::VcrError::InvalidCassette { .. }))
-        ));
-    }
-}
-
-/// Online recording enforces the same bounds as replay validation so a live
-/// capture cannot publish evidence that this version later rejects.
-#[test]
-fn provider_cassette_recording_rejects_resource_limit_violations() {
-    let cases = [
-        (
-            ProviderRawEventStream::default(),
-            Duration::ZERO,
-            "x".repeat(MAX_PROVIDER_CASSETTE_FRAME_BYTES + 1),
-        ),
-        (
-            ProviderRawEventStream::default(),
-            Duration::from_micros(MAX_PROVIDER_CASSETTE_DELTA_MICROS + 1),
-            "{}".to_owned(),
-        ),
-        (
-            ProviderRawEventStream {
-                raw_events: vec![
-                    ProviderRawEvent {
-                        delta_micros: 0,
-                        raw: "{}".to_owned(),
-                    };
-                    MAX_PROVIDER_CASSETTE_EVENTS
-                ],
-            },
-            Duration::ZERO,
-            "{}".to_owned(),
-        ),
-        (
-            ProviderRawEventStream {
-                raw_events: vec![
-                    ProviderRawEvent {
-                        delta_micros: 0,
-                        raw: "x".repeat(MAX_PROVIDER_CASSETTE_RAW_BYTES / 4),
-                    };
-                    4
-                ],
-            },
-            Duration::ZERO,
-            "x".to_owned(),
-        ),
-    ];
-    for (mut stream, delta, raw) in cases {
-        let initial = stream.clone();
-        let error = record_provider_raw_event_after(&mut stream, delta, raw)
-            .expect_err("recording limit violation");
-        assert!(matches!(
-            error,
-            LlmError::Vcr(tau_vcr::VcrError::InvalidCassette { .. })
-        ));
-        assert_eq!(stream, initial);
-    }
-}
-
-/// Unknown persisted fields fail closed before public-fixture allowlisting so
-/// serde cannot silently discard an unreviewed sensitive side channel.
-#[test]
-fn provider_cassette_schema_rejects_unknown_fields() {
-    let yaml = r#"
-version: 0
-unexpected_private_value: short-secret
-request: {}
-stream:
-  raw_events: []
-"#;
-    assert!(serde_yaml_ng::from_str::<ProviderStreamCassette>(yaml).is_err());
-}
 /// WebSocket replay has the same terminal requirement as its live transport;
 /// exhausting frames after partial output must remain a transport failure.
 #[test]
 fn provider_websocket_replay_rejects_stream_without_terminal_event() {
-    let mut stream = ProviderRawEventStream::default();
-    record_provider_raw_event_after(
-        &mut stream,
-        Duration::ZERO,
-        "{\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}",
-    )
-    .expect("record test event");
+    let stream = [r#"{"type":"response.output_text.delta","delta":"partial"}"#];
 
-    let error = match ws::run_replay(&stream, ws::ResponseMode::Ordinary, &mut |_| {}) {
+    let error = match ws::parse_frames(&stream, ws::ResponseMode::Ordinary, &mut |_| {}) {
         Ok(_) => panic!("truncated replay must not succeed"),
         Err(error) => error,
     };
@@ -7155,4 +6818,20 @@ fn relay_upgrade_failures_keep_retry_policy_across_hops() {
             }
         }
     }
+}
+#[test]
+fn completed_delta_stream_without_response_id() {
+    let frames = [
+        r#"{"type":"response.output_text.delta","delta":"synthetic compatibility output"}"#,
+        r#"{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":2}}}"#,
+    ];
+    let state = ws::parse_frames(&frames, ws::ResponseMode::Ordinary, &mut |_| {})
+        .expect("completed stream");
+    assert_eq!(
+        state.aggregate_assistant_text(),
+        "synthetic compatibility output"
+    );
+    assert_eq!(state.input_tokens, Some(1));
+    assert_eq!(state.output_tokens, Some(2));
+    assert_eq!(state.response_id, None);
 }

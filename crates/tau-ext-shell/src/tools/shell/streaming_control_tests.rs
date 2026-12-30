@@ -1,12 +1,12 @@
-//! Model-shell streaming controls retain terminal diagnostics and replay.
+//! Model-shell streaming controls retain terminal diagnostics.
 
 use super::*;
 
 /// Both shell surfaces must retain stdout/stderr on exit and
-/// cancellation when intermediate updates are disabled, including VCR replay.
+/// cancellation when intermediate updates are disabled.
 #[cfg(unix)]
 #[test]
-fn disabled_streaming_retains_terminal_output_and_replay() {
+fn disabled_streaming_retains_terminal_output() {
     use std::fs::File;
     use std::io::Read;
 
@@ -36,103 +36,86 @@ fn disabled_streaming_retains_terminal_output_and_replay() {
                 (surface.command_argument().into(), command.into()),
                 ("stream".into(), CborValue::Bool(false)),
             ]);
-            for mode in [
-                tau_vcr::VcrMode::RecordIfMissing,
-                tau_vcr::VcrMode::ReplayOnly,
-            ] {
-                let mut world = ShellWorld::for_tool(
-                    "shell",
-                    "disabled-stream",
-                    &arguments,
-                    Some(tau_vcr::VcrConfig::new(mode, directory.path())),
-                )
-                .expect("world");
-                let (output_tx, output_rx) = mpsc::channel();
-                let (cancel_tx, cancel_rx) = mpsc::channel();
-                let controller = if termination == "cancel" {
-                    let fifo = fifo.clone();
-                    Some(std::thread::spawn(move || {
-                        if mode == tau_vcr::VcrMode::RecordIfMissing {
-                            File::open(fifo)
-                                .expect("ready")
-                                .read_exact(&mut [0u8])
-                                .expect("diagnostics written");
-                        }
-                        cancel_tx.send(()).expect("cancel");
-                    }))
-                } else {
-                    // Keep the sender alive until the command completes.
-                    None
-                };
-                let outcome = run_command_cancellable_for_tool(
-                    ShellInvocation {
-                        surface,
-                        call_id: "disabled-stream",
-                        arguments: &arguments,
-                        authorized_cwd: None,
-                        output_stream: Some(
-                            OutputStreamCapture::new(
-                                crate::Output::channel(output_tx),
-                                "disabled-stream".into(),
-                                tau_proto::ToolName::new("shell"),
-                            )
-                            .expect("capture"),
-                        ),
-                    },
-                    &ShellConfig::default(),
-                    ShellCommandMode::READ_WRITE_HIDDEN,
-                    false,
-                    Some(cancel_rx),
-                    &mut world,
-                )
-                .expect("shell outcome");
-                if let Some(controller) = controller {
-                    controller.join().expect("controller");
-                }
-                let text = match outcome {
-                    CommandOutcome::Cancelled { output: Some(text) } => {
-                        assert_eq!(termination, "cancel");
-                        text
-                    }
-                    CommandOutcome::Finished(output) => {
-                        assert_ne!(termination, "cancel");
-                        let result = tau_proto::ToolOutput::from_cbor(&output.result)
-                            .expect("explicit result");
-                        let facts = result.process_facts().expect("process facts");
-                        let aggregate = result.aggregate_text();
-                        if termination == "exit" {
-                            assert_eq!(facts.exit_code(), Some(7));
-                            assert_eq!(aggregate, result.body_text());
-                        }
-                        if termination == "large" {
-                            assert!(aggregate.contains("line-0"));
-                            assert!(aggregate.contains("out line-2999"));
-                            assert!(aggregate.len() <= MAX_MODEL_SHELL_OUTPUT_BYTES);
-                            let retention = result.retention().expect("retention facts");
-                            assert!(retention.omission.is_some());
-                            let path = crate::test_output::text(&output.result, "full_output_path")
-                                .expect("complete saved output");
-                            let saved = std::fs::read_to_string(path).expect("saved output");
-                            assert!(saved.contains("STDOUT"));
-                            assert!(saved.contains("STDERR"));
-                            assert!(saved.contains("line-0"));
-                            assert!(saved.contains("line-2999"));
-                        }
-                        result.body_text().to_owned()
-                    }
-                    _ => panic!("missing terminal diagnostics"),
-                };
-                if termination == "large" {
-                    assert!(text.contains("line-2999"));
-                } else {
-                    assert!(text.contains("STDOUT"), "{termination}: {text}");
-                    assert!(text.contains("STDERR"), "{termination}: {text}");
-                }
-                assert!(output_rx.try_recv().is_err(), "no intermediate output");
-                world
-                    .finish_recording(tau_proto::ToolReportView::Aggregate)
-                    .expect("world finish");
+            let mut world = ShellWorld::real();
+            let (output_tx, output_rx) = mpsc::channel();
+            let (cancel_tx, cancel_rx) = mpsc::channel();
+            let controller = if termination == "cancel" {
+                let fifo = fifo.clone();
+                Some(std::thread::spawn(move || {
+                    File::open(fifo)
+                        .expect("ready")
+                        .read_exact(&mut [0u8])
+                        .expect("diagnostics written");
+                    cancel_tx.send(()).expect("cancel");
+                }))
+            } else {
+                // Keep the sender alive until the command completes.
+                None
+            };
+            let outcome = run_command_cancellable_for_tool(
+                ShellInvocation {
+                    surface,
+                    arguments: &arguments,
+                    authorized_cwd: None,
+                    output_stream: Some(
+                        OutputStreamCapture::new(
+                            crate::Output::channel(output_tx),
+                            "disabled-stream".into(),
+                            tau_proto::ToolName::new("shell"),
+                        )
+                        .expect("capture"),
+                    ),
+                },
+                &ShellConfig::default(),
+                ShellCommandMode::READ_WRITE_HIDDEN,
+                false,
+                Some(cancel_rx),
+                &mut world,
+            )
+            .expect("shell outcome");
+            if let Some(controller) = controller {
+                controller.join().expect("controller");
             }
+            let text = match outcome {
+                CommandOutcome::Cancelled { output: Some(text) } => {
+                    assert_eq!(termination, "cancel");
+                    text
+                }
+                CommandOutcome::Finished(output) => {
+                    assert_ne!(termination, "cancel");
+                    let result =
+                        tau_proto::ToolOutput::from_cbor(&output.result).expect("explicit result");
+                    let facts = result.process_facts().expect("process facts");
+                    let aggregate = result.aggregate_text();
+                    if termination == "exit" {
+                        assert_eq!(facts.exit_code(), Some(7));
+                        assert_eq!(aggregate, result.body_text());
+                    }
+                    if termination == "large" {
+                        assert!(aggregate.contains("line-0"));
+                        assert!(aggregate.contains("out line-2999"));
+                        assert!(aggregate.len() <= MAX_MODEL_SHELL_OUTPUT_BYTES);
+                        let retention = result.retention().expect("retention facts");
+                        assert!(retention.omission.is_some());
+                        let path = crate::test_output::text(&output.result, "full_output_path")
+                            .expect("complete saved output");
+                        let saved = std::fs::read_to_string(path).expect("saved output");
+                        assert!(saved.contains("STDOUT"));
+                        assert!(saved.contains("STDERR"));
+                        assert!(saved.contains("line-0"));
+                        assert!(saved.contains("line-2999"));
+                    }
+                    result.body_text().to_owned()
+                }
+                _ => panic!("missing terminal diagnostics"),
+            };
+            if termination == "large" {
+                assert!(text.contains("line-2999"));
+            } else {
+                assert!(text.contains("STDOUT"), "{termination}: {text}");
+                assert!(text.contains("STDERR"), "{termination}: {text}");
+            }
+            assert!(output_rx.try_recv().is_err(), "no intermediate output");
         }
     }
 }

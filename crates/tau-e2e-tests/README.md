@@ -1,6 +1,6 @@
 # tau-e2e-tests
 
-Hermetic deterministic end-to-end tests and separate opt-in VCR tests.
+Hermetic deterministic end-to-end tests and a separate opt-in live image oracle.
 
 ## Provider-builtin production-adapter tests
 
@@ -51,8 +51,8 @@ duplicate intent and checks for one durable attributed append and one provider
 response to the command's nonzero exit.
 
 The default workspace test run executes a test-only fake provider as a real
-supervised subprocess. No environment opt-in, provider credential, network
-access, or VCR cassette is involved. Most cases use no shell; the listed
+supervised subprocess. No environment opt-in, provider credential or network
+access is involved. Most cases use no shell; the listed
 `core_shell_resume` binary contains the controlled production core-shell
 exceptions described below:
 
@@ -235,23 +235,7 @@ the bounded semantic provider trace. See
 [`SPEC-tau-e2e-deterministic-provider`](specs/SPEC-tau-e2e-deterministic-provider.md)
 for the coverage ceiling.
 
-## VCR tests
+## Live image oracle
 
-Required for active E2E runs:
-
-- `TAU_VCR=record-if-missing` to record missing cassettes, or
-  `TAU_VCR=replay-only` to require existing cassettes.
-- `TAU_VCR_DIR=/path/to/cassettes`.
-- `TAU_E2E_MODEL=<provider-profile/model>` for the generated harness role.
-
-Optional:
-
-- `TAU_E2E_TAU_BIN=/path/to/tau` to choose the trusted local Tau binary used for
-  provider and shell extensions. Defaults to `tau` on `PATH`.
-- `TAU_E2E_SESSION_ID=<id>` to override the stable cassette/session id.
-
-Unset, empty, or `off` `TAU_VCR` skips the tests. Active VCR modes fail loudly
-when required VCR configuration is invalid or incomplete.
-
-E2E tests should assert the relevant harness or tool progress from
-`VcrFixture::run_turn` rather than only checking that the turn completed.
+See the [visual-fidelity oracle](../../docs/read-image-fidelity-oracle.md) for the
+explicit live setup. Ordinary test runs do not contact a model.

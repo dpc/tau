@@ -144,7 +144,6 @@ fn reader_close_after_checkout_remains_owned_by_turn() {
         "raced-close",
         &request,
         None,
-        None,
         &mut NeverAbort,
         &mut |_| dispatched += 1,
         &mut |_| {},

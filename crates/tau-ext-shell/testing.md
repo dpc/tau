@@ -56,9 +56,9 @@ cancellation label. Wire tests check pending blob transfers, exact replacements
 and patch byte sizes before effects, plus command and socket cancellation.
 `disabled_updates_retain_final_output_past_publication_deadlines` checks that
 disabled publication preserves terminal diagnostics from both pipes.
-`disabled_streaming_retains_terminal_output_and_replay` covers both shell
-surfaces on exit, timeout, cancellation, and saved-output truncation, including
-record/replay. `malformed_stream_control_prevents_shell_execution` rejects
+`disabled_streaming_retains_terminal_output` covers both shell
+surfaces on exit, cancellation, and saved-output truncation.
+`malformed_stream_control_prevents_shell_execution` rejects
 non-boolean controls before spawning.
 `shell_tool_reports_nonzero_exit_as_command_status` checks that the real
 extension reports a nonzero exit as a neutral `exit: 7` chip beside `ok`, while
@@ -96,7 +96,7 @@ and what bytes they leave on disk. These fixtures test the raw handler, where
 Codex accepts forms outside the generation grammar, including a literal EOF
 heredoc and an empty Add File. To protect existing files, Tau rejects Add File
 and Move to when the destination already exists, including self-moves. The
-VCR-backed `entry_exists` probe checks metadata without reading the target
+`entry_exists` probe checks metadata without reading the target
 or following a final symlink, so even a dangling link counts as occupied.
 Tau rejects Environment ID because it targets a single environment.
 Harness worker tests call the same patch handler through `tools.apply_patch(patch=...)`.
@@ -169,7 +169,7 @@ and resource-bounded matchers. Integration tests cover generic `shell`, ChatGPT
 proof that denial does not spawn. Description coverage locks the 1,024-byte UTF-8
 boundary, exact omission, JSON/control/Unicode and prompt-brace escaping, complete-entry
 prompt de-duplication, authored denial ordering, prompt republication, and generated
-model/user denial privacy. VCR coverage requires authorization before replay.
+model/user denial privacy.
 
 ## Processes, locking, and scheduling
 
@@ -223,12 +223,7 @@ dead Tau-owned artifact while retaining old live-owner and unrelated temporary
 directories. Remaining manual verification should exercise the explicit
 saved-output-unavailable fallback and caller-local grep/find/edit-recovery
 rendering.
-Model-shell VCR coverage verifies that recordings own a bounded sibling `shell-output`
-artifact and replay regenerates a fresh ephemeral path with complete or
-incomplete metadata rather than persisting a stale path.
-`exec_shell_capture_replays` checks split streams at the shared cap and
-overflow recovery. It also checks that replay rejects mismatched requests and
-damaged machine data.
+`exec_shell_split_capture` checks split streams at the shared cap and overflow recovery.
 The pager tests use repository fixtures so they do not depend on host pager
 configuration. They verify that protected pager values win over ordinary
 overrides and that inherited `LESS`, `MANPAGER` and `BAT_PAGER` are reset
@@ -316,8 +311,7 @@ discovery.
 Direct shell overflow tests check the native 15 KiB body budget and the
 smaller harness final-rendering budget. The final capture must retain a truthful
 complete, partial, or unavailable saved-output header, including after earlier
-live batches. Ordinary file reads verify exact saved text and UTF-8 boundaries;
-VCR replay checks unavailable metadata when a recorded side file is missing.
+live batches. Ordinary file reads verify exact saved text and UTF-8 boundaries.
 
 `apply_patch` regressions keep expected-context mismatch headers single-line,
 place bounded multiline recovery in `details.output`, and combine that recovery

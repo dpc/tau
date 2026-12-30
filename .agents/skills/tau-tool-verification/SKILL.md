@@ -392,7 +392,7 @@ overlapping EOF chunks. Check the resulting file bytes. Verify that rejecting
 a chunk leaves all edits in that Update File hunk unapplied and that writes
 from earlier file operations can persist. Verify that Add File and Move to
 reject occupied destinations, including dangling symlinks, without reading
-the target (`entry_exists` in VCR).
+the target.
 
 For `apply_patch` success, verify that the explicit output has the header
 `format: status path...` and escaped `A`/`M`/`D` path records grouped in that

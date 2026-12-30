@@ -66,7 +66,7 @@ pub(crate) fn is_explicit_output(entries: &[(CborValue, CborValue)]) -> bool {
     })
 }
 
-/// Select a terminal report for the existing publication or recording lanes.
+/// Select a terminal report for publication.
 /// Single-shot values already carry both views in their ordinary payload.
 #[derive(Clone, Copy, Debug)]
 pub enum ToolReportView {
@@ -77,7 +77,7 @@ pub enum ToolReportView {
 }
 
 impl ToolReportView {
-    /// Choose the historical report shape for a cassette or older harness.
+    /// Choose the historical report shape for an older harness.
     pub fn for_legacy_call(invoke: &crate::ToolStarted) -> Self {
         if invoke.parent_call_id.is_some() {
             Self::Aggregate

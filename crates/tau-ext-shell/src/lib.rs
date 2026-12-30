@@ -2601,42 +2601,38 @@ fn dispatch_tool_invoke(
     ) {
         crate::shell_output_spool::note_call();
     }
-    let (world, authorized_cwd) = match world_after_shell_authorization(
-        &mut invoke,
-        &shell_config,
-        tau_vcr::VcrConfig::from_env(),
-        tool_cwd,
-    ) {
-        Ok(world) => world,
-        Err(crate::display::ToolFailure {
-            message,
-            details,
-            display,
-        }) => {
-            // Authorization failures must not echo denied command text.
-            let mut display = display;
-            if let Some(surface) = tools::ShellSurface::for_tool_name(invoke.tool_name.as_str())
-                && let Some(CborValue::Text(command)) =
-                    tau_proto::cbor_field(&invoke.arguments, surface.command_argument())
-            {
-                display.args = format!("{} B", command.len());
-            }
-            let event = Event::ToolError(tau_proto::ToolError {
-                captured_output: None,
-                presentation: Default::default(),
-                call_id: invoke.call_id.clone(),
-                tool_name: invoke.tool_name.clone(),
-                tool_type: tau_proto::ToolType::Function,
+    let (world, authorized_cwd) =
+        match world_after_shell_authorization(&mut invoke, &shell_config, tool_cwd) {
+            Ok(world) => world,
+            Err(crate::display::ToolFailure {
                 message,
-                details: details.map(|details| *details),
-                display: Some(*display),
-                originator: invoke.originator.clone(),
-            });
-            let event = with_lock_wait_duration(event, lock_wait_duration_seconds);
-            let _ = tx.report_tool_terminal(event);
-            return;
-        }
-    };
+                details,
+                display,
+            }) => {
+                // Authorization failures must not echo denied command text.
+                let mut display = display;
+                if let Some(surface) = tools::ShellSurface::for_tool_name(invoke.tool_name.as_str())
+                    && let Some(CborValue::Text(command)) =
+                        tau_proto::cbor_field(&invoke.arguments, surface.command_argument())
+                {
+                    display.args = format!("{} B", command.len());
+                }
+                let event = Event::ToolError(tau_proto::ToolError {
+                    captured_output: None,
+                    presentation: Default::default(),
+                    call_id: invoke.call_id.clone(),
+                    tool_name: invoke.tool_name.clone(),
+                    tool_type: tau_proto::ToolType::Function,
+                    message,
+                    details: details.map(|details| *details),
+                    display: Some(*display),
+                    originator: invoke.originator.clone(),
+                });
+                let event = with_lock_wait_duration(event, lock_wait_duration_seconds);
+                let _ = tx.report_tool_terminal(event);
+                return;
+            }
+        };
 
     if invoke.tool_name == SHELL_TOOL_NAME || invoke.tool_name == GPT_SHELL_TOOL_NAME {
         dispatch_cancellable_shell_tool(CancellableShellDispatch {
@@ -2675,14 +2671,22 @@ fn dispatch_tool_invoke(
     }
 }
 
-/// Authorize shell invocations before opening VCR state, then construct the
-/// execution world shared by shell and non-shell tools.
+/// Authorize shell invocations before constructing the execution world.
 fn world_after_shell_authorization(
     invoke: &mut tau_proto::ToolStarted,
     shell_config: &ShellConfig,
-    vcr_config: Option<tau_vcr::VcrConfig>,
     tool_cwd: PathBuf,
 ) -> Result<(path_crate_tools_world::ShellWorld, Option<PathBuf>), crate::display::ToolFailure> {
+    // An old replay-only invocation must never silently run live.
+    if std::env::var_os("TAU_VCR").is_some_and(|mode| {
+        !mode
+            .to_str()
+            .is_some_and(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("off"))
+    }) {
+        return Err(crate::display::ToolFailure::new(
+            "TAU_VCR is no longer supported; unset it to run live".to_owned(),
+        ));
+    }
     let authorized_cwd = if let Some(surface) =
         path_crate_tools::ShellSurface::for_tool_name(invoke.tool_name.as_str())
     {
@@ -2699,15 +2703,11 @@ fn world_after_shell_authorization(
             canonical_cwd.display().to_string(),
         );
     }
-    let world = path_crate_tools_world::ShellWorld::for_tool_in_dir(
-        invoke.tool_name.as_str(),
-        invoke.call_id.as_str(),
-        &invoke.arguments,
-        vcr_config,
+    let world = path_crate_tools_world::ShellWorld::new(
         tool_cwd,
         invoke.parent_call_id.is_some()
             && path_crate_tools::ShellSurface::for_tool_name(invoke.tool_name.as_str()).is_some(),
-    )?;
+    );
     Ok((world, authorized_cwd))
 }
 
@@ -2786,7 +2786,7 @@ struct CancellableShellDispatch<'a> {
     enforce_ro_bind: bool,
     /// Tool execution world carrying the cwd and recorded side effects.
     world: path_crate_tools::world::ShellWorld,
-    /// Canonical operational cwd retained from pre-VCR authorization.
+    /// Canonical operational cwd retained from authorization.
     authorized_cwd: Option<PathBuf>,
 }
 
@@ -2845,7 +2845,6 @@ fn dispatch_cancellable_shell_tool(params: CancellableShellDispatch<'_>) {
                 output_stream: Some(stream),
                 surface: path_crate_tools::ShellSurface::for_tool_name(invoke.tool_name.as_str())
                     .expect("shell dispatch accepts only known shell tools"),
-                call_id: invoke.call_id.as_str(),
                 arguments: &invoke.arguments,
                 authorized_cwd: authorized_cwd.as_deref(),
             },
@@ -2856,11 +2855,7 @@ fn dispatch_cancellable_shell_tool(params: CancellableShellDispatch<'_>) {
             &mut world,
         )
     });
-    let outcome = match (result, world.finish_shell(&invoke)) {
-        (Ok(outcome), Ok(())) => Ok(outcome),
-        (Ok(_), Err(failure)) | (Err(failure), Ok(())) | (Err(failure), Err(_)) => Err(failure),
-    };
-    let event = match outcome {
+    let event = match result {
         Ok(path_crate_tools_shell::CommandOutcome::Finished(output)) => {
             debug!(call_id = %invoke.call_id, tool_name = %invoke.tool_name, "cancellable shell call finished");
             Event::ToolResult(ToolResult {

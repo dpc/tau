@@ -132,7 +132,6 @@ pub enum LlmError {
     #[allow(dead_code)]
     Io(std::io::Error),
     Json(serde_json::Error),
-    Vcr(tau_vcr::VcrError),
     RepetitionDetected(tau_provider::StreamRepetition),
     /// The response repeated a provider-executed action without progress. This
     /// is a terminal error, not the text-loop signal that starts a new sample.
@@ -177,7 +176,6 @@ impl std::fmt::Display for LlmError {
             ),
             Self::Io(e) => write!(f, "I/O error: {e}"),
             Self::Json(e) => write!(f, "JSON error: {e}"),
-            Self::Vcr(e) => write!(f, "VCR error: {e}"),
             Self::RepetitionDetected(repetition) => write!(f, "{repetition}"),
             Self::HostedActionLoop => {
                 f.write_str("provider repeated the same hosted web action; response stopped")
@@ -198,7 +196,6 @@ impl std::error::Error for LlmError {
             Self::Outbound(error) => Some(error),
             Self::Io(e) => Some(e),
             Self::Json(e) => Some(e),
-            Self::Vcr(e) => Some(e),
             Self::RepetitionDetected(_)
             | Self::HostedActionLoop
             | Self::WsUpgradeRequired
@@ -326,8 +323,7 @@ impl LlmError {
             Self::Io(_) => Some(RetryDecision::new(RetryClass::Transport)),
             Self::WsClosed(_) => Some(RetryDecision::new(RetryClass::Transport)),
             Self::Json(_) => Some(RetryDecision::new(RetryClass::Unknown)),
-            Self::Vcr(_)
-            | Self::RepetitionDetected(_)
+            Self::RepetitionDetected(_)
             | Self::HostedActionLoop
             | Self::WsUpgradeRequired
             | Self::ProviderFailure(_, _)

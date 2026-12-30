@@ -181,7 +181,6 @@ fn native_output_limit_ui_keeps_recovery_without_output_duplication() {
             CborValue::Text(command.clone()),
         )]);
         let shell::CommandOutcome::Finished(output) = shell::run_command_cancellable(
-            name,
             &args,
             &ShellConfig::default(),
             shell::ShellCommandMode::READ_WRITE_HIDDEN,

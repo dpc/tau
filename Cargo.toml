@@ -41,7 +41,6 @@ members = [
   "crates/tau-test-support",
   "crates/tau-themes",
   "crates/tau-util-fs-err",
-  "crates/tau-vcr",
 ]
 resolver = "2"
 
@@ -110,7 +109,6 @@ tau-term-screen = { package = "dpc-tau-term-screen", path = "crates/tau-term-scr
 tau-test-support = { package = "dpc-tau-test-support", path = "crates/tau-test-support", version = "=0.4.0" }
 tau-themes = { package = "dpc-tau-themes", path = "crates/tau-themes", version = "=0.4.0" }
 tau-util-fs-err = { package = "dpc-tau-util-fs-err", path = "crates/tau-util-fs-err", version = "=0.1.0" }
-tau-vcr = { package = "dpc-tau-vcr", path = "crates/tau-vcr", version = "=0.2.1" }
 
 # External crates
 base64 = { version = "0.22", default-features = false, features = ["std"] }

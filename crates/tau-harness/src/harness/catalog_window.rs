@@ -114,7 +114,8 @@ impl CatalogWindow {
         }
         if !updates.is_empty() {
             // This is a derived comparison, not a journal occurrence with
-            // an admission clock. Dispatch time would break exact VCR replay.
+            // an admission clock. Dispatch time would destabilize repeated
+            // projections.
             let text = SemanticEnvelope::ToolAvailability.render(&updates.join("\n"));
             let message = ContextItem::Message(MessageItem {
                 role: ContextRole::System,

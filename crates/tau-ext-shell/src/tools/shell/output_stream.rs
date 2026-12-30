@@ -15,7 +15,6 @@ use tau_proto::{Event, HarnessInputMessage, ToolOutputReport};
 
 use super::{LineEndingKind, OutputStream, format_output_line, line_ending_marker};
 use crate::Output;
-use crate::tools::world::RecordedShellUpdate;
 
 /// Decode one observation without splitting UTF-8 characters across pipe reads.
 pub(super) fn decode_chunk(carry: &mut Vec<u8>, bytes: &[u8]) -> String {
@@ -49,9 +48,6 @@ pub(super) fn decode_chunk(carry: &mut Vec<u8>, bytes: &[u8]) -> String {
     }
     decoded
 }
-
-/// Optional VCR copy of the same bounded batches, never an aggregate capture.
-pub(super) type OutputRecording = Arc<Mutex<Vec<RecordedShellUpdate>>>;
 
 /// Coalesced capacity readiness independent of pipe activity.
 struct CapacityWake {
@@ -269,8 +265,6 @@ pub(crate) struct OutputStreamCapture {
     published_bytes: usize,
     /// Sealed immutable report retained across bounded writer backpressure.
     sealed: Option<ToolOutputReport>,
-    /// VCR-only retained batches and their recording origin.
-    recording: Option<(Instant, OutputRecording)>,
     /// Pre-effect bounded publisher registration, released before final flush.
     capacity: Option<tau_client::DetachedCapacityToken>,
     /// Coalesced retry readiness; pipe reads alone never retry a sealed frame.
@@ -333,7 +327,6 @@ impl OutputStreamCapture {
             stderr_carry: Vec::new(),
             published_bytes: 0,
             sealed: None,
-            recording: None,
             capacity,
             capacity_wake,
             #[cfg(unix)]
@@ -371,44 +364,6 @@ impl OutputStreamCapture {
     #[cfg(unix)]
     pub(super) fn drain_wake(&self) {
         super::shell_wait_drain_wake_fd(&self.capacity_pipe.pipe.read);
-    }
-
-    /// Record only successfully admitted batches with their live relative
-    /// times.
-    pub(super) fn record_to(&mut self, started: Instant, recording: OutputRecording) {
-        self.recording = Some((started, recording));
-    }
-
-    fn record_sent(&self, report: &ToolOutputReport, now: Instant) {
-        if let Some((started, recording)) = &self.recording {
-            recording
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .push(RecordedShellUpdate {
-                    text: report.text.clone(),
-                    omitted_bytes: report.omitted_bytes,
-                    elapsed_ms: super::elapsed_millis(now.saturating_duration_since(*started)),
-                });
-        }
-    }
-
-    /// Replay a previously accepted bounded report without recapturing it or
-    /// starting a new cadence. The caller validates the recorded batch series.
-    pub(super) fn replay(&mut self, update: RecordedShellUpdate) {
-        let report = ToolOutputReport {
-            call_id: self.call_id.clone(),
-            tool_name: self.tool_name.clone(),
-            sequence: self.sequence,
-            text: update.text,
-            omitted_bytes: update.omitted_bytes,
-        };
-        let _ = self
-            .output
-            .send_checked(HarnessInputMessage::emit_with_persist(
-                Event::ToolOutputReported(report),
-                false,
-            ));
-        self.sequence += 1;
     }
 
     /// Observe bytes even after the text budget fills; activity never emits
@@ -460,7 +415,6 @@ impl OutputStreamCapture {
             );
             match sent {
                 Ok(()) => {
-                    self.record_sent(report, now);
                     self.published_bytes += report.text.len();
                     self.sequence += 1;
                     self.sealed = None;
@@ -502,16 +456,12 @@ impl OutputStreamCapture {
     pub(super) fn finish(&mut self) -> String {
         self.capacity = None;
         if let Some(report) = self.sealed.take() {
-            if self
+            let _ = self
                 .output
                 .send_checked(HarnessInputMessage::emit_with_persist(
-                    Event::ToolOutputReported(report.clone()),
+                    Event::ToolOutputReported(report),
                     false,
-                ))
-                .is_ok()
-            {
-                self.record_sent(&report, Instant::now());
-            }
+                ));
             self.sequence += 1;
         }
         for stderr in [false, true] {

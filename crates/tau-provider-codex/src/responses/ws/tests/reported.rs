@@ -46,7 +46,6 @@ fn reported_timing_survives_terminal_return_without_draining_idle_lane() {
             "ap-test",
             &request,
             Some(dispatch),
-            None,
             ResponseMode::Ordinary,
             &mut NeverAbort,
             &mut |_| {},
@@ -58,7 +57,7 @@ fn reported_timing_survives_terminal_return_without_draining_idle_lane() {
             },
         )
         .expect("terminal, no tail dequeue");
-    assert_eq!(result.state.output_tokens, Some(7));
+    assert_eq!(result.output_tokens, Some(7));
     for ms in [11, 12] {
         let capture = rx
             .recv_timeout(Duration::from_secs(5))

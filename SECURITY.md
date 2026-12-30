@@ -411,7 +411,7 @@ UI projection. Content-free terminal reports and canonical facts may remain
 observable. The Codex warm path receives the prefix through trusted directed IPC
 and sends it upstream, but retains no exact warm request or response capture.
 Its private scalar operation evidence does not retain prefix content.
-The distinct deterministic and live/VCR test-fixture boundaries are documented
+The distinct deterministic and live test-fixture boundaries are documented
 in [`tau-e2e-tests/SECURITY.md`](crates/tau-e2e-tests/SECURITY.md).
 The disabled-by-default test-dummy extension's capability and worker-lifecycle
 boundary is documented in

@@ -84,7 +84,6 @@ fn oversized_audio_only_turn() {
         "ap-audio",
         &fixture.payload(),
         None,
-        None,
         &mut NeverAbort,
         &mut |_| {},
         &mut |_| {},
@@ -142,7 +141,6 @@ fn oversized_images_keep_live_chain() {
                 "ap-full",
                 &fixture.payload(),
                 None,
-                None,
                 &mut NeverAbort,
                 &mut |_| {},
                 &mut |_| {},
@@ -193,7 +191,9 @@ fn oversized_images_keep_live_chain() {
             assert_eq!(delta["previous_response_id"], "resp_next");
             assert_eq!(delta["input"][0]["output"][1]["type"], "input_image");
             assert_eq!(delta["input"][1]["type"], "compaction_trigger");
-            let full = build_replay_request_body(&config, &request, None).expect("full frame");
+            let mut full = build_ws_envelope(&config, &request, None, None);
+            omit_oversized_media(&mut full).expect("full frame");
+            let full = serde_json::to_value(full).expect("frame");
             assert_eq!(full.to_string().matches("image omitted").count(), 4);
         }
         complete(&tx);
@@ -201,7 +201,6 @@ fn oversized_images_keep_live_chain() {
             &config,
             "ap-next",
             &fixture.payload(),
-            None,
             None,
             &mut NeverAbort,
             &mut |_| {},
@@ -240,7 +239,6 @@ fn oversized_images_lite_compact() {
         "ap-compact",
         &fixture.payload(),
         None,
-        None,
         &mut NeverAbort,
         &mut |_| {},
         &mut |_| {},
@@ -257,10 +255,6 @@ fn oversized_images_lite_compact() {
     );
     assert_eq!(body.to_string().matches("image omitted").count(), 3);
     assert!(!body.to_string().contains("data:image"));
-    assert_eq!(
-        build_replay_request_body(&config, &fixture.payload(), None).expect("VCR replay"),
-        body
-    );
 }
 
 /// Count controls and escaped text at the exact frame boundary. Drop typed

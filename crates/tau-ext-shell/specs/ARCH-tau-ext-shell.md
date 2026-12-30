@@ -164,8 +164,8 @@ The optional saved-output spool is capped at 16 MiB and reports incompleteness
 truthfully. For completed direct model commands, saved-output metadata reports
 whether the saved output is complete, partial, or unavailable, regardless of
 native body truncation. This also applies when the final harness capture omits
-bytes or earlier live batches leave only a terminal tail. Shell VCR replay
-preserves recorded batches without executing the command. User-shell endpoints
+bytes or earlier live batches leave only a terminal tail.
+User-shell endpoints
 and non-model adapters retain their existing separate lifecycle.
 
 Model shell tools and user `!`/`!!` commands share spawn and output-capture
@@ -203,15 +203,6 @@ On Unix, each artifact directory is mode `0300`, each file is mode `0600`, and
 an owner lock prevents crash cleanup from touching a live process's artifacts.
 Platforms where ext-shell cannot enforce equivalent privacy report
 `saved_output_unavailable: true` instead of publishing a path.
-Model-shell VCR recordings keep the bounded saved rendering in a sibling
-`<call-id>.shell-output` side artifact rather than embedding an ephemeral path
-or up to 16 MiB in the size-limited YAML cassette. Replay creates a fresh
-ephemeral artifact from that owned side file.
-VCR includes the capture mode when matching requests and rejects unreadable
-or oversized side artifacts as a whole. For completed `exec` children, the
-side file must start with the exact machine data. Replay fails if that prefix
-is missing or corrupt. A missing or corrupt rendering suffix only makes the
-temporary file unavailable.
 
 At the shared spawn boundary for model and user shell commands, ext-shell
 applies the terminal defaults in
@@ -233,7 +224,7 @@ stays within one path component while `**` crosses components; command globs ret
 globset grammar and treat separators and newlines as ordinary characters.
 Each rule may include an exact operator-authored `description` of at most 1,024
 UTF-8 bytes. Descriptions are presentation-only and do not affect matching.
-Authorization uses bounded matcher compilation and occurs before VCR replay and
+Authorization uses bounded matcher compilation and occurs before
 process spawn. It does not inspect the configured shell/wrapper, environment,
 `PATH`, shell expansion, or resolved executables. Denials disclose each typed
 command matcher with its paired workdir and optional description so an agent can

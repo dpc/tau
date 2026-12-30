@@ -222,7 +222,7 @@ Both `shell` and `exec_command` accept optional `stream: bool` (default true).
 With false, check that no intermediate output arrives after the normal update
 deadlines and that exit and cancellation retain available final
 diagnostics. Oversized completed output must still expose its saved file.
-Reject malformed values before command execution. Compare record and replay.
+Reject malformed values before command execution.
 UI lifecycle progress remains enabled.
 
 Source records use `out`/`err` and `(no_nl)` for segments. Saved captures and delivered tails retain the same observed pipe-segment order; cross-pipe observation does not establish process write chronology.

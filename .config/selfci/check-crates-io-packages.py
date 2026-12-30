@@ -15,7 +15,6 @@ PUBLICATION_ORDER = [
     "dpc-tau-template",
     "dpc-tau-themes",
     "dpc-tau-util-fs-err",
-    "dpc-tau-vcr",
     "dpc-tau-proto",
     "dpc-tau-shell-interaction",
     "dpc-tau-client",

@@ -361,15 +361,7 @@ fn add_file_rejects_existing_target() {
 }
 
 fn patch_world(dir: &Path) -> ShellWorld {
-    ShellWorld::for_tool_in_dir(
-        "apply_patch",
-        "test",
-        &CborValue::Null,
-        None,
-        dir.to_owned(),
-        false,
-    )
-    .expect("world")
+    ShellWorld::new(dir.to_owned(), false)
 }
 
 fn patch_failure(

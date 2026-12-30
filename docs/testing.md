@@ -386,8 +386,8 @@ provider work nor repair. ID-keyed rosters remain stable. A final explicit
 repair-worker continuation consumes only its balanced error lane.
 
 Embedded and
-test-only daemon paths require no credentials, network, shell, sleeps, or VCR
-gate. Panics, `run_turn` failures, and daemon exits before exact-consumption
+test-only daemon paths require no credentials, network, shell, or sleeps.
+Panics, `run_turn` failures, and daemon exits before exact-consumption
 acknowledgement retain the private generated configuration, scenario, durable
 event log, extension stderr, and bounded semantic provider trace.
 
@@ -620,7 +620,7 @@ quota/OAuth parsing. `tau-provider` owns the currently documented shared outboun
 route/proxy/TLS/redaction matrix.
 
 Final compatibility checks should combine those focused package suites with the
-network-denied curated VCR and deterministic fake-provider lanes, then run exact
+network-denied deterministic fake-provider lane, then run exact
 `selfci check --candidate <commit>`. The fake-provider lane proves the generic
 harness/extension lifecycle but does not replace either backend wire suite.
 The shared outbound suite covers direct HTTP/HTTPS; HTTP and HTTPS through HTTP
@@ -648,59 +648,19 @@ outcomes to cover per-process exact-generation suppression, profile changes,
 authoritative locked-generation handoff, and valid-only fallback. They exclude
 live provider auth, Internet access, real credentials, and wall-clock sleeps.
 
-## Curated provider VCR compatibility evidence
+## Provider parser evidence
 
-The small corpus under
-`crates/tau-provider-codex/fixtures/provider-vcr/` is synthetic,
-structurally sanitized evidence that representative Responses WebSocket frames
-still traverse the production parser. It is not a
-scheduler, retry-timing, concurrency, or model-output oracle; deterministic
-runtime and local scripted-transport tests own those contracts.
-Persisted transcript replay is likewise reconstruction evidence, not live
-transport execution or a substitute for the focused localhost lane.
-Its durable ownership and scope are recorded in
-[`SPEC-tau-provider-codex-curated-vcr`](../crates/tau-provider-codex/specs/SPEC-tau-provider-codex-curated-vcr.md):
-the provider crate owns the corpus, manifest/audit, parser facts, and refresh
-review, while `tau-vcr` owns only generic storage.
+Use synthetic frames for parser regressions and scripted loopback transports for
+connection behavior. Use transcript replay as evidence of reconstruction only.
+Keep private provider captures out of published material.
 
-The dedicated `ci.vcrTests` Nix derivation forces `TAU_VCR=replay-only`, has no
-live fallback, fails when its exact test filter runs zero tests, and runs in the
-network-denied Nix build sandbox. Its strict manifest and fixture audit checks
-schema and redaction versions, unique keys, declared transport/outcome,
-cassette/event/frame/delta limits, complete terminal consumption, forbidden
-secret categories, suspicious long tokens, and host paths. Provider replay
-validates recorded deltas but intentionally ignores them during parser-only
-functional replay.
+If an old script sets `TAU_VCR` to an active mode, Tau rejects Codex turns and
+core-shell tool calls. Unset the variable only if you intend to make live
+calls and allow their effects. The variable never provided a global network or
+filesystem sandbox.
 
-The explicitly versioned multi-attempt/AP-lane schema proposed for quota
-testing is deliberately not implemented. Its status/header/disconnect model,
-sanitized request projection, and attempt orchestration would duplicate the
-production local-server and scheduler gates while creating a second evolving
-semantic format. Reconsider only when a concrete provider wire regression
-cannot be represented by the successful single-attempt corpus or the existing
-local transport fixtures. At that point use a new attempt-sequence schema in
-full—never incrementally turn this success-stream schema into scheduler
-authority.
-
-Refresh is deliberate and review-only:
-
-1. Create a new key; cassette writes are atomic, private, exclusive, and never
-   overwrite an existing file. Never enable recording in CI.
-2. Generate only synthetic requests and responses. Do not copy a raw live
-   capture into the repository. Request projections may contain only stable
-   shape facts, never prompts, credentials, IDs, reasoning, tool output, or
-   paths.
-3. Add the declaration to `manifest.yaml`, run `nix build -L .#ci.vcrTests`,
-   and inspect the full diff. Record synthetic provenance, pinned
-   surface/transport, and compatibility intent in `manifest.yaml`; explain in
-   the change description why the new evidence is valuable.
-4. A reviewer independently confirms structural sanitization, public-safe
-   classification, bounded data, and that the fixture adds wire-compatibility
-   value rather than duplicating scheduler tests. Unavoidable real-provider
-   captures remain private with separate access and retention controls.
-
-CLI coverage must separately prove static completion, exact argument-free
-parsing without prompt resubmission, and requester-visible result rendering.
+Check three CLI behaviors separately: static completion, exact argument-free
+parsing without prompt resubmission, and result rendering for the requester.
 
 ## Provider stream repetition guard
 

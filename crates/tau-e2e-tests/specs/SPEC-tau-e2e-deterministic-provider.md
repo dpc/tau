@@ -518,7 +518,7 @@ explicit user turns, not provider retry evidence. It is not evidence for
 provider-builtin, upstream request/parsing, ChatGPT/WebSocket fidelity,
 production retry scheduling, crash-exact replay, universal packaging beyond
 the exact Gate 1 CLI and Gate 2 bundled core-shell components, or
-broad terminal rendering fidelity. Live/VCR and transcript-replay fixtures remain separate.
+broad terminal rendering fidelity. Live image and transcript-replay fixtures remain separate.
 
 The fake Provider submits prompt, update, and terminal output through explicit transient
 `provider.*_reported` events. Assertions consume the harness-canonical execution facts,

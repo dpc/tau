@@ -79,7 +79,6 @@ fn reasoning_item_run_stops_before_late_terminal_without_retry() {
         "ap-reasoning-limit",
         &PromptFixture::new().payload(),
         None,
-        None,
         &mut NeverAbort,
         &mut |_| {},
         &mut |_| {},
@@ -137,13 +136,11 @@ fn exact_reasoning_item_runs_allow_completed_assistant_and_tool_progress() {
             "ap-reasoning-progress",
             &PromptFixture::new().payload(),
             None,
-            None,
             &mut NeverAbort,
             &mut |_| {},
             &mut |_| {},
         )
-        .expect("each run stopped at the inclusive limit")
-        .state;
+        .expect("each run stopped at the inclusive limit");
     assert_eq!(state.response_id.as_deref(), Some("finished"));
     assert_eq!(state.aggregate_assistant_text(), "answer");
     assert_eq!(

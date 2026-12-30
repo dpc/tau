@@ -83,12 +83,6 @@ pub mod relay;
 pub mod ws;
 pub mod ws_runtime;
 
-// Keep at zero per `GATE-no-backward-compatibility`.
-const PROVIDER_STREAM_CASSETTE_VERSION: u32 = 0;
-const MAX_PROVIDER_CASSETTE_EVENTS: usize = 1024;
-const MAX_PROVIDER_CASSETTE_FRAME_BYTES: usize = 256 * 1024;
-const MAX_PROVIDER_CASSETTE_DELTA_MICROS: u64 = 300_000_000;
-const MAX_PROVIDER_CASSETTE_RAW_BYTES: usize = 768 * 1024;
 const MAX_OUTPUT_SLOT_GROWTH: usize = 1024;
 const INVALID_OUTPUT_INDEX: &str = "provider output index advances beyond the sparse-slot limit";
 const RESPONSES_LITE_HEADER: &str = "X-OpenAI-Internal-Codex-Responses-Lite";
@@ -216,66 +210,6 @@ fn responses_url(base_url: &str) -> String {
 
 fn compact_url(base_url: &str) -> String {
     format!("{}/compact", responses_url(base_url))
-}
-
-/// Versioned successful Responses request and raw event stream evidence.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ProviderStreamCassette {
-    /// Provider-owned cassette schema version.
-    version: u32,
-    /// Redacted request projection matched before replay.
-    request: serde_json::Value,
-    /// Ordered bounded provider frames.
-    stream: ProviderRawEventStream,
-}
-
-/// Ordered raw provider frames retained for production-parser replay.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ProviderRawEventStream {
-    /// Frames in transport receive order.
-    raw_events: Vec<ProviderRawEvent>,
-}
-
-/// One bounded raw provider frame and its observed relative delay.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProviderRawEvent {
-    /// Observed delay retained as evidence and bounded, but ignored for CI
-    /// timing.
-    delta_micros: u64,
-    /// Original WebSocket JSON text frame.
-    raw: String,
-}
-
-pub(super) fn record_provider_raw_event_after(
-    stream: &mut ProviderRawEventStream,
-    delta: Duration,
-    raw: impl Into<String>,
-) -> Result<(), LlmError> {
-    let event = ProviderRawEvent {
-        delta_micros: duration_micros_u64(delta),
-        raw: raw.into(),
-    };
-    let within_limits = stream.raw_events.len() < MAX_PROVIDER_CASSETTE_EVENTS
-        && event.raw.len() <= MAX_PROVIDER_CASSETTE_FRAME_BYTES
-        && event.delta_micros <= MAX_PROVIDER_CASSETTE_DELTA_MICROS
-        && stream
-            .raw_events
-            .iter()
-            .map(|existing| existing.raw.len())
-            .sum::<usize>()
-            .saturating_add(event.raw.len())
-            <= MAX_PROVIDER_CASSETTE_RAW_BYTES;
-    if !within_limits {
-        return Err(invalid_provider_cassette(
-            "recording",
-            "provider stream exceeds recording limits",
-        ));
-    }
-    stream.raw_events.push(event);
-    Ok(())
 }
 
 /// Config for the ChatGPT/Codex Responses API.
@@ -1011,6 +945,7 @@ fn stream_has_partial_output(state: &StreamState) -> bool {
         || state.output_tokens.is_some()
 }
 
+#[cfg(test)]
 pub(super) fn replay_unconsumed_frames_error(
     transport: tau_proto::ProviderBackendTransport,
     remaining: usize,
@@ -1021,119 +956,6 @@ pub(super) fn replay_unconsumed_frames_error(
             "stream error: provider replay has unconsumed frames: transport={transport:?} remaining={remaining}"
         ),
     )
-}
-
-fn load_vcr_config() -> Result<Option<tau_vcr::VcrConfig>, LlmError> {
-    Ok(tau_vcr::VcrConfig::from_env())
-}
-
-/// Loads a provider cassette whose request exactly matches any supplied
-/// candidate.
-pub(super) fn load_provider_stream_cassette_candidates(
-    vcr_config: &tau_vcr::VcrConfig,
-    request: &PromptPayload<'_>,
-    agent_prompt_id: &str,
-    transport: tau_proto::ProviderBackendTransport,
-    request_bodies: &[serde_json::Value],
-) -> Result<Option<ProviderStreamCassette>, LlmError> {
-    let store = vcr_config.store();
-    let key = provider_vcr_key(request, agent_prompt_id, transport);
-    let cassette = store
-        .get::<ProviderStreamCassette>(&key)
-        .map_err(LlmError::Vcr)?;
-    match (vcr_config.mode, cassette) {
-        (tau_vcr::VcrMode::Off, _) => Ok(None),
-        (tau_vcr::VcrMode::ReplayOnly, None) => {
-            Err(LlmError::Vcr(tau_vcr::VcrError::Missing { key }))
-        }
-        (tau_vcr::VcrMode::ReplayOnly | tau_vcr::VcrMode::RecordIfMissing, Some(cassette)) => {
-            validate_provider_stream_cassette_candidates(&key, &cassette, request_bodies)?;
-            Ok(Some(cassette))
-        }
-        (tau_vcr::VcrMode::RecordIfMissing, None) => Ok(None),
-    }
-}
-
-pub(super) fn provider_vcr_key(
-    request: &PromptPayload<'_>,
-    agent_prompt_id: &str,
-    transport: tau_proto::ProviderBackendTransport,
-) -> String {
-    format!(
-        "{}-{}-{}",
-        request.session_id.as_str(),
-        agent_prompt_id,
-        provider_backend_transport_label(transport)
-    )
-}
-
-fn validate_provider_stream_cassette_candidates(
-    key: &str,
-    cassette: &ProviderStreamCassette,
-    request_bodies: &[serde_json::Value],
-) -> Result<(), LlmError> {
-    if cassette.version != PROVIDER_STREAM_CASSETTE_VERSION {
-        return Err(LlmError::Vcr(tau_vcr::VcrError::UnsupportedVersion {
-            key: key.to_owned(),
-            version: cassette.version,
-        }));
-    }
-    if !request_bodies.contains(&cassette.request) {
-        let request_body = request_bodies
-            .first()
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        return Err(LlmError::Vcr(tau_vcr::request_mismatch(
-            key,
-            &cassette.request,
-            &request_body,
-        )));
-    }
-    validate_provider_stream_resources(key, &cassette.stream)?;
-    Ok(())
-}
-
-fn validate_provider_stream_resources(
-    key: &str,
-    stream: &ProviderRawEventStream,
-) -> Result<(), LlmError> {
-    if stream.raw_events.is_empty() {
-        return Err(invalid_provider_cassette(key, "stream is empty"));
-    }
-    if stream.raw_events.len() > MAX_PROVIDER_CASSETTE_EVENTS {
-        return Err(invalid_provider_cassette(key, "too many stream events"));
-    }
-    for event in &stream.raw_events {
-        if event.raw.len() > MAX_PROVIDER_CASSETTE_FRAME_BYTES {
-            return Err(invalid_provider_cassette(key, "stream frame is too large"));
-        }
-        if event.delta_micros > MAX_PROVIDER_CASSETTE_DELTA_MICROS {
-            return Err(invalid_provider_cassette(
-                key,
-                "stream event delta exceeds the replay limit",
-            ));
-        }
-    }
-    if stream
-        .raw_events
-        .iter()
-        .map(|event| event.raw.len())
-        .sum::<usize>()
-        > MAX_PROVIDER_CASSETTE_RAW_BYTES
-    {
-        return Err(invalid_provider_cassette(
-            key,
-            "aggregate stream frames are too large",
-        ));
-    }
-    Ok(())
-}
-
-fn invalid_provider_cassette(key: &str, reason: &str) -> LlmError {
-    LlmError::Vcr(tau_vcr::VcrError::InvalidCassette {
-        key: key.to_owned(),
-        reason: reason.to_owned(),
-    })
 }
 
 fn provider_backend_transport_label(
@@ -2749,8 +2571,7 @@ fn borrowed_context_items<'a>(
 /// Connection-local response id plus proof of the exact context it represents.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CachedResponseAnchor {
-    /// Last live effective catalog. Transcript-only VCR anchors lack this
-    /// proof.
+    /// Last live effective catalog, if known.
     lite_tools: Option<Vec<serde_json::Value>>,
 
     /// Present only on live ordinary chains with consistent controls.
@@ -2821,7 +2642,8 @@ impl CachedResponseAnchor {
         })
     }
 
-    /// Reconstructs the latest transcript-derived anchor for VCR matching.
+    /// Reconstructs the latest transcript-derived anchor for the retired unary
+    /// compact request.
     fn latest_from_context(request: &PromptPayload<'_>) -> Option<Self> {
         let context = request.context;
         let system_prompt = request.system_prompt;
@@ -4050,11 +3872,5 @@ pub(super) fn redact_image_data_urls(value: &mut serde_json::Value) {
     }
 }
 
-fn duration_micros_u64(duration: Duration) -> u64 {
-    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
-}
-
-#[cfg(test)]
-mod curated_vcr_tests;
 #[cfg(test)]
 mod tests;

@@ -537,9 +537,7 @@ The shell requests a temporary file of that rendering only when the split
 streams overflow. For tools without split capture, the 1 MiB limit applies to
 the aggregate `body` instead.
 
-Automatic debug JSONL omits child tool output. If you explicitly record a shell
-call with VCR, the recording can include both the split streams and the ordered
-rendering.
+Automatic debug JSONL omits child tool output.
 
 For `apply_patch` failures, the 1 MiB compact JSON cap covers the entire selected
 receipt. If the diagnostic body would put the receipt over the cap, the harness

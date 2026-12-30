@@ -93,11 +93,6 @@ impl TextMode {
 pub(crate) fn execute_tool(invoke: tau_proto::ToolStarted, world: world::ShellWorld) -> Vec<Event> {
     #[cfg(any(test, feature = "echo-agent"))]
     if invoke.tool_name == ECHO_TOOL_NAME {
-        let mut events = Vec::new();
-        if let Err(failure) = world.finish() {
-            push_failure(&mut events, invoke, failure);
-            return events;
-        }
         return vec![Event::ToolResult(ToolResult {
             captured_output: None,
             presentation: Default::default(),
@@ -152,13 +147,10 @@ pub(crate) fn execute_tool(invoke: tau_proto::ToolStarted, world: world::ShellWo
     }
 
     let mut events = Vec::new();
-    let finish = world.finish();
     push_failure(
         &mut events,
         invoke,
-        finish
-            .err()
-            .unwrap_or_else(|| ToolFailure::new("unknown tool".to_owned())),
+        ToolFailure::new("unknown tool".to_owned()),
     );
     events
 }
@@ -176,17 +168,14 @@ pub(crate) fn execute_cancellable_tool(
     } else {
         return CancellableToolOutcome::Finished(execute_tool(invoke, world));
     };
-    let finish = world.finish();
-    match (result, finish) {
-        (Ok(CancellableToolRun::Finished(output)), Ok(())) => {
+    match result {
+        Ok(CancellableToolRun::Finished(output)) => {
             let mut events = Vec::new();
             push_output(&mut events, invoke, *output);
             CancellableToolOutcome::Finished(events)
         }
-        (Ok(CancellableToolRun::Cancelled), _) => CancellableToolOutcome::Cancelled,
-        (Ok(CancellableToolRun::Finished(_)), Err(failure))
-        | (Err(failure), Ok(()))
-        | (Err(failure), Err(_)) => {
+        Ok(CancellableToolRun::Cancelled) => CancellableToolOutcome::Cancelled,
+        Err(failure) => {
             let mut events = Vec::new();
             push_failure(&mut events, invoke, failure);
             CancellableToolOutcome::Finished(events)
@@ -205,8 +194,7 @@ pub(crate) enum CancellableToolRun {
 }
 /// Common Ok/Err → Result/Error wrapping for tool handlers. The handler's
 /// display descriptor and purpose-built failure details are forwarded to the
-/// event, then the world is finished so VCR recordings are saved and replays
-/// assert all operations were consumed.
+/// event.
 fn wrap_pure(
     invoke: tau_proto::ToolStarted,
     mut world: world::ShellWorld,
@@ -214,10 +202,9 @@ fn wrap_pure(
 ) -> Vec<Event> {
     let mut events = Vec::new();
     let result = handler(&invoke.arguments, &mut world);
-    let finish = world.finish();
-    match (result, finish) {
-        (Ok(output), Ok(())) => push_output(&mut events, invoke, output),
-        (Ok(_), Err(failure)) | (Err(failure), Ok(())) | (Err(failure), Err(_)) => {
+    match result {
+        Ok(output) => push_output(&mut events, invoke, output),
+        Err(failure) => {
             push_failure(&mut events, invoke, failure);
         }
     }

@@ -2,7 +2,8 @@ use std::io::Cursor;
 use std::path::Path;
 
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
-use tau_e2e_tests::VcrFixture;
+#[path = "image_fidelity/live.rs"]
+mod live;
 use tau_proto::CborValue;
 
 /// Expected half-open crop in oriented-source pixels.
@@ -37,7 +38,7 @@ struct ExpectedOutput {
 /// insufficient.
 #[test]
 fn read_image_live_fidelity_oracle() -> Result<(), Box<dyn std::error::Error>> {
-    if !oracle_preflight()? {
+    if !live::enabled()? {
         return Ok(());
     }
     let png = fidelity_fixture_png()?;
@@ -116,13 +117,7 @@ fn run_case(
     png: &[u8],
     prompt: &str,
 ) -> Result<tau_harness::InteractionOutcome, Box<dyn std::error::Error>> {
-    let trial = std::env::var("TAU_IMAGE_FIDELITY_TRIAL_ID")
-        .map_err(|_| "oracle preflight must provide a trial id")?;
-    let fixture = VcrFixture::from_env(name)?
-        .ok_or("active oracle preflight must produce an enabled VCR fixture")?
-        .with_session_id(&format!("{trial}-{name}"));
-    fixture.write_work_file(Path::new("fidelity.png"), png)?;
-    Ok(fixture.run_turn(prompt)?)
+    live::run(name, png, prompt)
 }
 
 /// Assert exact provider-requested arguments and byte-free terminal metadata.
@@ -156,24 +151,55 @@ fn assert_transform(
         .collect::<Vec<_>>();
     assert_eq!(results.len(), 1, "expected one view_image result");
     assert!(results[0].provider_content.is_empty());
-    assert!(metadata_matches(&results[0].result, mode, output));
-    assert!(region_matches(
-        map_value(&results[0].result, "region"),
-        requested_region.unwrap_or(ExpectedRegion {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080
-        })
-    ));
-}
-
-/// Check mode and prepared geometry in terminal metadata.
-fn metadata_matches(result: &CborValue, mode: &str, output: ExpectedOutput) -> bool {
-    map_text(result, "mode") == Some(mode)
-        && map_int(result, "width") == Some(output.width)
-        && map_int(result, "height") == Some(output.height)
-        && map_int(result, "patches") == Some(output.patches)
+    let image = results[0];
+    assert_eq!(image.call_id, calls[0].call_id);
+    let mut exports = outcome
+        .tool_calls
+        .iter()
+        .filter(|call| call.name.as_str() == "export");
+    let call = exports.next().expect("export call");
+    assert!(exports.next().is_none(), "expected exactly one export");
+    assert_eq!(
+        map_text(&call.arguments, "path").map(Path::new),
+        Some(Path::new("fidelity.png"))
+    );
+    let export = outcome
+        .tool_results
+        .iter()
+        .find(|result| result.tool_name.as_str() == "export" && result.call_id == call.call_id)
+        .expect("correlated export result");
+    let key: tau_proto::BlobReference = map_value(&calls[0].arguments, "key")
+        .expect("image key")
+        .deserialized()
+        .expect("blob reference");
+    assert_eq!(
+        map_text(&export.result, "blob"),
+        Some(key.into_key().as_str())
+    );
+    let (width, height) = map_text(&image.result, "size")
+        .and_then(|size| size.split_once('x'))
+        .expect("delivered dimensions");
+    let width = width.parse::<i64>().expect("width");
+    let height = height.parse::<i64>().expect("height");
+    assert_eq!((width, height), (output.width, output.height));
+    let transformed = (width, height) != (1920, 1080);
+    assert_eq!(
+        map_text(&image.result, "source_size"),
+        transformed.then_some("1920x1080")
+    );
+    assert_eq!(((width + 31) / 32) * ((height + 31) / 32), output.patches);
+    if let Some(region) = requested_region {
+        let Some(tau_proto::ToolUsePayload::Text { text }) =
+            image.display.as_ref().and_then(|d| d.payload.as_ref())
+        else {
+            panic!("missing crop metadata")
+        };
+        assert!(text.lines().any(|line| line
+            == format!(
+                "Crop: {},{} {}x{}",
+                region.x, region.y, region.width, region.height
+            )));
+    }
 }
 
 /// Check one exact half-open region object.
@@ -212,35 +238,6 @@ fn map_value<'a>(value: &'a CborValue, name: &str) -> Option<&'a CborValue> {
     })
 }
 
-/// Require a deliberate fresh-live trial and candidate binary; ordinary and
-/// replay-only test runs skip or fail before contacting a provider.
-fn oracle_preflight() -> Result<bool, Box<dyn std::error::Error>> {
-    if std::env::var("TAU_IMAGE_FIDELITY_ORACLE").as_deref() != Ok("1") {
-        eprintln!("skipping image oracle: set TAU_IMAGE_FIDELITY_ORACLE=1 to opt in");
-        return Ok(false);
-    }
-    if std::env::var("TAU_VCR").as_deref() != Ok("record-if-missing") {
-        return Err("live image oracle requires TAU_VCR=record-if-missing".into());
-    }
-    let tau_bin = std::env::var("TAU_E2E_TAU_BIN")
-        .map_err(|_| "live image oracle requires TAU_E2E_TAU_BIN pinned to the candidate binary")?;
-    if !Path::new(&tau_bin).is_absolute() || !Path::new(&tau_bin).is_file() {
-        return Err("TAU_E2E_TAU_BIN must be an absolute candidate binary path".into());
-    }
-    let trial = std::env::var("TAU_IMAGE_FIDELITY_TRIAL_ID")
-        .map_err(|_| "live image oracle requires a unique TAU_IMAGE_FIDELITY_TRIAL_ID")?;
-    if trial.trim().is_empty() {
-        return Err("TAU_IMAGE_FIDELITY_TRIAL_ID must not be empty".into());
-    }
-    let vcr_dir = std::env::var("TAU_VCR_DIR")
-        .map_err(|_| "live image oracle requires a fresh empty TAU_VCR_DIR")?;
-    let vcr_dir = Path::new(&vcr_dir);
-    if vcr_dir.exists() && std::fs::read_dir(vcr_dir)?.next().is_some() {
-        return Err("live image oracle requires an empty per-trial TAU_VCR_DIR".into());
-    }
-    Ok(true)
-}
-
 /// Builds a stable 1920x1080 UI-like raster with large layout signals and a
 /// source-scale fine-detail target whose answer key is five bars.
 fn fidelity_fixture_png() -> Result<Vec<u8>, image::ImageError> {
@@ -263,36 +260,4 @@ fn fill(image: &mut RgbImage, x: u32, y: u32, width: u32, height: u32, color: Rg
             image.put_pixel(px, py, color);
         }
     }
-}
-
-/// A mismatched terminal mode must not pass the oracle's metadata check.
-#[test]
-fn oracle_rejects_wrong_profile_metadata() {
-    let metadata = CborValue::Map(vec![
-        (
-            CborValue::Text("mode".to_owned()),
-            CborValue::Text("overview".to_owned()),
-        ),
-        (
-            CborValue::Text("width".to_owned()),
-            CborValue::Integer(1024.into()),
-        ),
-        (
-            CborValue::Text("height".to_owned()),
-            CborValue::Integer(576.into()),
-        ),
-        (
-            CborValue::Text("patches".to_owned()),
-            CborValue::Integer(576.into()),
-        ),
-    ]);
-    assert!(!metadata_matches(
-        &metadata,
-        "high",
-        ExpectedOutput {
-            width: 1024,
-            height: 576,
-            patches: 576
-        }
-    ));
 }

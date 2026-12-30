@@ -552,7 +552,6 @@ impl std::fmt::Display for CodexError {
             common::LlmError::Json(_) => {
                 formatter.write_str("provider returned malformed structured data")
             }
-            common::LlmError::Vcr(_) => formatter.write_str("provider replay failed"),
             common::LlmError::RepetitionDetected(repetition) => repetition.fmt(formatter),
             common::LlmError::HostedActionLoop => self.0.fmt(formatter),
             common::LlmError::WsUpgradeRequired => {

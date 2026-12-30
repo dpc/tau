@@ -8,7 +8,7 @@ description: Run and diagnose Tau's always-on deterministic fake-provider end-to
 Run the hermetic headless acceptance lane with:
 
 ```sh
-cargo nextest run -p dpc-tau-e2e-tests --test deterministic_provider --no-tests=fail
+env -u TAU_VCR cargo nextest run -p dpc-tau-e2e-tests --test deterministic_provider --no-tests=fail
 ```
 
 Run the network-denied CI-equivalent lane with:
@@ -18,9 +18,9 @@ nix build -L .#ci.tests
 ```
 
 The focused fake-provider command builds exact-path `tau-e2e-fake-provider`
-and `tau-e2e-test-dummy` subprocesses. It needs no provider credentials,
-network, VCR variables, shell, tmux, or sleeps. Do not set `TAU_VCR` for this
-focused command.
+and `tau-e2e-test-dummy` subprocesses. Controlled core-shell cases also need
+the universal `tau` binary from `cargo build -p dpc-tau`. They execute live
+local commands, not provider requests. No credentials or Internet access are needed.
 
 Set `TAU_E2E_KEEP_ARTIFACTS=1` during local diagnosis to retain successful
 private roots. Panic failures retain them automatically and print the path.
@@ -30,7 +30,7 @@ extension stderr, and the bounded semantic fake-provider trace.
 This focused fake-provider command covers the harness/provider extension seam
 and one deterministic dummy-tool continuation. It does not cover
 provider-builtin, ChatGPT lowering/parsing, WebSocket behavior, production
-retries, universal packaging, or terminal rendering. Keep VCR and transcript
+retries, universal packaging, or terminal rendering. Keep transcript
 replay separate.
 
 `nix build -L .#ci.tests` builds and runs the complete network-denied CI test
