@@ -5,11 +5,19 @@ description: Run and diagnose Tau's always-on deterministic fake-provider end-to
 
 # Deterministic fake-provider E2E
 
-Run the hermetic headless acceptance lane with:
+These tests require PID 1 or a subreaper to reap orphaned descendants.
+The fixture reaps its direct child. Crash tests kill a private process group
+and wait for it to disappear before restarting; even one zombie keeps the
+group visible.
+
+On Linux, install `tini` on `PATH` and run the headless acceptance lane under it:
 
 ```sh
-env -u TAU_VCR cargo nextest run -p dpc-tau-e2e-tests --test deterministic_provider --no-tests=fail
+tini -s -- env -u TAU_VCR cargo nextest run -p dpc-tau-e2e-tests --test deterministic_provider --no-tests=fail
 ```
+
+Inside a test container started with `docker run --init`, omit `tini -s --`.
+Docker supplies the reaper.
 
 Run the network-denied CI-equivalent lane with:
 

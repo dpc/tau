@@ -45,11 +45,10 @@ assembles a fresh two-part summary before ordinary resume through the real adapt
 
 ## Deterministic provider tests
 
-Run these tests with a functioning orphan reaper (for example, `docker run
---init` in containers or `tini -s -- cargo nextest run …`). Crash tests kill
-a private process group and require it to disappear before restarting. The
-fixture reaps its direct child, but PID 1 or a subreaper must reap orphaned
-descendants. Even one zombie keeps the group visible after `SIGKILL`.
+These tests require PID 1 or a subreaper to reap orphaned descendants.
+The fixture reaps its direct child. Crash tests send `SIGKILL` to a private
+process group and wait for it to disappear before restarting. Even one
+zombie keeps the group visible.
 
 `core_shell_endpoint_output_activates_exactly_once` exercises the production
 shell endpoint over the generic bus. With two UIs attached, the test submits
@@ -60,15 +59,20 @@ The default workspace test run executes a test-only fake provider as a real
 supervised subprocess. No environment opt-in, provider credential or network
 access is involved. Most cases use no shell; the listed
 `core_shell_resume` binary contains the controlled production core-shell
-exceptions described below:
+exceptions described below.
+
+On Linux, install `tini` on `PATH` and run these commands from the workspace root:
 
 ```sh
-cargo nextest run -p dpc-tau-e2e-tests --test deterministic_provider
-cargo nextest run -p dpc-tau-e2e-tests --test cancellation_liveness
+tini -s -- cargo nextest run -p dpc-tau-e2e-tests --test deterministic_provider
+tini -s -- cargo nextest run -p dpc-tau-e2e-tests --test cancellation_liveness
 cargo build -p dpc-tau --bin tau
-cargo nextest run -p dpc-tau-e2e-tests --test core_resume
-TAU_E2E_TAU_BIN="$PWD/target/debug/tau" cargo nextest run -p dpc-tau-e2e-tests --test core_shell_resume
+tini -s -- cargo nextest run -p dpc-tau-e2e-tests --test core_resume
+TAU_E2E_TAU_BIN="$PWD/target/debug/tau" tini -s -- cargo nextest run -p dpc-tau-e2e-tests --test core_shell_resume
 ```
+
+Inside a test container started with `docker run --init`, omit `tini -s --`.
+Docker supplies the reaper.
 
 The acceptance cases cover streaming/final text, a successful tool round
 through `tau-ext-test-dummy`, one typed-image tool round with exact durable

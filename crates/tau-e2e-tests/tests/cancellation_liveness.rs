@@ -16,8 +16,8 @@ const FAKE_PROVIDER: &str = env!("CARGO_BIN_EXE_tau-e2e-fake-provider");
 const HARNESS_DAEMON: &str = env!("CARGO_BIN_EXE_tau-e2e-harness-daemon");
 
 /// Proves exact cancellation isolates two held provider prompts, produces one
-/// terminal per target without a late response, and leaves the second selected
-/// agent's bound lane able to complete fresh work before bounded shutdown.
+/// durable cancellation per target without accepting its late provider report,
+/// and leaves the second agent's lane able to complete fresh work.
 #[test]
 fn exact_cancellation_isolates_lanes_and_preserves_same_agent_liveness()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -52,7 +52,10 @@ fn exact_cancellation_isolates_lanes_and_preserves_same_agent_liveness()
     )?;
     let socket = fixture.socket_path("gate-3");
     let server = spawn_daemon(&fixture, &socket, tau_harness::SessionLaunchStatus::New);
-    let mut peer = connect_ui(&socket)?;
+    let mut peer = connect_ui_with_selectors(
+        &socket,
+        &[tau_proto::EventName::PROVIDER_RESPONSE_FINISHED_REPORTED],
+    )?;
     let mut observed = ObservedLifecycle::default();
 
     create_agent(&mut peer, "cancel-a", "hold lane a")?;
@@ -106,6 +109,8 @@ struct ObservedLifecycle {
     terminated: BTreeMap<tau_proto::AgentPromptId, usize>,
     /// Exact accepted provider terminal count keyed by prompt identity.
     finished: BTreeMap<tau_proto::AgentPromptId, usize>,
+    /// Agent identities from raw provider terminal reports keyed by prompt.
+    reported: BTreeMap<tau_proto::AgentPromptId, Vec<tau_proto::AgentId>>,
     /// Exact provider cancellation acknowledgement count keyed by prompt
     /// identity.
     acknowledged: BTreeMap<tau_proto::AgentPromptId, usize>,
@@ -116,9 +121,10 @@ struct ObservedLifecycle {
 /// Expected terminal state for one exactly correlated prompt.
 #[derive(Clone, Copy)]
 enum ExpectedOutcome {
-    /// Prompt remains held without a terminal or acknowledgement.
+    /// Prompt remains held without a terminal, report, or acknowledgement.
     Held,
-    /// Harness emitted one cancellation terminal and provider acknowledged it.
+    /// Harness canceled the prompt and the provider acknowledged and reported
+    /// it.
     Canceled,
     /// Harness accepted one successful provider terminal.
     Finished,
@@ -168,6 +174,12 @@ impl ObservedLifecycle {
                     .finished
                     .entry(value.agent_prompt_id.clone())
                     .or_default() += 1;
+            }
+            Event::ProviderResponseFinishedReported(value) => {
+                self.reported
+                    .entry(value.agent_prompt_id.clone())
+                    .or_default()
+                    .push(value.agent_id.clone());
             }
             Event::HarnessNotice(notice) if notice.level == tau_proto::NoticeLevel::Trace => {
                 let Some(payload) = notice
@@ -239,6 +251,17 @@ impl ObservedLifecycle {
             )
             .into());
         }
+        let reported = self.reported.get(id).map(Vec::as_slice).unwrap_or_default();
+        let reports_match = match expected {
+            ExpectedOutcome::Held => reported.is_empty(),
+            ExpectedOutcome::Canceled => reported == std::slice::from_ref(&prompt.agent_id),
+            ExpectedOutcome::Finished => true,
+        };
+        if !reports_match {
+            return Err(
+                format!("unexpected raw terminal report agents for {id}: {reported:?}").into(),
+            );
+        }
         Ok(())
     }
 }
@@ -256,6 +279,7 @@ fn observe(
                     | Event::ProviderPromptSubmitted(_)
                     | Event::AgentPromptTerminated(_)
                     | Event::ProviderResponseFinished(_)
+                    | Event::ProviderResponseFinishedReported(_)
             ) {
                 return Err("cancellation lifecycle was delivered as historical replay".into());
             }
@@ -308,6 +332,7 @@ fn wait_for_exact_cancellation(
                 .get(&selected.agent_prompt_id)
                 .copied()
                 == Some(1)
+            && lifecycle.reported.contains_key(&selected.agent_prompt_id)
         {
             let mut expected_active = active_before
                 .iter()
@@ -445,6 +470,30 @@ fn assert_agent_records(
         }
     }
     for prompt in canceled {
+        let mut cancellations = 0;
+        for record in records {
+            if let Event::AgentPromptTerminated(value) = &record.event
+                && value.agent_prompt_id == prompt.agent_prompt_id
+            {
+                if value.agent_id != prompt.agent_id
+                    || value.reason != tau_proto::AgentPromptTerminationReason::Canceled
+                {
+                    return Err(format!(
+                        "prompt {} has an unexpected durable termination: {value:?}",
+                        prompt.agent_prompt_id
+                    )
+                    .into());
+                }
+                cancellations += 1;
+            }
+        }
+        if cancellations != 1 {
+            return Err(format!(
+                "prompt {} has {cancellations} durable cancellation terminals, expected one",
+                prompt.agent_prompt_id
+            )
+            .into());
+        }
         if records.iter().any(|record| {
             matches!(
                 &record.event,

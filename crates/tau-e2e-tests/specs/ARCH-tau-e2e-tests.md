@@ -218,16 +218,18 @@ fresh relative edit. Its closed workdir/edit grammar, scratch layout, and canary
 do not turn advisory core-shell permissions into a sandbox or test directory
 locks.
 
-The cancellation/liveness gate is a third, independent headless boundary. Two
-durable agents bind to separate fake-provider lanes and hold exact prompt ids.
-The socket observer proves each targeted cancellation has one transient
-terminal, no accepted provider terminal, and no effect on the other hold. After
-both bounded workers acknowledge cancellation, the most recently selected
-agent reuses its immutable lane for a fresh successful prompt. Typed CBOR store
-reads prove exact prompt/checkpoint membership and the absence of canceled
-provider terminals; process-group and socket cleanup provide the final
-quiescence boundary. This gate has no PTY, core-shell, filesystem mutation, or
-cold-resume claim.
+The cancellation/liveness gate is the third independent headless gate. Two
+durable agents bind to separate fake-provider lanes, each holding a prompt
+with a known ID. For each canceled hold, the socket observer sees one live
+cancellation terminal and one correlated raw late provider report. The first
+cancellation leaves the second hold unaffected. Neither report becomes a
+canonical provider terminal. The second agent then completes a fresh prompt
+on its bound lane. After clean shutdown, the test reads the typed journals
+and checks for exactly one durable cancellation terminal closing each marked
+inference checkpoint in its owning journal, with no canonical provider
+terminal for the canceled prompt. Process-group and socket cleanup mark the
+quiescence boundary. The gate does not cover PTY, core-shell, filesystem
+mutation, or cold resume.
 The deterministic fake provider uses the same explicit transient provider execution
 report wires as production providers; tests observe harness-canonical successors.
 Authority and ordering follow

@@ -459,12 +459,15 @@ with complete durable tool facts followed by verified disappearance of its
 owned daemon/extension process group and Unix socket.
 
 The independent `cancellation_liveness` target is mandatory Gate 3. It uses two
-bounded provider lanes to prove exact cancellation isolation, one transient
-terminal per held prompt, no accepted or durable late terminal, and a fresh
-successful prompt on the second selected agent's same lane. Its warm-process
-quiescence boundary is that final EndTurn plus exact durable facts and reaped
-process group/socket; it makes no PTY, core-shell, or crash-exact cancellation
-persistence claim.
+bounded provider lanes. For each canceled hold, the UI observes one live
+cancellation terminal and one correlated raw late provider report. Canceling
+the first hold leaves the second unaffected. The second selected agent then
+completes a fresh prompt on its existing lane. After the final `EndTurn` and
+clean shutdown, the test checks each owning journal for exactly one durable
+cancellation closure for the marked inference checkpoint and no canonical
+provider terminal for the canceled prompt. It also checks process-group and
+socket cleanup. The gate does not cover PTY, core-shell, restart, or
+crash-exact cancellation persistence.
 
 `ci.tests` is the mandatory selfci derivation. Its focused fake-provider and
 provider-builtin post-checks pin exact same-profile subprocess paths and use

@@ -400,17 +400,23 @@ transports and checks the same exact extension allowlist before spawning as the
 embedded fixture. Normal daemon defaults are unchanged.
 
 The mandatory cancellation gate uses exactly two V2 lane bindings. Each lane
-first consumes one bounded `HoldUntilCancel`; the second lane then consumes one
-ordinary text action on the same durable agent after both exact prompt ids have
-been canceled. The oracle requires one `agent.prompt_terminated` and one
-provider cancellation acknowledgement per held id, zero accepted or durable
-provider terminals for canceled ids, one successful terminal for the fresh id,
-exact scenario consumption, and no timeout trace. The harness clears matching
-ordinary-inference runtime `DispatchUncertain` ownership when cancellation
-terminalizes the live prompt so queued work on that agent can advance;
-standalone-compaction ownership is preserved. The cancellation terminal remains
-transient and late provider responses remain discarded. This proves
-warm-process liveness, not crash-exact cancellation persistence.
+first consumes one bounded `HoldUntilCancel`. After the test cancels both exact
+prompt IDs, the second lane consumes one ordinary text action on the same
+durable agent. For each canceled hold, the test requires one live
+`agent.prompt_terminated`, one provider cancellation acknowledgement, and one
+correlated raw provider terminal report. A prompt still on hold must have none
+of these. The harness must reject the late report as a provider terminal and
+must not persist it as one. After clean shutdown, the test checks that the
+owning agent's journal contains exactly one durable
+`AgentPromptTerminated(Canceled)` closure for each held prompt with a marked
+ordinary inference checkpoint, as specified in
+[SPEC-agent-message-delivery](../../../specs/SPEC-agent-message-delivery.md).
+On cancellation, the harness clears matching ordinary-inference runtime
+`DispatchUncertain` ownership so queued work on that agent can advance. It
+preserves standalone-compaction ownership. The test requires one successful
+terminal for the fresh prompt, exact scenario consumption, and no timeout
+trace. This covers warm-process liveness and the journal after clean shutdown;
+it does not test restart, cold replay, or crash-exact cancellation persistence.
 
 The local-summary-compaction acceptance grammar is equally narrow. Only a V2
 scenario containing one of its dedicated standalone actions causes the fake to
