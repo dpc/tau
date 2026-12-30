@@ -1608,6 +1608,13 @@ impl WaitTracker {
         }
     }
 
+    /// Reject duplicate or empty FIFO waits before queued input can interrupt.
+    /// Released generations may still be collectible without a current call.
+    pub(super) fn any_wait_preflight_succeeds(&mut self) -> bool {
+        self.any_waiter.is_none()
+            && (self.has_running_background() || self.oldest_completion().is_some())
+    }
+
     fn start_any_wait(&mut self, wait: WaitRequest) -> WaitStart {
         if self.any_waiter.is_some() {
             let reply = wait_error_reply(

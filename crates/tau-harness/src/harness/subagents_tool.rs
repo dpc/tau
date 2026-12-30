@@ -3663,7 +3663,8 @@ impl Harness {
         // expanding to a provider join. Explicit sets still commit at
         // publication.
         let peer_calls = &self.tool_routing.tool_runtime.peer_internal_tool_agents;
-        let parsed = if bare && !peer_calls.contains_key(&call_id) {
+        let provider_join = bare && !peer_calls.contains_key(&call_id);
+        let parsed = if provider_join {
             self.agent_runtime
                 .subagents
                 .tracker(agent_id)
@@ -3759,6 +3760,11 @@ impl Harness {
         };
         let wait_can_be_preempted = match &parsed {
             Err(_) if bare => false,
+            Ok(WaitTarget::AnyBackground) if provider_join => self
+                .agent_runtime
+                .subagents
+                .tracker_mut(agent_id)
+                .any_wait_preflight_succeeds(),
             Ok(WaitTarget::ExactAll(targets)) => self
                 .agent_runtime
                 .subagents

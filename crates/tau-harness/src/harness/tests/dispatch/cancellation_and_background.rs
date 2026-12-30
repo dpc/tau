@@ -664,6 +664,28 @@ fn unread_background_completion_allows_idle_shutdown_and_cold_wait() {
                 .expect("completion advice");
             h.process_runtime_deadlines_at(deadline);
             let prompt = active_prompt_for(&h, &cid);
+            if !failed && !summary {
+                let request = read_prompt_created(&h, &prompt);
+                let context = request.context.flatten();
+                let mut copies = 0;
+                for item in &context {
+                    let ContextItem::Message(message) = item else {
+                        continue;
+                    };
+                    for part in &message.content {
+                        let ContentPart::Text { text } = part else {
+                            continue;
+                        };
+                        assert!(!text.contains("status: terminal"));
+                        if text.contains(&output) {
+                            assert_eq!(message.role, tau_proto::ContextRole::ToolData);
+                            assert!(text.starts_with("<tool_output "));
+                            copies += text.matches(&output).count();
+                        }
+                    }
+                }
+                assert_eq!(copies, 1);
+            }
             h.handle_provider_response_finished(provider_text_response(
                 &prompt,
                 agent_id.clone(),
@@ -674,8 +696,7 @@ fn unread_background_completion_allows_idle_shutdown_and_cold_wait() {
                 event,
                 Event::AgentPromptSubmitted(prompt)
                     if prompt.internal_kind == Some(tau_proto::InternalPromptKind::BackgroundToolCompletion)
-                        && prompt.text.contains("status: terminal")
-                        && !prompt.text.contains(&output)
+                        && prompt.text == "call_id: idle-source\nstatus: terminal"
             )));
             assert!(
                 h.agent_has_accepted_work(&cid, &agent_id),
@@ -2695,51 +2716,116 @@ fn background_notification_repeated_suppress_unsuppress_after_completion_requeue
     h.shutdown().expect("shutdown");
 }
 
-/// Suppression can arrive after a background completion prompt was queued but
-/// before the agent saw it; in that case the queued internal prompt is removed.
-#[test]
-fn background_notification_suppression_removes_queued_prompt() {
-    let td = TempDir::new().expect("tempdir");
-    let sp = td.path().join("state");
-    let mut h = echo_harness(&sp).expect("start");
-    let cid = ensure_test_user_agent(&mut h);
-    let call_id: ToolCallId = "bg".into();
+fn queue_notice_lookalikes(h: &mut Harness, cid: &AgentId, text: &str) {
+    for mut prompt in [
+        PendingPrompt::human_ui(text.to_owned()),
+        PendingPrompt::internal(text.to_owned()),
+    ] {
+        // Keep these inputs pending without independently interrupting the
+        // wait.
+        prompt.delivery_schedule = Some(crate::agent::DeliverySchedule::passive(Instant::now()));
+        h.agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(cid)
+            .expect("agent")
+            .dispatch
+            .pending_prompts
+            .push_back(prompt);
+    }
+}
 
+fn assert_notice_lookalikes(h: &Harness, cid: &AgentId, text: &str) {
+    let prompts = &h.agent_runtime.agent_registry.agents[cid]
+        .dispatch
+        .pending_prompts;
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts
+            .iter()
+            .all(|prompt| prompt.text == text && prompt.background_completion.is_none())
+    );
+    assert_eq!(
+        prompts[0].submission_source,
+        tau_proto::PromptSubmissionSource::HumanUi
+    );
+    assert!(prompts[1].is_internal());
+}
+
+#[test]
+fn background_notification_suppression_preserves_identical_ordinary_prompts() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = ToolCallId::from("bg");
+    let text = background_completion_prompt(&id);
+    queue_notice_lookalikes(&mut h, &cid, &text);
+    h.queue_background_completion_prompt_without_advancing(&cid, &id);
+    h.queue_background_completion_prompt_without_advancing(&cid, &id);
+    let prompts = &h.agent_runtime.agent_registry.agents[&cid]
+        .dispatch
+        .pending_prompts;
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[2].is_activating_background_completion());
+    assert!(prompts[2].activation_observation.is_some());
+    assert_eq!(
+        prompts[2]
+            .background_completion
+            .as_ref()
+            .expect("typed")
+            .call_id,
+        id
+    );
+    h.suppress_background_completion_prompt(&cid, id);
+    assert_notice_lookalikes(&h, &cid, &text);
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn empty_provider_join_rejects_before_ready_input_can_interrupt() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    h.submit_user_prompt(test_session_id("s1"), "initial".into())
+        .expect("prompt");
+    let cid = ensure_test_user_agent(&mut h);
+    let request = read_nth_prompt_created(&h, 0);
+    hold_plural_terminal(&mut h, tau_proto::EventName::PROVIDER_TOOL_ERROR);
     h.agent_runtime
         .agent_registry
         .agents
         .get_mut(&cid)
-        .expect("default conversation exists")
+        .expect("agent")
         .dispatch
         .pending_prompts
-        .push_back(PendingPrompt::internal(background_completion_prompt(
-            &call_id,
-        )));
-    assert!(
-        h.agent_runtime
-            .agent_registry
-            .agents
-            .get(&cid)
-            .expect("default conversation exists")
+        .push_back(PendingPrompt::human_ui("ready".into()));
+    h.handle_provider_response_finished(provider_tool_response(
+        &request,
+        "empty-join",
+        "wait",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("provider wait");
+    // Inspect before the continuation can coalesce the queued input.
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
             .dispatch
-            .pending_prompts
-            .iter()
-            .any(|prompt| prompt.text == background_completion_prompt(&call_id))
+            .pending_prompts[0]
+            .text,
+        "ready"
     );
-
-    h.suppress_background_completion_prompt(&cid, call_id.clone());
-    assert!(
-        h.agent_runtime
-            .agent_registry
-            .agents
-            .get(&cid)
-            .expect("default conversation exists")
-            .dispatch
-            .pending_prompts
-            .iter()
-            .all(|prompt| prompt.text != background_completion_prompt(&call_id))
+    release_plural_terminal(&mut h, false);
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolError(error) if error.call_id.as_str() == "empty-join"
+    )));
+    assert_eq!(
+        agent_event_count(&h, |event| matches!(event,
+            Event::AgentToolWaitSettled(settled) if matches!(settled.outcome,
+                tau_proto::ToolWaitOutcome::Rejected {
+                    reason: tau_proto::WaitRejectionReason::NoBackgroundCandidate
+                })
+        )),
+        1
     );
-
     h.shutdown().expect("shutdown");
 }
 
@@ -2864,10 +2950,15 @@ fn no_arg_wait_before_background_completion_suppresses_completion_prompt() {
     h.shutdown().expect("shutdown");
 }
 
-/// A completion notice must state that its result remains queued, and
-/// `wait({})` must return that retained result while removing the notice.
+/// Both FIFO and exact delivery remove only the correlated notice.
 #[test]
-fn no_arg_wait_after_background_completion_removes_queued_completion_prompt() {
+fn wait_after_background_completion_removes_only_correlated_prompt() {
+    for exact in [false, true] {
+        check_wait_notice_removal(exact);
+    }
+}
+
+fn check_wait_notice_removal(exact: bool) {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = echo_harness(&sp).expect("start");
@@ -2902,18 +2993,26 @@ fn no_arg_wait_after_background_completion_removes_queued_completion_prompt() {
         Some(tau_proto::ObservationId::random()),
     );
     seed_tools_running(&mut h, &cid, Vec::new());
-    h.queue_background_completion_prompt(&cid, &call_id);
     let completion_prompt = background_completion_prompt(&call_id);
+    queue_notice_lookalikes(&mut h, &cid, &completion_prompt);
+    h.queue_background_completion_prompt(&cid, &call_id);
     assert_eq!(completion_prompt, "call_id: bg-any-after\nstatus: terminal");
     assert!(
         h.agent_runtime.agent_registry.agents[&cid]
             .dispatch
             .pending_prompts
             .iter()
-            .any(|prompt| prompt.text == completion_prompt && prompt.is_internal())
+            .any(|prompt| prompt.text == completion_prompt
+                && prompt.is_activating_background_completion())
     );
 
-    let wait_call = wait_no_args_call("wait-any-after");
+    let mut wait_call = wait_no_args_call("wait-any-after");
+    if exact {
+        wait_call.arguments = CborValue::Map(vec![(
+            CborValue::Text("tool_call_id".into()),
+            CborValue::Text(call_id.to_string()),
+        )]);
+    }
     h.handle_wait_tool_call(&cid, &wait_call, ToolName::new("wait"))
         .expect("consume queued completion");
 
@@ -2923,20 +3022,15 @@ fn no_arg_wait_after_background_completion_removes_queued_completion_prompt() {
             if result.call_id.as_str() == "wait-any-after"
                 && completion_receipt_matches(&result.result, call_id.as_str(), "completed")
     )));
-    assert!(
-        h.tool_routing
-            .tool_runtime
-            .suppressed_background_completion_prompts
-            .contains(&(cid.clone(), call_id.clone()))
-    );
-    assert!(
-        h.agent_runtime.agent_registry.agents[&cid]
-            .dispatch
-            .pending_prompts
-            .iter()
-            .all(|prompt| prompt.text != completion_prompt)
-    );
-
+    if !exact {
+        assert!(
+            h.tool_routing
+                .tool_runtime
+                .suppressed_background_completion_prompts
+                .contains(&(cid.clone(), call_id.clone()))
+        );
+    }
+    assert_notice_lookalikes(&h, &cid, &completion_prompt);
     h.shutdown().expect("shutdown");
 }
 
@@ -3014,38 +3108,19 @@ fn wait_after_notice_publication_transfer_remains_receipt_only() {
     h.shutdown().expect("shutdown");
 }
 
-/// Passive completion notices retain control identity, never source payload.
+/// Without a canonical terminal source, only the control notice is visible.
 #[test]
 fn passive_completion_notices_do_not_copy_payload_into_provider_context() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
     let cid = ensure_test_user_agent(&mut h);
-    for (index, fill) in [(0_u8, 'a'), (1_u8, 'b')] {
+    for index in 0_u8..2 {
         let call_id = ToolCallId::from(format!("passive-budget-{index}"));
         let call_ref = tau_proto::ToolCallRef {
             declaration: tau_proto::ObservationId::from_bytes([90 + index; 16]),
             item_index: 0,
         };
         let terminal = tau_proto::ObservationId::from_bytes([100 + index; 16]);
-        h.tool_routing
-            .tool_runtime
-            .background_completion_targets
-            .insert(call_id.clone(), cid.clone());
-        h.record_wait_tool_call_ref(&cid, call_id.clone(), call_ref);
-        h.record_wait_background_result(
-            &cid,
-            &tau_proto::ToolBackgroundResult {
-                provider_content: Vec::new(),
-                captured_output: None,
-                call_id: call_id.clone(),
-                tool_name: ToolName::new("large_passive"),
-                tool_type: tau_proto::ToolType::Function,
-                result: CborValue::Text(fill.to_string().repeat(5 * 1024)),
-                display: None,
-                originator: tau_proto::PromptOriginator::User,
-            },
-            Some(terminal),
-        );
         h.queue_passive_background_completion_prompt_with_source(
             &cid,
             &call_id,
@@ -3069,37 +3144,32 @@ fn passive_completion_notices_do_not_copy_payload_into_provider_context() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(committed.len(), 2);
-    assert!(
-        committed
-            .iter()
-            .all(|text| text.contains("status: terminal"))
-    );
-    assert!(
-        !committed.iter().any(
-            |text| text.contains(&"a".repeat(5 * 1024)) || text.contains(&"b".repeat(5 * 1024))
-        )
-    );
-
+    let expected = [
+        "call_id: passive-budget-0\nstatus: terminal",
+        "call_id: passive-budget-1\nstatus: terminal",
+    ];
+    assert_eq!(committed, expected);
     let request = read_nth_prompt_created(&h, 0);
-    let projected = request
-        .context
-        .flatten()
-        .into_iter()
-        .filter_map(|item| match item {
-            ContextItem::Message(message) => message.content.into_iter().find_map(|part| {
-                let ContentPart::Text { text } = part else {
-                    return None;
-                };
-                committed
-                    .iter()
-                    .find(|notice| text.contains(notice.as_str()))
-                    .cloned()
-            }),
-            _ => None,
+    let context = request.context.flatten();
+    let projected = context
+        .iter()
+        .filter_map(|item| {
+            let ContextItem::Message(message) = item else {
+                return None;
+            };
+            message.content.iter().find_map(|part| match part {
+                ContentPart::Text { text } if text.contains("passive-budget-") => {
+                    assert_eq!(message.content.len(), 1);
+                    Some(without_context_time(text))
+                }
+                _ => None,
+            })
         })
         .collect::<Vec<_>>();
-    assert_eq!(projected, committed);
+    assert_eq!(
+        projected,
+        expected.map(|text| tau_proto::SemanticEnvelope::SessionNotice.render(text))
+    );
     h.shutdown().expect("shutdown");
 }
 
@@ -3972,9 +4042,8 @@ fn bare_wait_joins_running_generation_before_collecting_released_receipt() {
     h.shutdown().expect("shutdown");
 }
 
-/// One generic notice represents every released completion with the same
-/// display ID. FIFO delivery removes it only after the last released
-/// generation.
+/// Each released generation retains its own notice. FIFO consumption
+/// must remove the older one first even though both render identically.
 #[test]
 fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
     let td = TempDir::new().expect("tempdir");
@@ -4175,6 +4244,18 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
             expected_notices,
             "notice count after released generation {index}"
         );
+        if index == 0 {
+            assert_passive_member(
+                &h,
+                &cid,
+                &reused,
+                tau_proto::ToolCallRef {
+                    declaration: tau_proto::ObservationId::from_bytes([97; 16]),
+                    item_index: 0,
+                },
+                tau_proto::ObservationId::from_bytes([98; 16]),
+            );
+        }
     }
 
     h.record_wait_tool_call_ref(

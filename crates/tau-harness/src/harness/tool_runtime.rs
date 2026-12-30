@@ -1144,20 +1144,12 @@ impl Harness {
                 .is_some_and(|tree| tree.tool_output_has_terminal_source(call))
         });
         let queued = if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
-            if conv.dispatch.pending_prompts.iter().any(|pending| {
-                pending.text == prompt
-                    && match &pending.background_completion {
-                        Some(existing)
-                            if existing.source_call.is_some()
-                                && existing.source_terminal.is_some()
-                                && correlation.source_call.is_some()
-                                && correlation.source_terminal.is_some() =>
-                        {
-                            existing == &correlation
-                        }
-                        _ => true,
-                    }
-            }) {
+            if conv
+                .dispatch
+                .pending_prompts
+                .iter()
+                .any(|pending| pending.background_completion.as_ref() == Some(&correlation))
+            {
                 return;
             }
             let mut prompt = make_prompt(prompt);
@@ -1229,21 +1221,20 @@ impl Harness {
             .tool_runtime
             .suppressed_background_completion_prompts
             .insert((cid.clone(), call_id.clone()));
-        let prompt = background_completion_prompt(&call_id);
         let mut removed = None;
         if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             conv.dispatch.pending_prompts.retain(|pending| {
-                let matches_generation =
-                    pending
-                        .background_completion
-                        .as_ref()
-                        .is_none_or(|correlation| {
-                            current_call.is_none_or(|call| correlation.source_call == Some(call))
-                                && current_terminal.is_none_or(|terminal| {
-                                    correlation.source_terminal == Some(terminal)
-                                })
-                        });
-                let keep = pending.text != prompt || !matches_generation;
+                let keep = pending
+                    .background_completion
+                    .as_ref()
+                    .is_none_or(|correlation| {
+                        correlation.call_id != call_id
+                            || current_call
+                                .is_some_and(|call| correlation.source_call != Some(call))
+                            || current_terminal.is_some_and(|terminal| {
+                                correlation.source_terminal != Some(terminal)
+                            })
+                    });
                 if !keep {
                     removed = Some(if pending.is_passive_background_completion() {
                         CompletionNoticeClass::Passive
@@ -1275,20 +1266,15 @@ impl Harness {
         source_call: Option<tau_proto::ToolCallRef>,
         source_terminal: Option<tau_proto::ObservationId>,
     ) {
-        let prompt = background_completion_prompt(call_id);
+        let correlation = BackgroundCompletionCorrelation {
+            call_id: call_id.clone(),
+            source_call,
+            source_terminal,
+        };
         if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
-            conv.dispatch.pending_prompts.retain(|pending| {
-                if pending.text != prompt {
-                    return true;
-                }
-                pending
-                    .background_completion
-                    .as_ref()
-                    .is_some_and(|correlation| {
-                        correlation.source_call != source_call
-                            || correlation.source_terminal != source_terminal
-                    })
-            });
+            conv.dispatch
+                .pending_prompts
+                .retain(|pending| pending.background_completion.as_ref() != Some(&correlation));
         }
     }
 

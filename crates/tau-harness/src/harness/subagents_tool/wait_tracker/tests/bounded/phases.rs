@@ -144,14 +144,28 @@ fn replay(trace: &[Event]) {
             t.oldest_completed_identity(),
             background.map(|_| Call::B.identity())
         );
-        if trace.iter().any(|e| matches!(e, Event::Foreground(_))) {
-            assert_eq!(
-                t.exact_all_preflight_succeeds(&ids[..1]),
-                foreground.is_some()
-            );
-        }
+        let returned = trace.iter().any(|e| matches!(e, Event::Foreground(_)));
+        assert_eq!(
+            t.exact_all_preflight_succeeds(&ids[..1]),
+            !returned || foreground.is_some()
+        );
         if let Some(label) = foreground {
+            t.retain_call_ref("retry".into(), call_ref(22, 0));
             let reply = start_reply(start_wait_all(&mut t, "retry", &["a"]));
+            assert_eq!(reply.wait_call_id.as_str(), "retry");
+            let settlement = reply.settlement.as_ref().expect("retry settlement");
+            assert_eq!(settlement.wait_call, call_ref(22, 0));
+            let ToolWaitOutcome::CompletionsDelivered { sources } = &settlement.outcome else {
+                panic!("retry must settle the released foreground receipt")
+            };
+            let [source] = sources.as_slice() else {
+                panic!("expected only A")
+            };
+            assert_eq!(
+                (source.source_call, source.source_terminal),
+                Call::A.identity()
+            );
+            assert_eq!(source.source_phase, ToolSourcePhase::Foreground);
             assert_eq!(
                 reply_result(reply),
                 CborValue::Map(vec![(
