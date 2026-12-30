@@ -150,8 +150,14 @@ fn post_send_eof_is_indeterminate() {
             ))
             .expect("admit");
         writer.flush().expect("flush");
-        let _ = reader.read_message().expect("hello");
-        let _ = reader.read_message().expect("request");
+        let _hello = reader.read_message().expect("hello").expect("hello frame");
+        let Some(HarnessInputMessage::UnloadSessionAgent(request)) =
+            reader.read_message().expect("request")
+        else {
+            panic!("expected unload request before disconnect");
+        };
+        assert_eq!(request.session_id.as_str(), "tau-zulip-bot");
+        assert_eq!(request.agent_id.as_str(), "zulip-bot-ngMK");
     });
     let error = request_at_socket(
         &path,
@@ -161,6 +167,11 @@ fn post_send_eof_is_indeterminate() {
         Action::Unload,
     )
     .expect_err("EOF is unknown");
-    assert!(error.to_string().contains("outcome unknown; retry safely"));
     server.join().expect("server");
+    let diagnostic = error.to_string();
+    assert!(diagnostic.contains("daemon disconnected"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("outcome unknown; retry safely"),
+        "{diagnostic}"
+    );
 }

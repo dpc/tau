@@ -36,12 +36,15 @@ fn unload_removes_all_navigation_facts() {
     navigation.mark_live(agent_id.clone());
     navigation.apply_stats(
         &agent_id,
-        AgentNavigationState::Suspended,
+        AgentNavigationState::ActiveAuto,
         tau_proto::AgentRuntimeState::Running,
     );
+    assert!(navigation.is_active(&agent_id));
     navigation.unload(&agent_id);
     assert!(!navigation.is_live(&agent_id));
     assert!(!navigation.is_active(&agent_id));
+    assert!(!navigation.modes.contains_key(&agent_id));
+    assert!(!navigation.runtime_states.contains_key(&agent_id));
 
     navigation.mark_live(agent_id.clone());
     assert!(!navigation.is_active(&agent_id));

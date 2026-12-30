@@ -36,8 +36,16 @@ fn opaque_audio_uses_existing_original_upload_and_safe_hint() {
         mime_type: Arc::from(mime.as_str()),
     };
     control.start_content("s1".parse().expect("session"), id, content, handle.clone());
-    reply(&control, read_request(&mut reader), Ok(BlobValue::Done));
-    let key = finish_original(&control, &mut reader, b"\0\xffMP3", "audio");
+    let available = read_request(&mut reader);
+    assert!(matches!(available.op, BlobOp::Available));
+    reply(&control, available, Ok(BlobValue::Done));
+    let key = finish_original(
+        &control,
+        &mut reader,
+        b"\0\xffMP3",
+        "audio",
+        original_identity(None, Some(&mime[..255])),
+    );
     assert!(matches!(
         term.get_next_event().expect("uploaded"),
         tau_cli_term_raw::Event::BufferChanged
@@ -54,14 +62,15 @@ fn opaque_audio_uses_existing_original_upload_and_safe_hint() {
     worker.join().expect("worker exit");
 }
 
+const FIRST_FILE: (&str, Option<&str>, &[u8]) = ("song.mp3", Some("audio/mpeg"), b"\0\xffMP3");
+const SECOND_FILE: (&str, Option<&str>, &[u8]) = ("café <ref>.dat", None, b"second");
+
 /// Builds two opaque originals with per-use metadata, not remote paths.
 fn file_source() -> tau_cli_term::PasteContent {
     let mut bytes = b"TAUFILES\0".to_vec();
     bytes.extend_from_slice(&2u32.to_be_bytes());
-    for (name, mime, body) in [
-        ("song.mp3", "audio/mpeg", &b"\0\xffMP3"[..]),
-        ("café <ref>.dat", "", &b"second"[..]),
-    ] {
+    for (name, mime, body) in [FIRST_FILE, SECOND_FILE] {
+        let mime = mime.unwrap_or_default();
         bytes.extend_from_slice(&(name.len() as u16).to_be_bytes());
         bytes.extend_from_slice(&(mime.len() as u16).to_be_bytes());
         bytes.extend_from_slice(&(body.len() as u64).to_be_bytes());
@@ -74,20 +83,41 @@ fn file_source() -> tau_cli_term::PasteContent {
     ))
 }
 
+fn original_identity(filename: Option<&str>, mime: Option<&str>) -> tau_proto::BlobIdentity {
+    tau_proto::BlobIdentity::metadata(filename.map(str::to_owned), mime.map(str::to_owned))
+        .expect("valid original identity")
+}
+
+/// Checks the worker's request against fixture metadata before the peer
+/// replies.
+fn expect_begin(
+    reader: &mut tau_proto::HarnessInputReader<BufReader<UnixStream>>,
+    expected_size: usize,
+    expected_identity: &tau_proto::BlobIdentity,
+) -> BlobRequest {
+    let begin = read_request(reader);
+    let BlobOp::Begin {
+        ref size,
+        ref identity,
+        ..
+    } = begin.op
+    else {
+        panic!("expected Begin, got {:?}", begin.op);
+    };
+    assert_eq!(size.get(), expected_size as u64);
+    assert_eq!(identity, expected_identity);
+    begin
+}
+
 /// Drives one small original through the real worker's blob request stream.
 fn finish_original(
     control: &PasteUpload,
     reader: &mut tau_proto::HarnessInputReader<BufReader<UnixStream>>,
     bytes: &[u8],
     upload: &str,
+    identity: tau_proto::BlobIdentity,
 ) -> tau_proto::BlobKey {
-    let begin = read_request(reader);
-    assert!(matches!(begin.op, BlobOp::Begin { ref size, .. } if size.get() == bytes.len() as u64));
-    let BlobOp::Begin { ref identity, .. } = begin.op else {
-        panic!("begin")
-    };
-    let identity = identity.clone();
-    assert!(identity.mime_type().is_some());
+    let begin = expect_begin(reader, bytes.len(), &identity);
     reply(
         control,
         begin,
@@ -174,14 +204,19 @@ fn retry_second_file(retry_session: &str, failure: tau_proto::BlobError) {
     let available = read_request(&mut reader);
     assert!(matches!(available.op, BlobOp::Available));
     reply(&control, available, Ok(BlobValue::Done));
-    let first_key = finish_original(&control, &mut reader, b"\0\xffMP3", "first-file");
+    let (first_name, first_mime, first_bytes) = FIRST_FILE;
+    let first_identity = original_identity(Some(first_name), first_mime);
+    let first_key = finish_original(
+        &control,
+        &mut reader,
+        first_bytes,
+        "first-file",
+        first_identity.clone(),
+    );
     assert_eq!(handle.get_buffer(), "draft: ");
-    let begin = read_request(&mut reader);
-    assert!(matches!(begin.op, BlobOp::Begin { ref size, .. } if size.get() == 6));
-    let BlobOp::Begin { ref identity, .. } = begin.op else {
-        panic!("begin")
-    };
-    let identity = identity.clone();
+    let (second_name, second_mime, second_bytes) = SECOND_FILE;
+    let second_identity = original_identity(Some(second_name), second_mime);
+    let begin = expect_begin(&mut reader, second_bytes.len(), &second_identity);
     reply(
         &control,
         begin,
@@ -190,7 +225,7 @@ fn retry_second_file(retry_session: &str, failure: tau_proto::BlobError) {
         }),
     );
     let first_write = read_request(&mut reader);
-    assert!(matches!(first_write.op, BlobOp::Write { ref bytes, .. } if bytes == b"second"));
+    assert!(matches!(first_write.op, BlobOp::Write { ref bytes, .. } if bytes == second_bytes));
     reply(&control, first_write.clone(), Err(failure));
     assert!(matches!(
         term.get_next_event().expect("failure"),
@@ -220,11 +255,8 @@ fn retry_second_file(retry_session: &str, failure: tau_proto::BlobError) {
         assert_eq!(available.expected_session_id.as_str(), retry_session);
         assert!(matches!(available.op, BlobOp::Available));
         reply(&control, available, Ok(BlobValue::Done));
-        let begin = read_request(&mut reader);
+        let begin = expect_begin(&mut reader, first_bytes.len(), &first_identity);
         assert_eq!(begin.expected_session_id.as_str(), retry_session);
-        assert!(
-            matches!(begin.op, BlobOp::Begin { size, identity, .. } if size.get() == 5 && identity.mime_type() == Some("audio/mpeg"))
-        );
         assert_eq!(handle.get_buffer(), "draft: ");
         control.stop();
         worker.join().expect("worker exit");
@@ -236,10 +268,16 @@ fn retry_second_file(retry_session: &str, failure: tau_proto::BlobError) {
         "no repeated first-file upload or second Begin"
     );
     assert_ne!(retry.request_id, first_write.request_id);
-    reply(&control, retry, Ok(BlobValue::Written { next_offset: 6 }));
+    reply(
+        &control,
+        retry,
+        Ok(BlobValue::Written {
+            next_offset: second_bytes.len() as u64,
+        }),
+    );
     let finalize = read_request(&mut reader);
     assert!(matches!(finalize.op, BlobOp::Finalize { .. }));
-    let second_key: tau_proto::BlobKey = identity.digest(b"second").to_hex()[..24]
+    let second_key: tau_proto::BlobKey = second_identity.digest(second_bytes).to_hex()[..24]
         .to_owned()
         .parse()
         .expect("key");
@@ -248,8 +286,8 @@ fn retry_second_file(retry_session: &str, failure: tau_proto::BlobError) {
         finalize,
         Ok(BlobValue::Descriptor(tau_proto::BlobDescriptor {
             key: second_key.clone(),
-            identity: identity.clone(),
-            size: tau_proto::BlobSize::new(6).expect("size"),
+            identity: second_identity,
+            size: tau_proto::BlobSize::new(second_bytes.len() as u64).expect("size"),
         })),
     );
     assert!(matches!(
@@ -303,10 +341,23 @@ fn copied_files_cancel_preserves_draft_and_aborts_only_unfinished_original() {
         handle.clone(),
     );
     reply(&control, read_request(&mut reader), Ok(BlobValue::Done));
-    finish_original(&control, &mut reader, b"\0\xffMP3", "first-file");
+    let (first_name, first_mime, first_bytes) = FIRST_FILE;
+    finish_original(
+        &control,
+        &mut reader,
+        first_bytes,
+        "first-file",
+        original_identity(Some(first_name), first_mime),
+    );
+    let (second_name, second_mime, second_bytes) = SECOND_FILE;
+    let begin = expect_begin(
+        &mut reader,
+        second_bytes.len(),
+        &original_identity(Some(second_name), second_mime),
+    );
     reply(
         &control,
-        read_request(&mut reader),
+        begin,
         Ok(BlobValue::Upload {
             upload: "second-file".parse().expect("upload"),
         }),
@@ -377,61 +428,55 @@ fn clipboard_blob_reference_preserves_png_and_normalized_text_hints() {
 /// media bytes do not become provider image messages or a new wire operation.
 #[test]
 fn png_paste_uses_existing_original_byte_blob_flow() {
+    use tau_cli_term_raw::{Event, RawEvent};
+
     let (ui, peer) = UnixStream::pair().expect("socket pair");
     peer.set_read_timeout(Some(Duration::from_secs(2)))
         .expect("read timeout");
     let writer = Arc::new(Mutex::new(UiWriter::new(ui, UiIoMeter::default())));
     let (control, worker) = PasteUpload::spawn(writer);
     let mut reader = tau_proto::HarnessInputReader::new(BufReader::new(peer));
-    let (_term, handle, _input) = tau_cli_term_raw::Term::new_virtual(
+    let (term, handle, input) = tau_cli_term_raw::Term::new_virtual(
         80,
         24,
         "> ",
         Box::new(std::io::sink()),
         tau_cli_term_raw::CursorShape::Bar,
     );
-    let source: Arc<[u8]> = b"\x89PNG\r\n\x1a\n\x00\xffbinary".as_slice().into();
-    let size = source.len();
+    handle.enable_paste_uploads(1);
+    input
+        .send(RawEvent::Paste("freeze".into()))
+        .expect("freeze editor");
+    let Event::PasteUpload { id, .. } = term.get_next_event().expect("pending paste") else {
+        panic!("pending paste");
+    };
+    let source = b"\x89PNG\r\n\x1a\n\x00\xffbinary";
     control.start_content(
         "s1".parse().expect("session identity"),
-        1,
-        tau_cli_term::PasteContent::Png(source.clone()),
-        handle,
+        id,
+        tau_cli_term::PasteContent::Png(Arc::from(source.as_slice())),
+        handle.clone(),
     );
     let available = read_request(&mut reader);
     assert!(matches!(available.op, BlobOp::Available));
     reply(&control, available, Ok(BlobValue::Done));
-    let begin = read_request(&mut reader);
-    assert!(
-        matches!(begin.op, BlobOp::Begin { size: ref actual, .. } if actual.get() == size as u64)
-    );
-    let upload = "png-upload".parse().expect("upload identity");
-    reply(&control, begin, Ok(BlobValue::Upload { upload }));
-    let write = read_request(&mut reader);
-    assert!(matches!(write.op, BlobOp::Write { offset: 0, ref bytes, .. } if bytes == &*source));
-    reply(
+    let key = finish_original(
         &control,
-        write,
-        Ok(BlobValue::Written {
-            next_offset: size as u64,
-        }),
+        &mut reader,
+        source,
+        "png-upload",
+        original_identity(None, Some("image/png")),
     );
-    let finalize = read_request(&mut reader);
-    assert!(matches!(finalize.op, BlobOp::Finalize { .. }));
-    let identity = tau_proto::BlobIdentity::metadata(None, Some("image/png".into()))
-        .expect("valid PNG blob identity");
-    let key = identity.digest(&source).to_hex()[..24]
-        .to_owned()
-        .parse()
-        .expect("original digest key");
-    reply(
-        &control,
-        finalize,
-        Ok(BlobValue::Descriptor(tau_proto::BlobDescriptor {
-            key,
-            size: tau_proto::BlobSize::new(size as u64).expect("bounded original size"),
-            identity,
-        })),
+    assert!(matches!(
+        term.get_next_event().expect("uploaded"),
+        Event::BufferChanged
+    ));
+    assert_eq!(
+        handle.get_buffer(),
+        format!(
+            "{} (size: 16 B, mime_type: image/png)",
+            tau_proto::blob_reference(&key)
+        )
     );
     control.stop();
     worker.join().expect("upload worker exit");
