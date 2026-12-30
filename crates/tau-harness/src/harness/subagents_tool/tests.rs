@@ -183,10 +183,10 @@ fn external_message_missing_and_denied_targets_are_indistinguishable() {
     assert_eq!(failed_message(&unrestricted, true), unavailable);
 }
 
-/// Ensures a same-session restart under a denied project root is rejected on
-/// the actual delivery connection before message bytes are submitted.
+/// A consent query must stop after exact admission if the socket pathname
+/// no longer names the endpoint captured during lookup.
 #[test]
-fn external_message_rechecks_live_project_root_after_lookup() {
+fn peer_consent_query_rejects_socket_replaced_after_lookup() {
     let root = tempfile::TempDir::new().expect("runtime root");
     let stem = root.path().join("restarted-target");
     let socket = crate::runtime_dir::socket_path(&stem);
@@ -199,19 +199,34 @@ fn external_message_rechecks_live_project_root_after_lookup() {
     );
     let server_id = session_id.clone();
     let server = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept delivery connection");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "no consent query connection");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept consent query connection: {error}"),
+            }
+        };
+        stream.set_nonblocking(false).expect("blocking stream");
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
-            .expect("delivery read timeout");
-        let reader_stream = stream.try_clone().expect("clone delivery stream");
+            .expect("consent query read timeout");
+        let reader_stream = stream.try_clone().expect("clone consent query stream");
         let mut reader = tau_proto::HarnessInputReader::new(BufReader::new(reader_stream));
         let mut writer = tau_proto::HarnessOutputWriter::new(BufWriter::new(stream));
         assert!(matches!(
-            reader.read_message().expect("read delivery hello"),
-            Some(tau_proto::HarnessInputMessage::Hello(_))
+            reader.read_message().expect("read consent query hello"),
+            Some(tau_proto::HarnessInputMessage::Hello(hello))
+                if hello.expected_session_id.as_ref() == Some(&server_id)
         ));
-        std::fs::remove_file(&socket).expect("replace delivery socket");
-        let _replacement = UnixListener::bind(&socket).expect("bind replacement delivery socket");
+        std::fs::rename(&socket, socket.with_extension("old")).expect("retain old socket inode");
+        let _replacement = UnixListener::bind(&socket).expect("bind replacement consent socket");
         writer
             .write_message(&tau_proto::HarnessOutputMessage::SessionAccepted(
                 tau_proto::SessionAccepted {
@@ -219,14 +234,14 @@ fn external_message_rechecks_live_project_root_after_lookup() {
                     harness_protocol_version: Some(tau_proto::PROTOCOL_VERSION),
                 },
             ))
-            .expect("write delivery acceptance");
-        writer.flush().expect("flush delivery acceptance");
+            .expect("write consent query acceptance");
+        writer.flush().expect("flush consent query acceptance");
         assert!(
             reader
                 .read_message()
                 .expect("read post-policy connection state")
                 .is_none(),
-            "changed live socket must close before external message submission"
+            "changed live socket must close before sending the consent probe"
         );
     });
     let policy = tau_config::inter_session_policy::InterSessionPolicy {

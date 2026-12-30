@@ -1574,6 +1574,72 @@ fn exact_message_lookup_handles_claim_disappearing_after_probe() {
     server.join().expect("exact probe responder");
 }
 
+/// An admitted target is valid only while both its project claim and its
+/// socket identity still match the lookup snapshot.
+#[test]
+fn message_target_revalidates_project_root_and_same_session_restart() {
+    let _serial = TEST_DISCOVERY_SERIAL.lock().expect("discovery serial lock");
+    let root = bounded_runtime_root();
+    let _override = override_runtime_dir(root.path());
+    let id = "message-target-restarted";
+    let denied_root = "/srv/denied";
+    let policy = Access::fixture(tau_config::inter_session_policy::InterSessionPolicy {
+        allow_project_roots: Some(vec![
+            tau_config::inter_session_policy::ProjectRootGlob::new("/**".to_owned())
+                .expect("allow all fixture projects"),
+        ]),
+        deny_project_roots: Some(vec![
+            tau_config::inter_session_policy::ProjectRootGlob::new(denied_root.to_owned())
+                .expect("project-root deny glob"),
+        ]),
+        ..Default::default()
+    });
+    let cancelled = AtomicBool::new(false);
+    let deadline = || Instant::now() + Duration::from_secs(2);
+    let lookup = || {
+        let MessageTargetLookup::Found(target) =
+            find_permitted_message_target_until(id, deadline(), &cancelled, &policy)
+                .expect("complete exact lookup")
+        else {
+            panic!("expected an admitted message target");
+        };
+        target
+    };
+    let revalidate =
+        |target| message_target_still_permitted(target, &policy, deadline(), &cancelled);
+    let (mut claim, server) = spawn_exact_probe_daemon(&root, id, ExactProbeReply::Correlated);
+    let target = lookup();
+    server.join().expect("exact probe responder");
+    assert!(
+        revalidate(&target),
+        "unchanged target should remain permitted"
+    );
+
+    // Change only the published root, leaving the socket pathname and inode
+    // untouched. Restore it before isolating the restart case.
+    claim.record.project_root = PathBuf::from(denied_root);
+    claim.publish(false).expect("publish denied project root");
+    assert!(!revalidate(&target), "denied root on the original socket");
+    claim.record.project_root = root.path().to_path_buf();
+    claim.publish(false).expect("restore allowed project root");
+    assert!(revalidate(&target), "restored claim on the original socket");
+
+    // Retain the old inode under another name so the filesystem cannot reuse
+    // it for the replacement at the same pathname.
+    let socket = claim.socket_path().to_path_buf();
+    std::fs::rename(&socket, socket.with_extension("old")).expect("retain old socket inode");
+    drop(claim);
+    let (replacement, server) = spawn_exact_probe_daemon(&root, id, ExactProbeReply::Correlated);
+    assert_eq!(replacement.socket_path(), socket);
+    let restarted = lookup();
+    server.join().expect("replacement exact probe responder");
+    assert!(
+        revalidate(&restarted),
+        "fresh snapshot of the restarted peer"
+    );
+    assert!(!revalidate(&target), "restart invalidates the old snapshot");
+}
+
 /// Ensures a same-session daemon restart cannot reuse an earlier allowed
 /// claim/socket snapshot to appear in discovery.
 #[test]

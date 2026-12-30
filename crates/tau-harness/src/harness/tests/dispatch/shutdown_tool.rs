@@ -48,14 +48,19 @@ fn shutdown_denies_default_stale_role_and_invalid_arguments() {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("harness");
         super::codemode_policy::enable_exclusive_codemode(&mut h);
-        set_shutdown_grant(&mut h, advertised);
+        if advertised {
+            set_shutdown_grant(&mut h, true);
+        }
         let prompt = start_prompt(&mut h);
+        let shutdown = ToolName::new("shutdown");
         assert_eq!(
-            h.resolve_enabled_tool_spec_for_prompt(
-                &ToolName::new("shutdown"),
-                &prompt.agent_prompt_id
-            )
-            .is_some(),
+            prompt.tools.iter().any(|tool| tool.name == shutdown),
+            advertised,
+            "provider-facing shutdown advertisement"
+        );
+        assert_eq!(
+            h.resolve_enabled_tool_spec_for_prompt(&shutdown, &prompt.agent_prompt_id)
+                .is_some(),
             advertised
         );
         set_shutdown_grant(&mut h, granted);
@@ -330,6 +335,19 @@ fn assert_cold_resume(state: &Path, prompt: &AgentPromptCreated) {
     let continuation = read_nth_prompt_created(&resumed, 0);
     assert_eq!(continuation.agent_id, prompt.agent_id);
     assert_ne!(continuation.agent_prompt_id, prompt.agent_prompt_id);
+    let results = continuation
+        .context
+        .flatten_iter()
+        .filter_map(|item| match item {
+            ContextItem::ToolResult(result) if result.call_id.as_str() == CALL => Some(result),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [result] = results.as_slice() else {
+        panic!("expected exactly one shutdown result in the continuation, got {results:?}");
+    };
+    assert_eq!(result.status, tau_proto::ToolResultStatus::Success);
+    assert_eq!(result.render_provider_text(), "Session shutdown requested.");
     resumed.shutdown().expect("cleanup");
 }
 
