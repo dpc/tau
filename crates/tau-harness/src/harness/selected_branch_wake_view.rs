@@ -34,11 +34,9 @@ pub(crate) struct SelectedBranchWakeProbe {
     pub(crate) owned_buffers: usize,
 }
 
-/// Exact construction work exposed to complexity regression tests.
+/// Projection work, excluding tree materialization and allocator internals.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct SelectedBranchWakeWork {
-    /// Number of complete wake views constructed.
-    pub(crate) view_builds: usize,
     /// Number of selected-branch nodes visited.
     pub(crate) branch_nodes: usize,
     /// Number of pending wakes visited.
@@ -55,8 +53,10 @@ impl SelectedBranchWakeView {
         wakes: &VecDeque<PendingMessageWake>,
         deadline_kind: crate::agent::DeliveryDeadlineKind,
     ) -> SelectedBranchWakeProbe {
+        let mut visited = 0;
         let wake_nodes = wakes
             .iter()
+            .inspect(|_| visited += 1)
             .filter(|wake| {
                 wake.delivery_schedule
                     .as_ref()
@@ -71,18 +71,18 @@ impl SelectedBranchWakeView {
             if wake_nodes.contains(&node_id) {
                 return SelectedBranchWakeProbe {
                     ready: true,
-                    wakes: wakes.len(),
+                    wakes: visited,
                     branch_nodes,
-                    owned_buffers: usize::from(!wake_nodes.is_empty()),
+                    owned_buffers: usize::from(wake_nodes.capacity() != 0),
                 };
             }
             cursor = tree.node(node_id).and_then(|node| node.parent_id);
         }
         SelectedBranchWakeProbe {
             ready: false,
-            wakes: wakes.len(),
+            wakes: visited,
             branch_nodes,
-            owned_buffers: usize::from(!wake_nodes.is_empty()),
+            owned_buffers: usize::from(wake_nodes.capacity() != 0),
         }
     }
 
@@ -115,14 +115,15 @@ impl SelectedBranchWakeView {
         mut work: Option<&mut SelectedBranchWakeWork>,
     ) -> Self {
         let branch = tree.branch_node_ids_from(selected_head);
-        if let Some(work) = &mut work {
-            work.view_builds = 1;
-            work.branch_nodes = branch.len();
-            work.wakes = wakes.len();
-            work.owned_buffers = usize::from(!branch.is_empty()) + usize::from(!wakes.is_empty());
-        }
         let mut wake_classes = HashMap::with_capacity(wakes.len());
+        if let Some(work) = &mut work {
+            work.owned_buffers += usize::from(branch.capacity() != 0);
+            work.owned_buffers += usize::from(wake_classes.capacity() != 0);
+        }
         for wake in wakes {
+            if let Some(work) = &mut work {
+                work.wakes += 1;
+            }
             let Some(node_id) = wake.node_id else {
                 continue;
             };
@@ -140,6 +141,9 @@ impl SelectedBranchWakeView {
         let mut earliest_activation_cut = None;
         let mut activation_class = None;
         for node_id in &branch {
+            if let Some(work) = &mut work {
+                work.branch_nodes += 1;
+            }
             let Some(class) = wake_classes.get(node_id).copied() else {
                 continue;
             };

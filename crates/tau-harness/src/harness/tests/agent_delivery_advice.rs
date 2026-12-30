@@ -122,6 +122,43 @@ fn receive(target: &AgentId, body: &str, delay: Duration) -> AgentMessageReceive
     }
 }
 
+/// A flush inside deadline dispatch needs a later scan. Moving away from
+/// its branch before that scan must not leave a permanently due deadline.
+#[test]
+fn deferred_flush_does_not_rearm_off_branch_wake() {
+    let td = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let target = durable_agent_id_for_conversation(&h, &cid);
+    h.publish_agent_delivery_with_advice(
+        &cid,
+        target.to_string(),
+        "off-branch".into(),
+        AgentMessageKind::Message,
+        Some(Duration::MAX),
+    )
+    .expect("message");
+    h.agent_runtime.agent_watch.work_wait_cut =
+        Some(crate::agent::WorkWaitCut::Before(Instant::now()));
+    h.flush_pending_input(&cid);
+    h.agent_runtime.agent_watch.work_wait_cut = None;
+    let cut = h.next_notification_delivery_deadline().expect("flush cut");
+    let agent = h
+        .agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent");
+    assert!(agent.dispatch.pending_message_wakes[0].node_id.is_some());
+    agent.identity.head = None;
+    h.process_runtime_deadlines_at(cut);
+    assert_eq!(h.next_notification_delivery_deadline(), None);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+}
+
 /// Manual activation delivers already-admitted pull-only agent messages exactly
 /// once without rewriting their durable advice or future source policy.
 #[test]

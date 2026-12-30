@@ -53,12 +53,12 @@ impl Harness {
         let Event::ProviderResponseFinished(response) = event else {
             return;
         };
-        if !response.originator.is_user()
-            || self
-                .prompt_coordination
-                .standalone_accounting
-                .owners
-                .contains_key(&response.agent_prompt_id)
+        // A parented extension worker also has a user-visible transcript.
+        if self
+            .prompt_coordination
+            .standalone_accounting
+            .owners
+            .contains_key(&response.agent_prompt_id)
             || self
                 .prompt_coordination
                 .prompt_runtime

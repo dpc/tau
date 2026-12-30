@@ -2796,6 +2796,73 @@ fn outer_finish_alert_uses_terminal_snapshot_and_retains_hysteresis() {
     h.shutdown().expect("shutdown");
 }
 
+/// An earlier agent can exhaust the immediate scan. Even a late event
+/// loop must service the original flush cut before timing out the waiter.
+#[test]
+fn flush_survives_another_agents_full_cohort() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    ensure_test_user_agent(&mut h);
+    let other = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    let id = durable_agent_id_for_conversation(&h, &other);
+    finish_test_agent_context_wait(&mut h, &id);
+    let mut order = h.agent_runtime.agent_registry.agents.keys().cloned();
+    let first = order.next().expect("first");
+    let cid = order.next().expect("second");
+    let mut call = wait_input_call("flush-wait");
+    seed_assistant_tool_round(&mut h, &cid, &[("flush-wait", "wait"), ("sibling", "slow")]);
+    call.call_ref = h.persisted_tool_call_ref(&cid, &call.id);
+    let base = Instant::now();
+    h.handle_wait_tool_call_at(&cid, &call, ToolName::new("wait"), base)
+        .expect("register");
+    let timeout = h.next_input_wait_deadline().expect("timeout");
+    let mut prompt = PendingPrompt::user("target".to_owned());
+    prompt.delivery_schedule = Some(DeliverySchedule::passive(base));
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("loaded agent")
+        .dispatch
+        .pending_prompts
+        .push_back(prompt);
+
+    let mut filler = PendingPrompt::passive_background_completion("passive".to_owned());
+    filler.delivery_schedule = Some(DeliverySchedule::replay_ready(base));
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&first)
+        .expect("loaded agent")
+        .dispatch
+        .pending_prompts
+        .extend(std::iter::repeat_n(filler, 256));
+    h.flush_pending_input(&cid);
+    assert!(h.input_wait_pending_for(&cid));
+    let cut = h
+        .next_notification_delivery_deadline()
+        .expect("unscanned flush");
+    assert!((base..=Instant::now()).contains(&cut));
+    // Another empty submission can commit before deadline dispatch
+    // resumes. It must not postpone the original winning cut.
+    h.agent_runtime.agent_watch.work_wait_cut = Some(crate::agent::WorkWaitCut::Before(cut));
+    h.flush_pending_input(&cid);
+    h.agent_runtime.agent_watch.work_wait_cut = None;
+    assert_eq!(h.next_notification_delivery_deadline(), Some(cut));
+    for _ in 0..2 {
+        h.process_runtime_deadlines_at(timeout + Duration::from_secs(1));
+        assert_eq!(tool_result_count(&h, "flush-wait"), 1);
+        assert_eq!(h.next_notification_delivery_deadline(), None);
+    }
+    assert!(event_log_contains_any_source(&h, |event| matches!(
+        event, Event::ToolResult(result) if result.call_id == call.id
+            && result.result == CborValue::Map(vec![(CborValue::Text("input_available".to_owned()), CborValue::Bool(true))])
+    )));
+}
+
 /// Wake.tla: queue and register at the same virtual receipt cut, then
 /// deliberately oversleep both deadlines. A full passive cohort must not
 /// turn a tie into a timeout on the next loop turn.

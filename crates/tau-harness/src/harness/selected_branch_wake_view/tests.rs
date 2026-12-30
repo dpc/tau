@@ -174,8 +174,8 @@ fn randomized_view_matches_reference_at_every_head() {
     }
 }
 
-/// Exact work counters pin one view and one linear visit of branch and wake
-/// inputs rather than repeated readiness/class/cut projections.
+/// Check projection visits after branch materialization and the streaming
+/// probe.
 #[test]
 fn measured_view_visits_branch_and_wakes_once() {
     let agent_id = AgentId::parse("wake-work-agent").expect("agent id");
@@ -201,7 +201,6 @@ fn measured_view_visits_branch_and_wakes_once() {
     assert_eq!(
         work,
         SelectedBranchWakeWork {
-            view_builds: 1,
             branch_nodes: nodes.len(),
             wakes: wakes.len(),
             owned_buffers: 2,
@@ -209,7 +208,7 @@ fn measured_view_visits_branch_and_wakes_once() {
     );
     assert!(probe.ready);
     assert_eq!(probe.wakes, wakes.len());
-    assert!(probe.branch_nodes <= nodes.len());
+    assert_eq!(probe.branch_nodes, 2);
     assert_eq!(probe.owned_buffers, 1);
 }
 

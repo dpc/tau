@@ -32,6 +32,8 @@ pub(crate) enum DeliveryDeadlineKind {
 enum DeliveryActivation {
     /// Existing immutable deadlines with sticky readiness.
     Scheduled,
+    /// Manual activation must be inspected even during owned work.
+    Flushed,
     /// Context that cannot independently activate an agent.
     PullOnly,
     /// Recheck current ownership at every scheduling cut.
@@ -126,6 +128,27 @@ impl DeliverySchedule {
         }
     }
 
+    /// Keep the flush cut on the scheduler until a bounded cohort inspects
+    /// this occurrence. Inspection makes readiness sticky even if the wake
+    /// is then excluded, so branch changes or suppression cannot cause spin.
+    pub(crate) fn flush_at(schedule: &mut Option<Self>, now: Instant) {
+        if schedule.as_ref().is_some_and(|current| {
+            current.activation == DeliveryActivation::Flushed && !current.ready
+        }) {
+            // Another flush before inspection cannot move the first cut
+            // past an intervening wait timeout.
+            return;
+        }
+        *schedule = Some(Self {
+            activation: DeliveryActivation::Flushed,
+            idle_deadline: now,
+            wait_any_deadline: now,
+            wait_tool_deadline: now,
+            ready: false,
+            activation_applied: false,
+        });
+    }
+
     /// Construct a cold-replay obligation that is immediately trigger-ready.
     pub(crate) fn replay_ready(now: Instant) -> Self {
         Self {
@@ -174,6 +197,9 @@ impl DeliverySchedule {
         }
         if self.is_pull_only() || self.ready {
             return None;
+        }
+        if self.activation == DeliveryActivation::Flushed {
+            return Some(self.idle_deadline);
         }
         match kind {
             DeliveryDeadlineKind::Idle | DeliveryDeadlineKind::QuiescentIdle => {

@@ -29,7 +29,7 @@ fn submit_with_delivery(
 }
 
 /// Queue input without granting permission to interrupt existing work.
-fn queue(h: &mut Harness, id: &tau_proto::AgentId, text: &str) {
+pub(super) fn queue(h: &mut Harness, id: &tau_proto::AgentId, text: &str) {
     submit_with_delivery(
         h,
         id,

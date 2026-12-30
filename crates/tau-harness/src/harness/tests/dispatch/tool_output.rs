@@ -1376,6 +1376,11 @@ fn complete_only_filters_queued_and_live_updates_in_each_wait_mode() {
                     "{mode}, queued={queued_first}, complete_only={complete_only}"
                 );
                 assert_eq!(h.suppresses_tool_update_wakes(&cid), complete_only);
+                if complete_only {
+                    h.flush_pending_input(&cid);
+                    assert_eq!(h.next_notification_delivery_deadline(), None);
+                    assert_eq!(tool_result_count(&h, "waiting-stream"), 0);
+                }
                 if !complete_only && mode != "input" {
                     assert!(
                         event_log_contains_any_source(&h, |event| matches!(

@@ -399,27 +399,70 @@ fn delayed_ui_input_requires_completed_visible_response() {
             .expect("complete response");
         assert_eq!(accepted_delayed(&h, "queued"), expected, "{text:?}");
 
-        let records = h
-            .session_runtime
-            .agent_store
-            .snapshot_agent_events_for_test(agent_id.as_str())
-            .expect("records");
-        let mut encoded = Vec::new();
-        ciborium::into_writer(&records, &mut encoded).expect("encode durable facts");
-        let records: Vec<tau_core::PersistedAgentEvent> =
-            ciborium::from_reader(encoded.as_slice()).expect("decode durable facts");
-        let replay = tau_core::AgentTree::from_events(agent_id.clone(), &records);
-        let live = h
-            .session_runtime
-            .agent_store
-            .agent(agent_id.as_str())
-            .expect("live tree");
-        let live_context = crate::prompt::assemble_prompt_context_from(live, live.head()).context;
-        let replay_context =
-            crate::prompt::assemble_prompt_context_from(&replay, replay.head()).context;
-        assert_eq!(live_context, replay_context);
-        let rendered = serde_json::to_string(&live_context).expect("render context");
-        assert_eq!(rendered.contains("delayed=\\\"true\\\""), expected);
+        assert_delayed_replay(&h, &agent_id, expected);
+    }
+}
+
+fn assert_delayed_replay(h: &Harness, agent_id: &tau_proto::AgentId, expected: bool) {
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent_id.as_str())
+        .expect("records");
+    let mut encoded = Vec::new();
+    ciborium::into_writer(&records, &mut encoded).expect("encode durable facts");
+    let records: Vec<tau_core::PersistedAgentEvent> =
+        ciborium::from_reader(encoded.as_slice()).expect("decode durable facts");
+    let replay = tau_core::AgentTree::from_events(agent_id.clone(), &records);
+    let live = h
+        .session_runtime
+        .agent_store
+        .agent(agent_id.as_str())
+        .expect("live tree");
+    let live_context = crate::prompt::assemble_prompt_context_from(live, live.head()).context;
+    let replay_context =
+        crate::prompt::assemble_prompt_context_from(&replay, replay.head()).context;
+    assert_eq!(live_context, replay_context);
+    let rendered = serde_json::to_string(&live_context).expect("render context");
+    assert_eq!(rendered.contains("delayed=\\\"true\\\""), expected);
+}
+
+/// The selected worker transcript includes extension-originated answers.
+#[test]
+fn delayed_ui_input_on_parented_worker() {
+    for (text, expected) in [("worker answer", true), ("", false)] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        connect_ready_configured_extension(
+            &mut h,
+            "utils-ext",
+            "utils-ext",
+            tau_proto::ClientKind::Tool,
+        );
+        let parent = ensure_test_user_agent(&mut h);
+        let mut query = ext_query("parented");
+        query.parent_agent = Some(durable_agent_id_for_conversation(&h, &parent));
+        h.handle_start_agent_request(&crate::test_connection_id("utils-ext"), query)
+            .expect("start parented worker");
+        let cid = ext_query_cid(&h, "parented").expect("worker");
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        let first = read_nth_prompt_created(&h, 0);
+        assert!(!first.originator.is_user());
+        super::queued_user_prompt::queue(&mut h, &id, "follow up");
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .pending_prompts
+                .len(),
+            1
+        );
+        let mut response = provider_text_response(&first.agent_prompt_id, id.clone(), text);
+        response.originator = first.originator;
+        h.handle_provider_response_finished(response)
+            .expect("finish worker");
+        h.process_runtime_deadlines_at(Instant::now());
+        assert_eq!(accepted_delayed(&h, "follow up"), expected);
+        assert_delayed_replay(&h, &id, expected);
     }
 }
 

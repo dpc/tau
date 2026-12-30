@@ -56,7 +56,7 @@ impl Harness {
                 PendingPromptSource::PassiveRestoreNotice => PendingPromptSource::General,
                 _ => prompt.source.clone(),
             };
-            prompt.delivery_schedule = Some(DeliverySchedule::replay_ready(now));
+            DeliverySchedule::flush_at(&mut prompt.delivery_schedule, now);
             if prompt.creates_inference_activation() && prompt.activation_observation.is_none() {
                 let observation = ObservationId::random();
                 prompt.activation_observation = Some(observation);
@@ -78,7 +78,7 @@ impl Harness {
             {
                 continue;
             }
-            wake.delivery_schedule = Some(DeliverySchedule::replay_ready(now));
+            DeliverySchedule::flush_at(&mut wake.delivery_schedule, now);
         }
         for (observation, prompt) in observations {
             self.append_prompt_activation_queued(
