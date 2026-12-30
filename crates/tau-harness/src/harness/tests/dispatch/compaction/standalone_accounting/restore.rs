@@ -1,6 +1,7 @@
 //! Live and cold standalone costs across inactive durable memberships.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 
 use tau_proto::SessionStartReason::{Initial, Resume};
 
@@ -381,7 +382,7 @@ fn standalone_restore_low_nofile_child() {
 
     // Keep one writer lock held so the accounting fact requires a live
     // checkpoint rather than a shared-lock EOF.
-    let writer = std::fs::File::open(state.join("agents/main/lock")).expect("writer lock");
+    let writer = File::open(state.join("agents/main/lock")).expect("writer lock");
     writer.try_lock().expect("exclusive lock");
     let mut limit = getrlimit(Resource::Nofile);
     limit.current = Some(limit.current.unwrap_or(64).min(64));
@@ -406,7 +407,7 @@ fn standalone_restore_low_nofile_child() {
                 .as_picodollars(),
             101
         );
-        std::fs::File::open(state.join("agents/inactive-0/lock"))
+        File::open(state.join("agents/inactive-0/lock"))
             .expect("inactive lock")
             .try_lock()
             .expect("snapshot released");

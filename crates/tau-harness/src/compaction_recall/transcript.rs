@@ -1,7 +1,7 @@
 //! Searchable semantic events and their optional navigation index.
 
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, ErrorKind, Write};
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -222,7 +222,7 @@ impl Prepared {
 impl Write for Transcript<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.charge(bytes.len())
-            .map_err(|_| std::io::ErrorKind::FileTooLarge)?;
+            .map_err(|_| ErrorKind::FileTooLarge)?;
         self.output.write_all(bytes)?;
         Ok(bytes.len())
     }
@@ -268,7 +268,7 @@ impl<'a> Transcript<'a> {
             return Err(BlobError::Unavailable);
         }
         serde_json::to_writer(&mut *self, &event).map_err(|error| match error.io_error_kind() {
-            Some(std::io::ErrorKind::FileTooLarge) => BlobError::Unavailable,
+            Some(ErrorKind::FileTooLarge) => BlobError::Unavailable,
             Some(_) => BlobError::Io,
             None => BlobError::Invalid,
         })?;
