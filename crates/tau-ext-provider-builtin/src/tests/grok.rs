@@ -41,7 +41,10 @@ pub(crate) fn login_profiles(access: &str, subject: &str) -> BuiltinProviderProf
 
 /// Parse and hydrate through the same closed settings and Secret machinery.
 fn profiles(credential: &Credential) -> BuiltinProviderProfiles {
-    let provider = ProviderName::new("grok");
+    named_profiles(credential, ProviderName::new("grok"))
+}
+
+fn named_profiles(credential: &Credential, provider: ProviderName) -> BuiltinProviderProfiles {
     let (profile, reference) = parse_settings_profile(&settings()).expect("settings");
     let mut profiles = BuiltinProviderProfiles {
         providers: BTreeMap::from([(provider.clone(), profile)]),
@@ -72,18 +75,28 @@ pub(crate) fn stage_generation(
     credential: &Credential,
     generation: blake3::Hash,
 ) -> Option<grok_runtime::Key> {
+    stage_named(runtime, id, credential, generation, "grok")
+}
+
+fn stage_named(
+    runtime: &mut ProviderRuntime<fn(Option<&ProviderName>) -> BuiltinProviderProfiles>,
+    id: &str,
+    credential: &Credential,
+    generation: blake3::Hash,
+    name: &str,
+) -> Option<grok_runtime::Key> {
     let mut prompt = minimal_prompt();
-    prompt.model = "grok/grok-4.7".parse().expect("model");
+    prompt.model = format!("{name}/grok-4.7").parse().expect("model");
     runtime
         .credential_admission
         .admissions
         .push_back(PendingPromptAdmission {
             observation_seq: 0,
             kind: PendingPromptAdmissionKind::Preparation(initial_preparation(&prompt, id)),
-            profiles: profiles(credential),
+            profiles: named_profiles(credential, ProviderName::new(name)),
             request_id: Some(id.to_owned()),
             observations: Some(BTreeMap::from([(
-                ProviderName::new("grok"),
+                ProviderName::new(name),
                 CredentialObservation::Contents(generation),
             )])),
             grok_refresh: None,
@@ -178,6 +191,110 @@ fn grok_refresh_coalesces_and_failed_generation_requires_new_login() {
         )
         .is_some()
     );
+}
+
+#[test]
+fn grok_aliases_share_one_refresh_and_recover_unused_401_grants() {
+    for expired in [false, true] {
+        let mut runtime = observation_test_runtime();
+        runtime.diagnostics.receipt.suppress_oauth_worker = true;
+        let old = credential("old", if expired { 0 } else { now_ms() });
+        let generation = blake3::hash(&old.encode());
+        let selected = profiles(&old);
+        let BuiltinProviderProfile::Grok(profile) = &selected.providers[&ProviderName::new("grok")]
+        else {
+            panic!("native profile")
+        };
+        let identity = grok_profile_identity(profile);
+        if !expired {
+            for name in ["grok", "alias"] {
+                runtime
+                    .oauth_refresh_rejections
+                    .record_unauthorized(ProviderName::new(name), identity);
+            }
+            let key = stage(&mut runtime, "first", &old).expect("forced");
+            assert!(
+                stage_named(&mut runtime, "joined", &old, generation, "alias").as_ref()
+                    == Some(&key)
+            );
+            runtime.credential_admission.admissions.clear();
+            runtime.cancel_unobserved_grok_refreshes();
+            runtime.finish_grok_refresh(key, None, None, Err(Error::Canceled));
+            for name in ["grok", "alias"] {
+                let provider = ProviderName::new(name);
+                assert!(
+                    runtime
+                        .oauth_refresh_rejections
+                        .is_unauthorized(&provider, identity)
+                );
+                assert!(
+                    !runtime
+                        .oauth_refresh_rejections
+                        .unauthorized_exhausted(&provider, identity)
+                );
+            }
+        }
+        let key = stage(&mut runtime, "a", &old).expect("one exchange");
+        assert!(stage_named(&mut runtime, "b", &old, generation, "alias").as_ref() == Some(&key));
+        let next = credential("winner", now_ms());
+        let winner = blake3::hash(&next.encode());
+        runtime.finish_grok_refresh(key, None, Some(winner), Ok(next.clone()));
+        assert!(runtime.credential_admission.grok.is_idle());
+        for admission in &runtime.credential_admission.admissions {
+            let provider = &admission.kind.model().provider;
+            let BuiltinProviderProfile::Grok(profile) = &admission.profiles.providers[provider]
+            else {
+                panic!("native profile")
+            };
+            assert!(profile.credential.as_ref() == Some(&next));
+            assert_eq!(
+                admission.observations.as_ref().expect("winner")[provider],
+                CredentialObservation::Contents(winner)
+            );
+            assert!(!admission.oauth_forced);
+        }
+        if !expired {
+            assert!(stage(&mut runtime, "spent", &old).is_none());
+            assert!(
+                runtime
+                    .credential_admission
+                    .admissions
+                    .back()
+                    .expect("spent")
+                    .profiles
+                    .missing_login(&ProviderName::new("grok"))
+            );
+        }
+    }
+}
+
+#[test]
+fn grok_401_overtaking_settled_prompt_forces_one_refresh_before_admission() {
+    crate::openai_tests::cache_refresh_admission_tests::with_runtime(|runtime| {
+        let handle = runtime.handle();
+        let state = runtime.state_mut();
+        let old = credential("settled", now_ms());
+        assert!(stage(state, "settled", &old).is_none());
+        let admission = &mut state.credential_admission.admissions[0];
+        admission.request_id = None;
+        let provider = admission.kind.model().provider.clone();
+        let BuiltinProviderProfile::Grok(profile) = &admission.profiles.providers[&provider] else {
+            panic!("native profile")
+        };
+        state
+            .oauth_refresh_rejections
+            .record_unauthorized(provider, grok_profile_identity(profile));
+        state.drain_prompt_admissions(&handle).expect("restage");
+        let key = state.credential_admission.admissions[0]
+            .grok_refresh
+            .clone()
+            .expect("forced refresh");
+        let next = credential("winner", now_ms());
+        state.finish_grok_refresh(key, None, Some(blake3::hash(&next.encode())), Ok(next));
+        state.drain_prompt_admissions(&handle).expect("admit");
+        assert!(state.credential_admission.admissions.is_empty());
+        assert!(state.credential_admission.grok.is_idle());
+    });
 }
 
 /// Every waiter observes only the validated authoritative winner, including

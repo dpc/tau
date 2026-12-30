@@ -367,16 +367,17 @@ fn grok_worker_secret_readback_order() {
                 },
             );
             let readback = next_rpc(runtime);
+            let provider = ProviderName::new("grok");
             let sync = |state: &mut Runtime| {
                 let seq = state.declared.issue_read();
                 let observations = BTreeMap::from([(
-                    key.provider.clone(),
+                    provider.clone(),
                     CredentialObservation::Contents(blake3::hash(b"sync")),
                 )]);
                 state
                     .publish_selected_models_if_changed(
                         seq,
-                        &key.provider,
+                        &provider,
                         &login_profiles("sync", "subject-a"),
                         observations,
                         &handle,
@@ -442,7 +443,7 @@ fn grok_worker_secret_readback_order() {
                     .declared
                     .credential_observations
                     .as_ref()
-                    .expect("observations")[&key.provider],
+                    .expect("observations")[&provider],
                 expected
             );
             assert_eq!(

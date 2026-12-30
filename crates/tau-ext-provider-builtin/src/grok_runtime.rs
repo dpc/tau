@@ -22,14 +22,12 @@ use tokio::time::timeout;
 
 use crate::{
     BuiltinProviderProfile, BuiltinProviderProfiles, CredentialObservation, ProviderCredential,
-    ProviderRuntime, WorkerMessage, backend_profile_identity, now_ms, send_worker_message,
+    ProviderRuntime, WorkerMessage, grok_profile_identity, now_ms, send_worker_message,
 };
 
 /// Exact Secret generation; no bearer or subject appears in map diagnostics.
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(crate) struct Key {
-    /// Selected namespace.
-    provider: ProviderName,
     /// Closed selected Secret path.
     path: ExtensionDataPath,
     /// Hash of the exact bytes read.
@@ -42,8 +40,8 @@ pub(crate) struct Key {
 struct Flight {
     /// Last definitive read, not the latest attempted CAS readback.
     authoritative_read: Option<(CredentialObservation, u64)>,
-    /// Every joining waiter must reject an unchanged unauthorized bearer.
-    forced: bool,
+    /// Consumed 401 grants, retained even when their waiters cancel.
+    grants: BTreeMap<ProviderName, crate::BackendProfileIdentity>,
     /// Cancellation is checked before exchange, never during publication.
     canceled: Arc<AtomicBool>,
 }
@@ -284,6 +282,25 @@ where
         self.stage_grok_refresh_for_admission(index);
     }
 
+    /// Recheck a settled prompt after worker reconciliation, in FIFO position.
+    pub(crate) fn restage_rejected_grok(&mut self, index: usize) -> bool {
+        let admission = &self.credential_admission.admissions[index];
+        let provider = &admission.kind.model().provider;
+        if let Some(BuiltinProviderProfile::Grok(profile)) =
+            admission.profiles.providers.get(provider)
+            && profile.credential.is_some()
+            && self
+                .oauth_refresh_rejections
+                .is_unauthorized(provider, grok_profile_identity(profile))
+        {
+            self.stage_grok_refresh_for_admission(index);
+            return self.credential_admission.admissions[index]
+                .grok_refresh
+                .is_some();
+        }
+        false
+    }
+
     /// Restaging keeps already-consumed 401 authority on its original waiter.
     fn stage_grok_refresh_for_admission(&mut self, index: usize) {
         let admission = &self.credential_admission.admissions[index];
@@ -310,30 +327,29 @@ where
             return;
         };
         let key = Key {
-            provider: provider.clone(),
             path: reference.path().clone(),
             generation: generation.to_hex().to_string(),
             client_id: profile.client_id.clone(),
         };
         // Expired credentials do not resolve for inference, but their identity
         // still owns unauthorized recovery and rejection bookkeeping.
-        let identity = backend_profile_identity(&crate::PromptBackend::Grok {
-            profile: Arc::new(profile.clone()),
-            model_index: 0,
-        });
-        let exhausted = identity.is_some_and(|identity| {
-            self.oauth_refresh_rejections
-                .unauthorized_exhausted(&provider, identity)
-        });
+        let identity = grok_profile_identity(profile);
+        let exhausted = self
+            .oauth_refresh_rejections
+            .unauthorized_exhausted(&provider, identity);
         let forced = carried_forced
-            || identity.is_some_and(|identity| {
-                self.oauth_refresh_rejections
-                    .take_unauthorized(&provider, identity)
-            });
+            || (!exhausted
+                && self
+                    .oauth_refresh_rejections
+                    .take_unauthorized(&provider, identity));
         let state = &mut self.credential_admission.grok;
-        if let Some(flight) = state.flights.get(&key) {
+        if let Some(flight) = state.flights.get_mut(&key) {
+            if forced {
+                flight.grants.insert(provider.clone(), identity);
+            }
             self.credential_admission.admissions[index].grok_refresh = Some(key);
-            self.credential_admission.admissions[index].oauth_forced = forced || flight.forced;
+            self.credential_admission.admissions[index].oauth_forced =
+                flight.grants.contains_key(&provider);
             return;
         }
         if (exhausted && !carried_forced) || state.failed.contains(&key) {
@@ -354,7 +370,7 @@ where
             key.clone(),
             Flight {
                 authoritative_read: None,
-                forced,
+                grants: forced.then_some((provider, identity)).into_iter().collect(),
                 canceled: Arc::clone(&canceled),
             },
         );
@@ -421,8 +437,9 @@ where
             if admission.grok_refresh.as_ref() != Some(&key) {
                 continue;
             }
+            let provider = admission.kind.model().provider.clone();
             if let Some(BuiltinProviderProfile::Grok(profile)) =
-                admission.profiles.providers.get_mut(&key.provider)
+                admission.profiles.providers.get_mut(&provider)
             {
                 // A new bearer already satisfies old-bearer 401 remediation.
                 // Unchanged bearer still carries its consumed single authority.
@@ -432,11 +449,11 @@ where
                     .is_some_and(|old| old.access_token() == credential.access_token());
                 profile.credential = Some(credential.clone());
                 admission.observations = Some(BTreeMap::from([(
-                    key.provider.clone(),
+                    provider.clone(),
                     CredentialObservation::Contents(generation),
                 )]));
             }
-            flight.stamp_observation(admission, &key.provider);
+            flight.stamp_observation(admission, &provider);
             admission.grok_refresh = None;
             restage.push(index);
         }
@@ -497,6 +514,20 @@ where
                     Some(index)
                 })
                 .collect::<Vec<_>>();
+            // Only Canceled proves no exchange started. Live waiters
+            // carry their own grant into restaging; return orphaned grants.
+            for (provider, identity) in flight.grants {
+                if !indices.iter().any(|&index| {
+                    self.credential_admission.admissions[index]
+                        .kind
+                        .model()
+                        .provider
+                        == provider
+                }) {
+                    self.oauth_refresh_rejections
+                        .restore_unauthorized(&provider, identity);
+                }
+            }
             for index in indices {
                 self.stage_grok_refresh_for_admission(index);
             }
@@ -525,8 +556,9 @@ where
             if admission.grok_refresh.as_ref() != Some(&key) {
                 continue;
             }
+            let provider = admission.kind.model().provider.clone();
             if let Some(BuiltinProviderProfile::Grok(profile)) =
-                admission.profiles.providers.get_mut(&key.provider)
+                admission.profiles.providers.get_mut(&provider)
             {
                 let authoritative = result.as_ref().ok().filter(|next| {
                     !next.is_expired(now_ms())
@@ -537,29 +569,27 @@ where
                 });
                 profile.credential = authoritative.cloned();
                 if authoritative.is_none() {
-                    admission
-                        .profiles
-                        .missing_logins
-                        .insert(key.provider.clone());
+                    admission.profiles.missing_logins.insert(provider.clone());
                 }
                 if authoritative.is_some()
                     && let Some(generation) = authoritative_generation
                 {
                     admission.observations = Some(BTreeMap::from([(
-                        key.provider.clone(),
+                        provider.clone(),
                         CredentialObservation::Contents(generation),
                     )]));
                 }
             }
-            if admission.profiles.missing_login(&key.provider) {
-                admission.profiles.providers.remove(&key.provider);
+            if admission.profiles.missing_login(&provider) {
+                admission.profiles.providers.remove(&provider);
                 admission.observations = Some(BTreeMap::from([(
-                    key.provider.clone(),
+                    provider.clone(),
                     CredentialObservation::Unavailable,
                 )]));
             }
-            flight.stamp_observation(admission, &key.provider);
+            flight.stamp_observation(admission, &provider);
             admission.grok_refresh = None;
+            admission.oauth_forced = false;
         }
     }
 

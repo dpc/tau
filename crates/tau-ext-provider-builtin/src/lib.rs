@@ -723,18 +723,25 @@ fn backend_profile_identity(backend: &PromptBackend) -> Option<BackendProfileIde
             provider.base_url.hash(&mut hasher);
             provider.api_key.hash(&mut hasher);
         }
-        PromptBackend::Grok { profile, .. } => {
-            "grok".hash(&mut hasher);
-            profile.client_id.hash(&mut hasher);
-            if let Some(credential) = &profile.credential {
-                credential.access_token().hash(&mut hasher);
-                credential.subject().hash(&mut hasher);
-            }
-        }
+        PromptBackend::Grok { profile, .. } => return Some(grok_profile_identity(profile)),
     }
     Some(BackendProfileIdentity {
         hash: hasher.finish(),
     })
+}
+
+/// Use the same bearer identity during admission and worker reconciliation.
+fn grok_profile_identity(profile: &GrokProfile) -> BackendProfileIdentity {
+    let mut hasher = path_std_collections_hash_map::DefaultHasher::new();
+    "grok".hash(&mut hasher);
+    profile.client_id.hash(&mut hasher);
+    if let Some(credential) = &profile.credential {
+        credential.access_token().hash(&mut hasher);
+        credential.subject().hash(&mut hasher);
+    }
+    BackendProfileIdentity {
+        hash: hasher.finish(),
+    }
 }
 
 fn automatic_retry_identity_matches(
@@ -4703,18 +4710,21 @@ where
                         && admission.grok_refresh.is_none()
                 });
             let Some(index) = index else { break };
+            let prompt_id = self.credential_admission.admissions[index]
+                .kind
+                .agent_prompt_id();
+            let canceled = self.input_closed
+                || prompt_id.is_some_and(|id| self.cancellation.take_canceled(id));
+            if !canceled && prompt_id.is_some() && self.restage_rejected_grok(index) {
+                continue;
+            }
             let mut admission = self
                 .credential_admission
                 .admissions
                 .remove(index)
                 .expect("ready admission is queued");
             self.cancel_admission_deadlines(&admission);
-            if self.input_closed
-                || admission
-                    .kind
-                    .agent_prompt_id()
-                    .is_some_and(|id| self.cancellation.take_canceled(id))
-            {
+            if canceled {
                 if let Some(observation) = admission.receipt_observation.take() {
                     observation.finished_before_worker(ReceiptOutcome::Canceled);
                 }

@@ -72,6 +72,20 @@ impl OAuthRefreshRejectionCache {
         })
     }
 
+    /// Return an unused grant after confirmed pre-exchange cancellation.
+    pub(crate) fn restore_unauthorized(
+        &mut self,
+        provider: &ProviderName,
+        identity: BackendProfileIdentity,
+    ) {
+        if let Some(state) = self.unauthorized.get_mut(provider)
+            && !state.saturated
+            && let Some(consumed) = state.generations.get_mut(&identity)
+        {
+            *consumed = false;
+        }
+    }
+
     /// Rejects fallback both before and after the one recovery grant is spent.
     pub(crate) fn is_unauthorized(
         &self,

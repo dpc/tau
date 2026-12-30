@@ -298,9 +298,9 @@ The deliberately unstable reader seam is documented by
 
 The main loop queues content-free initial and successor preparations for
 credential admission. It correlates bounded Secret reads and compare-and-swap
-results, coalesces OAuth refresh only for the same provider, Secret path, and
-credential-content generation, and reports Prepared in the order it accepted
-the preparations. Under one immutable startup policy, Standard and Lite
+results, coalesces OAuth refresh by Secret path, credential-content
+generation and provider (OAuth client ID instead of provider name for Grok),
+and reports Prepared in the order it accepted the preparations. Under one immutable startup policy, Standard and Lite
 requests can use the same rotating token. They share an OAuth refresh in flight
 and any permanent refresh rejection, but inference retry identity still
 includes the mode. Prepared identifies the current opaque profile epoch without
