@@ -113,6 +113,189 @@ fn prompt_oauth_401_overtakes_settled_waiter_before_preparation() {
     }
 }
 
+#[test]
+fn execute_rechecks_only_the_rejected_generation_after_queue_or_ready() {
+    for queued in [false, true] {
+        let frames = with_runtime(|runtime| {
+            let handle = runtime.handle();
+            let state = runtime.state_mut();
+            let (tx, rx) = mpsc::channel();
+            state.prompt_executor =
+                Arc::new(move |execution| tx.send(execution.job.agent_prompt_id).expect("capture"));
+            state.prompt_concurrency_limit = usize::from(!queued);
+            let first = prompt();
+            let mut profiles = profiles_with_chatgpt_auth(chatgpt_auth());
+            state
+                .finish_provider_preparation(
+                    test_preparation(&first, "first"),
+                    &mut profiles,
+                    None,
+                    &handle,
+                )
+                .expect("prepare");
+            let identity = backend_profile_identity(&state.provider_admission.queued[0].backend)
+                .expect("identity");
+            state.grant_provider_attempts(&handle).expect("grant");
+            state
+                .oauth_refresh_rejections
+                .record_unauthorized(first.model.provider.clone(), identity);
+            state.prompt_concurrency_limit = 1;
+            state.grant_provider_attempts(&handle).expect("grant");
+            state
+                .execute_provider_attempt(
+                    tau_proto::ProviderAttemptExecute {
+                        admission_id: "first".into(),
+                        prompt: first.clone(),
+                    },
+                    &handle,
+                )
+                .expect("execute");
+            assert_eq!(state.active_prompts, 0);
+            assert!(
+                state.provider_admission.pins[&first.agent_prompt_id]
+                    .chatgpt
+                    .is_some()
+            );
+
+            let mut next = first.clone();
+            next.agent_prompt_id = "retry".parse().expect("prompt");
+            let request = tau_proto::ProviderAttemptPreparation {
+                episode_id: first.agent_prompt_id.clone(),
+                mode: tau_proto::ProviderAttemptPreparationMode::Automatic {
+                    previous_agent_prompt_id: first.agent_prompt_id,
+                },
+                attempt: tau_proto::ProviderAttempt::new(2).expect("attempt"),
+                ..test_preparation(&next, "retry")
+            };
+            let mut rotated = profiles_with_chatgpt_auth(OpenAiAuth {
+                access_token: "rotated".into(),
+                ..chatgpt_auth()
+            });
+            let backend = resolve_prompt_backend_without_refresh(
+                &next.model,
+                &mut rotated,
+                &mut state.oauth_refresh_rejections,
+            )
+            .expect("backend");
+            state
+                .queue_provider_preparation(request, backend, None, &handle)
+                .expect("queue");
+            state.grant_provider_attempts(&handle).expect("grant");
+            state
+                .execute_provider_attempt(
+                    tau_proto::ProviderAttemptExecute {
+                        admission_id: "retry".into(),
+                        prompt: next.clone(),
+                    },
+                    &handle,
+                )
+                .expect("execute");
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(2)).expect("worker"),
+                next.agent_prompt_id
+            );
+        });
+        let failures: Vec<_> = frames
+            .iter()
+            .filter_map(input_event)
+            .filter_map(|event| match event {
+                Event::ProviderAttemptFailedReported(report) => Some(report),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].agent_prompt_id, prompt().agent_prompt_id);
+        assert_eq!(failures[0].category, tau_proto::ProviderRetryCategory::Auth);
+        assert!(failures[0].backend.is_none());
+    }
+}
+
+/// A locally exhausted retry has no provider terminal. Keep the anchor
+/// through Release, then supersede it only on validated execution or unload.
+#[test]
+fn execution_and_unload_retire_only_the_agents_obsolete_pins() {
+    with_runtime(|runtime| {
+        let handle = runtime.handle();
+        let state = runtime.state_mut();
+        let (tx, rx) = mpsc::channel();
+        state.prompt_executor = Arc::new(move |execution| tx.send(execution.job).expect("capture"));
+        state.prompt_concurrency_limit = 2;
+        let mut profiles = profiles_with_chatgpt_auth(chatgpt_auth());
+        let request = successor(&mut state.provider_admission);
+        let old = request.episode_id.clone();
+        state.provider_admission.pins.insert(
+            "exhausted".parse().expect("episode"),
+            provider_episode_pins::ProviderEpisodePins {
+                agent_id: request.agent_id.clone(),
+                failed_attempt: "exhausted".parse().expect("prompt"),
+                chatgpt: None,
+                grok: None,
+            },
+        );
+        state
+            .finish_provider_preparation(request.clone(), &mut profiles, None, &handle)
+            .expect("prepare");
+        state.release_provider_attempt("successor");
+        assert!(state.provider_admission.pins.contains_key(&old));
+
+        let mut newer = prompt();
+        newer.agent_prompt_id = "newer".parse().expect("prompt");
+        for (request, prompt) in [
+            (request, prompt()),
+            (test_preparation(&newer, "newer"), newer.clone()),
+        ] {
+            let admission_id = request.admission_id.clone();
+            state
+                .finish_provider_preparation(request, &mut profiles, None, &handle)
+                .expect("prepare");
+            state.grant_provider_attempts(&handle).expect("grant");
+            state
+                .execute_provider_attempt(
+                    tau_proto::ProviderAttemptExecute {
+                        admission_id,
+                        prompt,
+                    },
+                    &handle,
+                )
+                .expect("execute");
+        }
+        let mut jobs: Vec<_> = (0..2)
+            .map(|_| rx.recv_timeout(Duration::from_secs(2)).expect("worker"))
+            .collect();
+        jobs.sort_by_key(|job| job.agent_prompt_id != newer.agent_prompt_id);
+        for job in &mut jobs {
+            state
+                .report_finite_failure(
+                    job,
+                    &RetryDecision::new(RetryClass::Transport),
+                    None,
+                    &handle,
+                )
+                .expect("failure");
+            assert!(
+                state
+                    .provider_admission
+                    .pins
+                    .contains_key(&newer.agent_prompt_id)
+            );
+            assert!(!state.provider_admission.pins.contains_key(&old));
+        }
+        assert_eq!(state.provider_admission.pins.len(), 2);
+        runtime
+            .dispatch_one(tau_proto::HarnessOutputMessage::deliver_live(
+                tau_proto::UnixMicros::new(20),
+                Event::SessionAgentUnloaded(tau_proto::SessionAgentUnloaded {
+                    session_id: newer.session_id,
+                    agent_id: newer.agent_id,
+                }),
+            ))
+            .expect("unload");
+        let pins = &runtime.state().provider_admission.pins;
+        assert_eq!(pins.len(), 1);
+        assert!(pins.contains_key("other"));
+    });
+}
+
 fn cancel(id: &tau_proto::AgentPromptId) -> tau_proto::UiCancelPrompt {
     tau_proto::UiCancelPrompt {
         session_id: prompt().session_id,
@@ -127,6 +310,12 @@ fn successor(state: &mut ProviderAdmissionState) -> tau_proto::ProviderAttemptPr
         state.pins.insert(
             episode.parse().expect("episode"),
             provider_episode_pins::ProviderEpisodePins {
+                agent_id: tau_proto::AgentId::parse(if episode == "episode" {
+                    "agent-1"
+                } else {
+                    "agent-2"
+                })
+                .expect("agent"),
                 failed_attempt: failed.parse().expect("failed"),
                 chatgpt: None,
                 grok: None,

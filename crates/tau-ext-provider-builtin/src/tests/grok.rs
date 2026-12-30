@@ -492,6 +492,7 @@ fn grok_automatic_retry_keeps_subject_and_registration_pin() {
     };
     let initial = backend(credential("initial", now_ms()));
     let pins = provider_episode_pins::ProviderEpisodePins {
+        agent_id: tau_proto::AgentId::parse("agent").expect("agent"),
         failed_attempt: "grok-retry-pin".parse().expect("prompt"),
         chatgpt: None,
         grok: RetryIdentity::from_backend(&initial),

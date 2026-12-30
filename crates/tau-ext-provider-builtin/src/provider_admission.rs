@@ -18,7 +18,8 @@ pub(super) struct ProviderAdmissionState {
     /// Profile changes awaiting publication to the owning harness connection.
     changed: BTreeSet<ProviderName>,
     /// Executing attempt ownership, retained until its finite outcome.
-    executing: BTreeMap<tau_proto::AgentPromptId, tau_proto::ProviderAttemptPreparation>,
+    /// A retired episode still owns cancellation but cannot restore pins.
+    executing: BTreeMap<tau_proto::AgentPromptId, Option<tau_proto::ProviderAttemptPreparation>>,
     /// Account anchors only, with no failed request payload retained.
     pins: BTreeMap<tau_proto::AgentPromptId, provider_episode_pins::ProviderEpisodePins>,
 }
@@ -41,8 +42,26 @@ struct PreparedProviderAttempt {
 impl ProviderAdmissionState {
     /// Drops account pins only after the finite episode terminalizes.
     pub(super) fn finish(&mut self, prompt: &tau_proto::AgentPromptId) {
-        if let Some(request) = self.executing.remove(prompt) {
+        if let Some(Some(request)) = self.executing.remove(prompt) {
             self.pins.remove(&request.episode_id);
+        }
+    }
+
+    /// The harness can exhaust an episode locally without a provider terminal.
+    /// A validated Execute (not Prepare or Release) supersedes older episodes.
+    pub(super) fn retire_episodes(
+        &mut self,
+        agent: &tau_proto::AgentId,
+        keep: Option<&tau_proto::AgentPromptId>,
+    ) {
+        self.pins
+            .retain(|episode, pins| &pins.agent_id != agent || Some(episode) == keep);
+        for owner in self.executing.values_mut() {
+            if owner.as_ref().is_some_and(|request| {
+                &request.agent_id == agent && Some(&request.episode_id) != keep
+            }) {
+                *owner = None;
+            }
         }
     }
 
@@ -185,6 +204,8 @@ where
                 "provider attempt grant does not match prompt",
             ));
         }
+        self.provider_admission
+            .retire_episodes(&request.agent_id, Some(&request.episode_id));
         let prompt = materialize_prompt(prompt);
         trace_provider_prompt(&prompt, &prompt.agent_prompt_id);
         if self.cancellation.take_canceled(&prompt.agent_prompt_id) {
@@ -250,7 +271,24 @@ where
         };
         self.provider_admission
             .executing
-            .insert(job.agent_prompt_id.clone(), request);
+            .insert(job.agent_prompt_id.clone(), Some(request));
+        // A canonical 401 can overtake both the capacity queue and Ready.
+        // Leave forced refresh to the next credential preparation.
+        if matches!(
+            job.backend,
+            PromptBackend::Responses(_) | PromptBackend::ForwardedChatgpt(_)
+        ) && let Some(identity) = job.profile_identity
+            && self
+                .oauth_refresh_rejections
+                .is_unauthorized(&job.prompt.model.provider, identity)
+        {
+            return self.report_finite_failure(
+                &mut job,
+                &RetryDecision::new(RetryClass::Auth),
+                None,
+                handle,
+            );
+        }
         // An inconclusive credential read precedes all remote work. Report it
         // at the normal Execute boundary so the harness owns retry and backoff.
         if let PromptBackend::Unavailable {
@@ -287,14 +325,17 @@ where
                 "finite provider failure has no executing admission".to_owned(),
             ));
         };
-        self.provider_admission.pins.insert(
-            request.episode_id,
-            provider_episode_pins::ProviderEpisodePins {
-                failed_attempt: job.agent_prompt_id.clone(),
-                chatgpt: job.pinned_chatgpt_identity.take(),
-                grok: job.pinned_grok_identity.take(),
-            },
-        );
+        if let Some(request) = request {
+            self.provider_admission.pins.insert(
+                request.episode_id,
+                provider_episode_pins::ProviderEpisodePins {
+                    agent_id: request.agent_id,
+                    failed_attempt: job.agent_prompt_id.clone(),
+                    chatgpt: job.pinned_chatgpt_identity.take(),
+                    grok: job.pinned_grok_identity.take(),
+                },
+            );
+        }
         let accounting = job.terminal_accounting.take().unwrap_or_default();
         let error = detail.map(str::to_owned).or_else(|| match &job.backend {
             PromptBackend::Unavailable {

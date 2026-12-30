@@ -2443,6 +2443,7 @@ fn provider_startup_declares_exact_subscriptions_and_models_before_ready() {
             tau_proto::EventSelector::Exact(EventName::AGENT_CACHE_REFRESH_CANCEL_REQUESTED),
             tau_proto::EventSelector::Exact(EventName::HARNESS_SESSION_DIR),
             tau_proto::EventSelector::Exact(EventName::UI_CANCEL_PROMPT),
+            tau_proto::EventSelector::Exact(EventName::SESSION_AGENT_UNLOADED),
             tau_proto::EventSelector::Exact(EventName::SESSION_SHUTDOWN),
             tau_proto::EventSelector::Exact(EventName::TOOL_CANCEL_REQUEST),
         ],

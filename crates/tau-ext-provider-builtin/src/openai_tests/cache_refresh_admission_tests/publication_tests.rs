@@ -59,6 +59,65 @@ fn sync_read(runtime: &mut TestRuntime, payload: Payload, full: bool) {
     .expect("sync");
 }
 
+/// A withdrawal wins against a late Secret reply and against a still-usable
+/// fallback token returned after a transient OAuth failure.
+#[test]
+fn superseded_cache_refresh_never_dispatches() {
+    for during_oauth in [false, true] {
+        let frames = with_runtime(|runtime| {
+            let (id, _) = request(runtime);
+            if !during_oauth {
+                sync_read(runtime, missing(), false);
+            }
+            runtime
+                .state_mut()
+                .handle_extension_data_result(reply(id, true))
+                .expect("Secret");
+            if during_oauth {
+                let (key, owner) = runtime
+                    .state()
+                    .credential_admission
+                    .oauth_refreshes
+                    .iter()
+                    .map(|(key, flight)| (key.clone(), flight.owner))
+                    .next()
+                    .expect("OAuth flight");
+                sync_read(runtime, missing(), false);
+                runtime
+                    .state_mut()
+                    .handle_prompt_oauth_refresh_finished(
+                        key,
+                        owner,
+                        Err(tau_provider_codex::oauth::OAuthError::from_http_response(
+                            502, "{}",
+                        )),
+                    )
+                    .expect("OAuth failure");
+            }
+            assert!(
+                runtime
+                    .state()
+                    .credential_admission
+                    .oauth_refreshes
+                    .is_empty()
+            );
+            drain(runtime);
+            assert!(runtime.state().prewarm_supervisor.is_empty());
+            assert!(runtime.state().credential_admission.admissions.is_empty());
+            assert!(
+                runtime
+                    .state()
+                    .declared
+                    .models
+                    .as_ref()
+                    .expect("models")
+                    .is_empty()
+            );
+        });
+        assert_terminal(&frames, tau_proto::ProviderCacheRefreshStatus::Failed);
+    }
+}
+
 fn declarations(frames: &[HarnessInputMessage]) -> usize {
     frames
         .iter()

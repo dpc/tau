@@ -2975,6 +2975,10 @@ where
                 handle_provider_delivery::<F>,
             )
             .on_raw_live(
+                tau_proto::EventSelector::Exact(EventName::SESSION_AGENT_UNLOADED),
+                handle_provider_delivery::<F>,
+            )
+            .on_raw_live(
                 tau_proto::EventSelector::Exact(EventName::SESSION_SHUTDOWN),
                 handle_provider_delivery::<F>,
             )
@@ -3772,6 +3776,9 @@ where
                 self.release_provider_attempt(&release.admission_id);
             }
             Event::UiCancelPrompt(cancel) => self.handle_cancel_prompt(cancel, handle)?,
+            Event::SessionAgentUnloaded(unloaded) => self
+                .provider_admission
+                .retire_episodes(&unloaded.agent_id, None),
             Event::SessionShutdown(_) => self.handle_session_shutdown(handle)?,
             _ => {}
         }
@@ -4109,7 +4116,9 @@ where
         };
         let codex_maintenance = matches!(
             admission.kind,
-            PendingPromptAdmissionKind::Prewarm { .. } | PendingPromptAdmissionKind::Compact { .. }
+            PendingPromptAdmissionKind::Prewarm { .. }
+                | PendingPromptAdmissionKind::Compact { .. }
+                | PendingPromptAdmissionKind::CacheRefresh { .. }
         );
         if codex_maintenance
             && admission.observation_seq < self.declared.watermark(&admission.kind.model().provider)
@@ -4816,6 +4825,17 @@ where
             PendingPromptAdmissionKind::Compact { identity, .. } => {
                 self.finish_compact_discovery(identity, handle)
             }
+            PendingPromptAdmissionKind::CacheRefresh {
+                refresh, deadline, ..
+            } if !publication_current && read_failure.is_none() => send_cache_refresh_terminal(
+                handle,
+                refresh.refresh_id,
+                if deadline <= Instant::now() {
+                    tau_proto::ProviderCacheRefreshStatus::DeadlineExceeded
+                } else {
+                    tau_proto::ProviderCacheRefreshStatus::Failed
+                },
+            ),
             PendingPromptAdmissionKind::CacheRefresh {
                 refresh,
                 model,
