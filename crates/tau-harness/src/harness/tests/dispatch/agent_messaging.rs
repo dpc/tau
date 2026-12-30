@@ -6215,7 +6215,7 @@ fn durable_message_wake_extends_session_retention() {
     let subscriber = tracing_subscriber::registry().with(TraceCaptureLayer {
         capture: capture.clone(),
     });
-    let meta_path = tracing::subscriber::with_default(subscriber, || {
+    let (meta_path, created_at) = tracing::subscriber::with_default(subscriber, || {
         h.extensions.resolving_initial_collisions = true;
         h.publish_event(
             Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
@@ -6241,14 +6241,14 @@ fn durable_message_wake_extends_session_retention() {
                 message: "MESSAGE-WAKE-CANARY".to_owned().into(),
             }),
         );
-        let meta_path = stale_session_manifest(&h);
+        let manifest = stale_prepared_session_manifest(&h);
 
         h.extensions.resolving_initial_collisions = false;
         h.try_advance_queue();
-        meta_path
+        manifest
     });
 
-    assert_session_manifest_refreshed(&meta_path);
+    assert_session_manifest_refreshed(&meta_path, created_at);
     assert!(
         capture
             .events

@@ -23,16 +23,26 @@ fn many_restore_notices_precede_one_user_turn() {
     .expect("submit resume prompt");
     let prompt = read_nth_prompt_created(&h, 0);
     let context = prompt.context.flatten();
-    let text = context
+    let submitted = context
         .iter()
         .filter_map(text_part)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_eq!(text.matches("repair-").count(), 64);
-    assert!(
-        text.find("repair-63").expect("last repair")
-            < text.find("resume work").expect("user message")
-    );
+        .filter_map(|text| {
+            // Compare each notice body without its timestamped envelope.
+            let mut bodies = text.lines().filter(|line| line.contains("repair-"));
+            let body = bodies.next();
+            assert!(bodies.next().is_none(), "one repair per notice");
+            body.or_else(|| text.contains("resume work").then_some(text))
+        })
+        .collect::<Vec<_>>();
+    let expected = (0..64)
+        .map(|i| {
+            crate::harness::session_runtime::restored_background_tool_call_error_message(
+                &format!("repair-{i}").into(),
+            )
+        })
+        .chain(std::iter::once("resume work".to_owned()))
+        .collect::<Vec<_>>();
+    assert_eq!(submitted, expected);
     assert_eq!(
         event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
         1
@@ -1272,20 +1282,9 @@ fn locked_existing_agent_cannot_publish_durable_session_membership() {
 #[test]
 fn same_session_agent_reload_does_not_repeat_changed_session_notice() {
     let td = TempDir::new().expect("tempdir");
+    let agent_id = seed_agent_in_other_session(td.path());
     let mut h = quiet_provider_harness(td.path()).expect("harness");
-    let cid = ensure_test_user_agent(&mut h);
-    let agent_id = durable_agent_id_for_conversation(&h, &cid);
-
-    h.unload_agent_from_session_if_loaded(
-        &h.session_runtime.current_session_id.clone(),
-        agent_id.as_str(),
-    );
-    h.ensure_loaded_agent_for_agent(&cid, &agent_id);
-
-    assert!(
-        h.take_pending_restore_prompts_for_user_prompt(&cid)
-            .is_empty()
-    );
+    check_same_session_agent_reload(&mut h, &agent_id);
     h.shutdown().expect("shutdown");
 }
 
@@ -1294,21 +1293,78 @@ fn same_session_agent_reload_does_not_repeat_changed_session_notice() {
 #[test]
 fn ephemeral_same_session_agent_reload_does_not_warn() {
     let td = TempDir::new().expect("tempdir");
+    let agent_id = seed_agent_in_other_session(td.path());
     let mut h = quiet_provider_harness_ephemeral(td.path()).expect("harness");
-    let cid = ensure_test_user_agent(&mut h);
-    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    check_same_session_agent_reload(&mut h, &agent_id);
+    h.shutdown().expect("shutdown");
+}
 
-    h.unload_agent_from_session_if_loaded(
-        &h.session_runtime.current_session_id.clone(),
-        agent_id.as_str(),
-    );
-    h.ensure_loaded_agent_for_agent(&cid, &agent_id);
+/// Create a real saved identity that is new to the receiving fixture session.
+fn seed_agent_in_other_session(state: &Path) -> tau_proto::AgentId {
+    let mut source = echo_harness_for("source-session", state).expect("source harness");
+    let cid = ensure_test_user_agent(&mut source);
+    let agent_id = durable_agent_id_for_conversation(&source, &cid);
+    source.shutdown().expect("shutdown source session");
+    agent_id
+}
 
+/// Consume the first cross-session warning and reload the same saved ID.
+fn check_same_session_agent_reload(h: &mut Harness, agent_id: &tau_proto::AgentId) {
+    let session_id = h.session_runtime.current_session_id.clone();
+    let contains_agent = |h: &mut Harness| {
+        h.session_runtime
+            .store
+            .load_session(session_id.as_str())
+            .expect("read membership")
+            .expect("current session")
+            .contains_agent(agent_id)
+    };
+    let load = |h: &mut Harness, runtime_id| {
+        let cid = crate::parse_agent_id(runtime_id);
+        let mut agent = Agent::new(
+            cid.clone(),
+            h.mint_agent_runtime_incarnation(),
+            session_id.clone(),
+            tau_proto::PromptOriginator::User,
+            None,
+            None,
+        );
+        agent.identity.role = Some(h.config.selected_role.clone());
+        agent.identity.agent_id = Some(agent_id.clone());
+        h.agent_runtime
+            .agent_registry
+            .agents
+            .insert(cid.clone(), agent);
+        h.ensure_loaded_agent_for_agent(&cid, agent_id);
+        drive_harness_until_history_complete(h);
+        assert!(contains_agent(h));
+        let registry = &h.agent_runtime.agent_registry;
+        assert!(registry.session_loaded.contains(agent_id));
+        assert_eq!(registry.agent_routes.get(agent_id), Some(&cid));
+        let agent = registry.agents.get(&cid).expect("live loaded runtime");
+        assert_eq!(agent.identity.agent_id.as_ref(), Some(agent_id));
+        assert_eq!(agent.identity.session_id, session_id);
+        cid
+    };
+
+    let old_cid = load(h, "same-session-first-runtime");
+    let notices = h.take_pending_restore_prompts_for_user_prompt(&old_cid);
+    let [notice] = notices.as_slice() else {
+        panic!("first load must deliver exactly one changed-session notice");
+    };
+    assert!(notice.text.contains("loaded into a different session"));
+
+    assert!(h.unload_agent_from_session_if_loaded(&session_id, agent_id.as_str()));
+    assert!(!contains_agent(h));
+    let registry = &h.agent_runtime.agent_registry;
+    assert!(!registry.agents.contains_key(&old_cid));
+    assert!(!registry.agent_routes.contains_key(agent_id));
+
+    let cid = load(h, "same-session-reload-runtime");
     assert!(
         h.take_pending_restore_prompts_for_user_prompt(&cid)
             .is_empty()
     );
-    h.shutdown().expect("shutdown");
 }
 
 /// A completed durable worker must not recover the transient start request as
@@ -2126,52 +2182,42 @@ fn durable_agent_dispatch_extends_session_retention() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("harness");
     let cid = ensure_test_user_agent(&mut h);
-    let session_id = h.session_runtime.current_session_id.clone();
-    let meta_path = h
-        .session_runtime
-        .store
-        .sessions_dir()
-        .join(session_id.as_str())
-        .join("meta.json");
-    path_std_fs::write(
-        &meta_path,
-        serde_json::to_vec(&tau_core::SessionMeta {
-            created_at: 7,
-            last_touched: 8,
-        })
-        .expect("encode stale manifest"),
-    )
-    .expect("write stale manifest");
+    let (meta_path, created_at) = stale_prepared_session_manifest(&h);
 
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("operational use".to_owned()))
         .expect("dispatch prompt");
 
-    assert_session_manifest_refreshed(&meta_path);
+    assert_session_manifest_refreshed(&meta_path, created_at);
     h.shutdown().expect("shutdown");
 }
 
 /// Initial durable-session setup commits canonical existence before enabling
-/// session diagnostics, so a manifest failure leaves only lock scaffolding.
+/// session diagnostics, so a manifest failure cannot create a diagnostic log.
 #[test]
 fn failed_initial_manifest_prevents_session_diagnostic_creation() {
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
-    let mut h = echo_harness(&state).expect("harness");
     let sessions_dir = tau_config::settings::sessions_dir_of(&state);
-    let session_dir = sessions_dir.join("blocked-manifest");
-    path_std_fs::create_dir_all(session_dir.join("meta.json"))
-        .expect("obstruct canonical manifest path");
+    let session_dir = sessions_dir.join("s1");
+    let meta_path = session_dir.join("meta.json");
+    path_std_fs::create_dir_all(&meta_path).expect("obstruct canonical manifest path");
+    let obstruction = path_std_fs::read(&meta_path)
+        .expect_err("the manifest path is a directory")
+        .to_string();
 
-    h.prepare_initial_session_storage(
-        &sessions_dir,
-        "blocked-manifest",
-        path_std_time::Instant::now(),
-    )
-    .expect_err("manifest obstruction must fail session setup");
-
+    let error = echo_harness(&state)
+        .err()
+        .expect("manifest obstruction must fail startup");
+    assert!(
+        matches!(
+            error,
+            HarnessError::SessionStore(tau_core::SessionStoreError::Persistence(
+                tau_core::PersistenceAdmissionError::Lifecycle(ref reason)
+            )) if reason == &obstruction
+        ),
+        "unexpected startup error: {error}"
+    );
     assert!(!session_dir.join("events.jsonl").exists());
-    assert!(!session_dir.join("lock").exists());
-    h.shutdown().expect("shutdown");
 }
 
 /// A pending replay activation for a loaded durable agent refreshes session
@@ -2189,14 +2235,14 @@ fn durable_replay_activation_extends_session_retention() {
         .expect("loaded durable agent")
         .dispatch
         .pending_replay_activation = true;
-    let meta_path = stale_session_manifest(&h);
+    let (meta_path, created_at) = stale_prepared_session_manifest(&h);
     let capture = TraceCapture::default();
     let subscriber = tracing_subscriber::registry().with(TraceCaptureLayer {
         capture: capture.clone(),
     });
     tracing::subscriber::with_default(subscriber, || h.try_advance_queue());
 
-    assert_session_manifest_refreshed(&meta_path);
+    assert_session_manifest_refreshed(&meta_path, created_at);
     assert!(
         capture
             .events

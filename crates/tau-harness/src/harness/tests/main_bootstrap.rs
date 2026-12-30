@@ -129,7 +129,7 @@ fn timer_presets_follow_main_across_real_start_and_resume() {
         h.ensure_main_agent().expect("find main").as_ref(),
         Some(&main)
     );
-    let resumed = facts(&mut h, &main);
+    let mut resumed = facts(&mut h, &main);
     assert_eq!(resumed.len(), 2);
     assert_eq!(resumed[0], first[0]);
     assert_eq!(resumed[1].previous_end, Some(clock));
@@ -147,13 +147,16 @@ fn timer_presets_follow_main_across_real_start_and_resume() {
             std::fs::remove_file(&marker).expect("remove marker");
         }
         let mut h = launch(tau_proto::SessionStartReason::Resume);
-        assert_eq!(
-            facts(&mut h, &main)
-                .last()
-                .expect("resumed installation")
-                .previous_end,
-            None
-        );
+        let current = facts(&mut h, &main);
+        let [installation] = current
+            .strip_prefix(resumed.as_slice())
+            .expect("prior preset facts must remain unchanged")
+        else {
+            panic!("each resume must append exactly one preset fact (corrupt clock: {corrupt})");
+        };
+        assert_eq!(installation.previous_end, None);
+        assert_eq!(installation.timers.keys().collect::<Vec<_>>(), ["resumed"]);
+        resumed = current;
         h.shutdown().expect("shutdown resumed session");
     }
 }

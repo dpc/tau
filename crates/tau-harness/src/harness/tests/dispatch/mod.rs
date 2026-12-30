@@ -144,17 +144,19 @@ fn submit_authenticated_ui_prompt(
     )
 }
 
-/// Replace the current session manifest with a deterministic stale retention
-/// hint while retaining a recognizable canonical creation time.
-fn stale_session_manifest(h: &Harness) -> path_std_path::PathBuf {
-    let path = h
-        .session_runtime
+/// Locate the current session manifest.
+fn session_manifest_path(h: &Harness) -> path_std_path::PathBuf {
+    h.session_runtime
         .store
         .sessions_dir()
         .join(h.session_runtime.current_session_id.as_str())
-        .join("meta.json");
+        .join("meta.json")
+}
+
+/// Replace the manifest on disk with distinguishable fixture timestamps.
+fn write_stale_session_manifest(path: &Path) {
     path_std_fs::write(
-        &path,
+        path,
         serde_json::to_vec(&tau_core::SessionMeta {
             created_at: 7,
             last_touched: 8,
@@ -162,11 +164,31 @@ fn stale_session_manifest(h: &Harness) -> path_std_path::PathBuf {
         .expect("encode stale manifest"),
     )
     .expect("write stale manifest");
+}
+
+/// Install a stale fixture without requiring an existing manifest.
+fn stale_session_manifest(h: &Harness) -> path_std_path::PathBuf {
+    let path = session_manifest_path(h);
+    write_stale_session_manifest(&path);
     path
 }
 
+/// Keep the prepared authority for comparison after replacing the disk copy.
+fn stale_prepared_session_manifest(h: &Harness) -> (path_std_path::PathBuf, u64) {
+    let path = session_manifest_path(h);
+    let prepared: tau_core::SessionMeta =
+        serde_json::from_slice(&path_std_fs::read(&path).expect("read prepared session manifest"))
+            .expect("decode prepared session manifest");
+    assert_ne!(
+        prepared.created_at, 7,
+        "fixture must differ from prepared authority"
+    );
+    write_stale_session_manifest(&path);
+    (path, prepared.created_at)
+}
+
 /// Assert that operational use advanced only the derived retention hint.
-fn assert_session_manifest_refreshed(path: &Path) {
+fn assert_session_manifest_refreshed(path: &Path, created_at: u64) {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let meta: tau_core::SessionMeta = serde_json::from_slice(
@@ -174,6 +196,7 @@ fn assert_session_manifest_refreshed(path: &Path) {
         )
         .expect("decode refreshed session manifest");
         if 8 < meta.last_touched {
+            assert_eq!(meta.created_at, created_at, "retain prepared creation time");
             return;
         }
         assert!(
