@@ -274,6 +274,8 @@ fn first_private_terminal_wins_over_disconnect_or_verification() {
             assert!(events.iter().any(|e| matches!(e,
                 Event::ProviderToolError(e) if e.call_id.as_str() == "outer"
                 && e.message.contains("exec media omitted: authorization")
+                && e.details.as_ref().and_then(|details| details.as_text())
+                    .is_some_and(|text| text.matches("completed").count() == 1)
             )));
         } else {
             assert!(events.iter().any(|e| matches!(e,

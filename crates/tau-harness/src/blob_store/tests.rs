@@ -2,6 +2,27 @@ use std::process::Command;
 
 use super::*;
 
+#[test]
+fn local_image_verification_respects_lowered_store_limit() {
+    let dir = tempfile::tempdir().expect("state");
+    let mut store = BlobStore::new(dir.path());
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("encode PNG");
+    let (_, descriptor) = put(&mut store, "session", "reader", png.get_ref(), 1);
+    store.set_max_bytes(descriptor.size);
+    assert_eq!(
+        store.verified_image_bytes(&descriptor, &|| true),
+        Ok(png.into_inner())
+    );
+    store.set_max_bytes(tau_proto::BlobSize::new(descriptor.size.get() - 1).expect("limit"));
+    assert_eq!(
+        store.verified_image_bytes(&descriptor, &|| true),
+        Err(BlobError::Invalid)
+    );
+}
+
 /// Exercise internal producers and image verification against the same root
 /// as external transfers. A disconnected Finalize must not be replayed.
 #[test]

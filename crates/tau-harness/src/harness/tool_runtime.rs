@@ -680,18 +680,14 @@ impl Harness {
                 || background
                     .provider_content
                     .iter()
-                    .any(|part| self.print_target(&cid, &call_id, part.media()).is_err())
-                || self
-                    .validate_owned_terminal(&cid, &Event::ToolBackgroundResult(background.clone()))
-                    .is_err())
+                    .any(|part| self.print_target(&cid, &call_id, part.media()).is_err()))
         {
-            self.finish_harness_owned_tool_with_error(
+            self.omit_exec_media(
                 &cid,
                 call_id,
                 background.tool_name,
                 background.tool_type,
-                "exec media omitted: authorization or transcript validation failed".into(),
-                None,
+                background.result,
             );
             return;
         }

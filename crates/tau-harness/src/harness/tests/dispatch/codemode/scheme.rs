@@ -302,8 +302,10 @@ fn implicit_wait_advisory_survives_media_rejection() {
     drive(&mut h, 1);
     assert!(event_log_events(&h).iter().any(|event| matches!(event,
         Event::ProviderToolError(e) if e.call_id.as_str() == "outer"
-            && e.message.contains("Scheme waited implicitly")
-            && e.message.contains("exec media omitted")
+            && e.message.starts_with("exec media omitted")
+            && !e.message.contains("Scheme waited implicitly")
+            && e.details.as_ref().and_then(|details| details.as_text())
+                .is_some_and(|text| text.matches("Scheme waited implicitly").count() == 1)
     )));
     h.shutdown().expect("shutdown");
 }

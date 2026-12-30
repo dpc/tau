@@ -2950,6 +2950,9 @@ impl Harness {
                 // Direct, untracked facts have no live source owner to park.
                 parent_for_fold
             } else if let Some(parent) = self.tool_source_parent(&sync.cid, id) {
+                if self.reject_background_media(&sync.cid, parent, &event) {
+                    return;
+                }
                 parent
             } else {
                 self.park_tool_output_lane(id);

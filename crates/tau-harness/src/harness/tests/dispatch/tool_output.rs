@@ -1148,8 +1148,12 @@ fn streamed_cancellation_preserves_bounded_available_final_source() {
     assert!(!source.contains("final capture unavailable"));
 }
 
-fn start_stream_round(h: &mut Harness, cid: &AgentId, calls: Vec<(&str, &str)>) {
-    connect_ready_configured_extension(
+fn start_stream_round(
+    h: &mut Harness,
+    cid: &AgentId,
+    calls: Vec<(&str, &str)>,
+) -> Arc<Mutex<Vec<RoutedFrame>>> {
+    let frames = connect_ready_configured_extension(
         h,
         "stream-worker",
         "stream-worker",
@@ -1162,6 +1166,7 @@ fn start_stream_round(h: &mut Harness, cid: &AgentId, calls: Vec<(&str, &str)>) 
         .push(tau_proto::ToolTag::new(tau_proto::TOOL_OUTPUT_STREAM_TAG));
     let sibling = scheduled_test_tool_spec("blocking", tau_proto::BackgroundSupport::Never);
     declare_stream_round(h, cid, vec![stream, sibling], calls);
+    frames
 }
 
 fn declare_stream_round(
@@ -1449,11 +1454,24 @@ fn excess_stream_declarations_reject_before_effects_with_tiny_controls() {
     let cid = ensure_test_user_agent(&mut h);
     let agent = durable_agent_id_for_conversation(&h, &cid);
     let ids: Vec<_> = (0..128).map(|index| format!("stream-{index}")).collect();
-    start_stream_round(
+    let worker = start_stream_round(
         &mut h,
         &cid,
         ids.iter().map(|id| (id.as_str(), "streaming")).collect(),
     );
+    let mut starts = worker
+        .lock()
+        .expect("worker frames")
+        .iter()
+        .filter_map(|frame| match peel_inner_event(&frame.frame) {
+            Some(Event::ToolStarted(start)) => Some(start.call_id.as_str().to_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    starts.sort_unstable();
+    let mut admitted = ids[..32].to_vec();
+    admitted.sort_unstable();
+    assert_eq!(starts, admitted);
     assert_eq!(h.tool_routing.tool_runtime.output.lanes.len(), 32);
     assert_eq!(h.tool_routing.tool_runtime.output.residencies.len(), 32);
     let records = h
@@ -1808,6 +1826,11 @@ fn parked_terminal_report_honors_reserved_background_lane() {
 /// prevents its accepted source occurrences from entering the context.
 #[test]
 fn streamed_terminal_holds_residency_until_foreground_sibling_closes() {
+    check_sibling_closure(false);
+    check_sibling_closure(true);
+}
+
+fn check_sibling_closure(restore: bool) {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
     h.config.selected_model = Some("test/model".into());
@@ -1873,16 +1896,20 @@ fn streamed_terminal_holds_residency_until_foreground_sibling_closes() {
     assert!(records.iter().any(|record| matches!(&record.event,
         Event::ProviderToolResult(result) if result.captured_output.as_ref()
             .is_some_and(|capture| capture.text.contains("final diagnostic")))));
-    // Cold custody blocks new captures without minting slots or processes.
-    h.tool_routing.tool_runtime.output.residencies.clear();
-    let session = h.session_runtime.current_session_id.clone();
-    h.restore_tool_output_residencies(&session);
-    assert!(h.tool_routing.tool_runtime.output.residencies.is_empty());
-    assert!(
-        h.agent_runtime.agent_registry.agents[&cid]
-            .dispatch
-            .restored_tool_output_debt
-    );
+    if restore {
+        // Cold custody blocks new captures without minting slots or processes.
+        h.tool_routing.tool_runtime.output.residencies.clear();
+        let session = h.session_runtime.current_session_id.clone();
+        h.restore_tool_output_residencies(&session);
+        assert!(h.tool_routing.tool_runtime.output.residencies.is_empty());
+        assert!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .restored_tool_output_debt
+        );
+    } else {
+        assert_eq!(h.tool_routing.tool_runtime.output.residencies.len(), 1);
+    }
     h.handle_extension_event_inner(
         &connection,
         Event::ToolResultReported(final_tool_result(
@@ -2036,7 +2063,7 @@ fn stream_done(h: &mut Harness) {
     .expect("finish");
 }
 
-fn stream_navigate(h: &mut Harness, cid: &AgentId, target: tau_proto::AgentHead) {
+pub(super) fn stream_navigate(h: &mut Harness, cid: &AgentId, target: tau_proto::AgentHead) {
     h.handle_ui_navigate_tree(
         crate::harness::harness_connection_id(),
         tau_proto::UiNavigateTree {
@@ -2188,7 +2215,7 @@ fn stream_placeholder_capacity_barrier() {
     }
 }
 
-fn finish_stream_continuation(h: &mut Harness, cid: &AgentId) {
+pub(super) fn finish_stream_continuation(h: &mut Harness, cid: &AgentId) {
     let prompt = active_prompt_for(h, cid);
     let agent = durable_agent_id_for_conversation(h, cid);
     h.handle_provider_response_finished(provider_text_response(&prompt, agent, "continued"))

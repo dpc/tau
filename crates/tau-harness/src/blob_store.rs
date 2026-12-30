@@ -411,6 +411,9 @@ impl BlobStore {
         descriptor: &BlobDescriptor,
         alive: &impl Fn() -> bool,
     ) -> Result<Vec<u8>, BlobError> {
+        if descriptor.size.get() > self.max_bytes {
+            return Err(BlobError::Invalid);
+        }
         if let Some(parent) = &self.forwarded {
             return parent.image(descriptor, self.max_bytes, alive);
         }

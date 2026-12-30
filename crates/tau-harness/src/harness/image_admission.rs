@@ -93,9 +93,7 @@ impl Harness {
     pub(crate) fn finish_exec_images(
         &mut self,
         owner: &crate::internal_tools::AgentOwnedInternalToolCall,
-        advisory: &str,
-        text: &str,
-        footer: &str,
+        text: String,
         provider_content: Vec<tau_proto::ToolResultContentPart>,
     ) {
         let cid = owner.conversation_id();
@@ -106,7 +104,7 @@ impl Harness {
             call_id: call.id.clone(),
             tool_name: owner.visible_tool_name().clone(),
             tool_type: call.tool_type,
-            result: CborValue::Text(format!("{advisory}{text}")),
+            result: CborValue::Text(text),
             provider_content,
             kind: ToolResultKind::Final,
             display: None,
@@ -123,19 +121,39 @@ impl Harness {
                 .background_selected(&call.id)
                 && self.validate_owned_tool_result(cid, &result).is_err())
         {
-            self.finish_harness_owned_tool_with_error(
+            self.omit_exec_media(
                 cid,
                 call.id.clone(),
                 result.tool_name,
                 call.tool_type,
-                format!(
-                    "{advisory}exec media omitted: authorization or transcript validation failed"
-                ),
-                (!footer.is_empty()).then(|| CborValue::Text(footer.to_owned())),
+                result.result,
             );
             return;
         }
         self.publish_harness_owned_terminal_tool_result(Some(cid), None, result);
+    }
+
+    /// Drop only the media. The bounded exec text includes any advisory and
+    /// footer, and may be the only evidence of already completed effects.
+    pub(super) fn omit_exec_media(
+        &mut self,
+        cid: &AgentId,
+        id: ToolCallId,
+        name: ToolName,
+        kind: ToolType,
+        output: CborValue,
+    ) {
+        self.finish_harness_owned_tool_with_error(
+            cid,
+            id,
+            name,
+            kind,
+            "exec media omitted: authorization or transcript validation failed".into(),
+            output
+                .as_text()
+                .is_some_and(|text| !text.is_empty())
+                .then_some(output),
+        );
     }
 
     /// Only the private operation sets this capability on an exec child.
@@ -574,12 +592,69 @@ impl Harness {
         cid: &AgentId,
         result: &ToolResult,
     ) -> Result<(), String> {
-        self.validate_owned_terminal(cid, &Event::ProviderToolResult(result.clone()))
+        let parent = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(cid)
+            .and_then(|agent| agent.identity.head)
+            .map_or(
+                tau_core::AgentEventParent::Root,
+                tau_core::AgentEventParent::Under,
+            );
+        self.validate_owned_terminal(cid, parent, &Event::ProviderToolResult(result.clone()))
     }
 
-    pub(super) fn validate_owned_terminal(
+    /// Only a selected source parent can establish transcript admission.
+    /// Recheck grants too: interception, navigation or backpressure may have
+    /// delayed publication since the original exec completion.
+    pub(super) fn reject_background_media(
         &mut self,
         cid: &AgentId,
+        parent: tau_core::AgentEventParent,
+        event: &Event,
+    ) -> bool {
+        let Event::ToolBackgroundResult(result) = event else {
+            return false;
+        };
+        let id = &result.call_id;
+        if result.provider_content.is_empty()
+            || (result
+                .provider_content
+                .iter()
+                .all(|part| self.print_target(cid, id, part.media()).is_ok())
+                && self.validate_owned_terminal(cid, parent, event).is_ok())
+        {
+            return false;
+        }
+        // Reject the observed success before selecting its replacement.
+        // Otherwise select_background_completion sees a duplicate terminal.
+        let runtime = &mut self.tool_routing.tool_runtime;
+        if let Some(pending) = runtime.pending_terminal_observations.get_mut(id) {
+            pending.append_rejected = true;
+            if let Some((_, _, received)) = runtime
+                .background_completion_receipts
+                .remove(&pending.observation_id)
+            {
+                runtime
+                    .terminal_report_receipts
+                    .insert(id.clone(), received);
+            }
+        }
+        self.omit_exec_media(
+            cid,
+            id.clone(),
+            result.tool_name.clone(),
+            result.tool_type,
+            result.result.clone(),
+        );
+        true
+    }
+
+    fn validate_owned_terminal(
+        &mut self,
+        cid: &AgentId,
+        parent: tau_core::AgentEventParent,
         event: &Event,
     ) -> Result<(), String> {
         let agent = self
@@ -593,10 +668,6 @@ impl Harness {
             .agent_id
             .as_ref()
             .ok_or_else(|| "the owning transcript is unavailable".to_owned())?;
-        let parent = agent.identity.head.map_or(
-            tau_core::AgentEventParent::Root,
-            tau_core::AgentEventParent::Under,
-        );
         self.session_runtime
             .agent_store
             .validate_agent_event_at(

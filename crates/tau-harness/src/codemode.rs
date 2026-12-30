@@ -1134,7 +1134,7 @@ impl crate::Harness {
             && finish.is_none()
             && let Ok(text) = result
         {
-            self.finish_exec_images(&owner, advisory, &with_log(text), &footer, images);
+            self.finish_exec_images(&owner, format!("{advisory}{}", with_log(text)), images);
             return;
         }
         let (Ok(text) | Err(text)) = &mut result;

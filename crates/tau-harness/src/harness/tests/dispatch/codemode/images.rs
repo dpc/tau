@@ -463,6 +463,85 @@ fn print_image_survives_background_selection_before_or_during_verification() {
 }
 
 #[test]
+fn background_media_waits_for_source_and_rechecks_authority_on_return() {
+    for revoke in [false, true] {
+        let temp = TempDir::new().expect("state");
+        let (mut h, prompt) = fixture(temp.path(), true, true);
+        let cid = ensure_test_user_agent(&mut h);
+        batch(
+            &mut h,
+            &prompt,
+            &[(
+                "outer",
+                "main",
+                "image('key')\nprint('x' * 30000)\n'completed'",
+            )],
+        );
+        callback(&mut h);
+        h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+        tool_output::finish_stream_continuation(&mut h, &cid);
+        let branch = h.selected_head_for_agent(&cid).expect("branch");
+        tool_output::stream_navigate(&mut h, &cid, tau_proto::AgentHead::Root);
+        assert_eq!(
+            h.selected_head_for_agent(&cid),
+            Some(tau_proto::AgentHead::Root)
+        );
+        report(&mut h, true);
+        drive(&mut h, 1);
+        if revoke {
+            h.handle_disconnect(&crate::test_connection_id("reader"));
+        }
+        h.handle_publication_capacity_ready();
+        assert!(
+            h.tool_routing
+                .tool_runtime
+                .retained_terminals
+                .contains_key("outer")
+        );
+        assert!(!loaded_agent_events(&h, "s1").iter().any(|e| matches!(
+            e,
+            Event::ToolBackgroundResult(_) | Event::ToolBackgroundError(_)
+        )));
+        tool_output::stream_navigate(&mut h, &cid, branch);
+        h.handle_publication_capacity_ready();
+        h.handle_publication_capacity_ready();
+        let events = loaded_agent_events(&h, "s1");
+        let mut terminals = events.iter().filter(|e| {
+            matches!(
+                e,
+                Event::ToolBackgroundResult(_) | Event::ToolBackgroundError(_)
+            )
+        });
+        let text = match terminals.next().expect("terminal") {
+            Event::ToolBackgroundResult(r) if !revoke => {
+                assert!(matches!(
+                    r.provider_content.as_slice(),
+                    [ToolResultContentPart::ImageReference(_)]
+                ));
+                r.result.as_text()
+            }
+            Event::ToolBackgroundError(e) if revoke => {
+                assert!(e.message.starts_with("exec media omitted"));
+                e.details.as_ref().and_then(|details| details.as_text())
+            }
+            _ => panic!("wrong background outcome"),
+        }
+        .expect("bounded snippet output");
+        assert!(text.starts_with("Print truncated"));
+        assert!(text.len() <= 16 * 1024);
+        assert_eq!(text.matches("completed").count(), 1);
+        assert!(terminals.next().is_none());
+        assert!(
+            !h.tool_routing
+                .tool_runtime
+                .pending_background_completions
+                .contains_key("outer")
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
 fn print_image_requires_background_capability_even_before_backgrounding() {
     let temp = TempDir::new().expect("state");
     let (mut h, prompt) = fixture(temp.path(), false, false);
