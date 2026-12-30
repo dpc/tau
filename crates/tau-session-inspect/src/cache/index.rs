@@ -161,7 +161,7 @@ fn structural_evidence_valid(requests: &[ExactRequest], responses: &[ExactRespon
             && request.request_form.as_deref().is_none_or(|request_form| {
                 matches!(
                     request_form,
-                    "full" | "anchored_suffix" | "repair_full" | "other"
+                    "full" | "anchored_suffix" | "repair_full" | "compact" | "other"
                 )
             })
             && request.items.len() == request.prefixes.len()

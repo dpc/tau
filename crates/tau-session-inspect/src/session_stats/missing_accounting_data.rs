@@ -25,6 +25,9 @@ pub enum MissingAccountingFact {
     /// Response lacks captured cost authority.
     #[serde(rename = "provider.response_finished.estimated_api_cost")]
     ResponseEstimatedCost,
+    /// Terminal outcome lacks a unique link to a declared tool call.
+    #[serde(rename = "tool.terminal.link")]
+    ToolTerminalLink,
     /// Membership references an absent agent journal.
     #[serde(rename = "agent.journal.missing")]
     AgentJournalMissing,

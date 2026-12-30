@@ -59,7 +59,8 @@ fn summary_interleaves_only_authorized_descendants_and_inputs() {
         use tau_proto::*;
         let prompt = AgentPromptId::parse(format!("p-{id}-{first}")).expect("prompt");
         let turn_id = AgentOuterTurnId::for_prompt(&prompt);
-        let mut append = |s: &SessionId, event: Event, time: u64| {
+        use tau_core::AgentEventParent::{InheritHead, Under};
+        let mut append_at = |parent, s: &SessionId, event: Event, time: u64| {
             store.bind_trace_origin(
                 s.clone(),
                 if *s == local {
@@ -72,7 +73,7 @@ fn summary_interleaves_only_authorized_descendants_and_inputs() {
                 .append_agent_event_at(
                     id.as_str(),
                     None,
-                    tau_core::AgentEventParent::InheritHead,
+                    parent,
                     event,
                     UnixMicros::new(t + time * 1_000_000),
                 )
@@ -94,9 +95,25 @@ fn summary_interleaves_only_authorized_descendants_and_inputs() {
                 ctx_id: None,
             })
         };
-        let first_node = append(&remote, input(Source::HumanUi), first)
+        // An authorized human at the cut and another on a sibling both
+        // outrank the watch, but neither belongs to the activation window.
+        let activation_cut = if id == &reviewer {
+            let cut = append_at(InheritHead, session, input(Source::HumanUi), first)
+                .folded_node_id
+                .expect("cut node");
+            append_at(InheritHead, session, input(Source::HumanUi), first);
+            AgentHead::Node(cut)
+        } else {
+            AgentHead::Root
+        };
+        let parent = match activation_cut {
+            AgentHead::Root => InheritHead,
+            AgentHead::Node(cut) => Under(cut),
+        };
+        let first_node = append_at(parent, &remote, input(Source::HumanUi), first)
             .folded_node_id
             .expect("first node");
+        let mut append = |s: &SessionId, event, time| append_at(InheritHead, s, event, time);
         let _ = append(session, input(Source::HarnessInternal), first);
         let last_input = if id == &reviewer {
             let _ = append(session, watch(id, session, true), first);
@@ -119,7 +136,7 @@ fn summary_interleaves_only_authorized_descendants_and_inputs() {
                 transaction_id: None,
                 agent_prompt_id: prompt.clone(),
                 through: AgentHead::Node(last_node),
-                activation_cut: AgentHead::Root,
+                activation_cut,
                 model: "test/model".into(),
                 operation: PromptOperation::Inference,
                 output_length_continuation: None,

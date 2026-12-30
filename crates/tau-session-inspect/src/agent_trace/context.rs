@@ -144,8 +144,15 @@ pub(super) fn write_jsonl(
 }
 
 fn row(output: &mut impl Write, value: serde_json::Value) -> Result<(), InspectError> {
-    serde_json::to_writer(&mut *output, &value)
-        .map_err(|error| ambiguous(&format!("serialization: {error}")))?;
+    serde_json::to_writer(&mut *output, &value).map_err(|error| {
+        if error.is_io() {
+            InspectError::Io(error.into())
+        } else {
+            InspectError::Trace(AgentTraceError::Projection(format!(
+                "context serialization: {error}"
+            )))
+        }
+    })?;
     writeln!(output)?;
     Ok(())
 }
@@ -154,4 +161,11 @@ fn ambiguous(fact: &str) -> InspectError {
     InspectError::Trace(AgentTraceError::Projection(format!(
         "ambiguous context evidence: {fact}"
     )))
+}
+
+#[test]
+fn context_row_preserves_writer_failure() {
+    let mut full = &mut [0_u8; 0][..];
+    assert!(matches!(row(&mut full, json!({"record_type":"header"})),
+        Err(InspectError::Io(error)) if error.kind() == std::io::ErrorKind::WriteZero));
 }

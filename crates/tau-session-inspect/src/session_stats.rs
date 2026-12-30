@@ -138,7 +138,7 @@ fn aggregate_agent(
     let mut models: BTreeMap<(ModelId, NativeReasoningEffort), ActivityCounts> = BTreeMap::new();
     let mut tools: HashMap<tau_proto::ToolName, ToolActivityStats> = HashMap::new();
     let mut open_turns = HashSet::<AgentOuterTurnId>::new();
-    let mut selected_calls = HashMap::new();
+    let mut calls = HashMap::new();
     for record in events {
         match &record.event {
             Event::AgentStarted(started) => {
@@ -199,9 +199,15 @@ fn aggregate_agent(
             }
             Event::ProviderResponseFinished(response) => {
                 let prompt = prompts.get(&response.agent_prompt_id);
-                for item in &response.output_items {
+                for (index, item) in response.output_items.iter().enumerate() {
                     if let tau_proto::ContextItem::ToolCall(call) = item {
-                        selected_calls.insert(call.call_id.clone(), prompt.is_some());
+                        calls.insert(
+                            tau_proto::ToolCallRef {
+                                declaration: record.observation_id,
+                                item_index: index as u32,
+                            },
+                            prompt.is_some().then_some(&call.name),
+                        );
                     }
                 }
                 let Some(prompt) = prompt else {
@@ -247,39 +253,11 @@ fn aggregate_agent(
                     );
                 }
             }
-            Event::ProviderToolResult(terminal) => {
-                if selected_calls.remove(&terminal.call_id) != Some(true) {
-                    continue;
-                }
-                tools
-                    .entry(terminal.tool_name.clone())
-                    .or_insert_with(|| ToolActivityStats::new(terminal.tool_name.clone()))
-                    .results += 1;
-                result.totals.tool_results = result.totals.tool_results.saturating_add(1);
-            }
-            Event::ProviderToolError(terminal) => {
-                if selected_calls.remove(&terminal.call_id) != Some(true) {
-                    continue;
-                }
-                tools
-                    .entry(terminal.tool_name.clone())
-                    .or_insert_with(|| ToolActivityStats::new(terminal.tool_name.clone()))
-                    .errors += 1;
-                result.totals.tool_errors = result.totals.tool_errors.saturating_add(1);
-            }
-            Event::ToolCancelled(terminal) => {
-                if selected_calls.remove(&terminal.call_id) != Some(true) {
-                    continue;
-                }
-                tools
-                    .entry(terminal.tool_name.clone())
-                    .or_insert_with(|| ToolActivityStats::new(terminal.tool_name.clone()))
-                    .cancellations += 1;
-                result.totals.tool_cancellations =
-                    result.totals.tool_cancellations.saturating_add(1);
-            }
             _ => {}
         }
+    }
+    if !account_tool_outcomes(events, calls, &mut tools, &mut result.totals) {
+        note_missing(missing, agent_id, MissingAccountingFact::ToolTerminalLink);
     }
     result.totals.outer_turns_unterminated = u64::try_from(open_turns.len()).unwrap_or(u64::MAX);
     result.models = models
@@ -297,6 +275,73 @@ fn aggregate_agent(
         .tools
         .sort_unstable_by(|left, right| left.tool.as_str().cmp(right.tool.as_str()));
     result
+}
+
+/// Join actual outcomes to declarations across the whole agent journal. A
+/// known foreign declaration is out of scope; a missing link leaves ownership
+/// unknown. Classifications without a published terminal are not outcomes.
+fn account_tool_outcomes(
+    events: &[tau_core::PersistedAgentEvent],
+    mut calls: HashMap<tau_proto::ToolCallRef, Option<&tau_proto::ToolName>>,
+    tools: &mut HashMap<tau_proto::ToolName, ToolActivityStats>,
+    totals: &mut ActivityCounts,
+) -> bool {
+    use tau_proto::{ToolBackgroundErrorOutcome, ToolResultKind};
+    enum Outcome {
+        Success,
+        Failure,
+        Cancelled,
+    }
+    let mut links = HashMap::new();
+    for record in events {
+        if let Event::AgentToolTerminalClassified(link) = &record.event {
+            links
+                .entry(link.terminal)
+                .and_modify(|call| {
+                    if *call != Some(link.call) {
+                        *call = None;
+                    }
+                })
+                .or_insert(Some(link.call));
+        }
+    }
+    let mut complete = true;
+    for record in events {
+        let outcome = match &record.event {
+            Event::ProviderToolResult(result) => match result.kind {
+                ToolResultKind::BackgroundPlaceholder => continue,
+                ToolResultKind::Final => Outcome::Success,
+            },
+            Event::ToolBackgroundResult(_) => Outcome::Success,
+            Event::ProviderToolError(_) => Outcome::Failure,
+            Event::ToolCancelled(_) => Outcome::Cancelled,
+            Event::ToolBackgroundError(error) => match error.outcome {
+                ToolBackgroundErrorOutcome::Error => Outcome::Failure,
+                ToolBackgroundErrorOutcome::Cancelled => Outcome::Cancelled,
+            },
+            _ => continue,
+        };
+        let Some(selected) = links
+            .remove(&record.observation_id)
+            .flatten()
+            .and_then(|call| calls.remove(&call))
+        else {
+            complete = false;
+            continue;
+        };
+        let Some(name) = selected else { continue };
+        let tool = tools
+            .get_mut(name)
+            .expect("selected call accounted with response");
+        let (count, total) = match outcome {
+            Outcome::Success => (&mut tool.results, &mut totals.tool_results),
+            Outcome::Failure => (&mut tool.errors, &mut totals.tool_errors),
+            Outcome::Cancelled => (&mut tool.cancellations, &mut totals.tool_cancellations),
+        };
+        *count = count.saturating_add(1);
+        *total = total.saturating_add(1);
+    }
+    complete
 }
 
 fn account_response(

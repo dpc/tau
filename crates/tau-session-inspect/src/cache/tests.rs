@@ -1631,8 +1631,22 @@ fn exact_request_geometry_is_content_free_and_does_not_claim_tokens_or_residency
 /// explicit summary-view index first-write and reopen retain current evidence.
 #[test]
 fn non_geometry_view_qualifies_first_index_write_and_same_path_reuse() {
+    check_index_reuse("full", "inference", "websocket", Some(1));
+}
+
+/// A Grok unary compact can stop after dispatch, leaving only the exact
+/// request without a dispatch index and one qualifying scalar dispatch.
+#[test]
+fn compact_request_without_response_survives_index_reuse() {
+    check_index_reuse("compact", "standalone_compaction", "http_unary", None);
+}
+
+fn check_index_reuse(form: &str, operation: &str, transport: &str, dispatch: Option<u64>) {
     let root = tempfile::tempdir().expect("fixture root");
     let mut scalar = diagnostic("dispatch", 1);
+    scalar["request_form"] = form.into();
+    scalar["operation"] = operation.into();
+    scalar["transport"] = transport.into();
     scalar["attempt_id"] = "11111111111111111111111111111111".into();
     scalar["recorded_at_unix_micros"] = 1.into();
     capture_json(root.path(), "1-scalar.json.zst", &scalar);
@@ -1641,9 +1655,9 @@ fn non_geometry_view_qualifies_first_index_write_and_same_path_reuse() {
         "2-request.json.zst",
         &json!({
             "session_id":"session","agent_prompt_id":"prompt",
-            "backend":"responses","transport":"websocket","model":"model",
+            "backend":"responses","transport":transport,"model":"model",
             "attempt_id":"11111111111111111111111111111111",
-            "wire_dispatch_index":1,
+            "wire_dispatch_index":dispatch,
             "body":{"model":"model","input":[],"tools":[]}
         }),
     );
@@ -1665,6 +1679,7 @@ fn non_geometry_view_qualifies_first_index_write_and_same_path_reuse() {
             &mut 1_000_000,
         )
         .expect("summary projection");
+    assert!(inventory.index_input_complete(), "{:?}", inventory.gaps);
     let requests = inventory.indexable_exact_requests();
     assert_eq!(requests.len(), 1);
     let state = IndexState::open(&index_path, "fixture", 1024 * 1024).expect("new index");
@@ -1674,6 +1689,8 @@ fn non_geometry_view_qualifies_first_index_write_and_same_path_reuse() {
     let reopened = IndexState::open(&index_path, "fixture", 1024 * 1024).expect("reuse index");
     assert_eq!(reopened.requests.len(), 1);
     assert!(reopened.requests[0].indexed);
+    assert_eq!(reopened.requests[0].request_form.as_deref(), Some(form));
+    assert_eq!(reopened.requests[0].operation.as_deref(), Some(operation));
 }
 
 /// Any malformed candidate capture blocks replacement admission, preserving an

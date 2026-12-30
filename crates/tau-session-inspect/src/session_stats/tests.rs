@@ -52,10 +52,28 @@ fn activity_counts_serialize_estimated_cost_as_rounded_dollars() {
     assert!(!toon.contains("estimated_api_cost_picodollars"));
 }
 
+fn observation(seq: u64) -> tau_proto::ObservationId {
+    tau_proto::ObservationId::from_bytes(u128::from(seq).to_le_bytes())
+}
+
+fn classified(seq: u64, declaration: u64, item_index: u32, terminal: u64) -> PersistedAgentEvent {
+    record(
+        seq,
+        Event::AgentToolTerminalClassified(tau_proto::AgentToolTerminalClassified {
+            call: tau_proto::ToolCallRef {
+                declaration: observation(declaration),
+                item_index,
+            },
+            terminal: observation(terminal),
+            cause: tau_proto::ToolTerminalCause::Unknown,
+        }),
+    )
+}
+
 fn record(seq: u64, event: Event) -> PersistedAgentEvent {
     PersistedAgentEvent {
         trace_origin: None,
-        observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
+        observation_id: observation(seq),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,
         event,
@@ -65,11 +83,7 @@ fn record(seq: u64, event: Event) -> PersistedAgentEvent {
     }
 }
 
-/// Exact aggregation must accept an independently parsed, lexically equal
-/// session identity while excluding nonmatching session records and retaining
-/// response-local counters plus captured dispatch fields.
-#[test]
-fn aggregation_uses_response_local_usage_and_captured_dispatch_fields() {
+fn mixed_session_events(kind: tau_proto::ToolResultKind) -> Vec<PersistedAgentEvent> {
     let agent_id = AgentId::parse("engineer_0").expect("agent id");
     let prompt_id =
         AgentPromptId::parse("ap-engineer_0-0").expect("known-safe AgentPromptId must be valid");
@@ -159,7 +173,7 @@ fn aggregation_uses_response_local_usage_and_captured_dispatch_fields() {
                 provider_attempt: Default::default(),
                 originator: Default::default(),
                 usage: Some(ProviderTokenUsage {
-                    model: Some(model),
+                    model: None,
                     prompt_sent_tokens: 100,
                     prompt_cached_tokens: 60,
                     prompt_cache_read_ceiling_tokens: None,
@@ -176,7 +190,22 @@ fn aggregation_uses_response_local_usage_and_captured_dispatch_fields() {
             }),
         ),
         record(
-            4,
+            5,
+            Event::ProviderToolResult(tau_proto::ToolResult {
+                captured_output: None,
+                presentation: Default::default(),
+                call_id: "call-1".into(),
+                tool_name: ToolName::new("shell"),
+                tool_type: ToolType::Function,
+                result: tau_proto::CborValue::Null,
+                provider_content: Vec::new(),
+                kind,
+                display: None,
+                originator: Default::default(),
+            }),
+        ),
+        record(
+            6,
             Event::AgentOuterTurnFinished(AgentOuterTurnFinished {
                 automatic_compaction_decision: None,
                 agent_id,
@@ -186,26 +215,11 @@ fn aggregation_uses_response_local_usage_and_captured_dispatch_fields() {
             }),
         ),
     ];
-    events.insert(
-        4,
-        record(
-            4,
-            Event::ProviderToolResult(tau_proto::ToolResult {
-                captured_output: None,
-                presentation: Default::default(),
-                call_id: "call-1".into(),
-                tool_name: ToolName::new("shell"),
-                tool_type: ToolType::Function,
-                result: tau_proto::CborValue::Null,
-                provider_content: Vec::new(),
-                kind: Default::default(),
-                display: None,
-                originator: Default::default(),
-            }),
-        ),
-    );
+    if kind == tau_proto::ToolResultKind::Final {
+        events.insert(4, classified(4, 3, 0, 5));
+    }
     events.push(record(
-        6,
+        7,
         Event::AgentPromptStarted(AgentPromptStarted {
             compaction_recall_blob: None,
             agent_prompt_id: "ap-engineer_0-foreign"
@@ -229,9 +243,10 @@ fn aggregation_uses_response_local_usage_and_captured_dispatch_fields() {
         .parse::<tau_proto::AgentPromptId>()
         .expect("known-safe AgentPromptId must be valid");
     foreign.estimated_api_cost_increment = Some(EstimatedApiCost::from_picodollars(999_999));
-    events.push(record(7, Event::ProviderResponseFinished(foreign)));
+    events.push(record(8, Event::ProviderResponseFinished(foreign)));
+    events.push(classified(9, 8, 0, 10));
     events.push(record(
-        8,
+        10,
         Event::ProviderToolResult(tau_proto::ToolResult {
             captured_output: None,
             presentation: Default::default(),
@@ -245,6 +260,16 @@ fn aggregation_uses_response_local_usage_and_captured_dispatch_fields() {
             originator: Default::default(),
         }),
     ));
+
+    events
+}
+
+/// Exact aggregation must accept an independently parsed, lexically equal
+/// session identity while excluding nonmatching session records and retaining
+/// response-local counters plus captured dispatch fields.
+#[test]
+fn aggregation_uses_response_local_usage_and_captured_dispatch_fields() {
+    let events = mixed_session_events(tau_proto::ToolResultKind::Final);
     let mut missing = BTreeSet::new();
     let selected_session = SessionId::parse("s1").expect("known-safe SessionId must be valid");
     let stats = aggregate_agent(
@@ -262,13 +287,98 @@ fn aggregation_uses_response_local_usage_and_captured_dispatch_fields() {
     assert_eq!(stats.totals.uncached_input_tokens, 40);
     assert_eq!(stats.totals.output_tokens, 20);
     assert_eq!(stats.totals.estimated_api_cost.as_picodollars(), 123);
-    assert_eq!(stats.models[0].effort, NativeReasoningEffort::High);
+    let [bucket] = stats.models.as_slice() else {
+        panic!("expected one dispatch bucket")
+    };
+    assert_eq!(
+        bucket.model,
+        "openai/gpt-5".parse().expect("valid test identifier")
+    );
+    assert_eq!(bucket.effort, NativeReasoningEffort::High);
+    assert_eq!(bucket.totals.inner_turns, 1);
+    assert_eq!(bucket.totals.cached_input_tokens, 60);
+    assert_eq!(bucket.totals.uncached_input_tokens, 40);
+    assert_eq!(bucket.totals.output_tokens, 20);
+    assert_eq!(bucket.totals.estimated_api_cost.as_picodollars(), 123);
+    assert_eq!(bucket.totals.tool_calls, 1);
     assert_eq!(stats.tools[0].calls, 1);
     assert_eq!(stats.totals.tool_results, 1);
 }
 
+#[test]
+fn background_handoff_waits_for_an_exact_terminal_even_after_foreign_id_reuse() {
+    use tau_proto::ToolBackgroundErrorOutcome::{Cancelled, Error};
+    let events = mixed_session_events(tau_proto::ToolResultKind::BackgroundPlaceholder);
+    let check = |events: &[PersistedAgentEvent], expected, gap: bool| {
+        let mut missing = BTreeSet::new();
+        let stats = aggregate_agent(
+            &"s1".parse().expect("valid test identifier"),
+            &"engineer_0".parse().expect("valid test identifier"),
+            events,
+            &mut missing,
+        );
+        let totals = stats.totals;
+        let tool = &stats.tools[0];
+        assert_eq!(tool.calls, 1);
+        assert_eq!((tool.results, tool.errors, tool.cancellations), expected);
+        assert_eq!(
+            (
+                totals.tool_results,
+                totals.tool_errors,
+                totals.tool_cancellations
+            ),
+            expected
+        );
+        assert_eq!(
+            missing.iter().map(|m| m.fact).collect::<Vec<_>>(),
+            if gap {
+                vec![super::MissingAccountingFact::ToolTerminalLink]
+            } else {
+                vec![]
+            }
+        );
+    };
+    check(&events, (0, 0, 0), false);
+    for (outcome, expected) in [
+        (Some(Error), (0, 1, 0)),
+        (Some(Cancelled), (0, 0, 1)),
+        (None, (1, 0, 0)),
+    ] {
+        let terminal = if let Some(outcome) = outcome {
+            Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+                restart_repair: false,
+                outcome,
+                captured_output: None,
+                call_id: "call-1".into(),
+                tool_name: ToolName::new("shell"),
+                tool_type: ToolType::Function,
+                message: "failed".into(),
+                details: None,
+                display: None,
+                originator: Default::default(),
+            })
+        } else {
+            Event::ToolBackgroundResult(tau_proto::ToolBackgroundResult {
+                provider_content: vec![],
+                captured_output: None,
+                call_id: "call-1".into(),
+                tool_name: ToolName::new("shell"),
+                tool_type: ToolType::Function,
+                result: tau_proto::CborValue::Null,
+                display: None,
+                originator: Default::default(),
+            })
+        };
+        let mut completed = events.clone();
+        completed.push(record(12, terminal));
+        check(&completed, (0, 0, 0), true);
+        completed.insert(events.len(), classified(11, 3, 0, 12));
+        check(&completed, expected, false);
+    }
+}
+
 /// Tool aggregation must retain each validated name through calls and every
-/// terminal kind, ignore an unselected foreign terminal, and serialize the
+/// foreground terminal kind and serialize the
 /// final public vector in its established lexical order.
 #[test]
 fn aggregation_groups_typed_tool_names_and_preserves_lexical_json_order() {
@@ -390,7 +500,10 @@ fn aggregation_groups_typed_tool_names_and_preserves_lexical_json_order() {
         record(3, result("call-middle-result", "middle")),
         record(4, error("call-alpha", "alpha")),
         record(5, cancelled("call-middle-cancelled", "middle")),
-        record(6, result("call-foreign", "foreign")),
+        classified(6, 1, 0, 2),
+        classified(7, 1, 1, 3),
+        classified(8, 1, 2, 4),
+        classified(9, 1, 3, 5),
     ];
     let mut missing = BTreeSet::new();
     let stats = aggregate_agent(
@@ -431,8 +544,8 @@ fn aggregation_groups_typed_tool_names_and_preserves_lexical_json_order() {
     );
 }
 
-/// Pre-contract prompt and response records must remain visible as incomplete
-/// instead of receiving inferred creator, turn, model-parameter, or cost facts.
+/// Pre-contract prompt records must remain visible as incomplete
+/// instead of receiving inferred creator, turn, or model-parameter facts.
 #[test]
 fn aggregation_reports_legacy_accounting_gaps_without_inference() {
     let agent_id = AgentId::parse("legacy_0").expect("agent id");
@@ -478,7 +591,11 @@ fn aggregation_reports_legacy_accounting_gaps_without_inference() {
     assert_eq!(stats.totals.inner_turns, 1);
     assert_eq!(stats.totals.outer_turns_started, 0);
     assert!(stats.models.is_empty());
-    assert_eq!(missing.len(), 3);
+    use super::MissingAccountingFact::*;
+    assert_eq!(
+        missing.iter().map(|gap| gap.fact).collect::<BTreeSet<_>>(),
+        BTreeSet::from([AgentStartedCreator, PromptOuterTurnId, PromptModelParams])
+    );
 }
 
 /// Complete present-zero accounting contributes exact zero without reporting
@@ -497,7 +614,7 @@ fn aggregation_treats_present_zero_accounting_as_complete() {
             session_id: SessionId::parse("s1").expect("known-safe SessionId must be valid"),
             model: model.clone(),
             model_params: Some(ModelParams::default()),
-            outer_turn_id: None,
+            outer_turn_id: Some(test_agent_outer_turn_id("ot-zero")),
             operation: PromptOperation::Inference,
             originator: Default::default(),
             ctx_id: None,
@@ -566,10 +683,25 @@ fn aggregation_treats_present_zero_accounting_as_complete() {
     assert_eq!(stats.totals.uncached_input_tokens, 0);
     assert_eq!(stats.totals.output_tokens, 0);
     assert_eq!(stats.totals.estimated_api_cost.as_picodollars(), 0);
-    assert!(
-        !missing
-            .iter()
-            .any(|gap| gap.fact == super::MissingAccountingFact::ResponseEstimatedCost)
+    assert!(missing.is_empty());
+    aggregate_agent(
+        &"s1".parse().expect("valid test identifier"),
+        &agent_id,
+        &[
+            record(0, prompt("zero")),
+            record(
+                1,
+                response("zero", Some(ProviderTokenUsage::default()), None, None),
+            ),
+        ],
+        &mut missing,
+    );
+    assert_eq!(
+        missing,
+        BTreeSet::from([super::MissingAccountingData {
+            agent_id,
+            fact: super::MissingAccountingFact::ResponseEstimatedCost
+        }])
     );
 }
 
