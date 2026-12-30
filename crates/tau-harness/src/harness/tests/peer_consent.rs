@@ -335,3 +335,97 @@ fn parked_peer_publications_hold_only_their_own_reservations_up_to_the_limit() {
     assert_eq!(h.peer_lanes().len(), 62);
     h.shutdown().expect("shutdown");
 }
+
+/// Distinct queued rules compete for the final slot at publication, not at
+/// lookup.
+#[test]
+fn peer_lane_limit_reports_the_losing_publication_and_allows_replacement() {
+    use tau_core::SessionStoreError;
+    use tau_proto::peer_lane::SessionPeerLaneChanged;
+
+    let dir = TempDir::new().expect("dir");
+    let mut h = quiet_provider_harness(dir.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let session = h.session_runtime.current_session_id.clone();
+    let deny = |h: &mut Harness, peer: &str| {
+        control(
+            h,
+            &main,
+            json!({"operation":"deny","source":format!("&{peer}")}),
+        )
+    };
+    deny(&mut h, "seed");
+    let mut lane = h.peer_lanes()[0].clone();
+    let assign =
+        |lane| Event::SessionPeerLaneChanged(Box::new(SessionPeerLaneChanged::Assign(lane)));
+    for i in 1..255 {
+        lane.peer = format!("seed-{i}").parse().expect("peer");
+        lane.assignment.generation = tau_proto::ObservationId::random();
+        h.session_runtime
+            .store
+            .append_session_event(session.as_str(), None, assign(lane.clone()))
+            .expect("seed slot");
+    }
+
+    super::peer_workers::park_peer_publications(&mut h);
+    let first = deny(&mut h, "first");
+    let second = deny(&mut h, "second");
+    assert_eq!(h.peer_lanes().len(), 255);
+    assert_eq!(h.peer_messaging.consent_controls.len(), 2);
+    h.handle_extension_event(
+        "gate",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("unpark");
+    assert!(h.peer_messaging.consent_controls.is_empty());
+    assert_eq!(h.peer_lanes().len(), 256);
+    assert!(!rejected(&h, &first));
+    let winner = h
+        .peer_lanes()
+        .iter()
+        .find(|l| l.peer.as_str() == "first")
+        .expect("winner")
+        .clone();
+    let third = deny(&mut h, "third");
+    for call in [second, third] {
+        assert!(
+            event_log_events(&h)
+                .iter()
+                .any(|e| matches!(e, Event::ToolError(error)
+            if error.call_id == call && error.message.contains("peer lane limit")
+                && error.message.contains("clear or replace")))
+        );
+    }
+
+    lane.peer = "second".parse().expect("peer");
+    lane.assignment.generation = tau_proto::ObservationId::random();
+    for (peer, expected) in [
+        (lane.peer.clone(), "limit reached (256)"),
+        (session.clone(), "exact local session grant"),
+    ] {
+        lane.peer = peer;
+        let err = h
+            .session_runtime
+            .store
+            .append_session_event(session.as_str(), None, assign(lane.clone()))
+            .expect_err("rejected");
+        assert!(
+            matches!(err, SessionStoreError::InvalidEvent { message } if message.contains(expected))
+        );
+    }
+    deny(&mut h, "first");
+    assert_eq!(h.peer_lanes().len(), 256);
+    assert!(!h.peer_lanes().contains(&winner));
+    control(
+        &mut h,
+        &main,
+        json!({"operation":"delete","source":"&first"}),
+    );
+    assert_eq!(h.peer_lanes().len(), 255);
+    deny(&mut h, "second");
+    assert_eq!(h.peer_lanes().len(), 256);
+    h.shutdown().expect("shutdown");
+}

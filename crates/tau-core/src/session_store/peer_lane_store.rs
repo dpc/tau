@@ -4,6 +4,19 @@ use tau_proto::peer_lane::{PeerLane, PeerLaneAuthority, PeerSessionRule, Session
 
 use super::{SessionMembership, SessionStoreError};
 
+const MAX_PEER_LANES: usize = 256;
+
+fn lane_limit_message() -> String {
+    format!("peer lane limit reached ({MAX_PEER_LANES})")
+}
+
+impl SessionStoreError {
+    /// Recognizes the specific invalid event raised for a new slot at capacity.
+    pub fn is_peer_lane_limit(&self) -> bool {
+        matches!(self, Self::InvalidEvent { message } if *message == lane_limit_message())
+    }
+}
+
 impl SessionMembership {
     /// Current narrow peer assignments, independent of branch and compaction.
     pub fn peer_lanes(&self) -> &[PeerLane] {
@@ -67,13 +80,17 @@ impl SessionMembership {
                         .peer_lanes
                         .iter()
                         .any(|other| lane.conflicts_with(other))
-                    && (old.is_some() || self.peer_lanes.len() < 256)
             }
             SessionPeerLaneChanged::Clear(_) => old == Some(lane),
         };
         if !valid || self.session_id != lane.session || lane.peer == lane.session {
             return Err(SessionStoreError::InvalidEvent {
                 message: "peer lane does not belong to the exact local session grant".into(),
+            });
+        }
+        if old.is_none() && self.peer_lanes.len() >= MAX_PEER_LANES {
+            return Err(SessionStoreError::InvalidEvent {
+                message: lane_limit_message(),
             });
         }
         Ok(())

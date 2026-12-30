@@ -2556,12 +2556,12 @@ impl Harness {
         }
         if let Event::SessionPeerLaneChanged(change) = &event {
             if source != Some(super::harness_connection_id()) || !self.admit_peer_lane(change) {
-                self.finish_peer_lane(change, false);
+                self.finish_peer_lane(change, Err("peer lane was not committed"));
                 return;
             }
             let change = change.clone();
             self.commit_event_inner(source, peer_context, event, persist, sync_head_for, owners);
-            self.finish_peer_lane(&change, true);
+            self.finish_peer_lane(&change, Ok(()));
             return;
         }
         if let Event::SessionPeerConsentChanged(change) = &event {
@@ -2965,6 +2965,18 @@ impl Harness {
         let append_outcome = match append_result {
             Ok(append_outcome) => append_outcome,
             Err(error) => {
+                // Queued assignments can compete for the last slot. Consume the
+                // pending control only on the actual store rejection, before
+                // the generic post-publication fallback runs.
+                if let Event::SessionPeerLaneChanged(change) = &event
+                    && let HarnessError::SessionStore(store) = &error
+                    && store.is_peer_lane_limit()
+                {
+                    self.finish_peer_lane(
+                        change,
+                        Err("peer lane limit reached; clear or replace an existing rule"),
+                    );
+                }
                 if let Event::ToolStarted(start) = &event {
                     if matches!(
                         &error,

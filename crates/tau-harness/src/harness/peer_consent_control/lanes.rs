@@ -262,7 +262,7 @@ impl Harness {
     pub(in crate::harness) fn finish_peer_lane(
         &mut self,
         change: &SessionPeerLaneChanged,
-        admitted: bool,
+        admission: Result<(), &'static str>,
     ) {
         let Some(Pending::Lane(mut p, ..)) =
             self.take_peer_control(|pending| pending.publishes_lane(change))
@@ -270,7 +270,9 @@ impl Harness {
             return;
         };
         let result = match change {
-            SessionPeerLaneChanged::Assign(l) if admitted && self.peer_lanes().contains(l) => {
+            SessionPeerLaneChanged::Assign(l)
+                if admission.is_ok() && self.peer_lanes().contains(l) =>
+            {
                 self.notify_route_change(
                     p.displaced.pop(),
                     Some(Forwarding::peer(l)),
@@ -280,11 +282,13 @@ impl Harness {
                 );
                 return;
             }
-            SessionPeerLaneChanged::Clear(l) if admitted && !self.peer_lanes().contains(l) => {
+            SessionPeerLaneChanged::Clear(l)
+                if admission.is_ok() && !self.peer_lanes().contains(l) =>
+            {
                 self.notify_route_change(Some(Forwarding::peer(l)), None, false, p.call, p.display);
                 return;
             }
-            _ => Err("peer lane was not committed"),
+            _ => Err(admission.err().unwrap_or("peer lane was not committed")),
         };
         p.display = p.display.with_route(&Forwarding::peer(change.lane()));
         self.resolve_peer_control(p, result);
