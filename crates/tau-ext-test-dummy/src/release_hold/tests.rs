@@ -4,9 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::io::{Cursor, Error, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use super::{RELEASE_FRAME_MAX_BYTES, read_release_frame_with};
+use super::read_release_frame_with;
 
 /// Reads fixture bytes with a budget that does not advance.
 fn read_fixture(bytes: &[u8]) -> Option<super::ReleaseFrame> {
@@ -67,11 +67,10 @@ fn release_frame_does_not_require_eof() {
     writer
         .write_all(b"{\"call_id\":\"call-1\",\"release_nonce\":\"nonce\"}\n")
         .expect("write frame");
-    let started = Instant::now();
     let frame = read_release_frame_with(
         &mut reader,
         Duration::from_secs(1),
-        || started.elapsed(),
+        || Duration::ZERO,
         |stream, timeout| stream.set_read_timeout(Some(timeout)),
     )
     .expect("configure read timeout")
@@ -80,19 +79,23 @@ fn release_frame_does_not_require_eof() {
     assert_eq!(frame.release_nonce, "nonce");
 }
 
-/// The exact 4,096-byte boundary authenticates while one extra byte is
+/// The exact 4,096-byte boundary parses while one extra byte is
 /// rejected.
 #[test]
 fn release_frame_enforces_exact_byte_boundary() {
+    // The protocol limit includes the newline, independently of the parser.
+    const DOCUMENTED_LIMIT: usize = 4096;
     let prefix = b"{\"call_id\":\"call-1\",\"release_nonce\":\"".len();
     let suffix = b"\"}\n".len();
-    let expected_nonce = "x".repeat(RELEASE_FRAME_MAX_BYTES - prefix - suffix);
+    let expected_nonce = "x".repeat(DOCUMENTED_LIMIT - prefix - suffix);
     let accepted = format!("{{\"call_id\":\"call-1\",\"release_nonce\":\"{expected_nonce}\"}}\n");
     let rejected = format!(
         "{{\"call_id\":\"call-1\",\"release_nonce\":\"{}x\"}}\n",
         expected_nonce
     );
 
+    assert_eq!(accepted.len(), DOCUMENTED_LIMIT);
+    assert_eq!(rejected.len(), DOCUMENTED_LIMIT + 1);
     let parsed = read_fixture(accepted.as_bytes()).expect("exact limit parses");
     assert_eq!(parsed.call_id.as_str(), "call-1");
     assert_eq!(parsed.release_nonce, expected_nonce);

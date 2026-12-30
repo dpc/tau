@@ -1,5 +1,6 @@
 use std::io::Cursor;
 
+use rustix_v1::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
 use tau_config::settings::HarnessSettings;
 
 use super::*;
@@ -59,17 +60,50 @@ fn hello(supported: bool) -> HarnessInputMessage {
 /// Completion needs no Ready and cleanup must reap a child ignoring EOF.
 #[test]
 fn supported_inspection_finishes_and_reaps() {
-    let extension = extension(output_script(&[
+    let root = tempfile::tempdir().expect("inspection pid root");
+    let pid_file = root.path().join("pid");
+    let frames = output_script(&[
         hello(true),
         HarnessInputMessage::InspectionComplete(Default::default()),
-    ]));
+    ]);
+    // Record the direct child's PID before sending frames; exec preserves it.
+    let mut extension = extension(format!(
+        "printf '%s\\n' \"$$\" > \"$1\" || exit 1; {frames}"
+    ));
+    extension.args.extend([
+        "inspection-force-reap".to_owned(),
+        pid_file.to_str().expect("UTF-8 pid path").to_owned(),
+    ]);
     let mut budget = MAX_COLLECTION_BYTES;
     let before = Instant::now();
     let result = collect(&extension, None, &mut budget);
+    let elapsed = before.elapsed();
+    let raw_pid = std::fs::read_to_string(pid_file)
+        .expect("direct child recorded its PID")
+        .trim()
+        .parse()
+        .expect("numeric PID");
+    assert!(raw_pid > 0);
+    let pid = Pid::from_raw(raw_pid).expect("positive PID");
+    let wait = |flags| loop {
+        match waitpid(Some(pid), flags) {
+            Err(Errno::INTR) => continue,
+            result => break result,
+        }
+    };
+    match wait(WaitOptions::NOHANG) {
+        Err(Errno::CHILD) => {}
+        Ok(None) => {
+            kill_process(pid, Signal::KILL).expect("kill leaked inspection child");
+            wait(WaitOptions::empty()).expect("reap leaked inspection child");
+            panic!("collector left inspection child {pid} running");
+        }
+        other => panic!("expected inspection child {pid} to be reaped, got {other:?}"),
+    }
     assert_eq!(result.outcome, Outcome::CompleteDeclarations);
     assert!(result.inventory.is_some());
     assert!(budget < MAX_COLLECTION_BYTES);
-    assert!(before.elapsed() < Duration::from_secs(3));
+    assert!(elapsed < Duration::from_secs(3));
 }
 
 /// A completed cooperative peer may still be finishing process teardown after
@@ -308,7 +342,12 @@ fn inspection_rejects_non_tool_participant_kinds() {
 /// writes.
 #[test]
 fn inspection_backpressured_configure_has_finite_deadline() {
-    let mut extension = extension(output_script(&[hello(true)]));
+    // Completion is already available, so a skipped or short Configure write
+    // cannot pass by timing out waiting for a reply.
+    let mut extension = extension(output_script(&[
+        hello(true),
+        HarnessInputMessage::InspectionComplete(Default::default()),
+    ]));
     extension.config = serde_json::json!({"large": "x".repeat(1024 * 1024)});
     let mut budget = MAX_COLLECTION_BYTES;
     let before = Instant::now();

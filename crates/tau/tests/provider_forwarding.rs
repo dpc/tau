@@ -654,8 +654,24 @@ fn check_upgrade_pressure(endpoints: &[String]) {
     assert_eq!(read_json(&mut scoped)["status"], 404);
     drop(scoped);
     assert_eq!(upgrade(outer, &prefix).err(), Some(404));
-    // The middle Tau already owns one of the 32 persistent slots.
-    let _held: Vec<_> = (0..31).map(|_| probe(outer)).collect();
+    // The middle Tau owns one of the 32 persistent slots. Earlier probes can
+    // still own permits while their relays drain after the clients disconnect.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut held = Vec::with_capacity(31);
+    while held.len() < 31 {
+        match upgrade(outer, "") {
+            Ok(ws) => held.push(ws),
+            Err(429) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "held only {} of 31 upgrades",
+                    held.len()
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(status) => panic!("unexpected probe upgrade status {status}"),
+        }
+    }
     assert_eq!(upgrade(outer, "").err(), Some(429));
     assert_eq!(usage(outer)["in_flight"], 1);
     let error = request(&endpoints[1], probe_body());
