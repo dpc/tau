@@ -135,7 +135,7 @@ fn finalized_empty_input_survives_late_identity_and_rejects_contradictions() {
     }
     accept(
         &mut state,
-        json!({"type":"response.output_item.done","item":{"type":"custom_tool_call","id":"item","status":"completed"}}),
+        json!({"type":"response.output_item.done","item":{"type":"custom_tool_call","status":"completed"}}),
     );
     let call = finish(state);
     assert_eq!(call.name.as_str(), "run");

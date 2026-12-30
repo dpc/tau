@@ -1326,19 +1326,20 @@ impl WsConn {
                         }
                         on_update(state);
                     };
-                    let application = apply_ws_json_event_observed_with_limit(
+                    let application = ReasoningItemRun::apply_event(
+                        reasoning_item_run.as_mut(),
                         &mut state,
                         decoded.value(),
-                        decoded.raw_item(),
-                        MAX_RETAINED_STATE_BYTES,
-                        &mut observed_update,
-                    )
-                    .and_then(|application| {
-                        if let Some(run) = reasoning_item_run.as_mut() {
-                            run.observe(&state, decoded.value())?;
-                        }
-                        Ok(application)
-                    });
+                        |state| {
+                            apply_ws_json_event_observed_with_limit(
+                                state,
+                                decoded.value(),
+                                decoded.raw_item(),
+                                MAX_RETAINED_STATE_BYTES,
+                                &mut observed_update,
+                            )
+                        },
+                    );
                     let limit_outcome = match &application {
                         Err(LlmError::ResponseResourceLimit) => {
                             Some(Outcome::ResponseResourceLimit)
@@ -1914,11 +1915,12 @@ pub(super) fn parse_frames(
                 continue;
             }
         }
-        let terminal =
-            apply_ws_json_event(&mut state, decoded.value(), decoded.raw_item(), on_update)?;
-        if let Some(run) = reasoning_item_run.as_mut() {
-            run.observe(&state, decoded.value())?;
-        }
+        let terminal = ReasoningItemRun::apply_event(
+            reasoning_item_run.as_mut(),
+            &mut state,
+            decoded.value(),
+            |state| apply_ws_json_event(state, decoded.value(), decoded.raw_item(), on_update),
+        )?;
         if terminal {
             if index + 1 != stream.len() {
                 return Err(super::replay_unconsumed_frames_error(

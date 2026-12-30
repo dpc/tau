@@ -123,7 +123,12 @@ impl<'a> ToolUpdate<'a> {
             string(item, "name")?,
         )?
         .filter(|v| !v.is_empty());
-        let envelope = responses_tool_call_envelope(item);
+        let mut envelope = responses_tool_call_envelope(item);
+        if envelope.item_id.is_none() {
+            // Only an output item can supply a replay ID, not a stream
+            // fragment's correlation ID.
+            envelope.item_id = old.and_then(|c| c.responses_envelope.item_id.clone());
+        }
         if !old.is_some_and(|c| c.responses_envelope == envelope) {
             self.envelope = Some(envelope);
         }

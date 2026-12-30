@@ -115,15 +115,84 @@ fn reasoning_item_run_stops_before_late_terminal_without_retry() {
 }
 
 #[test]
+fn unusable_function_completions_do_not_reset_the_reasoning_run() {
+    for arguments in [None, Some("{")] {
+        let mut tool = json!({"type":"function_call","name":"status","call_id":"c1"});
+        if let Some(arguments) = arguments {
+            tool["arguments"] = arguments.into();
+        }
+        let mut frames = Vec::new();
+        append_reasoning(&mut frames, 0, MAX_REASONING_ITEM_RUN);
+        frames.push(completion(MAX_REASONING_ITEM_RUN, &tool));
+        // An accepted duplicate still carries the original unusable input.
+        frames.push(completion(
+            MAX_REASONING_ITEM_RUN,
+            &json!({"type":"function_call"}),
+        ));
+        append_reasoning(&mut frames, MAX_REASONING_ITEM_RUN + 1, 1);
+        frames.push(TERMINAL.to_owned());
+        let (mut conn, inbound, _outbound) = test_ws_conn_with_inbound_capacity(frames.len());
+        queue_frames(&inbound, &frames);
+        let result = conn.run_turn(
+            &test_responses_config(),
+            "ap-unusable-function",
+            &PromptFixture::new().payload(),
+            None,
+            &mut NeverAbort,
+            &mut |_| {},
+            &mut |_| {},
+        );
+        assert!(matches!(result, Err(LlmError::ReasoningItemRunLimit)));
+        assert_eq!(conn.inbound_rx.len(), 1, "late terminal remains unread");
+        assert!(matches!(
+            parse_frames(&frames, ResponseMode::Ordinary, &mut |_| {}),
+            Err(LlmError::ReasoningItemRunLimit)
+        ));
+    }
+}
+
+#[test]
+fn assistant_completion_can_replace_an_unusable_function_and_reset_the_run() {
+    let mut frames = vec![completion(
+        0,
+        &json!({"type":"function_call","name":"status","call_id":"c1","arguments":"{"}),
+    )];
+    append_reasoning(&mut frames, 1, MAX_REASONING_ITEM_RUN);
+    frames.push(completion(
+        0,
+        &json!({
+            "type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]
+        }),
+    ));
+    append_reasoning(&mut frames, MAX_REASONING_ITEM_RUN + 1, 1);
+    frames.push(TERMINAL.to_owned());
+    let state = parse_frames(&frames, ResponseMode::Ordinary, &mut |_| {})
+        .expect("replacement assistant completion resets the run");
+    assert_eq!(state.aggregate_assistant_text(), "answer");
+    assert_eq!(state.response_id.as_deref(), Some("finished"));
+}
+
+#[test]
 fn exact_reasoning_item_runs_allow_completed_assistant_and_tool_progress() {
     let mut frames = Vec::new();
     let mut start = 0;
     for progress in [
         json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}),
-        json!({"type":"function_call","name":"status","call_id":"c1","arguments":"{}"}),
+        json!({"type":"function_call","name":"status","call_id":"c1"}),
     ] {
         append_reasoning(&mut frames, start, MAX_REASONING_ITEM_RUN);
-        frames.push(completion(start + MAX_REASONING_ITEM_RUN, &progress));
+        let index = start + MAX_REASONING_ITEM_RUN;
+        if progress["type"] == "function_call" {
+            frames.push(
+                json!({
+                    "type":"response.function_call_arguments.delta",
+                    "output_index":index,
+                    "delta":"{}",
+                })
+                .to_string(),
+            );
+        }
+        frames.push(completion(index, &progress));
         start += MAX_REASONING_ITEM_RUN + 1;
     }
     append_reasoning(&mut frames, start, MAX_REASONING_ITEM_RUN);
