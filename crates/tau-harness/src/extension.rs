@@ -189,6 +189,12 @@ pub(crate) struct InProcessThreadJoin {
     result: Receiver<InProcessJoinOutcome>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Deadlines actually exhausted by runners on this shutdown thread.
+    pub(crate) static JOIN_TIMEOUTS: std::cell::RefCell<Vec<Instant>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl InProcessThreadJoin {
     /// Waits through `deadline` for a reaper to prove that the runner joined.
     ///
@@ -201,7 +207,11 @@ impl InProcessThreadJoin {
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
             Ok(outcome) => outcome,
-            Err(mpsc::RecvTimeoutError::Timeout) => InProcessJoinOutcome::TimedOut,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                #[cfg(test)]
+                JOIN_TIMEOUTS.with_borrow_mut(|timeouts| timeouts.push(deadline));
+                InProcessJoinOutcome::TimedOut
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => InProcessJoinOutcome::ReaperLost,
         }
     }
@@ -334,6 +344,26 @@ fn configured_command(config: &ExtensionConfig) -> Command {
     command
 }
 
+/// Resolve the working directory before constructing the isolation mounts.
+fn isolated_cwd(config: &ExtensionConfig) -> Result<PathBuf, HarnessError> {
+    config
+        .cwd
+        .clone()
+        .map_or_else(std::env::current_dir, Ok)
+        .and_then(|path| path.canonicalize())
+        .map_err(|source| spawn_error(config, source))
+}
+
+/// Keep cwd resolution and OS spawn errors equally informative and secret-safe.
+fn spawn_error(config: &ExtensionConfig, source: path_std_io::Error) -> HarnessError {
+    HarnessError::ExtensionSpawn(ExtensionSpawnError::new(
+        &config.name,
+        &config.command,
+        config.cwd.as_deref(),
+        source,
+    ))
+}
+
 fn harness_isolated_command(
     config: &ExtensionConfig,
     kind: &ClientKind,
@@ -359,11 +389,7 @@ fn harness_isolated_command(
         let runtime_socket_root = crate::runtime_dir::prepare_harnesses_dir()?;
         let settings_root =
             prepare_provider_settings_mount(state_dir, &config.name, kind, memory_only)?;
-        let cwd = config
-            .cwd
-            .clone()
-            .unwrap_or(std::env::current_dir()?)
-            .canonicalize()?;
+        let cwd = isolated_cwd(config)?;
         let state_root = if memory_only {
             state_dir
                 .exists()
@@ -579,14 +605,9 @@ pub(crate) fn spawn_supervised(
     command.env_remove(tau_config::settings::TAU_EXTENSION_TAU_STATE_ACCESS_ENV);
     configure_shared_data(&mut command);
     command.env("TAU_SESSION_ID", session_id.as_str());
-    let mut child = command.spawn().map_err(|source| {
-        HarnessError::ExtensionSpawn(ExtensionSpawnError::new(
-            &config.name,
-            &config.command,
-            config.cwd.as_deref(),
-            source,
-        ))
-    })?;
+    let mut child = command
+        .spawn()
+        .map_err(|source| spawn_error(config, source))?;
     let child_pid = child.id();
     let stdin = child
         .stdin
@@ -712,7 +733,7 @@ fn spawn_extension_stderr_logger(
     mirror: Option<ExtensionStderrLogger>,
 ) {
     thread::spawn(move || {
-        run_extension_stderr_logger(&name, stderr, &log_path, mirror);
+        run_extension_stderr_logger(&name, stderr, &log_path, mirror, &mut path_std_io::stderr());
     });
 }
 
@@ -723,6 +744,7 @@ fn run_extension_stderr_logger(
     stderr: impl path_std_io::Read,
     log_path: &Path,
     mirror: Option<ExtensionStderrLogger>,
+    diagnostics: &mut impl path_std_io::Write,
 ) {
     use std::io::{BufReader, Write};
 
@@ -730,7 +752,8 @@ fn run_extension_stderr_logger(
     if let Some(parent) = log_path.parent()
         && let Err(e) = std::fs::create_dir_all(parent)
     {
-        eprintln!(
+        let _ = writeln!(
+            diagnostics,
             "tau: failed to create extension log dir {}: {e}",
             parent.display()
         );
@@ -745,7 +768,8 @@ fn run_extension_stderr_logger(
     {
         Ok(f) => f,
         Err(e) => {
-            eprintln!(
+            let _ = writeln!(
+                diagnostics,
                 "tau: failed to open extension log {}: {e}",
                 log_path.display()
             );

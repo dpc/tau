@@ -9116,10 +9116,21 @@ fn shutdown_detaches_stuck_in_process_runner_after_shared_grace() {
         watchdog: Some(watchdog),
     };
 
+    let (release, blocked) = mpsc::channel::<()>();
+    queue_late_tool(&mut h, move |_, _| {
+        let _ = blocked.recv_timeout(Duration::from_secs(4));
+        Ok(())
+    });
+
     let started = Instant::now();
     h.shutdown().expect("shutdown");
+    drop(release);
     assert!(started.elapsed() < Duration::from_secs(3));
     assert!(STUCK_PROVIDER_OBSERVED_TRANSPORT_CLOSE.load(Ordering::SeqCst));
+    let deadlines = crate::extension::JOIN_TIMEOUTS.take();
+    assert_eq!(deadlines.len(), 2, "both runners must time out");
+    assert!(deadlines[0] >= started + SUPERVISED_CLEANUP_GRACE);
+    assert_eq!(deadlines[0], deadlines[1], "shutdown renewed the grace");
 }
 
 /// Ensures startup failures after the initial UI is accepted are delivered

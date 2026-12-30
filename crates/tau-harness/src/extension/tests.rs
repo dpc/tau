@@ -247,7 +247,28 @@ fn assert_raw_log_setup_failure_keeps_draining(log_path: &Path) {
         31,
     ));
 
-    run_extension_stderr_logger("setup-failure", reader, log_path, Some(failed_logger));
+    #[derive(Default)]
+    struct BrokenDiagnostic {
+        attempted: bool,
+    }
+    impl io::Write for BrokenDiagnostic {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            self.attempted = true;
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut diagnostics = BrokenDiagnostic::default();
+    run_extension_stderr_logger(
+        "setup-failure",
+        reader,
+        log_path,
+        Some(failed_logger),
+        &mut diagnostics,
+    );
+    assert!(diagnostics.attempted);
 
     assert_eq!(*consumed.lock().expect("consumed bytes"), expected);
     assert!(
@@ -305,6 +326,26 @@ fn raw_log_open_failure_keeps_draining_without_mirroring() {
     assert_raw_log_setup_failure_keeps_draining(&log_path);
 }
 
+/// The worker owns the only sender. Disconnect proves it dropped the writer
+/// after draining its queue; any earlier write leaves a message behind.
+fn monitored_mirror() -> (ExtensionStderrMirror, mpsc::Receiver<()>) {
+    struct Monitor(mpsc::Sender<()>);
+    impl io::Write for Monitor {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let _ = self.0.send(());
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    (
+        ExtensionStderrMirror::with_writer_and_capacity(Monitor(tx), 8),
+        rx,
+    )
+}
+
 /// A private-file failure permanently suppresses only that child's mirror while
 /// the drain loop continues attempting every later raw chunk.
 #[test]
@@ -340,22 +381,7 @@ fn raw_sink_failure_disables_only_logger_mirror_and_keeps_draining() {
             Ok(())
         }
     }
-    #[derive(Clone)]
-    struct MirrorOutput(Arc<Mutex<Vec<u8>>>);
-    impl io::Write for MirrorOutput {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0
-                .lock()
-                .expect("mirror output")
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let output = Arc::new(Mutex::new(Vec::new()));
-    let mirror = ExtensionStderrMirror::with_writer_and_capacity(MirrorOutput(output.clone()), 8);
+    let (mirror, writes) = monitored_mirror();
     let logger = mirror.logger(ExtensionStderrIdentity::new(
         crate::test_extension_name("raw-failure"),
         0,
@@ -369,7 +395,10 @@ fn raw_sink_failure_disables_only_logger_mirror_and_keeps_draining() {
     drop(mirror);
     assert_eq!(raw.writes, vec![b"first\n".to_vec(), b"second\n".to_vec()]);
     assert_eq!(raw.flushes, 2, "every raw write attempt retains its flush");
-    assert!(output.lock().expect("mirror output").is_empty());
+    assert_eq!(
+        writes.recv_timeout(Duration::from_secs(1)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
 }
 
 /// A private-file flush failure disables only that logger's mirror while later
@@ -409,19 +438,7 @@ fn raw_flush_failure_disables_only_logger_mirror_and_keeps_draining() {
             }
         }
     }
-    let mirror_output = Arc::new(Mutex::new(Vec::new()));
-    #[derive(Clone)]
-    struct Output(Arc<Mutex<Vec<u8>>>);
-    impl io::Write for Output {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().expect("output lock").extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mirror = ExtensionStderrMirror::with_writer_and_capacity(Output(mirror_output.clone()), 8);
+    let (mirror, writes) = monitored_mirror();
     let logger = mirror.logger(ExtensionStderrIdentity::new(
         crate::test_extension_name("raw-flush-failure"),
         0,
@@ -433,7 +450,10 @@ fn raw_flush_failure_disables_only_logger_mirror_and_keeps_draining() {
     drop(mirror);
     assert_eq!(raw.bytes, b"first\nsecond\n");
     assert_eq!(raw.flushes, 2);
-    assert!(mirror_output.lock().expect("output lock").is_empty());
+    assert_eq!(
+        writes.recv_timeout(Duration::from_secs(1)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
 }
 
 /// A read error is not child EOF and must discard the pending mirror suffix so
@@ -453,22 +473,7 @@ fn stderr_read_error_does_not_emit_eof_boundary() {
             Ok(7)
         }
     }
-    #[derive(Clone)]
-    struct MirrorOutput(Arc<Mutex<Vec<u8>>>);
-    impl io::Write for MirrorOutput {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0
-                .lock()
-                .expect("mirror output")
-                .extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let output = Arc::new(Mutex::new(Vec::new()));
-    let mirror = ExtensionStderrMirror::with_writer_and_capacity(MirrorOutput(output.clone()), 8);
+    let (mirror, writes) = monitored_mirror();
     let logger = mirror.logger(ExtensionStderrIdentity::new(
         crate::test_extension_name("read-error"),
         0,
@@ -479,7 +484,10 @@ fn stderr_read_error_does_not_emit_eof_boundary() {
     drain_extension_stderr(&mut reader, &mut raw, Some(logger));
     drop(mirror);
     assert_eq!(raw, b"partial");
-    assert!(output.lock().expect("mirror output").is_empty());
+    assert_eq!(
+        writes.recv_timeout(Duration::from_secs(1)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
 }
 
 /// A worker blocked in its inherited-stderr sink cannot backpressure the raw
@@ -495,8 +503,8 @@ fn blocked_mirror_sink_does_not_block_raw_stderr_drain() {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             if !self.blocked {
                 self.blocked = true;
-                self.entered.send(()).expect("announce blocked mirror sink");
-                self.release.recv().expect("release mirror sink");
+                let _ = self.entered.send(());
+                let _ = self.release.recv();
             }
             Ok(bytes.len())
         }
@@ -521,11 +529,16 @@ fn blocked_mirror_sink_does_not_block_raw_stderr_drain() {
         .recv_timeout(Duration::from_secs(1))
         .expect("mirror worker reached blocked sink");
     let input = b"raw-a\nraw-b\nraw-c\n";
-    let mut reader = io::Cursor::new(input);
-    let mut raw = Vec::new();
-    drain_extension_stderr(&mut reader, &mut raw, Some(mirror.logger(identity)));
-    assert_eq!(raw, input, "raw drain stalled or lost bytes at saturation");
-    release_tx.send(()).expect("release mirror worker");
+    let (done, drained) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = io::Cursor::new(input);
+        let mut raw = Vec::new();
+        drain_extension_stderr(&mut reader, &mut raw, Some(mirror.logger(identity)));
+        let _ = done.send(raw);
+    });
+    let result = drained.recv_timeout(Duration::from_secs(1));
+    drop(release_tx);
+    assert_eq!(result.expect("drain stalled at saturation"), input);
 }
 
 /// A process-stderr flush failure disables the one shared mirror while two
@@ -587,9 +600,8 @@ fn mirror_flush_failure_is_global_but_raw_loggers_continue() {
     assert_eq!(second_raw, second_bytes);
 }
 
-/// Bounded joins must detach threads that remain alive in post-run teardown,
-/// and multiple detached handles must consume one shared deadline rather than
-/// serializing the grace period.
+/// Bounded joins must detach threads that remain alive in post-run teardown
+/// even after their runner functions have returned.
 #[test]
 fn in_process_join_detaches_threads_blocked_in_teardown_at_shared_deadline() {
     fn blocked_thread(
@@ -1008,6 +1020,32 @@ fn builtin_spawn_failure_is_contextual_and_secret_safe() {
         .expect("extension context must retain the underlying OS error");
     assert_eq!(os_error.kind(), io::ErrorKind::NotFound);
     assert!(diagnostic.ends_with(&os_error.to_string()));
+}
+
+/// Harness isolation resolves cwd before invoking the launcher, unlike the
+/// non-isolated command used by spawn_supervised in unit tests.
+#[test]
+fn isolated_missing_cwd_retains_spawn_context() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut config = test_extension_config(Some(temp.path().join("missing\ncwd")));
+    config.command = std::env::current_exe()
+        .expect("current test executable")
+        .display()
+        .to_string();
+    config.args = vec!["argument-secret".to_owned()];
+    let error = isolated_cwd(&config).expect_err("missing cwd");
+    let diagnostic = error.to_string();
+    assert!(diagnostic.contains("test-extension"));
+    assert!(diagnostic.contains("`command` executable"));
+    assert!(diagnostic.contains("configured cwd"));
+    assert!(diagnostic.contains("missing\\ncwd"));
+    assert!(!diagnostic.contains("argument-secret"));
+    let source = error
+        .source()
+        .and_then(|context| context.source())
+        .and_then(|source| source.downcast_ref::<io::Error>())
+        .expect("OS error");
+    assert_eq!(source.kind(), io::ErrorKind::NotFound);
 }
 
 /// Ensures a custom instance's invalid configured cwd is included while every
