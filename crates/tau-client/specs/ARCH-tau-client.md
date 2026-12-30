@@ -212,7 +212,8 @@ Effectful stream producers can reserve one of 64 payload-free detached-capacity
 tokens before starting work. Runtime admission and callback arming are atomic
 under the queue lock. When capacity is released or the writer closes, the client
 takes armed callbacks under that lock and invokes them outside it. Payload-free
-wakes are coalesced retry hints, not reservations.
+wakes are coalesced retry hints, not reservations. The queue shares waker
+references without cloning or destroying caller wakers under the queue lock.
 Oversized individual frames fail permanently without arming; dropping a token
 releases its registration. Callbacks must not block or retain output payloads.
 The checked `send_after_detached` call provides an acknowledged runtime ordering
@@ -233,10 +234,14 @@ accepted detached frame; synchronous pre-Ready `ConfigError` likewise drains
 earlier accepted FIFO entries before its acknowledged write. `Ready` is
 runner-owned, linearized with pre-Ready `ConfigError`, and rejected by raw
 synchronous or detached handle APIs rather than being admitted as ordinary
-output. Active writer turns drain only a captured batch before checking the
-command transport again, so continuous detached refill cannot starve synchronous
-output. Shutdown closes admission, activates any pre-Ready FIFO, and drains every
-accepted entry before terminating the writer.
+output. Synchronous startup decisions serialize through command enqueue, but
+detached ConfigError admission does not wait for command capacity or a flush.
+If detached rejection wins while Ready is waiting for command capacity, the
+writer skips the uncommitted Ready command. Active writer turns drain only a
+captured batch before checking the command transport again, so continuous
+detached refill cannot starve synchronous output. Shutdown closes admission,
+activates any pre-Ready FIFO, and drains every accepted entry before terminating
+the writer.
 
 `ProtocolIoMeter` is a protocol-mechanical frame counter shared by UI and
 extension transports. It groups already-decoded/encoded frames by delivered or

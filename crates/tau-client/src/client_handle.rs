@@ -17,7 +17,9 @@ pub struct ClientHandle {
     tool_name_scope: Arc<OnceLock<crate::ToolNameScope>>,
     /// Public/background output remains gated until the runner writes `Ready`.
     startup_complete: Arc<AtomicBool>,
-    /// Linearizes every pre-Ready ConfigError against the terminal Ready frame.
+    /// Serializes synchronous startup decisions through command enqueue.
+    startup_sync: Arc<Mutex<()>>,
+    /// Commits startup decisions without blocking detached admission on I/O.
     startup_gate: Arc<Mutex<StartupGate>>,
     /// Initial Configure admission state and its accepted declarations.
     configure_outputs: Arc<Mutex<ConfigureOutputs>>,
@@ -97,6 +99,7 @@ impl ClientHandle {
             sender: Arc::new(Mutex::new(Some(sender))),
             tool_name_scope: Arc::new(OnceLock::new()),
             startup_complete: Arc::new(AtomicBool::new(false)),
+            startup_sync: Arc::new(Mutex::new(())),
             startup_gate: Arc::new(Mutex::new(StartupGate::PreReady)),
             configure_outputs: Arc::new(Mutex::new(ConfigureOutputs::default())),
         }
@@ -479,16 +482,25 @@ impl ClientHandle {
         let output = PeerOutput::prepare(message)?;
         // Validate before activation releases any held frames.
         let observation = begin_synchronous_admission(&output)?;
-        let mut gate = self.startup_gate.lock().expect("lock startup gate");
-        if gate.is_pre_ready() {
+        let sync = self.startup_sync.lock().expect("serialize startup enqueue");
+        let pre_ready = self
+            .startup_gate
+            .lock()
+            .expect("lock startup gate")
+            .is_pre_ready();
+        let ack = if pre_ready {
             self.activate_detached()?;
             let ack = self.enqueue_checked_after_detached(output, observation)?;
-            gate.reject_for_config_error();
-            drop(gate);
-            return Self::wait_for_ack(ack);
-        }
-        drop(gate);
-        let ack = self.enqueue_checked_after_detached(output, observation)?;
+            self.startup_gate
+                .lock()
+                .expect("lock startup gate")
+                .reject_for_config_error();
+            drop(sync);
+            ack
+        } else {
+            drop(sync);
+            self.enqueue_checked_after_detached(output, observation)?
+        };
         Self::wait_for_ack(ack)
     }
 
@@ -651,23 +663,15 @@ impl ClientHandle {
             ));
         }
         if matches!(&message, tau_proto::HarnessInputMessage::ConfigError(_)) {
+            let (sender, frame, observation) = self.prepare_detached_admission(message)?;
             let mut gate = self.startup_gate.lock().expect("lock startup gate");
             if gate.is_pre_ready() {
-                let result = self.admit_detached(message);
-                if result.is_ok() {
-                    let rejected = gate.reject_for_config_error();
-                    // ast-grep-ignore: debug-assert-expression-must-not-mutate
-                    debug_assert!(rejected);
-                    if let Err(error) = self.activate_detached() {
-                        drop(gate);
-                        return Err(error);
-                    }
-                }
-                drop(gate);
-                return result;
+                sender.admit_detached(frame, observation)?;
+                gate.reject_for_config_error();
+                return sender.activate_detached();
             }
             drop(gate);
-            return self.admit_detached(message);
+            return sender.admit_detached(frame, observation);
         }
         self.admit_detached(message)
     }
@@ -944,6 +948,7 @@ impl ClientHandle {
 
     /// Return whether startup has emitted a configuration rejection.
     pub(crate) fn startup_rejected(&self) -> bool {
+        let _sync = self.startup_sync.lock().expect("serialize startup enqueue");
         self.startup_gate
             .lock()
             .expect("lock startup gate")
@@ -980,19 +985,34 @@ impl ClientHandle {
         Ok(())
     }
 
-    /// Commit the startup decision under the gate, without waiting for I/O.
+    /// Commit Ready only after enqueue, without holding the detached gate while
+    /// waiting for command-lane capacity.
     fn enqueue_ready(
         &self,
         message: Option<String>,
     ) -> ClientResult<mpsc::Receiver<ClientResult<()>>> {
-        let mut gate = self.startup_gate.lock().expect("lock startup gate");
-        gate.check_ready_authority()?;
-        let ack =
-            self.enqueue_immediate(tau_proto::HarnessInputMessage::Ready(tau_proto::Ready {
+        let _sync = self.startup_sync.lock().expect("serialize startup enqueue");
+        self.startup_gate
+            .lock()
+            .expect("lock startup gate")
+            .check_ready_authority()?;
+        let output =
+            PeerOutput::prepare(tau_proto::HarnessInputMessage::Ready(tau_proto::Ready {
                 message,
             }))?;
+        let observation = begin_synchronous_admission(&output)?;
+        let (ack, result) = mpsc::channel();
+        let (commit, decision) = mpsc::channel();
+        self.enqueue_blocking_observed(
+            WriterCommand::SendReady(output, ack, decision),
+            observation,
+        )?;
+        let mut gate = self.startup_gate.lock().expect("lock startup gate");
+        // Detached ConfigError may have won while the command lane was full.
+        gate.check_ready_authority()?;
+        commit.send(()).map_err(|_| ClientError::WriterClosed)?;
         gate.mark_ready_enqueued();
-        Ok(ack)
+        Ok(result)
     }
 
     /// Replays accepted configuration-derived output after static declarations.

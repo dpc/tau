@@ -22,6 +22,8 @@ pub(crate) fn writer_channel() -> (WriterSender, WriterReceiver) {
             commands: sender,
             tickets: Default::default(),
             detached: Arc::clone(&detached),
+            #[cfg(test)]
+            ordered_enqueue_probe: Default::default(),
         },
         WriterReceiver {
             sockets,
@@ -42,6 +44,10 @@ pub(crate) struct WriterSender {
     commands: Arc<mpsc::SyncSender<WriterCommand>>,
     /// Shared detached-output FIFO.
     detached: Arc<DetachedOutput>,
+    /// One-shot test signal just before an ordered command enters the
+    /// transport.
+    #[cfg(test)]
+    ordered_enqueue_probe: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
 }
 
 impl WriterSender {
@@ -73,6 +79,18 @@ impl WriterSender {
         command: WriterCommand,
         observation: Option<AdmissionObservation>,
     ) -> ClientResult<()> {
+        #[cfg(test)]
+        if matches!(
+            command,
+            WriterCommand::SendReady(..) | WriterCommand::SendAfterDetached(..)
+        ) && let Some(probe) = self
+            .ordered_enqueue_probe
+            .lock()
+            .expect("lock probe")
+            .take()
+        {
+            let _ = probe.send(());
+        }
         match self.commands.send(command) {
             Ok(()) => {
                 if let Some(observation) = observation {
@@ -140,6 +158,14 @@ impl WriterSender {
     pub(crate) fn close_detached(&self) {
         self.detached.close();
     }
+
+    /// Signal just before the next Ready or ordered send attempts enqueue.
+    #[cfg(test)]
+    pub(crate) fn watch_ordered_enqueue(&self) -> mpsc::Receiver<()> {
+        let (probe, started) = mpsc::channel();
+        *self.ordered_enqueue_probe.lock().expect("lock probe") = Some(probe);
+        started
+    }
 }
 
 /// Receiving half of the writer transport and its shared detached FIFO.
@@ -163,6 +189,12 @@ impl Drop for WriterReceiver {
 pub(crate) enum WriterCommand {
     /// Write and flush a protocol frame, then acknowledge the result.
     Send(PeerOutput, mpsc::Sender<ClientResult<()>>),
+    /// Write Ready only if the startup gate commits after command admission.
+    SendReady(
+        PeerOutput,
+        mpsc::Sender<ClientResult<()>>,
+        mpsc::Receiver<()>,
+    ),
     /// Wake the writer to drain accepted detached frames.
     DetachedReady,
     /// Drain accepted detached frames before this acknowledged write.
@@ -197,15 +229,27 @@ where
         let result = match command {
             WriterCommand::Send(mut output, ack) => {
                 let result = write_output(&mut writer, &mut output);
-                // Runtime commands can already be queued behind Ready. Activate
-                // here, before acknowledging it, without waiting for the drain.
-                let ready = matches!(output.message(), tau_proto::HarnessInputMessage::Ready(_));
-                let ack_result = match &result {
-                    Ok(()) if ready => receiver.detached.activate(),
-                    Ok(()) => Ok(()),
-                    Err(error) => Err(clone_error(error)),
+                let _ = ack.send(result.as_ref().copied().map_err(clone_error));
+                result.and_then(|()| drain_detached_batch(&mut writer, &receiver.detached))
+            }
+            WriterCommand::SendReady(mut output, ack, commit) => {
+                // The caller does not wait for writer progress after enqueue
+                // and before resolving this handoff.
+                let result = if commit.recv().is_ok() {
+                    let result = write_output(&mut writer, &mut output);
+                    // Runtime commands can already be queued behind Ready.
+                    // Activate before acknowledging, without waiting to drain.
+                    let ack_result = match &result {
+                        Ok(()) => receiver.detached.activate(),
+                        Err(error) => Err(clone_error(error)),
+                    };
+                    let _ = ack.send(ack_result);
+                    result
+                } else {
+                    // A detached wake may have coalesced with the cancelled
+                    // Ready.
+                    Ok(())
                 };
-                let _ = ack.send(ack_result);
                 // Shutdown can close admission during Ready flush. Activation
                 // then fails for the runner, but the closed FIFO still drains.
                 result.and_then(|()| drain_detached_batch(&mut writer, &receiver.detached))

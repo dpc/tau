@@ -16,6 +16,55 @@ impl Wake for WakeCount {
     }
 }
 
+/// The last waker owner releases a sibling registration on the same FIFO.
+struct DropSibling {
+    /// Token that reenters the FIFO when dropped.
+    _sibling: DetachedCapacityToken,
+}
+
+impl Wake for DropSibling {
+    fn wake(self: Arc<Self>) {
+        panic!("unarmed registration must not wake");
+    }
+}
+
+#[test]
+fn replacing_or_removing_waker_can_release_a_sibling_token() {
+    for replace in [true, false] {
+        let (done, completed) = std::sync::mpsc::channel();
+        let producer = std::thread::spawn(move || {
+            let queue = Arc::new(DetachedOutput::new());
+            let mut tokens: Vec<_> = (0..MAX_CAPACITY_WAITERS)
+                .map(|_| queue.reserve_capacity().expect("reserve"))
+                .collect();
+            let token = tokens.pop().expect("parent token");
+            token.set_waker(Waker::from(Arc::new(DropSibling {
+                _sibling: tokens.pop().expect("sibling token"),
+            })));
+            if replace {
+                token.set_waker(Waker::from(Arc::new(WakeCount::default())));
+                tokens.push(token);
+            } else {
+                drop(token);
+            }
+            // All slots except the ones we removed remain reserved.
+            tokens.push(queue.reserve_capacity().expect("sibling slot released"));
+            if !replace {
+                tokens.push(queue.reserve_capacity().expect("parent slot released"));
+            }
+            assert!(matches!(
+                queue.reserve_capacity(),
+                Err(ClientError::Overloaded)
+            ));
+            done.send(()).expect("signal registration completed");
+        });
+        completed
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("waker destruction must not deadlock FIFO registration");
+        producer.join().expect("join producer");
+    }
+}
+
 fn frame(text: &str) -> QueuedFrame {
     QueuedFrame::admit(
         PeerOutput::prepare(tau_proto::HarnessInputMessage::Disconnect(

@@ -198,6 +198,7 @@ impl TauExtension for Failure {
                     handle
                         .send(subscription("x".repeat(8 * 1024 * 1024)))
                         .expect("buffer before flush");
+                    handle.send(subscription("stale-tail.".into()))?;
                     Ok(())
                 }
             }

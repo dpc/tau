@@ -30,28 +30,37 @@ pub struct DetachedCapacityToken {
 impl DetachedCapacityToken {
     /// Install a nonblocking wake callback before attempting armed admission.
     pub fn set_waker(&self, waker: Waker) {
-        let mut state = self.queue.state.lock().expect("lock detached output");
-        state.waiters[self.slot]
-            .as_mut()
-            .expect("registered capacity token")
-            .waker = Some(waker);
+        let waker = Arc::new(waker);
+        let replaced = {
+            let mut state = self.queue.state.lock().expect("lock detached output");
+            state.waiters[self.slot]
+                .as_mut()
+                .expect("registered capacity token")
+                .waker
+                .replace(waker)
+        };
+        // A user waker's destructor may reenter the FIFO (e.g. drop a token).
+        drop(replaced);
     }
 }
 
 impl Drop for DetachedCapacityToken {
     fn drop(&mut self) {
-        self.queue
+        let removed = self
+            .queue
             .state
             .lock()
             .expect("lock detached output")
-            .waiters[self.slot] = None;
+            .waiters[self.slot]
+            .take();
+        drop(removed);
     }
 }
 
 /// Fixed-size registration state; never retains a source frame.
 struct CapacityWaiter {
-    /// Callback installed by the producer's event loop.
-    waker: Option<Waker>,
+    /// Callback shared without invoking user waker clone code under the lock.
+    waker: Option<Arc<Waker>>,
     /// Whether admission failed for transient aggregate capacity.
     armed: bool,
 }
@@ -155,7 +164,7 @@ struct State {
 
 impl State {
     /// Take each armed wake once; callers invoke callbacks outside this lock.
-    fn take_capacity_wakes(&mut self) -> Vec<Waker> {
+    fn take_capacity_wakes(&mut self) -> Vec<Arc<Waker>> {
         self.waiters
             .iter_mut()
             .flatten()
@@ -326,7 +335,7 @@ impl DetachedOutput {
         let wakes = state.take_capacity_wakes();
         drop(state);
         for wake in wakes {
-            wake.wake();
+            wake.wake_by_ref();
         }
     }
 
@@ -360,7 +369,7 @@ impl DetachedOutput {
         let wakes = state.take_capacity_wakes();
         drop(state);
         for wake in wakes {
-            wake.wake();
+            wake.wake_by_ref();
         }
         Some(frame)
     }
