@@ -3,6 +3,7 @@
 use tau_proto::{
     ExtensionDataErrorKind, ExtensionDataResult, ExtensionDataResultPayload as Payload,
 };
+use tau_provider_codex::oauth::OAuthError;
 
 use super::*;
 use crate::tests::grok::login_profiles;
@@ -88,9 +89,7 @@ fn superseded_cache_refresh_never_dispatches() {
                     .handle_prompt_oauth_refresh_finished(
                         key,
                         owner,
-                        Err(tau_provider_codex::oauth::OAuthError::from_http_response(
-                            502, "{}",
-                        )),
+                        Err(OAuthError::from_http_response(502, "{}")),
                     )
                     .expect("OAuth failure");
             }

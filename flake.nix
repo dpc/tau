@@ -13,6 +13,11 @@
       url = "github:rustshop/flakebox/d004155aea04c8d08689355bef4b7cbe1c4b049e";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # The GitHub toolchain pin lacks the Rust policy checkers from Radicle.
+    flakebox-checkers = {
+      url = "git+https://radicle.dpc.pw/z3fAWfQ8mDt5eVELtCN9iMFKr8cYb.git?rev=cea512f1db3531e8078cddc9e39f28253f4bbd6d";
+      flake = false;
+    };
     linked-specs-skills = {
       url = "git+https://radicle.dpc.pw/z2HR882B4c4mTdAgdt4SozpdeTuMf.git";
       flake = false;
@@ -83,6 +88,20 @@
 
         projectName = "tau";
         cargoCrap = flakebox.packages.${system}.cargo-crap;
+        flakeboxCheckers = pkgs.rustPlatform.buildRustPackage {
+          pname = "flakebox-checkers";
+          nativeCheckInputs = [
+            pkgs.git
+            pkgs.ast-grep
+          ];
+          version = "0.1.0";
+          src = inputs.flakebox-checkers;
+          cargoLock.lockFile = inputs.flakebox-checkers + "/Cargo.lock";
+          cargoBuildFlags = [
+            "--bin=flakebox-enforce-rust-physical-line-limit"
+            "--bin=flakebox-enforce-rust-struct-field-limit"
+          ];
+        };
         installLinkedSpecsSkills = pkgs.callPackage ./nix/pkgs/install-linked-specs-skills.nix { };
         invalidToolCalls = pkgs.callPackage ./nix/pkgs/invalid-tool-calls.nix { };
         projectSkills = pkgs.callPackage ./nix/pkgs/linked-specs-skills.nix {
@@ -793,6 +812,7 @@
           NEXTEST_STATUS_LEVEL = "none";
           packages = [
             cargoCrap
+            flakeboxCheckers
             installLinkedSpecsSkills
             invalidToolCalls
             pkgs.actionlint

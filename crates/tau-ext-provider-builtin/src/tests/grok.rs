@@ -6,6 +6,7 @@ use tau_provider_grok::oauth::TokenResponse;
 
 use super::*;
 use crate::grok::RetryIdentity;
+use crate::openai_tests::cache_refresh_admission_tests::with_runtime;
 use crate::openai_tests::finite_attempt::initial_preparation;
 
 /// Credential-free fixture includes unknown future selectors without guessing.
@@ -270,7 +271,7 @@ fn grok_aliases_share_one_refresh_and_recover_unused_401_grants() {
 
 #[test]
 fn grok_401_overtaking_settled_prompt_forces_one_refresh_before_admission() {
-    crate::openai_tests::cache_refresh_admission_tests::with_runtime(|runtime| {
+    with_runtime(|runtime| {
         let handle = runtime.handle();
         let state = runtime.state_mut();
         let old = credential("settled", now_ms());

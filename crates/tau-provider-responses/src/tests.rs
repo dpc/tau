@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use tau_provider::cache_diagnostic::CacheDiagnostics;
 use tau_provider::debug_capture_writer::ProviderDebugCaptureClass;
 use tokio::runtime as path_tokio_runtime;
 use tungstenite::Message;
@@ -4896,8 +4897,6 @@ fn minimal_prompt() -> tau_proto::AgentPromptCreated {
 /// budget; disabling both policies emits no raw or metadata evidence.
 #[test]
 fn compact_diagnostics_preserve_private_policy_and_redact_provider_content() {
-    use tau_provider::cache_diagnostic::CacheDiagnostics;
-
     let mut prompt = minimal_prompt();
     prompt.operation = tau_proto::PromptOperation::StandaloneCompaction;
     let model = AttemptModel {
@@ -4986,7 +4985,7 @@ fn compact_diagnostics_capture_empty_204_as_invalid_response() {
                 "http://127.0.0.1".into(),
                 "secret-token".into(),
                 true,
-                tau_provider::cache_diagnostic::CacheDiagnostics::Off,
+                CacheDiagnostics::Off,
                 tau_proto::ProviderAttempt::ONE,
             );
             diagnostics.response(204, b"", false);

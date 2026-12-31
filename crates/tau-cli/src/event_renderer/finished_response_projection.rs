@@ -1031,7 +1031,7 @@ pub(super) fn assistant_text_with_citations<'a>(
             .map_or(0, |(original, retained)| original.end - retained);
     let mut valid_citations = Vec::new();
     for (start, end, url, title) in citations {
-        if start >= end || end > original_len {
+        if end <= start || original_len < end {
             invalid_metadata = true;
             continue;
         }

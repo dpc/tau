@@ -2,6 +2,7 @@ use std::path::Path;
 
 use super::*;
 use crate::tools::TextMode;
+use crate::tools::find::render_path;
 use crate::truncate::MAX_OUTPUT_BYTES;
 
 fn search_file(
@@ -422,7 +423,7 @@ fn grep_notice_overflow_preserves_whole_records_and_saved_output() {
 
     let td = tempfile::TempDir::new().expect("tempdir");
     let path = td.path().join("input.txt");
-    let heading = crate::tools::find::render_path(&path);
+    let heading = render_path(&path);
     let target_bytes = 10_200;
     let number_bytes: usize = (1..=100).map(|i| format!("\n{i}:").len()).sum();
     let text_bytes = target_bytes - heading.len() - number_bytes;

@@ -6,7 +6,9 @@
 //! transcript history.
 
 use super::*;
-use crate::agent::{DeliverySchedule, PendingPromptSource, ToolRuntimeReminderId};
+use crate::agent::{
+    DeliverySchedule, PendingPromptSource, ToolPromptProvenance, ToolRuntimeReminderId,
+};
 
 /// Elapsed dispatch thresholds, each also its notice's maximum delivery delay.
 const THRESHOLDS: [Duration; 5] = [
@@ -180,7 +182,7 @@ impl Harness {
         let Some(sync) = sync else {
             return false;
         };
-        let Some(crate::agent::ToolPromptProvenance::Reminder(id)) = &sync.tool_prompt else {
+        let Some(ToolPromptProvenance::Reminder(id)) = &sync.tool_prompt else {
             return false;
         };
         if self

@@ -2451,7 +2451,7 @@ fn filesystem_backend_preserves_peer_record_on_lease_open_error() {
     let backup = state_dir.join("instances-backup");
     std::fs::rename(&instances_dir, &backup).expect("move instances directory aside");
     // A regular file forces ENOTDIR even for a privileged test runner.
-    std::fs::File::create(&instances_dir).expect("replace instances directory with a file");
+    path_std_fs::File::create(&instances_dir).expect("replace instances directory with a file");
     let result = requester.acquire_manual(
         "manual-requester".into(),
         agent_id("agent-requester"),

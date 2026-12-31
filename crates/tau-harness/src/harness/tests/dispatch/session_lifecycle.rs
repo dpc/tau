@@ -3,6 +3,7 @@
 use fs2::FileExt as _;
 
 use super::*;
+use crate::harness::session_runtime::restored_background_tool_call_error_message;
 
 /// Inline completions must keep the whole restore prefix ordered without
 /// recursively publishing one frame per repaired call.
@@ -35,11 +36,7 @@ fn many_restore_notices_precede_one_user_turn() {
         })
         .collect::<Vec<_>>();
     let expected = (0..64)
-        .map(|i| {
-            crate::harness::session_runtime::restored_background_tool_call_error_message(
-                &format!("repair-{i}").into(),
-            )
-        })
+        .map(|i| restored_background_tool_call_error_message(&format!("repair-{i}").into()))
         .chain(std::iter::once("resume work".to_owned()))
         .collect::<Vec<_>>();
     assert_eq!(submitted, expected);

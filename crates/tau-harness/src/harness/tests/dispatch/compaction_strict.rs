@@ -1,5 +1,7 @@
 //! Strict in-process provider compaction regressions.
 
+use std::sync::mpsc::RecvTimeoutError;
+
 use super::*;
 
 /// The real in-process provider/tool route must reject any unbalanced compact
@@ -165,8 +167,8 @@ fn drive_to_post_compaction_terminal(h: &mut Harness) -> Result<Vec<Event>, Stri
                 h.handle_runtime_event(event, &mut served)
                     .map_err(|error| error.to_string())?;
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
                 return Err("strict fixture runtime disconnected".to_owned());
             }
         }

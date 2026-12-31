@@ -6133,7 +6133,7 @@ fn final_literal_progress_observes_cancellation_and_deadlines() {
         let server = spawn_sse_server(events);
         let mut configured = provider();
         configured.base_url = format!("http://{}/v1", server.address());
-        let canceled = std::cell::Cell::new(false);
+        let canceled = Cell::new(false);
         let outcome = run_attempt(
             &prompt(),
             &resolved_provider(&configured),

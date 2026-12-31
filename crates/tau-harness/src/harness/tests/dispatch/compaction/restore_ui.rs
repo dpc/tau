@@ -1,5 +1,6 @@
 //! Cold recovery of accepted UI compaction intents.
 
+use super::super::compaction_reactive_rolling::local_summary_length_response;
 use super::super::interrupted_inference::install_agent_crash_cut;
 use super::*;
 
@@ -482,12 +483,8 @@ fn check_ui_satisfaction(outcome: AutomaticOutcome) {
         request_id = request.request_id.clone();
         let started = if !matches!(outcome, AutomaticOutcome::DirectRestart) {
             let first = read_nth_prompt_created(&h, 1);
-            h.handle_provider_response_finished(
-                super::super::compaction_reactive_rolling::local_summary_length_response(
-                    &first, "draft",
-                ),
-            )
-            .expect("continue");
+            h.handle_provider_response_finished(local_summary_length_response(&first, "draft"))
+                .expect("continue");
             let second = read_nth_prompt_created(&h, 2);
             h.handle_provider_response_finished(context_overflow_response(&second))
                 .expect("retreat");

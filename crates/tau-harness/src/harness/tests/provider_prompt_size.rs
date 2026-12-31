@@ -2,6 +2,7 @@
 
 use tau_config::settings::ProviderCacheMaxIdle;
 
+use super::dispatch::provider_retry;
 use super::*;
 use crate::harness::oversized_delivery::check_provider_delivery;
 
@@ -264,12 +265,8 @@ fn oversized_delivery_recurrence_compares_input_not_size_or_attempt_id() {
         let resumed = parked(&h);
         assert_eq!(resumed.operation, tau_proto::PromptOperation::Inference);
         release_prompt(&mut h, resumed.clone());
-        super::dispatch::provider_retry::fail_transport(
-            &mut h,
-            resumed.agent_id.clone(),
-            &resumed.agent_prompt_id,
-        );
-        super::dispatch::provider_retry::make_retry_due(&mut h, &cid);
+        provider_retry::fail_transport(&mut h, resumed.agent_id.clone(), &resumed.agent_prompt_id);
+        provider_retry::make_retry_due(&mut h, &cid);
         let retry = parked(&h);
         assert_ne!(retry.agent_prompt_id, resumed.agent_prompt_id);
         let records = h

@@ -1,5 +1,7 @@
 //! Deterministic semantic archive and materialization regression tests.
 
+use std::io;
+
 use tau_proto::{AgentHead, ContentPart, ContextItem, ContextRole, Event, MessageItem};
 
 use super::*;
@@ -540,7 +542,7 @@ fn unavailable_ancestor_does_not_disable_current_archive() {
             expanded_bytes: 4096,
         };
         let mut staging_attempts = 0;
-        let staging_error = || std::io::Error::other("fixture staging failure");
+        let staging_error = || io::Error::other("fixture staging failure");
         if fail_staging {
             assert_eq!(
                 store_windows(

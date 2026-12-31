@@ -4,7 +4,9 @@
 use std::time::SystemTime;
 
 use tau_config::provider_usage_hint::ProviderUsageHint;
+use tau_config::settings::Codemode;
 
+use super::super::dispatch::TestAgentStartBuiltin;
 use super::*;
 use crate::harness::{PendingRenderedPreview, PendingRenderedPrompt};
 
@@ -231,8 +233,7 @@ fn delegate_catalog_follows_live_alias_without_pinning() {
         super::super::dispatch::TestAgentStartBuiltin,
     )]);
     enable_test_role_tools(&mut h, &["agent_start"]);
-    h.config.accepted_harness_settings.startup.codemode =
-        tau_config::settings::Codemode::Disabled.into();
+    h.config.accepted_harness_settings.startup.codemode = Codemode::Disabled.into();
     let agent = ensure_test_user_agent(&mut h);
     h.config.available_roles.insert(
         "live-worker".into(),
@@ -250,9 +251,7 @@ fn delegate_catalog_follows_live_alias_without_pinning() {
             provider_model("second/model".into(), 128_000),
         ],
     );
-    let start =
-        crate::InternalToolHandler::tool_specs(&super::super::dispatch::TestAgentStartBuiltin)
-            .remove(0);
+    let start = crate::InternalToolHandler::tool_specs(&TestAgentStartBuiltin).remove(0);
     let check = |h: &Harness, expected| {
         let tools = h.tool_definitions_from_specs(Default::default(), std::slice::from_ref(&start));
         let description = tools[0].description.as_ref().expect("agent_start");

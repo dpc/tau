@@ -1,6 +1,7 @@
 //! Mock the standalone product endpoint, never a live subscription.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 
@@ -207,13 +208,13 @@ fn standalone_search_workers_return_while_dns_remains_blocked() {
     // Leave blocking threads spare so the thread cap cannot mask missing
     // admission control. Only the first two lookups may reach the OS.
     let resolver = SearchDns {
-        slots: Arc::new(tokio::sync::Semaphore::new(2)),
+        slots: Arc::new(Semaphore::new(2)),
         lookup: move |_| {
             let (release, wait) = mpsc::channel::<()>();
             if started.send(release).is_ok() {
                 let _ = wait.recv_timeout(Duration::from_secs(30));
             }
-            Err(std::io::Error::other("lookup failed"))
+            Err(io::Error::other("lookup failed"))
         },
     };
     let network = tau_provider::OutboundNetworkPolicy::from_environment(BTreeMap::new(), None);

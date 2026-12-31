@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tau_proto::{ProviderWebSearchAccess, ToolStarted};
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
+use tokio::sync::Semaphore;
 
 use crate::ResolvedCredentials;
 use crate::image_generation::GenerationCancellation;
@@ -185,8 +186,8 @@ impl Request {
         let url = format!("{base}/codex/alpha/search");
         let mut body = self.envelope;
         body["commands"] = self.command.to_wire();
-        static DNS_SLOTS: LazyLock<Arc<tokio::sync::Semaphore>> =
-            LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(DNS_LIMIT)));
+        static DNS_SLOTS: LazyLock<Arc<Semaphore>> =
+            LazyLock::new(|| Arc::new(Semaphore::new(DNS_LIMIT)));
         let resolver = SearchDns {
             slots: Arc::clone(&DNS_SLOTS),
             lookup: |name: reqwest::dns::Name| {
@@ -217,7 +218,7 @@ const DNS_LIMIT: usize = 4;
 /// alone leaves an unbounded queue behind stalled OS calls.
 struct SearchDns<F> {
     /// Shared across clients, even after their requests have been canceled.
-    slots: Arc<tokio::sync::Semaphore>,
+    slots: Arc<Semaphore>,
     /// Synchronous OS lookup, replaced by a stalled lookup in tests.
     lookup: F,
 }

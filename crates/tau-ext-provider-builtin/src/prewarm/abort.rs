@@ -1,7 +1,11 @@
 //! Cooperative cancellation and callback joining for one prewarm worker.
 
 use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::TryLockError;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use tau_provider_codex::{TurnAbort, TurnAbortWaker};
@@ -22,7 +26,7 @@ struct PrewarmAbortInner {
     wakers: Mutex<PrewarmWakers>,
     /// Notifies the test when guard drop encounters the held registry lock.
     #[cfg(test)]
-    unregister_blocked: std::sync::OnceLock<std::sync::mpsc::Sender<()>>,
+    unregister_blocked: std::sync::OnceLock<mpsc::Sender<()>>,
 }
 
 impl PrewarmAbortInner {
@@ -34,8 +38,8 @@ impl PrewarmAbortInner {
         if let Some(observer) = self.unregister_blocked.get() {
             match self.wakers.try_lock() {
                 Ok(wakers) => return Ok(wakers),
-                Err(std::sync::TryLockError::Poisoned(error)) => return Err(error),
-                Err(std::sync::TryLockError::WouldBlock) => {
+                Err(TryLockError::Poisoned(error)) => return Err(error),
+                Err(TryLockError::WouldBlock) => {
                     let _ = observer.send(());
                 }
             }
@@ -70,8 +74,8 @@ impl PrewarmAbort {
 
     /// Observes contention on this worker's callback unregistration.
     #[cfg(test)]
-    pub(super) fn observe_unregister_contention(&self) -> std::sync::mpsc::Receiver<()> {
-        let (send, receive) = std::sync::mpsc::channel();
+    pub(super) fn observe_unregister_contention(&self) -> mpsc::Receiver<()> {
+        let (send, receive) = mpsc::channel();
         self.inner
             .unregister_blocked
             .set(send)

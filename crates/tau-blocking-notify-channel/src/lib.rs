@@ -44,6 +44,8 @@ mod tests;
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(test)]
+use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -251,7 +253,7 @@ pub struct Receiver {
     single_consumer: PhantomData<Cell<()>>,
     // Signals the first timed wait while the receiver still holds the mutex.
     #[cfg(test)]
-    timed_wait_ready: Cell<Option<std::sync::mpsc::Sender<()>>>,
+    timed_wait_ready: Cell<Option<mpsc::Sender<()>>>,
 }
 
 impl std::fmt::Debug for Receiver {

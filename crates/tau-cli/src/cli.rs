@@ -620,7 +620,7 @@ pub(crate) fn cache_time_range(
     let since = since.map(time::OffsetDateTime::unix_timestamp_nanos);
     let until = until.map(time::OffsetDateTime::unix_timestamp_nanos);
 
-    if since.zip(until).is_some_and(|(since, until)| since > until) {
+    if since.zip(until).is_some_and(|(since, until)| until < since) {
         return Err(crate::CliError::CacheReversedTimeRange);
     }
     let to_micros = |nanos| u64::try_from(nanos).map_err(|_| crate::CliError::CacheInvalid);
@@ -628,7 +628,7 @@ pub(crate) fn cache_time_range(
         .map(|nanos| to_micros((nanos + 999) / 1_000))
         .transpose()?;
     let until = until.map(|nanos| to_micros(nanos / 1_000)).transpose()?;
-    if since.zip(until).is_some_and(|(since, until)| since > until) {
+    if since.zip(until).is_some_and(|(since, until)| until < since) {
         Ok(CacheTimeRange::Empty)
     } else {
         Ok(CacheTimeRange::Inclusive { since, until })

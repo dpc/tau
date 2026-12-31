@@ -1,4 +1,5 @@
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::mpsc;
 use std::{
     io as path_std_io, net as path_std_net, thread as path_std_thread, time as path_std_time,
 };
@@ -262,7 +263,7 @@ fn oversized_response_sample_freezes_only_channels_with_missing_text() {
     let prompt = crate::openai_tests::prompt();
     let start = path_std_time::Instant::now();
     let mut sampler = ResponsesResponseSampler::new_at(start);
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     let mut sink = crate::WorkerReportSink {
         dispatch_to_first_semantic_us: None,
         tx,

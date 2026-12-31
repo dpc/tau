@@ -1,9 +1,13 @@
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 use tau_provider::retry_policy::{RetryClass, RetryDecision};
 
 use super::*;
 use crate::SemanticProgress;
 use crate::attempt_context::AttemptOperation;
+use crate::cache_diagnostic::CacheAttempt;
+use crate::cache_diagnostic::tests::capture;
 
 fn capture_record(
     evidence: &AttemptFailureEvidence,
@@ -232,8 +236,8 @@ fn compact_capture_uses_exact_attempt_dispatch_and_observed_provider_projection(
         }
     }));
     let mut correlation = AttemptCaptureCorrelation::new(LogicalAttempt::new(4));
-    correlation.diagnostic = Some(std::sync::Arc::new(
-        crate::cache_diagnostic::CacheAttempt::new("prompt-failure", &request, 4, true)
+    correlation.diagnostic = Some(Arc::new(
+        CacheAttempt::new("prompt-failure", &request, 4, true)
             .expect("compact diagnostic")
             .standalone_compaction(),
     ));
@@ -243,7 +247,7 @@ fn compact_capture_uses_exact_attempt_dispatch_and_observed_provider_projection(
     let dispatch = correlation.next_dispatch();
     assert_eq!(dispatch.wire_dispatch_index(), 2);
     let diagnostic = dispatch.diagnostic.expect("shared compact diagnostic");
-    let ((), rows) = crate::cache_diagnostic::tests::capture(|| {
+    let ((), rows) = capture(|| {
         diagnostic.dispatch(json!({}), 100);
     });
     let [row] = rows.as_slice() else {

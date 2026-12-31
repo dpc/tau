@@ -2283,6 +2283,23 @@
         "type": "github"
       }
     },
+    "flakebox-checkers": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795061925,
+        "narHash": "sha256-SRQ1BiGIan+7IPCVdbkKPjURbXdgexGt1XK/i4RPYyk=",
+        "ref": "refs/heads/master",
+        "rev": "cea512f1db3531e8078cddc9e39f28253f4bbd6d",
+        "revCount": 633,
+        "type": "git",
+        "url": "https://radicle.dpc.pw/z3fAWfQ8mDt5eVELtCN9iMFKr8cYb.git"
+      },
+      "original": {
+        "rev": "cea512f1db3531e8078cddc9e39f28253f4bbd6d",
+        "type": "git",
+        "url": "https://radicle.dpc.pw/z3fAWfQ8mDt5eVELtCN9iMFKr8cYb.git"
+      }
+    },
     "flakebox_10": {
       "inputs": {
         "android-nixpkgs": "android-nixpkgs_10",
@@ -3112,6 +3129,7 @@
         "advisory-db": "advisory-db",
         "flake-utils": "flake-utils",
         "flakebox": "flakebox",
+        "flakebox-checkers": "flakebox-checkers",
         "linked-specs-skills": "linked-specs-skills",
         "nixpkgs": "nixpkgs",
         "tau-ext-acp": "tau-ext-acp",

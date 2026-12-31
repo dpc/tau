@@ -2,6 +2,8 @@
 //! calls; QUIC stream boundaries + FIN frame the fixed-size Locate request.
 use std::ops::Range;
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iroh::endpoint::{Connection, Incoming, QuicTransportConfig, ReadToEndError, presets};
@@ -72,14 +74,14 @@ pub(super) struct ValidityClock {
     /// When set in a test, this endpoint and its links share a simulated Unix
     /// time.
     #[cfg(test)]
-    simulated: Option<Arc<std::sync::atomic::AtomicU64>>,
+    simulated: Option<Arc<atomic::AtomicU64>>,
 }
 
 impl ValidityClock {
     fn now(&self) -> Result<u64> {
         #[cfg(test)]
         if let Some(now) = &self.simulated {
-            return Ok(now.load(std::sync::atomic::Ordering::Relaxed));
+            return Ok(now.load(atomic::Ordering::Relaxed));
         }
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

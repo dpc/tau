@@ -6818,7 +6818,7 @@ fn relay_preserves_model_rejection_status_evidence() {
             }
             let expected = status.as_ref().map(|value| json!(value.as_u64()));
             for hop in 0..=2 {
-                if hop > 0 {
+                if 0 < hop {
                     event = relay::sanitized_failure(&event);
                     assert_eq!(event.get("status"), expected.as_ref());
                 }

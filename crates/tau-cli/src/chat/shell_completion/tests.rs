@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 use std::path::Path;
+use std::process::Command;
 use std::sync::Condvar;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -507,7 +508,7 @@ fn completed_paths_with_newlines_round_trip_through_shell() {
         ("./first\nsecond", "<./first\nsecond>"),
         ("~/last\n", "</test home/last\n>"),
     ] {
-        let output = std::process::Command::new("/bin/sh")
+        let output = Command::new("/bin/sh")
             .env("HOME", "/test home")
             .args(["-c", &format!("printf '<%s>' {}", quote(value))])
             .output()

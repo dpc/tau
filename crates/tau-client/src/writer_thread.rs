@@ -1,3 +1,4 @@
+use std::io;
 use std::io::Write;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -331,8 +332,8 @@ fn acknowledge(
 
 fn copy_io_report(error: &std::io::Error) -> std::io::Error {
     match error.raw_os_error() {
-        Some(code) => std::io::Error::from_raw_os_error(code),
-        None => std::io::Error::new(error.kind(), error.to_string()),
+        Some(code) => io::Error::from_raw_os_error(code),
+        None => io::Error::new(error.kind(), error.to_string()),
     }
 }
 
