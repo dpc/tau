@@ -92,12 +92,12 @@ assert await tools.agent_watch(agent_id=cid, enable=False) == {}
 assert isinstance(await tools.agent_watch(agent_id="@" + cid, enable=True), dict)
 receipt = await tools.message(recipient_id="@"+cid, message="follow-up")
 assert isinstance(receipt, dict), receipt
-signature(start)
+"contacted"
 "#,
         )],
     );
     let result = snippet_result(&mut h);
-    assert_eq!(result.as_text(), Some(signature));
+    assert_eq!(result.as_text(), Some("contacted"));
     assert!(h.tool_routing.tool_runtime.exec_inner_calls.is_empty());
     let child = only_child(&h, &prompt, false);
     let child_events = h

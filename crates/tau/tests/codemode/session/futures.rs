@@ -138,18 +138,7 @@ fn bindings_recheck_grants_and_no_old_python_helpers() {
             "{out}"
         );
     }
-    s.send("signature(f)");
-    s.exchange(
-        json!({"op":"signature","namespace":"functions","name":"echo"}),
-        json!({"error":"revoked"}),
-    );
-    assert!(
-        s.recv()["result"]["Err"]
-            .as_str()
-            .expect("message")
-            .contains("revoked")
-    );
-    for code in ["wait(1)", "select([1])"] {
+    for code in ["signature", "signature(f)", "wait(1)", "select([1])"] {
         s.send(code);
         assert!(
             s.recv()["result"]["Err"]

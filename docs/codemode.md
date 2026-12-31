@@ -270,7 +270,7 @@ the same VM.
 
 The Python catalog in the `exec` prompt pairs each tool's visible name with its signature. With protocol 29.43 on both sides, Tau derives a signature at registration for ordinary extension functions that lack a usable explicit signature. The derived signature lists keyword arguments from the input schema and uses `object` for the unknown result type. Extension authors can supply an explicit signature to describe the result of `await` (or Scheme `wait`) and any semantic updates. Older extensions need an explicit signature for `exec`. Tag a tool `tool:direct-only` to keep it out of `exec`; omit the explicit signature too if you support older harnesses.
 
-For a bound tool, `signature(lookup)` returns its catalog line, including any alias. The harness checks the current grant against the original prompt when you bind, inspect, or call a tool. The old binding stops working if the grant is revoked or the backing provider changes.
+The harness checks the current grant against the original prompt when you bind or call a tool. An existing binding stops working if the grant is revoked or the backing provider changes.
 
 The Python catalog lists the tools you can call from `exec`: supported extension functions, `apply_patch`, and the built-in `cancel`, `skill`, `message`, `channel_action`, `route`, `session_connect`, `agent_list`, `agent_watch`, `agent_start`, `session_list`, `status`, `request_attention`, `self_info`, `agent_trace_summary`, and `agent_trace_export` tools, subject to your grants.
 
@@ -446,7 +446,7 @@ the child.
 Canceling a queued snippet skips it. Canceling an active snippet interrupts
 its await sites with `KeyboardInterrupt`. Once cancellation takes effect,
 already admitted calls can still run. Local cleanup and inspection with
-`pending_calls()`, `import_tool()` and `signature()` still work, but new tool
+`pending_calls()` and `import_tool()` still work, but new tool
 calls and media requests raise `KeyboardInterrupt`. Run tool-based cleanup,
 including `cancel` or `unlock`, in a later snippet on the same VM.
 

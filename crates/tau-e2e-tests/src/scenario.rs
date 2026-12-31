@@ -918,8 +918,6 @@ impl ScenarioV1 {
 /// Closed Python fixture: exercise local delivery and direct remote first
 /// contact.
 pub const EXEC_AGENT_MESSAGES: &str = r#"send = tools.message
-assert 'recipient_id:' in signature(send)
-assert 'delivery_delay' not in signature(send)
 for address in ['!cli-final', '!native-fixture/#private/thread', '!route:native-fixture/#private/thread']:
     denied = await send(recipient_id=address, message='unauthorized')
     assert isinstance(denied, ToolError) and not denied.cancelled, address

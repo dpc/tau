@@ -362,11 +362,6 @@ fn nested_lock_survives_snippet_cancellation_and_can_be_released() {
     enable_worker(&mut h, Codemode::ExecOnly);
     let holder = start_exec_prompt(&mut h, true);
     assert_exclusive_tools(&holder, ["exec", "wait"]);
-    let catalog_line = holder
-        .system_prompt
-        .lines()
-        .find(|line| line.starts_with("dir_lock("))
-        .expect("lock in the Python catalog");
     batch(
         &mut h,
         &holder,
@@ -374,16 +369,12 @@ fn nested_lock_survives_snippet_cancellation_and_can_be_released() {
             "hold",
             "main",
             r#"lock = tools.dir_lock
-assert signature(lock) == signature(import_tool("functions", "dir_lock"))
 r = await lock(command="update", directory=".")
 assert r == {}, r
-signature(lock)"#,
+"held""#,
         )],
     );
-    assert_eq!(
-        snippet_result_for(&mut h, "hold").as_text(),
-        Some(catalog_line)
-    );
+    assert_eq!(snippet_result_for(&mut h, "hold").as_text(), Some("held"));
     let holder_next = read_nth_prompt_created(&h, 1);
 
     let waiter_id = h.create_durable_user_agent(
@@ -674,7 +665,7 @@ except RuntimeError as exc:
 }
 
 #[test]
-fn shell_alias_reflection_matches_the_injected_catalog() {
+fn shell_alias_and_signature_are_in_the_injected_catalog() {
     let state = TempDir::new().expect("test state");
     let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
     let prompt = start_exec_prompt(&mut h, true);
@@ -687,11 +678,11 @@ fn shell_alias_reflection_matches_the_injected_catalog() {
             .as_str()
             == "exec_command"
     }));
-    let catalog = prompt
+    let (instructions, catalog) = prompt
         .system_prompt
         .split_once("### Python functions inside `exec`")
-        .expect("exec fragment")
-        .1;
+        .expect("exec fragment");
+    assert!(!instructions.contains("signature("));
     let line = catalog
         .lines()
         .find(|line| line.starts_with("exec_command("))
@@ -708,9 +699,6 @@ fn shell_alias_reflection_matches_the_injected_catalog() {
         assert!(line.contains(field), "{line}");
     }
     assert!(!catalog.lines().any(|l| l.starts_with("gpt_shell(")));
-    let code = "f = exec_command\nassert signature(import_tool('functions', 'exec_command')) == signature(f) == signature(tools.exec_command)\nsignature(f)";
-    assert_snippet(&mut h, &prompt, code, line);
-    assert!(nested_calls(&h, "outer", "gpt_shell").is_empty());
     h.shutdown().expect("shutdown");
 }
 
@@ -967,8 +955,17 @@ fn catalog_and_binding_exclude_ineligible_tools() {
     for name in ["direct", "image", "scalar", "hidden", "exec"] {
         assert!(!catalog.lines().any(|l| l.starts_with(&format!("{name}("))));
     }
-    let code = "for name in ['direct', 'image', 'scalar', 'hidden', 'exec']:\n try:\n  import_tool('functions', name)\n  assert False, name\n except RuntimeError:\n  pass\nsignature(tools.structured)";
-    assert_snippet(&mut h, &prompt, code, "structured() -> dict");
+    let code = r#"
+for name in ['direct', 'image', 'scalar', 'hidden', 'exec']:
+    try:
+        import_tool('functions', name)
+        assert False, name
+    except RuntimeError:
+        pass
+structured = tools.structured
+'bound'
+"#;
+    assert_snippet(&mut h, &prompt, code, "bound");
     h.shutdown().expect("shutdown");
 }
 
@@ -1028,16 +1025,13 @@ fn unhinted_extension_alias_routes_kwargs_progress_and_result() {
         assert!(updates[0].contains(line));
         assert!(!updates[0].contains("lookup_impl"));
         assert_eq!(updates[0].contains("direct tool"), mode == Codemode::Hybrid);
-        let code = format!(
-            r#"
+        let code = r#"
 f = tools.find_item
-assert signature(f) == '{line}'
 child = f(key='data')
 assert (await next_update(child.handle))['update']['message'] == 'searching'
 (await child)['answer']
-"#
-        );
-        batch(&mut h, &prompt, &[("outer", "main", &code)]);
+"#;
+        batch(&mut h, &prompt, &[("outer", "main", code)]);
         let started = loop {
             callback(&mut h);
             let frames = sink.lock().expect("frames");
@@ -2649,7 +2643,7 @@ fn bound_alias_rechecks_current_role_before_starting_tool() {
 }
 
 #[test]
-fn cached_bare_shell_rechecks_current_role_for_calls_and_signatures() {
+fn cached_bare_shell_rechecks_current_role_for_calls_and_new_bindings() {
     let state = TempDir::new().expect("test state");
     let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
     let prompt = start_exec_prompt(&mut h, true);
@@ -2659,7 +2653,7 @@ fn cached_bare_shell_rechecks_current_role_for_calls_and_signatures() {
         &[
             ("bind", "main", "run = shell"),
             ("invoke", "main", "run(command='echo denied')"),
-            ("reflect", "main", "signature(shell)"),
+            ("rebind", "main", "import_tool('functions', 'shell')"),
         ],
     );
     drive(&mut h, 1);
@@ -2677,7 +2671,7 @@ fn cached_bare_shell_rechecks_current_role_for_calls_and_signatures() {
     policy.enable_tools.retain(|tool| tool.as_str() != "shell");
     policy.disable_tools.push(ToolName::new("shell"));
     drive(&mut h, 2);
-    for id in ["invoke", "reflect"] {
+    for id in ["invoke", "rebind"] {
         assert!(
             event_log_contains_any_source(&h, |e| matches!(
                 e,

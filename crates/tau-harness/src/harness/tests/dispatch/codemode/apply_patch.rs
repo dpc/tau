@@ -73,7 +73,6 @@ except RuntimeError:
     pass
 assert (await apply_patch({direct_patch})).startswith("A ")
 p = apply_patch
-assert signature(p) == signature(tools.apply_patch)
 assert (await p(patch={bound_patch})).startswith("A ")
 patch_again = import_tool("functions", "apply_patch")
 assert (await patch_again({direct_patch})).message == "patch-target-exists"

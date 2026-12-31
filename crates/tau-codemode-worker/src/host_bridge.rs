@@ -61,10 +61,6 @@ enum Request<'a> {
         namespace: &'a str,
         name: &'a str,
     },
-    Signature {
-        namespace: &'a str,
-        name: &'a str,
-    },
     PendingCalls,
     Recall {
         handle: u64,
@@ -77,8 +73,8 @@ enum Request<'a> {
 }
 
 /// Resolves host globals and authorizes first-class tool bindings.
-/// Monty may retain resolved values across feeds; calls and signatures
-/// still go through the host's live grant checks.
+/// Monty may retain resolved values across feeds; calls still go through
+/// the host's live grant checks.
 pub(super) fn lookup(
     lookup: &ReplNameLookup,
     input: &mut impl Read,
@@ -95,8 +91,8 @@ pub(super) fn lookup(
         .into(),
         (
             None,
-            "notify" | "recall" | "pending_calls" | "next_update" | "import_tool" | "signature"
-            | "print_image" | "image" | "audio" | "finish" | "print_user",
+            "notify" | "recall" | "pending_calls" | "next_update" | "import_tool" | "print_image"
+            | "image" | "audio" | "finish" | "print_user",
         ) => MontyObject::function(name, None).into(),
         (None, "ToolError") => terminal::tool_error_type().into(),
         (object_id, name)
@@ -275,22 +271,6 @@ pub(super) fn dispatch(
             };
             Ok(Request::Import { namespace, name })
         }
-        (None, "signature") => {
-            let binding = parameters(&call.args, ["tool"]).and_then(|[value]| {
-                let MontyNode::Function { name, .. } = unstable::node(value) else {
-                    return None;
-                };
-                name.strip_prefix(TOOL_PREFIX)
-            });
-            let Some(binding) = binding else {
-                return Ok(type_error("signature expects a bound tool").into());
-            };
-            tool = serde_json::from_str::<(String, String)>(binding).map_err(io::Error::other)?;
-            Ok(Request::Signature {
-                namespace: &tool.0,
-                name: &tool.1,
-            })
-        }
         // Monty can call a global without looking it up first. Call and
         // Import both check the same host grant; no extra import is needed.
         (None, name) if is_bare_tool(name) => tool_call(FUNCTIONS, name, &call.args),
@@ -426,7 +406,6 @@ impl Request<'_> {
                 ))
             }
             Self::Notify { .. } => Ok(MontyObject::none()),
-            Self::Signature { .. } => Ok(python(value)),
             Self::Recall { .. } => terminal::answer(value),
             Self::PendingCalls | Self::AsyncCall { .. } => unreachable!("handled by dispatch"),
         }

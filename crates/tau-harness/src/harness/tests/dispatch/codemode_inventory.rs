@@ -267,6 +267,16 @@ fn exec_inventory_matches_granted_direct_backings() {
             }
         }
         expected.sort();
+        let catalog = prompt
+            .system_prompt
+            .split_once("### Python functions inside `exec`")
+            .expect("exec catalog")
+            .1;
+        let message = catalog
+            .lines()
+            .find(|line| line.starts_with("message("))
+            .expect("message catalog entry");
+        assert!(message.contains("recipient_id:") && !message.contains("delivery_delay"));
         assert!(
             prompt
                 .system_prompt

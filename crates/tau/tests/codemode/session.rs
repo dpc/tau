@@ -497,7 +497,6 @@ fn bare_file_tools_bind_and_start_independent_calls_before_waiting() {
     let mut worker = Session::start();
     worker.send(
         r#"reader = read
-assert signature(reader) == 'read(path: str) -> str'
 first = reader(path='a.txt')
 second = edit(path='b.txt')
 assert [first.handle, second.handle] == [5, 6]
@@ -510,10 +509,6 @@ read(path='local')
     worker.exchange(
         json!({"op":"import","namespace":"functions","name":"read"}),
         json!({"ok":true}),
-    );
-    worker.exchange(
-        json!({"op":"signature","namespace":"functions","name":"read"}),
-        json!({"ok":"read(path: str) -> str"}),
     );
     for (name, path, handle) in [("read", "a.txt", 5), ("edit", "b.txt", 6)] {
         worker.exchange(
