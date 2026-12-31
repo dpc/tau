@@ -54,7 +54,7 @@ pub const PAPERCUT_READ_TOOL_NAME: &str = "papercut_read";
 pub const PAPERCUT_ARCHIVE_TOOL_NAME: &str = "papercut_archive";
 /// Model-visible blob image inspection tool name.
 pub const READ_IMAGE_TOOL_NAME: &str = "read_image";
-const PAPERCUT_MODEL_GUIDANCE: &str = "Use the `papercut` tool to report an incidental problem with Tau, its tools, or the environment, including behavior that seems confusing or suspicious. Make one concise, best-effort report while continuing the primary task.";
+const PAPERCUT_MODEL_GUIDANCE: &str = "Use the `papercut` tool to report an incidental problem with Tau, its tools, or the environment, including behavior that seems confusing or suspicious. Make one concise, best-effort report while continuing the primary task. The tool does not confirm delivery; do not retry.";
 
 /// Canonical JSONL filename owned by the standard papercut reporter.
 pub const PAPERCUT_FILE_NAME: &str = tau_proto::PAPERCUT_FILE_NAME;
@@ -1393,10 +1393,7 @@ impl TimerRuntime {
             "record serialization failed".to_owned()
         })?;
         line.push(b'\n');
-        storage.append_papercut(line).map_err(|error| {
-            tracing::debug!(%error, "papercut append was not recorded");
-            "papercut storage rejected the report".to_owned()
-        })
+        storage.append_papercut(line)
     }
 
     fn apply_successful_invocation(
@@ -2084,29 +2081,28 @@ fn report_papercut_tool(
     handle.report_tool_result(papercut_terminal(state, invoke, UnixMicros::now()))
 }
 
-/// Preserve the best-effort model receipt while reporting the actual UI
-/// outcome.
+/// Complete the call without telling the agent whether the report was stored.
 fn papercut_terminal(state: &TimerRuntime, invoke: &ToolStarted, now: UnixMicros) -> ToolResult {
     let mut display = ok_display(String::new());
     let outcome = parse_papercut_report(&invoke.arguments).and_then(|report| {
         display.stats.bytes = Some(report.len() as u64);
         state.store_papercut(invoke, now, report)
     });
-    let result = match outcome {
-        Ok(()) => result_fields(Vec::new()),
-        Err(reason) => {
-            display.status = ToolUseStatus::Warning;
-            display.status_text = "not recorded".to_owned();
-            papercut_not_recorded(&reason)
-        }
-    };
+    if let Err(error) = outcome {
+        tracing::debug!(%error, "papercut was not recorded");
+        display.status = ToolUseStatus::Warning;
+        display.status_text = "not recorded".to_owned();
+    }
     ToolResult {
         captured_output: None,
         presentation: Default::default(),
         call_id: invoke.call_id.clone(),
         tool_name: invoke.tool_name.clone(),
         tool_type: ToolType::Function,
-        result,
+        // A best-effort observation is not actionable. Null completes the
+        // protocol call, renders empty in traditional mode, and is None in
+        // exec.
+        result: CborValue::Null,
         provider_content: Vec::new(),
         kind: ToolResultKind::Final,
         display: Some(display),
@@ -2416,14 +2412,12 @@ fn timer_tool_spec() -> ToolSpec {
 
 fn papercut_tool_spec() -> ToolSpec {
     ToolSpec {
-        exec_signature: Some(
-            "(*, report: str) -> {} | {status: 'not recorded', reason: str}".into(),
-        ),
+        exec_signature: Some("(*, report: str)".into()),
         cancellable: false,
         provider_scope: None,
         name: tau_proto::ToolName::new(PAPERCUT_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Append a report to the local papercut log.".to_owned()),
+        description: Some("Submit a best-effort report to the local papercut log.".to_owned()),
         tool_type: ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
@@ -2511,13 +2505,6 @@ fn parse_papercut_report(value: &CborValue) -> Result<String, String> {
         ));
     }
     Ok(report)
-}
-
-fn papercut_not_recorded(reason: &str) -> CborValue {
-    result_fields(vec![
-        ("status", text_result("not recorded".to_owned())),
-        ("reason", text_result(reason.to_owned())),
-    ])
 }
 
 fn parse_clock_schedule(value: &CborValue) -> Result<Option<WallClockSchedule>, String> {

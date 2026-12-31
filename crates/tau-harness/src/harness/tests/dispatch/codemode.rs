@@ -117,6 +117,39 @@ fn assert_exclusive_tools<const N: usize>(prompt: &AgentPromptCreated, expected:
 }
 
 #[test]
+fn nested_empty_terminal_completes_with_none() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "outer",
+            "main",
+            "assert await tools.structured() is None\n'continued'",
+        )],
+    );
+    callback(&mut h);
+    let [id] = <[_; 1]>::try_from(nested_calls(&h, "outer", "structured")).expect("nested call");
+    // A best-effort tool such as papercut completes without a model payload,
+    // even when its UI display signals a failure.
+    let mut result = final_tool_result(id.as_str(), "structured", "");
+    result.result = CborValue::Null;
+    result.display = Some(tau_proto::ToolUseState {
+        status: tau_proto::ToolUseStatus::Warning,
+        status_text: "not recorded".into(),
+        ..Default::default()
+    });
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("nested-owner"),
+        Event::ToolResultReported(result),
+    )
+    .expect("empty terminal");
+    assert_snippet_result(&mut h, "continued");
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
 fn nested_papercut_listing_keeps_snapshot_headers_without_doubling_large_results() {
     let td = TempDir::new().expect("test directory");
     let mut h = quiet_provider_harness(td.path()).expect("harness");

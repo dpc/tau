@@ -279,8 +279,13 @@ share this Tau state root and configured instance, then synchronously
 `sync_all`s the file. Papercuts are best-effort and non-transactional:
 memory-only mode, a full file, an RPC failure, and a final-shutdown timing
 race can leave a report unrecorded. Ephemeral sessions use the same
-durable per-instance file. The tool returns a concise recorded/not-recorded outcome
-and tells the agent to continue its primary task without retrying.
+durable per-instance file.
+
+Papercuts are best-effort observations. By design, a traditional call gives
+the model an empty result, and awaiting a codemode call returns `None`,
+whether or not the append succeeds. Tau still warns in the UI and logs
+failures at debug level. Continue the primary task without checking delivery
+or retrying.
 
 Reports and clear-created archives are plaintext operational notes retained
 indefinitely with per-instance extension state; Tau does not enumerate, expire,

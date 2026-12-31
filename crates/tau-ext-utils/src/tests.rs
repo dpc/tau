@@ -2075,7 +2075,11 @@ fn papercut_config_defaults_on_and_gates_visibility_and_prompt() {
     assert!(papercut.prompt_fragment.is_some());
     assert_eq!(
         papercut.tool.description.as_deref(),
-        Some("Append a report to the local papercut log.")
+        Some("Submit a best-effort report to the local papercut log.")
+    );
+    assert_eq!(
+        papercut.tool.exec_signature.as_deref(),
+        Some("(*, report: str)")
     );
 }
 
@@ -3795,7 +3799,6 @@ fn papercut_append_uses_harness_attribution_and_jsonl_newline() {
     let invoke = papercut_started("call-1", "agent-one", "tool output was confusing");
 
     let terminal = papercut_terminal(&rt, &invoke, UnixMicros::new(1_234));
-    assert_eq!(rendered(&terminal.result), "");
     assert_papercut_display(
         &terminal,
         ToolUseStatus::Success,
@@ -3820,16 +3823,17 @@ fn papercut_without_active_session_does_not_append() {
     let lines = Rc::clone(&storage.lines);
     rt.papercut_storage = Some(Box::new(storage));
 
-    assert_eq!(
-        rendered(
-            &papercut_terminal(
-                &rt,
-                &papercut_started("call-1", "agent-one", "missing lifecycle state"),
-                UnixMicros::new(1),
-            )
-            .result
-        ),
-        "status: not recorded\nreason: no active session is available"
+    let report = "missing lifecycle state";
+    let terminal = papercut_terminal(
+        &rt,
+        &papercut_started("call-1", "agent-one", report),
+        UnixMicros::new(1),
+    );
+    assert_papercut_display(
+        &terminal,
+        ToolUseStatus::Warning,
+        "not recorded",
+        Some(report.len()),
     );
     assert!(lines.borrow().is_empty());
 }
@@ -3855,10 +3859,6 @@ fn papercut_append_failure_does_not_distract_the_primary_task() {
         UnixMicros::new(1),
     );
 
-    assert_eq!(
-        rendered(&outcome.result),
-        "status: not recorded\nreason: papercut storage rejected the report"
-    );
     assert_papercut_display(
         &outcome,
         ToolUseStatus::Warning,
@@ -3887,14 +3887,17 @@ fn replayed_papercut_does_not_duplicate_append() {
     assert!(rt.pending_invocations.is_empty());
 }
 
-/// Confirm a live papercut terminal shares only the accepted report's byte
-/// count.
+/// Check the native empty model result and the separate operator display.
 fn assert_papercut_display(
     result: &ToolResult,
     status: ToolUseStatus,
     label: &str,
     report_bytes: Option<usize>,
 ) {
+    assert_eq!(result.kind, ToolResultKind::Final);
+    assert_eq!(result.result, CborValue::Null);
+    assert!(rendered(&result.result).is_empty());
+    assert!(result.provider_content.is_empty());
     let display = result.display.as_ref().expect("papercut display");
     assert_eq!(display.status, status);
     assert_eq!(display.status_text, label);
