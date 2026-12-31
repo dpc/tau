@@ -569,8 +569,8 @@
           ]
         }
       },
-      "est_output_cost_1m_usd": "20",
-      "est_uncached_input_cost_1m_usd": "4",
+      "est_output_cost_1m_usd": "30",
+      "est_uncached_input_cost_1m_usd": "5",
       "id": "chatgpt/gpt-5.6-sol",
       "input_modalities": [
         "text",

@@ -7,9 +7,10 @@ hard-coded production rate in `tau-provider-codex::estimated_api_prices`,
 
 ## OpenAI standard short-context rates
 
-Each model link is the provider-owned source for that exact ID. No older
-OpenAI base rates needed changing; this table adds Sol 6.1 and Terra 6.1.
-Terra row verification date: October 27, 2026.
+Each model links to its provider-owned documentation. The December 31, 2026
+update to GPT-5.6 Sol rates uses OpenAI's
+[standard pricing table](https://developers.openai.com/api/docs/pricing).
+Terra 6.1 row verification date: October 27, 2026.
 
 | Model | Ordinary input | Cached input | Cache write | Output |
 | --- | ---: | ---: | ---: | ---: |
@@ -18,7 +19,7 @@ Terra row verification date: October 27, 2026.
 | [gpt-6-astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10 | 1 | 12.50 | 50 |
 | [gpt-6-sol](https://developers.openai.com/api/docs/models/gpt-6-sol) | 2 | 0.20 | 2.50 | 10 |
 | [gpt-6-luna](https://developers.openai.com/api/docs/models/gpt-6-luna) | 0.10 | 0.01 | 0.125 | 0.50 |
-| [gpt-5.6-sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol) | 4 | 0.40 | 5 | 20 |
+| [gpt-5.6-sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol) | 5 | 0.50 | 6.25 | 30 |
 | [gpt-5.6-terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra) | 2 | 0.20 | 2.50 | 12 |
 | [gpt-5.6-luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) | 0.20 | 0.02 | 0.25 | 1.20 |
 | [gpt-5.5](https://developers.openai.com/api/docs/models/gpt-5.5) | 5 | 0.50 | — | 30 |
@@ -30,8 +31,7 @@ The private ChatGPT catalog publishes all four categories for GPT-6 models.
 Other private models intentionally publish only ordinary input and output;
 their omitted read/write categories use the existing fallback rules, not the
 API table's cache prices. Public API caching does not prove private
-subscription billing. The GPT-5.6 Sol base price is promotional through at
-least November 21, 2026 and needs another audit when that offer changes.
+subscription billing.
 
 For Sol/Terra 6.1 requests above 272,000 input tokens, the **entire request**
 costs 2× ordinary/read/write rates and 1.5× output rates. Fast uses 2×,

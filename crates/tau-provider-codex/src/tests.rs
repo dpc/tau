@@ -571,8 +571,10 @@ fn chatgpt_models_publish_basic_non_cache_prices() {
     let sol = models
         .iter()
         .find(|model| model.id.model.as_str() == "gpt-5.6-sol")
-        .expect("sol model")
-        .estimated_api_cost_rates();
+        .expect("sol model");
+    assert!(sol.est_cached_input_cost_1m_usd.is_none());
+    assert!(sol.est_cache_write_input_cost_1m_usd.is_none());
+    let sol = sol.estimated_api_cost_rates();
     let terra = models
         .iter()
         .find(|model| model.id.model.as_str() == "gpt-5.6-terra")
@@ -588,12 +590,12 @@ fn chatgpt_models_publish_basic_non_cache_prices() {
     let mini =
         model_info(&provider, "gpt-5.4-mini", CodexMode::Standard).estimated_api_cost_rates();
 
-    assert_eq!(sol.uncached_input.as_micro_usd(), 4_000_000);
+    assert_eq!(sol.uncached_input.as_micro_usd(), 5_000_000);
     assert_eq!(
         sol.cached_input,
         tau_proto::ESTIMATED_API_COST_FALLBACK.cached_input
     );
-    assert_eq!(sol.output.as_micro_usd(), 20_000_000);
+    assert_eq!(sol.output.as_micro_usd(), 30_000_000);
     assert_eq!(terra.uncached_input.as_micro_usd(), 2_000_000);
     assert_eq!(
         terra.cached_input,
@@ -618,6 +620,18 @@ fn chatgpt_models_publish_basic_non_cache_prices() {
         tau_proto::ESTIMATED_API_COST_FALLBACK.cached_input
     );
     assert_eq!(mini.output.as_micro_usd(), 4_500_000);
+}
+
+#[test]
+fn gpt_5_6_sol_standard_api_price_basis() {
+    let rates = estimated_api_prices("gpt-5.6-sol");
+    assert_eq!(rates.uncached_input.as_micro_usd(), 5_000_000);
+    assert_eq!(rates.cached_input.as_micro_usd(), 500_000);
+    assert_eq!(
+        rates.cache_write_input.map(|rate| rate.as_micro_usd()),
+        Some(6_250_000)
+    );
+    assert_eq!(rates.output.as_micro_usd(), 30_000_000);
 }
 
 /// GPT-6 aliases publish all standard short-context equivalent API rates, and

@@ -33,7 +33,7 @@ the built-in ChatGPT/Codex list. OpenAI's
 checked that day, gives per-million-token input/cached-input/cache-write/output
 rates of `$2`/`$0.20`/`$2.50`/`$10` for Sol and
 `$0.10`/`$0.01`/`$0.125`/`$0.50` for Luna. It also changes GPT-5.6 Sol's
-comparison rates from `$5`/`$0.50`/`$6.25`/`$30` to the current
+comparison rates from `$5`/`$0.50`/`$6.25`/`$30` to the then-current
 `$4`/`$0.40`/`$5`/`$20`. The checked table leaves the existing Astra,
 GPT-5.6 Terra/Luna, GPT-5.5, GPT-5.4, GPT-5.4 Mini, and GPT-5.3 Codex
 ordinary-input, cached-input, and output rates unchanged. Tau records only the

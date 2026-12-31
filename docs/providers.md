@@ -873,7 +873,7 @@ still do not establish this contract for another route.
 
 The same exact GPT-5.6 route may publish OpenAI's explicit ordinary-input,
 cached-read, and cache-write prices. For example, the short-context
-`gpt-5.6-sol` comparison rates are `$4`, `$0.40`, and `$5` per million
+`gpt-5.6-sol` comparison rates are `$5`, `$0.50`, and `$6.25` per million
 tokens. The basic model fields do not represent OpenAI's long-context tier, so
 cost comparisons using them must exclude that tier; the central fallback is
 not a provider fact. Select `compat.cache_usage: open_ai` on Chat Completions
