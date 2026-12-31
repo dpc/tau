@@ -72,7 +72,8 @@ impl OAuthRefreshRejectionCache {
         })
     }
 
-    /// Return an unused grant after confirmed pre-exchange cancellation.
+    /// Return an unused grant after cancellation or same-identity generation
+    /// drift confirmed before exchange.
     pub(crate) fn restore_unauthorized(
         &mut self,
         provider: &ProviderName,

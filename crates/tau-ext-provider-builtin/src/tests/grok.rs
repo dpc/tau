@@ -563,3 +563,115 @@ fn grok_generation_handoff_preserves_only_unchanged_bearer_refresh_authority() {
         assert!(!admission.profiles.missing_login(&ProviderName::new("grok")));
     }
 }
+
+/// A late 401 joins an expiry flight, possibly through another profile name.
+fn join_rejected(
+    runtime: &mut ProviderRuntime<fn(Option<&ProviderName>) -> BuiltinProviderProfiles>,
+    old: &Credential,
+    key: &grok_runtime::Key,
+) -> BackendProfileIdentity {
+    let provider = ProviderName::new("grok");
+    let selected = profiles(old);
+    let BuiltinProviderProfile::Grok(profile) = &selected.providers[&provider] else {
+        panic!("native profile")
+    };
+    let identity = grok_profile_identity(profile);
+    runtime
+        .oauth_refresh_rejections
+        .record_unauthorized(provider, identity);
+    assert!(stage(runtime, "rejected", old).as_ref() == Some(key));
+    identity
+}
+
+#[test]
+fn grok_late_401_restages_earlier_expiry_waiter_on_same_bearer() {
+    let mut runtime = observation_test_runtime();
+    runtime.diagnostics.receipt.suppress_oauth_worker = true;
+    let old = credential("old", 0);
+    let key = stage(&mut runtime, "expiry", &old).expect("expiry flight");
+    let identity = join_rejected(&mut runtime, &old, &key);
+    let next = credential("old", now_ms());
+    let generation = blake3::hash(&next.encode());
+    runtime.finish_grok_generation_changed(key.clone(), next.clone(), generation);
+
+    let admissions = &runtime.credential_admission.admissions;
+    let shared = admissions[0].grok_refresh.clone().expect("forced handoff");
+    assert!(shared != key);
+    assert!(admissions[1].grok_refresh.as_ref() == Some(&shared));
+    let provider = ProviderName::new("grok");
+    assert!(
+        runtime
+            .oauth_refresh_rejections
+            .unauthorized_exhausted(&provider, identity)
+    );
+    runtime.finish_grok_refresh(shared, None, Some(generation), Ok(next));
+    assert!(runtime.credential_admission.grok.is_idle());
+    for admission in &runtime.credential_admission.admissions {
+        assert!(admission.profiles.missing_login(&provider));
+    }
+}
+
+#[test]
+fn grok_late_401_survives_joiner_leaving_canceled_flight() {
+    let mut runtime = observation_test_runtime();
+    runtime.diagnostics.receipt.suppress_oauth_worker = true;
+    let old = credential("old", 0);
+    let key = stage(&mut runtime, "seed", &old).expect("seed flight");
+    runtime.credential_admission.admissions.clear();
+    runtime.cancel_unobserved_grok_refreshes();
+    assert!(stage(&mut runtime, "expiry", &old).as_ref() == Some(&key));
+    join_rejected(&mut runtime, &old, &key);
+    runtime.credential_admission.admissions.pop_back();
+    runtime.cancel_unobserved_grok_refreshes();
+    runtime.finish_grok_refresh(key.clone(), None, None, Err(Error::Canceled));
+
+    let survivor = &runtime.credential_admission.admissions[0];
+    assert!(survivor.grok_refresh.as_ref() == Some(&key));
+    assert!(survivor.oauth_forced);
+    let next = credential("winner", now_ms());
+    runtime.finish_grok_refresh(key, None, Some(blake3::hash(&next.encode())), Ok(next));
+    assert_eq!(
+        models_for_profiles(&runtime.credential_admission.admissions[0].profiles).len(),
+        1
+    );
+}
+
+#[test]
+fn grok_generation_handoff_returns_only_matching_orphan_grants() {
+    for same in [true, false] {
+        let mut runtime = observation_test_runtime();
+        runtime.diagnostics.receipt.suppress_oauth_worker = true;
+        let old = credential("old", 0);
+        let key = stage_named(
+            &mut runtime,
+            "expiry",
+            &old,
+            blake3::hash(&old.encode()),
+            "alias",
+        )
+        .expect("alias flight");
+        let identity = join_rejected(&mut runtime, &old, &key);
+        runtime.credential_admission.admissions.pop_back();
+        runtime.cancel_unobserved_grok_refreshes();
+        let next = credential(if same { "old" } else { "new" }, now_ms());
+        runtime.finish_grok_generation_changed(key, next.clone(), blake3::hash(&next.encode()));
+
+        let alias = &runtime.credential_admission.admissions[0];
+        assert!(alias.grok_refresh.is_none());
+        assert!(!alias.oauth_forced);
+        assert_eq!(models_for_profiles(&alias.profiles).len(), 1);
+        let provider = ProviderName::new("grok");
+        assert_eq!(
+            runtime
+                .oauth_refresh_rejections
+                .unauthorized_exhausted(&provider, identity),
+            !same
+        );
+        assert_eq!(stage(&mut runtime, "returning", &next).is_some(), same);
+        assert!(
+            runtime
+                .oauth_refresh_rejections
+                .unauthorized_exhausted(&provider, identity)
+        );
+    }
+}

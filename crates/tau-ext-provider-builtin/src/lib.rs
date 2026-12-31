@@ -734,10 +734,17 @@ fn backend_profile_identity(backend: &PromptBackend) -> Option<BackendProfileIde
 
 /// Use the same bearer identity during admission and worker reconciliation.
 fn grok_profile_identity(profile: &GrokProfile) -> BackendProfileIdentity {
+    grok_bearer_identity(&profile.client_id, profile.credential.as_ref())
+}
+
+fn grok_bearer_identity(
+    client_id: &str,
+    credential: Option<&GrokCredential>,
+) -> BackendProfileIdentity {
     let mut hasher = path_std_collections_hash_map::DefaultHasher::new();
     "grok".hash(&mut hasher);
-    profile.client_id.hash(&mut hasher);
-    if let Some(credential) = &profile.credential {
+    client_id.hash(&mut hasher);
+    if let Some(credential) = credential {
         credential.access_token().hash(&mut hasher);
         credential.subject().hash(&mut hasher);
     }

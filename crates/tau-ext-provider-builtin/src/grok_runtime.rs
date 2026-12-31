@@ -301,7 +301,7 @@ where
         false
     }
 
-    /// Restaging keeps already-consumed 401 authority on its original waiter.
+    /// All waiters for the same provider share its consumed 401 authority.
     fn stage_grok_refresh_for_admission(&mut self, index: usize) {
         let admission = &self.credential_admission.admissions[index];
         let carried_forced = admission.oauth_forced;
@@ -346,6 +346,15 @@ where
         if let Some(flight) = state.flights.get_mut(&key) {
             if forced {
                 flight.grants.insert(provider.clone(), identity);
+                // An earlier expiry waiter may restage first or outlive the
+                // joiner.
+                for waiter in &mut self.credential_admission.admissions {
+                    if waiter.grok_refresh.as_ref() == Some(&key)
+                        && waiter.kind.model().provider == provider
+                    {
+                        waiter.oauth_forced = true;
+                    }
+                }
             }
             self.credential_admission.admissions[index].grok_refresh = Some(key);
             self.credential_admission.admissions[index].oauth_forced =
@@ -457,6 +466,28 @@ where
             admission.grok_refresh = None;
             restage.push(index);
         }
+        let identity = crate::grok_bearer_identity(&key.client_id, Some(&credential));
+        self.restage_unexchanged_grok(flight, restage, Some(identity));
+    }
+
+    /// Cancellation and initial read drift both precede exchange. Only return
+    /// grants with no surviving waiter and no change of bearer identity.
+    fn restage_unexchanged_grok(
+        &mut self,
+        mut flight: Flight,
+        restage: Vec<usize>,
+        replacement: Option<crate::BackendProfileIdentity>,
+    ) {
+        for &index in &restage {
+            let admission = &self.credential_admission.admissions[index];
+            flight.grants.remove(&admission.kind.model().provider);
+        }
+        for (provider, identity) in flight.grants {
+            if replacement.is_none_or(|next| next == identity) {
+                self.oauth_refresh_rejections
+                    .restore_unauthorized(&provider, identity);
+            }
+        }
         for index in restage {
             self.stage_grok_refresh_for_admission(index);
         }
@@ -514,23 +545,7 @@ where
                     Some(index)
                 })
                 .collect::<Vec<_>>();
-            // Only Canceled proves no exchange started. Live waiters
-            // carry their own grant into restaging; return orphaned grants.
-            for (provider, identity) in flight.grants {
-                if !indices.iter().any(|&index| {
-                    self.credential_admission.admissions[index]
-                        .kind
-                        .model()
-                        .provider
-                        == provider
-                }) {
-                    self.oauth_refresh_rejections
-                        .restore_unauthorized(&provider, identity);
-                }
-            }
-            for index in indices {
-                self.stage_grok_refresh_for_admission(index);
-            }
+            self.restage_unexchanged_grok(flight, indices, None);
             return;
         }
         if result.is_err() {
