@@ -825,6 +825,10 @@ enum LoopbackResponseMode {
     },
     CompactUnavailable,
     CompactItemThenUnavailable,
+    RelayedCompactUnavailable {
+        code: &'static str,
+        semantic: bool,
+    },
     /// Accepted native or local output followed by a canonical capacity error.
     CompactOutputThenCapacity {
         local: bool,
@@ -900,6 +904,7 @@ fn spawn_loopback_server(mode: LoopbackResponseMode) -> WsLoopbackServer {
                     | LoopbackResponseMode::LocalSummaryReasoning { .. }
                     | LoopbackResponseMode::CompactUnavailable
                     | LoopbackResponseMode::CompactItemThenUnavailable
+                    | LoopbackResponseMode::RelayedCompactUnavailable { .. }
                     | LoopbackResponseMode::CompactOutputThenCapacity { .. }
                     | LoopbackResponseMode::CompactUnavailableWithEmbeddedItem
             ) {
@@ -980,13 +985,21 @@ fn spawn_loopback_server(mode: LoopbackResponseMode) -> WsLoopbackServer {
                     mode,
                     LoopbackResponseMode::CompactUnavailable
                         | LoopbackResponseMode::CompactItemThenUnavailable
+                        | LoopbackResponseMode::RelayedCompactUnavailable { .. }
                         | LoopbackResponseMode::CompactUnavailableWithEmbeddedItem
                 ) {
                     let item = serde_json::json!({
                         "type": "compaction", "id": "cmp_uncommitted",
                         "encrypted_content": "discard-me"
                     });
-                    if matches!(mode, LoopbackResponseMode::CompactItemThenUnavailable) {
+                    if matches!(
+                        mode,
+                        LoopbackResponseMode::CompactItemThenUnavailable
+                            | LoopbackResponseMode::RelayedCompactUnavailable {
+                                semantic: true,
+                                ..
+                            }
+                    ) {
                         let _ = socket.send(tungstenite::Message::Text(
                             serde_json::json!({
                                 "type": "response.output_item.done", "output_index": 0,
@@ -1006,6 +1019,13 @@ fn spawn_loopback_server(mode: LoopbackResponseMode) -> WsLoopbackServer {
                     ) {
                         event["item"] = item;
                         event["output_index"] = 0.into();
+                    }
+                    if let LoopbackResponseMode::RelayedCompactUnavailable { code, .. } = mode {
+                        event["code"] = code.into();
+                        for _ in 0..2 {
+                            event = crate::relay::sanitized_failure(&event);
+                            assert_eq!(event["error"]["code"], code);
+                        }
                     }
                     let _ = socket.send(tungstenite::Message::Text(event.to_string().into()));
                     continue;
@@ -1322,6 +1342,7 @@ fn spawn_loopback_server(mode: LoopbackResponseMode) -> WsLoopbackServer {
                 | LoopbackResponseMode::LocalSummaryReasoning { .. }
                 | LoopbackResponseMode::CompactUnavailable
                 | LoopbackResponseMode::CompactItemThenUnavailable
+                | LoopbackResponseMode::RelayedCompactUnavailable { .. }
                 | LoopbackResponseMode::CompactOutputThenCapacity { .. }
                 | LoopbackResponseMode::CompactUnavailableWithEmbeddedItem => {
                     unreachable!("handled above")
@@ -1706,7 +1727,20 @@ fn native_unavailable_respects_semantic_progress_and_event_ordering() {
             true,
         ),
         (LoopbackResponseMode::CompactItemThenUnavailable, false),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        ["compaction_not_supported", "unsupported_compaction"]
+            .into_iter()
+            .flat_map(|code| {
+                [false, true].map(|semantic| {
+                    (
+                        LoopbackResponseMode::RelayedCompactUnavailable { code, semantic },
+                        !semantic,
+                    )
+                })
+            }),
+    ) {
         let server = spawn_loopback_server(mode);
         let config = ResolvedConfig {
             inner: native_compact_test_config(server.base_url()),

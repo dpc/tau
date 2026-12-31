@@ -161,11 +161,16 @@ pub fn create_model<'a>(
 /// hops.
 #[must_use]
 pub fn sanitized_failure(event: &Value) -> Value {
+    sanitized_failure_at(event, SystemTime::now())
+}
+
+/// Sanitize relative to a single observation time.
+pub(super) fn sanitized_failure_at(event: &Value, now: SystemTime) -> Value {
     let failed = event["type"] == "response.failed";
     let retry = if failed {
-        super::failed_response_retry_hint(event, SystemTime::now())
+        super::failed_response_retry_hint(event, now)
     } else {
-        super::stream_error_retry_hint(event, SystemTime::now())
+        super::stream_error_retry_hint(event, now)
     };
     let classified = CanonicalIdentifierFamily::from_provider_event(event).classified();
     let code = classified.filter(|code| {
@@ -174,6 +179,8 @@ pub fn sanitized_failure(event: &Value) -> Value {
             || matches!(
                 *code,
                 "context_length_exceeded"
+                    | "compaction_not_supported"
+                    | "unsupported_compaction"
                     | "upgrade_required"
                     | "websocket_connection_limit_reached"
                     | "previous_response_not_found"
@@ -191,13 +198,17 @@ pub fn sanitized_failure(event: &Value) -> Value {
         json!({"code":code,"message":"upstream failed"})
     };
     if let Some(delay) = retry {
-        error["headers"] = json!({"retry-after":delay.as_secs()});
+        // Whole wire seconds must not shorten a fractional HTTP-date delay.
+        let seconds = delay
+            .as_secs()
+            .saturating_add(u64::from(delay.subsec_nanos() != 0));
+        error["headers"] = json!({"retry-after":seconds});
     }
     let mut clean = json!({"type":event["type"]});
-    if let Some(status) = event["status"].as_u64() {
-        clean["status"] = json!(status);
+    if let Some(status) = event.get("status") {
+        // Invalid status disqualifies model_not_found; absence does not.
+        clean["status"] = json!(status.as_u64());
     }
-    let response = &event["response"];
     if failed {
         clean["response"]["error"] = error;
     } else if event["type"] == "error" {
@@ -205,10 +216,31 @@ pub fn sanitized_failure(event: &Value) -> Value {
     } else {
         clean["response"]["incomplete_details"] = json!({"reason":"incomplete"});
     }
-    for key in ["id", "usage"] {
-        if let Some(value) = response.get(key).or_else(|| event.get(key)) {
-            clean["response"][key] = value.clone();
-        }
+    let mut accounting = super::StreamState::new();
+    super::apply_terminal_accounting(&mut accounting, event);
+    if let Some(id) = accounting.response_id {
+        clean["response"]["id"] = Value::String(id);
+    }
+    if let Some(input) = accounting.input_tokens {
+        clean["response"]["usage"]["input_tokens"] = input.into();
+    }
+    if let Some(output) = accounting.output_tokens {
+        clean["response"]["usage"]["output_tokens"] = output.into();
+    }
+    if let Some(read) = accounting.cached_tokens {
+        clean["response"]["usage"]["input_tokens_details"]["cached_tokens"] = read.into();
+    }
+    if let Some(write) = accounting.cache_write_tokens {
+        clean["response"]["usage"]["input_tokens_details"]["cache_write_tokens"] = write.into();
+    }
+    // Downstream forwarding meters also count reasoning samples, which
+    // are not part of the client's terminal token accounting.
+    if let Some(reasoning) = event["response"]
+        .get("usage")
+        .or_else(|| event.get("usage"))
+        .and_then(|usage| usage["output_tokens_details"]["reasoning_tokens"].as_u64())
+    {
+        clean["response"]["usage"]["output_tokens_details"]["reasoning_tokens"] = reasoning.into();
     }
     clean
 }

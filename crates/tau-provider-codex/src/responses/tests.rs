@@ -6798,6 +6798,64 @@ fn audio_results_follow_the_exact_astra_route() {
 }
 
 #[test]
+fn relay_preserves_model_rejection_status_evidence() {
+    use serde_json::json;
+    for base in [
+        json!({"type":"error","error":{"code":"model_not_found"}}),
+        json!({"type":"response.failed","response":{"error":{"code":"model_not_found"}}}),
+    ] {
+        for status in [
+            None,
+            Some(json!(403)),
+            Some(json!(503)),
+            Some(json!(null)),
+            Some(json!("403")),
+            Some(json!({"private":1})),
+        ] {
+            let mut event = base.clone();
+            if let Some(value) = &status {
+                event["status"] = value.clone();
+            }
+            let expected = status.as_ref().map(|value| json!(value.as_u64()));
+            for hop in 0..=2 {
+                if hop > 0 {
+                    event = relay::sanitized_failure(&event);
+                    assert_eq!(event.get("status"), expected.as_ref());
+                }
+                let error = apply_event(&mut StreamState::new(), &event, &mut |_| {})
+                    .expect_err("provider error");
+                let rejected = status.is_none() || status == Some(json!(403));
+                assert_eq!(error.retry_decision().is_none(), rejected, "{event}");
+                assert_eq!(
+                    error.failure_kind(),
+                    rejected.then_some(tau_proto::ProviderFailureKind::RequestRejected)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn relay_rounds_http_date_up_once() {
+    use path_std_time::{Duration, UNIX_EPOCH};
+    use serde_json::json;
+    for (elapsed, seconds) in [(0, 2), (500, 2), (1000, 1), (1999, 1), (2000, 0)] {
+        let now = UNIX_EPOCH + Duration::from_millis(elapsed);
+        let error = json!({"code":"server_error","headers":{"Retry-After":"Thu, 01 Jan 1970 00:00:02 GMT"}});
+        for mut event in [
+            json!({"type":"error","error":error}),
+            json!({"type":"response.failed","response":{"error":error}}),
+        ] {
+            for _ in 0..2 {
+                event = relay::sanitized_failure_at(&event, now);
+                let owner = event.get("response").unwrap_or(&event);
+                assert_eq!(owner["error"]["headers"]["retry-after"], seconds);
+            }
+        }
+    }
+}
+
+#[test]
 fn relay_upgrade_failures_keep_retry_policy_across_hops() {
     for (status, code, class) in [
         (503, "upgrade_required", Some(RetryClass::Unknown)),

@@ -1243,9 +1243,7 @@ impl WsConn {
             };
             match event {
                 InboundEvent::Event { text, read } => {
-                    if let Some(capture) = execution.response_capture.as_mut() {
-                        capture.record(text.as_ref());
-                    }
+                    let dequeued_at = Instant::now();
                     let read_at = diagnostics.read_at(read);
                     if let Some(trace) = private_trace.as_mut() {
                         if let Some(read_at) = read_at {
@@ -1253,8 +1251,10 @@ impl WsConn {
                         }
                         trace.first_input(text.len());
                     }
-                    let now = Instant::now();
-                    last_event_at = now;
+                    if let Some(capture) = execution.response_capture.as_mut() {
+                        capture.record(text.as_ref());
+                    }
+                    last_event_at = Instant::now();
                     let Some(_) = checked_attempt_response_bytes(
                         state.transport_response_bytes(),
                         text.len(),
@@ -1265,7 +1265,7 @@ impl WsConn {
                         return Err(LlmError::ResponseResourceLimit);
                     };
                     state.record_transport_response_bytes(text.len());
-                    diagnostics.record_frame(text.len(), read_at, now);
+                    diagnostics.record_frame(text.len(), read_at, dequeued_at);
                     on_update(&state);
                     let decode_started = private_trace::started(private_trace);
                     let decoded = match DecodedEvent::decode(text.as_ref()) {

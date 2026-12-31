@@ -5,6 +5,27 @@ use std::time::{Duration, Instant};
 /// Dedicated target that operators can enable without enabling provider logs.
 pub const LOG_TARGET: &str = "provider.backend-stages";
 
+/// Connection selected for a WebSocket dispatch.
+#[derive(Clone, Copy, Debug)]
+pub enum ConnectionState {
+    /// First use of a new socket.
+    New,
+    /// Existing socket from the pool.
+    Reused,
+    /// Fresh socket acquired for repair.
+    Replaced,
+}
+
+impl ConnectionState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Reused => "reused",
+            Self::Replaced => "replaced",
+        }
+    }
+}
+
 /// Closed backend family used by the private trace.
 #[derive(Clone, Copy, Debug)]
 pub enum Backend {
@@ -126,12 +147,14 @@ pub struct AttemptTrace {
     emitted: bool,
     /// Whether the identity-free TRACE record was selected.
     trace_enabled: bool,
+    /// Connection selected for a request that may not reach dispatch.
+    pending_connection_state: Option<ConnectionState>,
     /// Response-relative observations for the current final dispatch.
     final_dispatch: FinalDispatchTiming,
 }
 
 /// Fixed first-seen observations reset whenever transparent repair dispatches.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct FinalDispatchTiming {
     /// First selected text-message read and its delay to owner dequeue.
     text_message_read: Option<(u64, u64)>,
@@ -148,7 +171,7 @@ struct FinalDispatchTiming {
     /// First semantic qualification after the final dispatch.
     first_semantic_us: Option<u64>,
     /// Closed connection acquisition result for the final dispatch.
-    connection_state: &'static str,
+    connection_state: Option<ConnectionState>,
     /// First response-associated event after the final dispatch.
     first_associated_event_us: Option<u64>,
     /// First nonempty text delta after the final dispatch.
@@ -159,26 +182,6 @@ struct FinalDispatchTiming {
     first_actionable_item_us: Option<u64>,
     /// Terminal event after the final dispatch.
     terminal_us: Option<u64>,
-}
-
-impl Default for FinalDispatchTiming {
-    fn default() -> Self {
-        Self {
-            text_message_read: None,
-            associated_message_read: None,
-            first_decoded_payload_us: None,
-            started_at: None,
-            first_input_us: None,
-            first_input_bytes: 0,
-            first_semantic_us: None,
-            connection_state: "unknown",
-            first_associated_event_us: None,
-            first_text_delta_us: None,
-            first_reasoning_delta_us: None,
-            first_actionable_item_us: None,
-            terminal_us: None,
-        }
-    }
 }
 
 impl AttemptTrace {
@@ -235,6 +238,7 @@ impl AttemptTrace {
             first_semantic_seen: false,
             emitted: false,
             trace_enabled,
+            pending_connection_state: None,
             final_dispatch: FinalDispatchTiming::default(),
         }
     }
@@ -298,7 +302,10 @@ impl AttemptTrace {
     /// the caller cannot observe.
     pub fn record_dispatch(&mut self) {
         self.dispatch_count = self.dispatch_count.saturating_add(1);
-        let connection_state = self.final_dispatch.connection_state;
+        let connection_state = self
+            .pending_connection_state
+            .take()
+            .or(self.final_dispatch.connection_state);
         self.final_dispatch = FinalDispatchTiming {
             started_at: Some(Instant::now()),
             connection_state,
@@ -306,9 +313,9 @@ impl AttemptTrace {
         };
     }
 
-    /// Record whether the final dispatch reused or opened a connection.
-    pub fn connection_state(&mut self, state: &'static str) {
-        self.final_dispatch.connection_state = state;
+    /// Stage connection selection until the next actual dispatch.
+    pub fn connection_state(&mut self, state: ConnectionState) {
+        self.pending_connection_state = Some(state);
     }
 
     /// Measure an enqueue or direct socket-send operation owned by the caller.
@@ -521,7 +528,12 @@ impl AttemptTrace {
             self.connect_upgrade_closed();
             self.enqueue_closed();
         }
-        let total_us = micros(self.started_at.elapsed());
+        self.snapshot(outcome, Instant::now())
+    }
+
+    /// Project all return-relative durations at the same instant.
+    fn snapshot(&self, outcome: Outcome, returned_at: Instant) -> AttemptTiming {
+        let total_us = micros(returned_at.saturating_duration_since(self.started_at));
         AttemptTiming {
             final_dispatch_us: self
                 .final_dispatch
@@ -556,12 +568,18 @@ impl AttemptTrace {
             terminal_to_return_us: self
                 .final_dispatch
                 .terminal_us
-                .map(|terminal| self.since_dispatch().saturating_sub(terminal)),
+                .zip(self.final_dispatch.started_at)
+                .map(|(terminal, started)| {
+                    micros(returned_at.saturating_duration_since(started)).saturating_sub(terminal)
+                }),
             request_bytes_total: self.request_bytes_total,
             first_input_bytes: self.final_dispatch.first_input_bytes,
             dispatch_count: self.dispatch_count,
             decode_count: self.decode_count,
-            connection_state: self.final_dispatch.connection_state,
+            connection_state: self
+                .final_dispatch
+                .connection_state
+                .map_or("unknown", ConnectionState::as_str),
         }
     }
 

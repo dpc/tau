@@ -36,7 +36,15 @@ fn parses_nested_reset_fields() {
 fn rejects_untrusted_reset_hints_and_saturates_past_dates() {
     let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
     let past = httpdate::fmt_http_date(now - Duration::from_secs(60));
-    for value in ["", "nonsense", "-1", "18446744073709551616"] {
+    for value in [
+        "",
+        "nonsense",
+        "-1",
+        "+86400",
+        "1.5",
+        "１２",
+        "18446744073709551616",
+    ] {
         assert_eq!(parse_retry_after(value, now), None, "{value:?}");
     }
     assert_eq!(parse_retry_after(&past, now), Some(Duration::ZERO));

@@ -129,6 +129,59 @@ fn capture_selection_uses_small_fixed_state_without_trace_output() {
     });
 }
 
+#[test]
+fn connection_selection_only_takes_effect_on_dispatch() {
+    for replacement in [None, Some(ConnectionState::Replaced)] {
+        let mut trace =
+            AttemptTrace::selected_for_capture(Backend::Codex, Transport::Websocket, true)
+                .expect("capture selects state");
+        trace.connection_state(ConnectionState::Reused);
+        trace.record_dispatch();
+        trace.first_input(41);
+        if let Some(state) = replacement {
+            trace.connection_state(state);
+        }
+        let abandoned = trace.snapshot(Outcome::Failed, Instant::now());
+        assert_eq!(abandoned.dispatch_count, 1);
+        assert_eq!(abandoned.connection_state, "reused");
+        assert!(abandoned.dispatch_to_first_input_us.is_some());
+        assert_eq!(abandoned.first_input_bytes, 41);
+
+        trace.record_dispatch();
+        let sent = trace.finish_with_timing(Outcome::Failed);
+        assert_eq!(sent.dispatch_count, 2);
+        assert_eq!(
+            sent.connection_state,
+            if replacement.is_some() {
+                "replaced"
+            } else {
+                "reused"
+            }
+        );
+        assert_eq!(sent.dispatch_to_first_input_us, None);
+    }
+}
+
+#[test]
+fn terminal_and_total_times_share_the_return_instant() {
+    let mut trace = AttemptTrace::selected_for_capture(Backend::Codex, Transport::Websocket, true)
+        .expect("capture selects state");
+    let returned_at = trace.started_at + Duration::from_micros(100);
+    trace.record_dispatch();
+    trace.final_dispatch.started_at = Some(trace.started_at + Duration::from_micros(20));
+    assert_eq!(
+        trace
+            .snapshot(Outcome::Failed, returned_at)
+            .terminal_to_return_us,
+        None
+    );
+    trace.final_dispatch.terminal_us = Some(30);
+    let timing = trace.snapshot(Outcome::Completed, returned_at);
+    assert_eq!(timing.total_us, 100);
+    assert_eq!(timing.terminal_to_return_us, Some(50));
+    assert_eq!(timing.connection_state, "unknown");
+}
+
 /// Transparent repair must keep legacy TRACE first-input state while the timing
 /// capture reports final-dispatch coverage and bytes consistently.
 #[test]

@@ -993,7 +993,7 @@ impl<'a, 'request> SharedTurnContext<'a, 'request> {
             dispatch.connection_state = "reused";
         }
         if let Some(trace) = private_trace.as_mut() {
-            trace.connection_state("reused");
+            trace.connection_state(private_trace::ConnectionState::Reused);
         }
         match conn.run_response(
             self.config,
@@ -1092,7 +1092,11 @@ impl<'a, 'request> SharedTurnContext<'a, 'request> {
             dispatch.connection_state = if emit_dispatched { "new" } else { "replaced" };
         }
         if let Some(trace) = private_trace.as_mut() {
-            trace.connection_state(if emit_dispatched { "new" } else { "replaced" });
+            trace.connection_state(if emit_dispatched {
+                private_trace::ConnectionState::New
+            } else {
+                private_trace::ConnectionState::Replaced
+            });
         }
         conn.carry_response_bytes(carried_response_bytes);
         let mut observation = TurnObservation::with_carried_response_bytes(carried_response_bytes);

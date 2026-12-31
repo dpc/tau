@@ -101,6 +101,49 @@ fn failed_accounting_preserves_absence_zero_and_partial_usage() {
     }
 }
 
+#[test]
+fn relay_keeps_only_available_terminal_accounting_across_hops() {
+    use serde_json::json;
+    for kind in ["response.failed", "response.incomplete"] {
+        for (mut event, expected) in [
+            (
+                json!({"id":"fallback", "usage":{"output_tokens":7,"input_tokens":80,
+                "input_tokens_details":{"cached_tokens":4,"cache_write_tokens":3}},
+                "response":{"id":{"private":1},"usage":{"private":1,"input_tokens":100,
+                    "cache_write_tokens":8, "output_tokens":"private",
+                    "output_tokens_details":{"reasoning_tokens":2,"private":1},
+                    "input_tokens_details":{"cached_tokens":0, "cache_write_tokens":null}}}}),
+                json!({"id":"fallback","usage":{"input_tokens":100,"output_tokens":7,
+                "output_tokens_details":{"reasoning_tokens":2},
+                "input_tokens_details":{"cached_tokens":0,"cache_write_tokens":3}}}),
+            ),
+            (
+                json!({"usage":{"cache_write_tokens":0},"response":{"id":"nested"}}),
+                json!({"id":"nested","usage":{"input_tokens_details":{"cache_write_tokens":0}}}),
+            ),
+            (
+                json!({"id":1,"usage":{"output_tokens_details":{"reasoning_tokens":"private"}}}),
+                json!({}),
+            ),
+        ] {
+            event["type"] = kind.into();
+            let direct = response_failure_accounting(&event);
+            for _ in 0..2 {
+                event = relay::sanitized_failure(&event);
+                let response = &event["response"];
+                for key in ["id", "usage"] {
+                    assert_eq!(response.get(key), expected.get(key));
+                }
+                let error = apply_event(&mut StreamState::new(), &event, &mut |_| {})
+                    .expect_err("failed terminal");
+                let accounting = error.response_accounting().expect("accounting");
+                assert_eq!(accounting.provider_response_id, direct.provider_response_id);
+                assert_eq!(accounting.usage, direct.usage);
+            }
+        }
+    }
+}
+
 /// Metadata never changes transient retry classification; revoking compact
 /// capacity recovery after semantic output must retain the final accounting.
 #[test]

@@ -102,11 +102,8 @@ impl RetryDecision {
 #[must_use]
 pub fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
     let value = value.trim();
-    if value.is_empty() || value.starts_with('-') {
-        return None;
-    }
-    if let Ok(seconds) = value.parse::<u64>() {
-        return Some(Duration::from_secs(seconds));
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return value.parse().ok().map(Duration::from_secs);
     }
     let deadline = httpdate::parse_http_date(value).ok()?;
     Some(deadline.duration_since(now).unwrap_or(Duration::ZERO))
