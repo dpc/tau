@@ -400,7 +400,11 @@ pub struct HarnessRoleInfo {
 /// Structured role settings for UI completions and status text.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HarnessRoleDetails {
-    /// Resolved model id for the role, if any.
+    /// Explicit role setting, even before a provider advertises the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_model: Option<ModelId>,
+    /// Role model reference or implicit default, only when the preview
+    /// resolves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelId>,
     /// Resolved model parameters after provider/model defaults are applied.

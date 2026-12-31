@@ -6258,6 +6258,7 @@ fn harness_role_info_role_description_is_optional_and_round_trips() {
         details: Some(HarnessRoleDetails {
             inference_compaction: None,
             compactions: Vec::new(),
+            configured_model: Some("openai/gpt-4.1".into()),
             model: Some("openai/gpt-4.1".into()),
             params: ModelParams {
                 effort: crate::ReasoningSelection::native(NativeReasoningEffort::High),
@@ -6274,6 +6275,7 @@ fn harness_role_info_role_description_is_optional_and_round_trips() {
     };
     let json = serde_json::to_value(&with_description).expect("serialize role info");
     assert_eq!(json["role_description"], "Deep investigation mode");
+    assert_eq!(json["details"]["configured_model"], "openai/gpt-4.1");
     assert_eq!(json["details"]["model"], "openai/gpt-4.1");
     assert_eq!(json["details"]["params"]["effort"]["requested"], "0.75");
     assert_eq!(

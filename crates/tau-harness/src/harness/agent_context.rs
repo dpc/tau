@@ -102,15 +102,19 @@ impl AgentContextStore {
         &self,
         agent_id: Option<&tau_proto::AgentId>,
     ) -> serde_json::Value {
-        self.template_value_filtered(agent_id, |_, _| true)
+        self.template_value_projected(agent_id, |_, _, value| Some(value.clone()))
     }
 
-    /// Return the Handlebars-visible context after applying one prompt-specific
-    /// contributor filter.
-    pub(crate) fn template_value_filtered(
+    /// Project each contributor's value for the current prompt, omitting
+    /// contributions that return None.
+    pub(crate) fn template_value_projected(
         &self,
         agent_id: Option<&tau_proto::AgentId>,
-        mut include: impl FnMut(&tau_proto::AgentContextKey, &tau_proto::ConnectionId) -> bool,
+        mut project: impl FnMut(
+            &tau_proto::AgentContextKey,
+            &tau_proto::ConnectionId,
+            &serde_json::Value,
+        ) -> Option<serde_json::Value>,
     ) -> serde_json::Value {
         let mut object = serde_json::Map::new();
         let Some(agent_id) = agent_id else {
@@ -122,16 +126,16 @@ impl AgentContextStore {
         for (key, contributions) in keys {
             let mut wrappers: Vec<_> = contributions
                 .iter()
-                .filter(|(connection_id, _)| include(key, connection_id))
-                .map(|(connection_id, contribution)| {
-                    (
+                .filter_map(|(connection_id, contribution)| {
+                    let value = project(key, connection_id, &contribution.value.0)?;
+                    let mut wrapper =
+                        serde_json::json!({"extension_name": contribution.extension_name});
+                    wrapper["value"] = value;
+                    Some((
                         contribution.extension_name.clone(),
                         connection_id.clone(),
-                        serde_json::json!({
-                            "extension_name": contribution.extension_name,
-                            "value": contribution.value.0,
-                        }),
-                    )
+                        wrapper,
+                    ))
                 })
                 .collect();
             wrappers.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));

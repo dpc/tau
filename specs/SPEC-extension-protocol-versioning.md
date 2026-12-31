@@ -8,6 +8,9 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 30.4 adds optional `HarnessRoleDetails.configured_model`. Older clients
+ignore it and newer clients fall back to `model` when it is absent.
+
 Protocol 30.3 adds optional `EventDelivery.tool_start_observer`. For a live
 `tool.started`, the harness marks every subscriber except the routed executor
 as an observer. Older harnesses omit the flag and older clients ignore it,

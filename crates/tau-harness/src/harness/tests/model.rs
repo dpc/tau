@@ -145,6 +145,23 @@ fn echo_provider_declares_transient_models_before_ready() {
         .expect("echo provider shutdown");
 }
 
+#[test]
+fn role_infos_keep_unresolved_model_and_tools() {
+    let roles = path_std_collections::HashMap::from([(
+        "worker".to_owned(),
+        path_tau_config_settings::AgentRole {
+            model: Some("missing/model".into()),
+            tools: Some(vec![tau_proto::ToolName::new("read")]),
+            ..Default::default()
+        },
+    )]);
+    let infos = role_infos(&Default::default(), &Default::default(), &roles, &[]);
+    let details = infos[0].details.as_ref().expect("structured details");
+    assert_eq!(details.model, None);
+    assert_eq!(details.configured_model, roles["worker"].model);
+    assert_eq!(details.tools, roles["worker"].tools);
+}
+
 /// Role info keeps the machine-readable model/knob summary separate from the
 /// free-form role description so completion UIs do not have to parse user text.
 #[test]

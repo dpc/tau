@@ -438,6 +438,30 @@ fn policy_harness(model_tags: &[&str], role: AgentRole) -> PolicyHarness {
     policy_harness_for_model("model", model_tags, role)
 }
 
+fn chatgpt_policy(role: AgentRole) -> PolicyHarness {
+    custom_policy_harness(&["shell:chatgpt"], role)
+}
+
+/// Exercise policy without filtering out Custom tools first.
+fn custom_policy_harness(tags: &[&str], role: AgentRole) -> PolicyHarness {
+    let mut policy = policy_harness(tags, role);
+    let model = policy
+        .harness
+        .config
+        .selected_model
+        .as_ref()
+        .expect("model");
+    policy
+        .harness
+        .provider_runtime
+        .model_info
+        .get_mut(model)
+        .expect("model info")
+        .supported_tool_types
+        .push(ToolType::Custom);
+    policy
+}
+
 fn policy_harness_for_model(
     model_name: &str,
     model_tags: &[&str],
@@ -479,14 +503,16 @@ fn policy_harness_for_model(
         &["shell:read", "provider-content:image"],
     );
     image.model_visible_name = Some(ToolName::new("view_image"));
+    let mut patch = tagged_tool(
+        "apply_patch",
+        false,
+        &["shell:edit", "shell:edit:apply_patch"],
+    );
+    patch.tool_type = ToolType::Custom;
     for spec in [
         tagged_tool("edit", true, &["shell:edit", "shell:edit:line"]),
         replace,
-        tagged_tool(
-            "apply_patch",
-            false,
-            &["shell:edit", "shell:edit:apply_patch"],
-        ),
+        patch,
         tagged_tool("shell", true, &["shell:exec:generic"]),
         tagged_tool("gpt_shell", false, &["shell:exec:shell_command"]),
         tagged_tool("read", true, &["shell:read"]),
@@ -580,36 +606,45 @@ fn register_rostra_tools(harness: &mut Harness) {
 /// support.
 #[test]
 fn image_tool_requires_exact_route_modalities() {
-    let mut policy = policy_harness(&[], AgentRole::default());
+    use tau_proto::InputModality::{Image, Text};
+    let mut policy = policy_harness(
+        &[],
+        AgentRole {
+            tools: Some(vec![]),
+            enable_tools: vec![ToolName::new("view_image")],
+            ..Default::default()
+        },
+    );
     let model = policy
         .harness
         .config
         .selected_model
         .clone()
         .expect("selected model");
-    let without_image = policy
-        .harness
-        .gather_effective_tool_specs_for_role_model(ROLE, Some(&model));
-    assert!(!without_image.iter().any(|tool| tool.name == "read_image"));
-
-    let model_info = policy
-        .harness
-        .provider_runtime
-        .model_info
-        .get_mut(&model)
-        .expect("model metadata");
-    model_info.input_modalities = vec![
-        tau_proto::InputModality::Text,
-        tau_proto::InputModality::Image,
-    ];
-    model_info.tool_result_modalities = vec![
-        tau_proto::InputModality::Text,
-        tau_proto::InputModality::Image,
-    ];
-    let with_image = policy
-        .harness
-        .gather_effective_tool_specs_for_role_model(ROLE, Some(&model));
-    assert!(with_image.iter().any(|tool| tool.name == "read_image"));
+    for input in [false, true] {
+        for result in [false, true] {
+            let info = policy
+                .harness
+                .provider_runtime
+                .model_info
+                .get_mut(&model)
+                .expect("metadata");
+            info.input_modalities = if input { vec![Text, Image] } else { vec![Text] };
+            info.tool_result_modalities = if result {
+                vec![Text, Image]
+            } else {
+                vec![Text]
+            };
+            let tools = policy
+                .harness
+                .gather_effective_tool_specs_for_role_model(ROLE, Some(&model));
+            assert_eq!(
+                tools.iter().any(|tool| tool.name == "read_image"),
+                input && result,
+                "input={input}, result={result}"
+            );
+        }
+    }
     for selector in ["read_image", "view_image"] {
         policy.harness.config.available_roles.insert(
             ROLE.to_owned(),
@@ -668,7 +703,7 @@ fn effective_tool_names(harness: &Harness) -> Vec<String> {
 /// tags still choose exactly one editing surface before role controls.
 #[test]
 fn shell_tool_style_selects_one_edit_surface() {
-    let tagged = policy_harness(&["shell:tool-style:replace"], AgentRole::default());
+    let tagged = custom_policy_harness(&["shell:tool-style:replace"], AgentRole::default());
     let tools = effective_tool_names(&tagged.harness);
     assert!(tools.contains(&"replace".to_owned()));
     assert!(!tools.contains(&"edit".to_owned()));
@@ -775,6 +810,14 @@ fn configured_non_codex_style_overrides_explicit_codex_preference() {
 fn forced_codex_requires_custom_support_and_style_tags_cannot_conflict() {
     let mut forced = policy_harness(&["shell:tool-style:codex"], AgentRole::default());
     let model = forced.harness.config.selected_model.clone().expect("model");
+    forced
+        .harness
+        .provider_runtime
+        .model_info
+        .get_mut(&model)
+        .expect("model info")
+        .supported_tool_types
+        .clear();
     assert_eq!(
         forced.harness.shell_tool_style_error(Some(&model)),
         Some("Codex shell tool style requires Custom tool support".to_owned())
@@ -1270,7 +1313,7 @@ fn provider_supported_tool_types_filter_effective_snapshot() {
 /// without implicitly promoting ChatGPT-oriented alternatives.
 #[test]
 fn generic_model_gets_generic_shell_alternatives() {
-    let policy = policy_harness(&[], AgentRole::default());
+    let policy = custom_policy_harness(&[], AgentRole::default());
     let tools = effective_tool_names(&policy.harness);
 
     assert!(tools.contains(&"replace".to_owned()));
@@ -1284,7 +1327,10 @@ fn generic_model_gets_generic_shell_alternatives() {
 /// from the otherwise disabled shell tag family.
 #[test]
 fn chatgpt_model_gets_promoted_shell_alternatives() {
-    let policy = policy_harness(&["shell:chatgpt"], AgentRole::default());
+    let functions = policy_harness(&["shell:chatgpt"], AgentRole::default());
+    assert!(!effective_tool_names(&functions.harness).contains(&"apply_patch".to_owned()));
+
+    let policy = chatgpt_policy(AgentRole::default());
     let tools = effective_tool_names(&policy.harness);
 
     assert!(tools.contains(&"apply_patch".to_owned()));
@@ -1302,7 +1348,7 @@ fn chatgpt_model_gets_promoted_shell_alternatives() {
 /// `blob_transfer_declarations_are_not_shell_read_tools` regression.
 #[test]
 fn chatgpt_codex_default_policy_keeps_blob_transfers_available() {
-    let mut policy = policy_harness(&["shell:chatgpt"], AgentRole::default());
+    let mut policy = chatgpt_policy(AgentRole::default());
     for (name, tags) in [
         (
             "export",
@@ -1345,7 +1391,7 @@ fn explicit_tools_allowlist_overrides_global_policy_base() {
         tools: Some(vec![ToolName::new("read")]),
         ..AgentRole::default()
     };
-    let policy = policy_harness(&["shell:chatgpt"], role);
+    let policy = chatgpt_policy(role);
     let tools = effective_tool_names(&policy.harness);
 
     assert_eq!(tools, vec!["read".to_owned()]);
@@ -1359,7 +1405,7 @@ fn enable_tools_reenables_after_tag_policy() {
         disable_tools: vec![ToolName::new("edit")],
         ..AgentRole::default()
     };
-    let policy = policy_harness(&["shell:chatgpt"], role);
+    let policy = chatgpt_policy(role);
     let tools = effective_tool_names(&policy.harness);
 
     assert!(tools.contains(&"shell".to_owned()));
@@ -1380,7 +1426,7 @@ fn enable_tools_runs_after_disable_tools() {
         ],
         ..AgentRole::default()
     };
-    let policy = policy_harness(&["shell:chatgpt"], role);
+    let policy = chatgpt_policy(role);
     let tools = effective_tool_names(&policy.harness);
 
     assert!(!tools.contains(&"edit".to_owned()));
@@ -1397,7 +1443,7 @@ fn disable_tool_groups_runs_before_enable_tools() {
         enable_tools: vec![ToolName::new("apply_patch")],
         ..AgentRole::default()
     };
-    let policy = policy_harness(&["shell:chatgpt"], role);
+    let policy = chatgpt_policy(role);
     let tools = effective_tool_names(&policy.harness);
 
     assert_eq!(tools, vec!["apply_patch".to_owned()]);
@@ -1407,7 +1453,7 @@ fn disable_tool_groups_runs_before_enable_tools() {
 /// without requiring tools or providers to publish model-specific tags.
 #[test]
 fn user_can_disable_builtin_chatgpt_shell_policy() {
-    let mut policy = policy_harness(&["shell:chatgpt"], AgentRole::default());
+    let mut policy = chatgpt_policy(AgentRole::default());
     policy
         .harness
         .config
@@ -1454,14 +1500,29 @@ fn custom_policy_rule_disables_and_enables_tool_tags() {
 fn role_tool_tags_run_after_policy_before_groups_and_tools() {
     let role = AgentRole {
         disable_tool_tags: serde_json::from_str(r#"["shell:*"]"#).expect("tag pattern parses"),
-        enable_tool_tags: serde_json::from_str(r#"["shell:workdir"]"#).expect("tag pattern parses"),
-        disable_tool_groups: vec![ToolGroupName::new("shell")],
-        enable_tools: vec![ToolName::new("workdir")],
+        enable_tool_tags: serde_json::from_str(r#"["shell:read"]"#).expect("tag pattern parses"),
         ..AgentRole::default()
     };
-    let policy = policy_harness(&["shell:chatgpt"], role);
+    let mut policy = chatgpt_policy(role);
+    assert_eq!(effective_tool_names(&policy.harness), ["read"]);
+    policy
+        .harness
+        .config
+        .available_roles
+        .get_mut(ROLE)
+        .expect("role")
+        .disable_tool_groups
+        .push(ToolGroupName::new("shell"));
+    assert!(effective_tool_names(&policy.harness).is_empty());
+    policy
+        .harness
+        .config
+        .available_roles
+        .get_mut(ROLE)
+        .expect("role")
+        .enable_tools
+        .push(ToolName::new("workdir"));
     let tools = effective_tool_names(&policy.harness);
-
     assert_eq!(tools, vec!["workdir".to_owned()]);
 }
 
@@ -1471,7 +1532,7 @@ fn role_tool_tags_run_after_policy_before_groups_and_tools() {
 /// by `SPEC-tau-harness-prompt-dispatch`.
 #[test]
 fn prompt_snapshot_lookup_is_strict_and_survives_role_changes() {
-    let mut policy = policy_harness(&["shell:chatgpt"], AgentRole::default());
+    let mut policy = chatgpt_policy(AgentRole::default());
     let prompt_id: tau_proto::AgentPromptId = "prompt-1"
         .parse::<tau_proto::AgentPromptId>()
         .expect("known-safe AgentPromptId must be valid");
@@ -1492,6 +1553,7 @@ fn prompt_snapshot_lookup_is_strict_and_survives_role_changes() {
         },
     );
 
+    assert!(effective_tool_names(&policy.harness).contains(&"apply_patch".to_owned()));
     assert!(
         policy
             .harness

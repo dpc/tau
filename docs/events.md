@@ -174,6 +174,8 @@ for control of the emit/intercept pipeline.
   as `provider/model_id` strings. Re-emitted when provider snapshots change.
 - **`harness.roles_available`** — Snapshot of roles currently available from
   effective configuration, including their display descriptions for UIs.
+  Optional `details.configured_model` retains the explicit setting even when
+  the preview cannot resolve it and `details.model` is absent.
 - **`harness.agent_context_initialized`** — Protected transient current-state
   projection for one exact agent initialization, carrying model-listed skills
   and ordered AGENTS.md path/line/byte summaries, discovery revision, degraded

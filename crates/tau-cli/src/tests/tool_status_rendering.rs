@@ -4031,6 +4031,65 @@ fn shell_command_target_field_survives_switch_before_echo_and_replay() {
     assert!(vt.screen_contains(90, "replay-output"));
 }
 
+#[test]
+fn role_completion_shows_unadvertised_settings_without_effective_defaults() {
+    let (_term, handle, _vt) = setup(80, 24);
+    let data = tau_cli_term::CompletionData::new();
+    let mut renderer = EventRenderer::new(handle, data.clone(), cli_test_theme());
+    renderer.handle(&Event::HarnessRolesAvailable(HarnessRolesAvailable {
+        roles: vec![HarnessRoleInfo {
+            name: "worker".to_owned(),
+            description: "no model".to_owned(),
+            role_description: None,
+            details: Some(tau_proto::HarnessRoleDetails {
+                configured_model: Some("missing/model".into()),
+                tools: Some(vec![tau_proto::ToolName::new("read")]),
+                ..Default::default()
+            }),
+        }],
+        groups: Vec::new(),
+        custom_prompts: Vec::new(),
+    }));
+    for command in [":role", ":new"] {
+        let input = format!("{command} wor");
+        let choices = tau_cli_term::completion::build_candidates(
+            &[tau_cli_term::CommandCompletion::new(command, "select role")],
+            &data,
+            &input,
+            input.len(),
+        );
+        assert_eq!(choices[0].description, "no model");
+    }
+    let input = ":role worker ";
+    let choices = tau_cli_term::completion::build_candidates(
+        &[tau_cli_term::CommandCompletion::new(
+            ":role",
+            "configure role",
+        )],
+        &data,
+        input,
+        input.len(),
+    );
+    for (label, expected) in [
+        ("model", "missing/model"),
+        ("tools", "read"),
+        ("effort", "unset"),
+        ("verbosity", "unset"),
+        ("thinking-summary", "unset"),
+        ("service-tier", "unset"),
+    ] {
+        assert_eq!(
+            choices
+                .iter()
+                .find(|item| item.label == label)
+                .expect("setting")
+                .description,
+            expected,
+            "{label}"
+        );
+    }
+}
+
 /// `:role` candidates keep only their model and effort beside the role name,
 /// while `:new` retains useful service and tool settings without crowding the
 /// candidate with verbosity, thinking-summary, or compaction-policy details.
@@ -4045,6 +4104,7 @@ fn role_completion_labels_stay_compact_without_hiding_role_settings() {
             description: "unused structured details".to_owned(),
             role_description: Some("production implementation".to_owned()),
             details: Some(tau_proto::HarnessRoleDetails {
+                configured_model: None,
                 inference_compaction: Some("disabled".to_owned()),
                 compactions: vec!["eager=160000@outer_turn_finished[done]".to_owned()],
                 model: Some("provider/model".into()),

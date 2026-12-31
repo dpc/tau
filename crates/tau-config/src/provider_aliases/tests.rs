@@ -5,6 +5,23 @@ fn aliases(yaml: &str) -> BTreeMap<ProviderName, ProviderAliasTargets> {
     serde_yaml_ng::from_str(yaml).expect("valid alias fixture")
 }
 
+#[test]
+fn discovery_keeps_nested_ties_and_identity_edges() {
+    let graph = ProviderAliases::load(aliases("pool: [child, b, c]\nchild: [child, a, b]"), None)
+        .expect("graph");
+    let winners = graph.top_candidates(&ProviderName::new("pool"), |provider| {
+        match provider.as_str() {
+            "child" | "b" => Some(Some(50)),
+            "a" => Some(Some(25)),
+            _ => None,
+        }
+    });
+    assert_eq!(
+        winners,
+        [ProviderName::new("b"), ProviderName::new("child")]
+    );
+}
+
 /// Known zero still beats unknown; duplicates and ties do not weight accounts.
 #[test]
 fn known_first_and_random_ties_are_deterministic() {

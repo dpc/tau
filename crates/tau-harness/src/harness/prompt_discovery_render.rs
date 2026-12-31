@@ -5,9 +5,20 @@ use super::*;
 /// Invocation authority transferred to the prompt runtime, not the renderer.
 pub(super) type MediaGrants = Vec<(tau_proto::ToolMedia, super::codemode_routing::PrintGrant)>;
 
+/// One discovery projection shared by direct tools, exec and prompt templates.
+#[derive(Clone, Default)]
+pub(super) struct DelegateCatalog {
+    /// Visible role names and descriptions for the harness contribution.
+    pub(super) context: serde_json::Value,
+    /// Matching role suffix for agent_start.
+    pub(super) hint: String,
+}
+
 /// Route and runtime capabilities frozen at materialization.
 #[derive(Clone, Default)]
 pub(super) struct PromptRenderMetadata {
+    /// Role hints must not drift during discovery refresh.
+    pub(super) delegates: DelegateCatalog,
     /// Enabled extension names, including connected instances.
     pub(super) enabled: Vec<String>,
     /// Extension instances that were Ready at materialization.
@@ -50,6 +61,7 @@ impl PromptRenderMetadata {
             }
         }
         let metadata = Self {
+            delegates: h.delegate_catalog(),
             enabled: h
                 .extensions
                 .enabled_names

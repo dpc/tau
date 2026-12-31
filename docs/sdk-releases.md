@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Protocol 30.4 adds `HarnessRoleDetails.configured_model` for role editors.
+Set it to `None` in existing Rust literals. Older harnesses omit the field;
+keep checking `model` before displaying effective parameters.
+
 Exact event subscriptions now use the canonical built-in category when you
 construct an `EventName` with that category's spelling in `EventCategory::Other`.
 Custom categories and wire spellings stay the same, so you don't need to migrate.

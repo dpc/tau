@@ -176,11 +176,11 @@ pub(crate) fn model_for_role(
     roles: &HashMap<String, AgentRole>,
     role: &str,
 ) -> Option<ModelId> {
-    let model = roles
-        .get(role)
-        .and_then(|r| r.model.clone())
-        .or_else(|| default_model(provider_models))?;
-    let model = aliases.preview_model(&model);
+    let Some(configured) = roles.get(role).and_then(|r| r.model.as_ref()) else {
+        // The provider's advertised default is already a concrete route.
+        return default_model(provider_models);
+    };
+    let model = aliases.preview_model(configured);
     provider_models.contains_key(&model).then_some(model)
 }
 
@@ -254,17 +254,14 @@ fn selected_params_for_role_with_allowed(
     }
 }
 
-fn describe_role_inner(
-    aliases: &tau_config::provider_aliases::ProviderAliases,
+/// Describe a role using the chosen preview model's capabilities.
+pub(crate) fn describe_role_inner(
+    model: &ModelId,
     provider_models: &HashMap<ModelId, ProviderModelInfo>,
     roles: &HashMap<String, AgentRole>,
     role: &str,
-    _available: &[ModelId],
 ) -> String {
-    let Some(model) = model_for_role(aliases, provider_models, roles, role) else {
-        return "no model".to_owned();
-    };
-    let params = selected_params_for_role(provider_models, roles, role, &model);
+    let params = selected_params_for_role(provider_models, roles, role, model);
     let current = roles.get(role);
     let service_tier = params
         .service_tier
@@ -355,7 +352,7 @@ pub(crate) fn role_infos(
     aliases: &tau_config::provider_aliases::ProviderAliases,
     provider_models: &HashMap<ModelId, ProviderModelInfo>,
     roles: &HashMap<String, AgentRole>,
-    available: &[ModelId],
+    _available: &[ModelId],
 ) -> Vec<tau_proto::HarnessRoleInfo> {
     let mut out: Vec<_> = roles
         .keys()
@@ -368,9 +365,13 @@ pub(crate) fn role_infos(
                 .unwrap_or_default();
             tau_proto::HarnessRoleInfo {
                 name: name.clone(),
-                description: describe_role_inner(aliases, provider_models, roles, name, available),
+                description: model
+                    .as_ref()
+                    .map(|model| describe_role_inner(model, provider_models, roles, name))
+                    .unwrap_or_else(|| "no model".to_owned()),
                 role_description: role.and_then(|role| role.description.clone()),
                 details: Some(tau_proto::HarnessRoleDetails {
+                    configured_model: role.and_then(|role| role.model.clone()),
                     model: model.map(|resolved| {
                         role.and_then(|role| role.model.clone()).unwrap_or(resolved)
                     }),

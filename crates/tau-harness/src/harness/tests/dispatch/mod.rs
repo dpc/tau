@@ -1347,7 +1347,7 @@ fn ext_query_cid(h: &Harness, query_id: &str) -> Option<AgentId> {
         })
 }
 
-struct TestAgentStartBuiltin;
+pub(super) struct TestAgentStartBuiltin;
 
 impl crate::InternalToolHandler for TestAgentStartBuiltin {
     fn tool_specs(&self) -> Vec<tau_proto::ToolSpec> {

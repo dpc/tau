@@ -19,7 +19,7 @@ fn configure_alias_with_hints(h: &mut Harness, config_dir: &Path, state_dir: Opt
     std::fs::create_dir_all(config_dir).expect("config directory");
     std::fs::write(
         config_dir.join("harness.yaml"),
-        "aliases:\n  providers:\n    current: [first, second]\nagents:\n  model: current/model\n",
+        "aliases:\n  providers:\n    current: [first, second]\n    trio: [current, third]\nagents:\n  model: current/model\n",
     )
     .expect("alias config");
     let settings =
@@ -186,6 +186,132 @@ fn provider_alias_live_unknown_does_not_reuse_startup_hint() {
             "{transition}"
         );
     }
+}
+
+#[test]
+fn concrete_default_is_not_an_alias_reference() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
+    configure_recorded_alias(&mut h, td.path());
+    let alias = ModelId::from("current/model");
+    let mut high = provider_model(alias.clone(), 128_000);
+    high.default_affinity = 100;
+    let mut models = provider_models([high]);
+    let mut roles = path_std_collections::HashMap::from([(
+        "worker".to_owned(),
+        path_tau_config_settings::AgentRole::default(),
+    )]);
+    let aliases = &h.config.accepted_harness_settings.provider_aliases;
+    for advertised in [false, true] {
+        let target = ModelId::from("second/model");
+        if advertised {
+            let mut low = provider_model(target.clone(), 128_000);
+            low.default_affinity = 1;
+            models.insert(target.clone(), low);
+        }
+        roles.get_mut("worker").expect("role").model = None;
+        assert_eq!(
+            select_model_for_role(aliases, &models, &roles, "worker"),
+            Some(alias.clone())
+        );
+        roles.get_mut("worker").expect("role").model = Some(alias.clone());
+        assert_eq!(
+            select_model_for_role(aliases, &models, &roles, "worker"),
+            advertised.then_some(target)
+        );
+    }
+}
+
+#[test]
+fn delegate_catalog_follows_live_alias_without_pinning() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
+    configure_recorded_alias(&mut h, td.path());
+    h.install_internal_tool_handlers(vec![std::sync::Arc::new(
+        super::super::dispatch::TestAgentStartBuiltin,
+    )]);
+    enable_test_role_tools(&mut h, &["agent_start"]);
+    h.config.accepted_harness_settings.startup.codemode =
+        tau_config::settings::Codemode::Disabled.into();
+    let agent = ensure_test_user_agent(&mut h);
+    h.config.available_roles.insert(
+        "live-worker".into(),
+        path_tau_config_settings::AgentRole {
+            model: Some("trio/worker".into()),
+            ..Default::default()
+        },
+    );
+    h.set_provider_models(
+        &crate::test_connection_id("alias-owner"),
+        vec![
+            provider_model("first/model".into(), 128_000),
+            provider_model("first/worker".into(), 128_000),
+            provider_model("third/worker".into(), 128_000),
+            provider_model("second/model".into(), 128_000),
+        ],
+    );
+    let start =
+        crate::InternalToolHandler::tool_specs(&super::super::dispatch::TestAgentStartBuiltin)
+            .remove(0);
+    let check = |h: &Harness, expected| {
+        let tools = h.tool_definitions_from_specs(Default::default(), std::slice::from_ref(&start));
+        let description = tools[0].description.as_ref().expect("agent_start");
+        assert_eq!(description.contains("live-worker"), expected);
+        let prompt = h
+            .try_build_system_prompt_for_role_and_agent(
+                &h.config.selected_role,
+                Some(&agent),
+                Some(&agent),
+                std::slice::from_ref(&start),
+                Some(&ModelId::from("second/model")),
+                false,
+            )
+            .expect("render catalog");
+        assert!(prompt.contains("## Available agent roles"));
+        assert_eq!(prompt.contains("live-worker"), expected);
+        if expected {
+            assert!(prompt.contains("first/worker"));
+        }
+    };
+    check(&h, false);
+    quota(&mut h, "first", 1, 0);
+    check(&h, true);
+    h.dispatch_prompt_for_agent(&agent, PendingPrompt::user("check".into()))
+        .expect("dispatch");
+    let mut prompt = read_nth_prompt_created(&h, 0);
+    let mut render = h
+        .prepare_prompt_surface_for_preview(&h.config.selected_role, &agent, &prompt.model)
+        .expect("snapshot")
+        .discovery_render;
+    assert!(prompt.tools.iter().any(|tool| {
+        tool.name == "agent_start"
+            && tool
+                .description
+                .as_deref()
+                .is_some_and(|text| text.contains("live-worker"))
+    }));
+    quota(&mut h, "second", 1, 0);
+    check(&h, false); // mixed tie keeps startup preview
+    // A discovery-only refresh must still match the parked tool definitions.
+    render.revision = render.revision.wrapping_add(1);
+    prompt.system_prompt.clear();
+    h.refresh_undelivered_prompt_discovery(&mut prompt, &mut render)
+        .expect("refresh");
+    assert!(prompt.system_prompt.contains("live-worker"));
+    quota(&mut h, "first", 2, 1000);
+    check(&h, false);
+    h.handle_provider_quota_clear(
+        &crate::test_connection_id("alias-owner"),
+        tau_proto::ProviderQuotaClear {
+            provider: tau_proto::ProviderName::new("second"),
+            profile_epoch: tau_proto::ProviderQuotaEpoch::parse("alias-test").expect("epoch"),
+            sequence: tau_proto::ProviderQuotaSequence::new(2),
+        },
+    );
+    check(&h, true);
+    // First and third now tie above the unavailable startup representative.
+    quota(&mut h, "third", 1, 1000);
+    check(&h, true);
 }
 
 /// Reads the concrete model that prompt materialization will use.

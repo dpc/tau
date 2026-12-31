@@ -65,6 +65,39 @@ impl ProviderAliases {
         )
     }
 
+    /// Returns every possible winner without drawing or pinning a route.
+    /// A child winner always has its subtree's maximum score, so ranking
+    /// distinct leaves once preserves all ties, even across shared aliases.
+    pub fn top_candidates(
+        &self,
+        provider: &ProviderName,
+        mut score: impl FnMut(&ProviderName) -> Option<Option<u16>>,
+    ) -> Vec<ProviderName> {
+        let mut pending = vec![provider];
+        let mut visited = BTreeSet::new();
+        let mut candidates = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if !visited.insert(name) {
+                continue;
+            }
+            let Some(targets) = self.targets.get(name) else {
+                candidates.insert(name.clone());
+                continue;
+            };
+            for target in targets.targets() {
+                if target == name {
+                    candidates.insert(name.clone());
+                } else {
+                    pending.push(target);
+                }
+            }
+        }
+        let now = now_ms();
+        best_candidates(candidates, |name| {
+            score(name).unwrap_or_else(|| self.hints.get(name)?.remaining(now))
+        })
+    }
+
     /// Returns the stable startup representative for non-agent role previews.
     pub fn preview_model(&self, model: &tau_proto::ModelId) -> tau_proto::ModelId {
         tau_proto::ModelId::new(
@@ -206,6 +239,17 @@ fn resolve(
             }
         })
         .collect();
+    let choices = best_candidates(candidates, score);
+    let chosen = choices[draw(choices.len())].clone();
+    selected.insert(name.clone(), chosen.clone());
+    chosen
+}
+
+/// Known scores outrank unknown scores; all unknowns tie.
+fn best_candidates(
+    candidates: BTreeSet<ProviderName>,
+    mut score: impl FnMut(&ProviderName) -> Option<u16>,
+) -> Vec<ProviderName> {
     let scores: Vec<_> = candidates
         .into_iter()
         .map(|name| {
@@ -214,14 +258,11 @@ fn resolve(
         })
         .collect();
     let best = scores.iter().filter_map(|(_, score)| *score).max();
-    let choices: Vec<_> = scores
+    scores
         .into_iter()
         .filter(|(_, score)| *score == best)
         .map(|(name, _)| name)
-        .collect();
-    let chosen = choices[draw(choices.len())].clone();
-    selected.insert(name.clone(), chosen.clone());
-    chosen
+        .collect()
 }
 
 #[cfg(test)]

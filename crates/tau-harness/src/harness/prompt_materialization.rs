@@ -2251,6 +2251,19 @@ impl Harness {
 
     /// Selects one concrete route for a new context without mutating quota.
     pub(super) fn resolve_context_model(&self, requested: &ModelId) -> ModelId {
+        let provider = self
+            .config
+            .accepted_harness_settings
+            .provider_aliases
+            .resolve(&requested.provider, self.alias_scores());
+        ModelId::new(provider, requested.model.clone())
+    }
+
+    /// Share live quota and startup hint eligibility with non-pinning
+    /// discovery.
+    pub(super) fn alias_scores(
+        &self,
+    ) -> impl Fn(&tau_proto::ProviderName) -> Option<Option<u16>> + '_ {
         use std::time::SystemTime;
 
         use tau_config::provider_usage_hint::ProviderUsageHint;
@@ -2259,25 +2272,19 @@ impl Harness {
             .map_or(0, |elapsed| {
                 elapsed.as_millis().try_into().unwrap_or(u64::MAX)
             });
-        let provider = self
-            .config
-            .accepted_harness_settings
-            .provider_aliases
-            .resolve(&requested.provider, |provider| {
-                if self
-                    .provider_runtime
-                    .quota
-                    .get(provider)
-                    .is_some_and(|current| current.startup_hint_eligible)
-                {
-                    return None;
-                }
-                self.current_provider_quota(provider).map(|quota| {
-                    ProviderUsageHint::from_windows(provider.clone(), &quota.windows)?
-                        .remaining(now_ms)
-                })
-            });
-        ModelId::new(provider, requested.model.clone())
+        move |provider| {
+            if self
+                .provider_runtime
+                .quota
+                .get(provider)
+                .is_some_and(|current| current.startup_hint_eligible)
+            {
+                return None;
+            }
+            self.current_provider_quota(provider).map(|quota| {
+                ProviderUsageHint::from_windows(provider.clone(), &quota.windows)?.remaining(now_ms)
+            })
+        }
     }
 
     /// Preserves alias references while retaining unavailable raw-override
@@ -2677,7 +2684,8 @@ impl Harness {
             && self.has_internal_capability("request_attention");
         // Hidden tools stay in the frozen invocation surface; publish only
         // visible schemas to the provider.
-        let tools = self.tool_definitions_from_specs(mode, &specs);
+        let (mut metadata, media_grants) = PromptRenderMetadata::capture(self, Some(model), &specs);
+        let tools = self.tool_definitions_with_roles(mode, &specs, &metadata.delegates.hint);
         if let Some(timing) = timing {
             timing.record(
                 MaterializationStage::ToolsSchema,
@@ -2686,7 +2694,6 @@ impl Harness {
                     .elapsed(),
             );
         }
-        let (mut metadata, media_grants) = PromptRenderMetadata::capture(self, Some(model), &specs);
         metadata.exec_catalog = previous
             .filter(|window| {
                 window.hosted == hosted_tools && window.incremental == metadata.incremental_tools()
@@ -2945,8 +2952,19 @@ impl Harness {
             .prompt_coordination
             .context_discovery
             .agent_context
-            .template_value_filtered(context_agent_id, |key, contributor| {
-                key.as_ref() != "workdir" || visible_workdir_contributors.contains(contributor)
+            .template_value_projected(context_agent_id, |key, contributor, value| {
+                if key.as_ref() == "workdir" && !visible_workdir_contributors.contains(contributor)
+                {
+                    return None;
+                }
+                // Only replace our own contribution, using the same quota
+                // snapshot as the original tool description even on refresh.
+                if key.as_ref() == "delegate_roles"
+                    && contributor == crate::harness::harness_connection_id()
+                {
+                    return Some(metadata.delegates.context.clone());
+                }
+                Some(value.clone())
             });
         // Keep the full role surface for the exec catalog, but expose only
         // direct calls to template capability checks.
@@ -3030,8 +3048,13 @@ impl Harness {
                             shell_example = Some((alias, command_arg));
                         }
                     }
-                    let signature =
-                        self.exec_signature(alias, spec, projection.suffix, selection.interpreter);
+                    let signature = self.exec_signature(
+                        alias,
+                        spec,
+                        projection.suffix,
+                        selection.interpreter,
+                        Some(&metadata.delegates.hint),
+                    );
                     exec_catalog.insert(
                         alias.to_string(),
                         (
@@ -3532,6 +3555,15 @@ impl Harness {
         mode: Codemode,
         specs: &[tau_proto::ToolSpec],
     ) -> Vec<ToolDefinition> {
+        self.tool_definitions_with_roles(mode, specs, &self.delegate_catalog().hint)
+    }
+
+    fn tool_definitions_with_roles(
+        &self,
+        mode: Codemode,
+        specs: &[tau_proto::ToolSpec],
+        hint: &str,
+    ) -> Vec<ToolDefinition> {
         specs
             .iter()
             .filter(|spec| self.direct_tool(mode, spec) && !self.is_model_hidden_tool(spec))
@@ -3544,7 +3576,9 @@ impl Harness {
                         spec,
                         &mut description,
                     );
-                    self.append_delegate_roles(&spec.name, &mut description);
+                    if spec.name.as_str() == "agent_start" {
+                        description.push_str(hint);
+                    }
                     description
                 }),
                 tool_type: spec.tool_type,
@@ -3833,19 +3867,6 @@ impl Harness {
                 }
             })
             .collect()
-    }
-
-    /// Present the same available roles in direct definitions and exec.
-    pub(super) fn append_delegate_roles(&self, name: &ToolName, text: &mut String) {
-        if name.as_str() != "agent_start" {
-            return;
-        }
-        let role_names = self.visible_available_delegate_role_names();
-        if role_names.is_empty() {
-            return;
-        }
-        text.push_str(". Roles: ");
-        text.push_str(&role_names.join(", "));
     }
 
     pub(super) fn tool_model_visible_name<'a>(

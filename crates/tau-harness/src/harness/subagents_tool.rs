@@ -558,22 +558,44 @@ impl Harness {
         self.install_internal_tool_handlers(handlers);
     }
 
-    pub(crate) fn publish_delegate_roles_context(&mut self) {
-        let roles: Vec<_> = self
-            .visible_available_delegate_roles()
+    /// Build the harness-owned role catalog for the current quota snapshot.
+    pub(super) fn delegate_catalog(&self) -> super::prompt_discovery_render::DelegateCatalog {
+        let visible = self.visible_available_delegate_roles();
+        let hint = if visible.is_empty() {
+            String::new()
+        } else {
+            let names = visible
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>();
+            format!(". Roles: {}", names.join(", "))
+        };
+        let roles: Vec<_> = visible
             .into_iter()
-            .map(|info| {
-                let description = info
-                    .role_description
-                    .as_deref()
-                    .filter(|description| !description.is_empty())
-                    .unwrap_or(&info.description);
-                serde_json::json!({
-                    "name": info.name,
-                    "description": description,
-                })
+            .map(|(name, model)| {
+                let description = self.config.available_roles[name]
+                    .description
+                    .clone()
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| {
+                        crate::model::describe_role_inner(
+                            &model,
+                            &self.provider_runtime.model_info,
+                            &self.config.available_roles,
+                            name,
+                        )
+                    });
+                serde_json::json!({"name": name, "description": description})
             })
             .collect();
+        super::prompt_discovery_render::DelegateCatalog {
+            context: serde_json::Value::Array(roles),
+            hint,
+        }
+    }
+
+    pub(crate) fn publish_delegate_roles_context(&mut self) {
+        let roles = self.delegate_catalog().context;
         let agent_ids: Vec<_> = self
             .agent_runtime
             .agent_registry
@@ -590,50 +612,44 @@ impl Harness {
                     AgentContextKey::new("delegate_roles"),
                     crate::harness::harness_connection_id().clone(),
                     "harness".to_owned(),
-                    AgentContextValue(serde_json::Value::Array(roles.clone())),
+                    AgentContextValue(roles.clone()),
                 );
         }
     }
 
-    /// Return the visible delegate roles that can resolve to a current model.
-    ///
-    /// The built-in prompt catalog and provider-visible `agent_start`
-    /// description use this same selection.
-    pub(crate) fn visible_available_delegate_role_names(&self) -> Vec<String> {
-        self.visible_available_delegate_roles()
-            .into_iter()
-            .map(|info| info.name)
-            .collect()
+    /// Return visible roles with their discovery previews, not pinned routes.
+    fn visible_available_delegate_roles(&self) -> Vec<(&String, tau_proto::ModelId)> {
+        let mut roles: Vec<_> = self
+            .config
+            .available_roles
+            .iter()
+            .filter(|(_, role)| role.visible != Some(false))
+            .filter_map(|(name, _)| Some((name, self.delegate_preview_model(name)?)))
+            .collect();
+        roles.sort_by_key(|(name, _)| *name);
+        roles
     }
 
-    /// Return the sorted visible delegate role catalog for the current model
-    /// registry.
-    fn visible_available_delegate_roles(&self) -> Vec<tau_proto::HarnessRoleInfo> {
-        let mut roles: Vec<_> = crate::model::role_infos(
-            &self.config.accepted_harness_settings.provider_aliases,
-            &self.provider_runtime.model_info,
-            &self.config.available_roles,
-            &self.provider_runtime.available_models,
-        )
-        .into_iter()
-        .filter(|info| {
-            self.config
-                .available_roles
-                .get(&info.name)
-                .is_some_and(|role| role.visible != Some(false))
-        })
-        .filter(|info| {
-            crate::model::model_for_role(
-                &self.config.accepted_harness_settings.provider_aliases,
-                &self.provider_runtime.model_info,
-                &self.config.available_roles,
-                &info.name,
-            )
-            .is_some()
-        })
-        .collect();
-        roles.sort_by(|a, b| a.name.cmp(&b.name));
-        roles
+    /// Use live ranking when availability is unambiguous. Mixed ties keep
+    /// the startup preview: only an actual new context may draw a winner.
+    pub(super) fn delegate_preview_model(&self, name: &str) -> Option<tau_proto::ModelId> {
+        let aliases = &self.config.accepted_harness_settings.provider_aliases;
+        let models = &self.provider_runtime.model_info;
+        let roles = &self.config.available_roles;
+        if let Some(requested) = roles.get(name)?.model.as_ref()
+            && aliases.contains(&requested.provider)
+        {
+            let mut candidates = aliases
+                .top_candidates(&requested.provider, self.alias_scores())
+                .into_iter()
+                .map(|provider| tau_proto::ModelId::new(provider, requested.model.clone()));
+            let first = candidates.next()?;
+            let available = models.contains_key(&first);
+            if candidates.all(|model| models.contains_key(&model) == available) {
+                return available.then_some(first);
+            }
+        }
+        crate::model::model_for_role(aliases, models, roles, name)
     }
 
     /// Reset retained wait correlation before dispatching a reused call ID.

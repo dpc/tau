@@ -337,6 +337,7 @@ impl Target {
             &self.spec,
             &self.suffix,
             harness.prompt_selection(&self.prompt).interpreter,
+            None,
         )
     }
 }
@@ -350,6 +351,7 @@ impl Harness {
         spec: &tau_proto::ToolSpec,
         suffix: &str,
         interpreter: Interpreter,
+        delegate_hint: Option<&str>,
     ) -> String {
         // Extension-provided suffixes are opaque type metadata, not programs.
         let mut signature = match interpreter {
@@ -367,7 +369,12 @@ impl Harness {
             ));
         }
         self.append_search_guidance(visible, spec, &mut signature);
-        self.append_delegate_roles(&spec.name, &mut signature);
+        if spec.name.as_str() == "agent_start" {
+            match delegate_hint {
+                Some(hint) => signature.push_str(hint),
+                None => signature.push_str(&self.delegate_catalog().hint),
+            }
+        }
         signature
     }
 

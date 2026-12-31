@@ -9,6 +9,7 @@ use super::{EventRenderer, effort_completion};
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct RoleCompletionDetails {
     model: Option<String>,
+    configured_model: Option<String>,
     effort: Option<String>,
     verbosity: Option<String>,
     thinking_summary: Option<String>,
@@ -35,18 +36,15 @@ impl RoleCompletionDetails {
     }
 
     fn from_structured_details(details: &tau_proto::HarnessRoleDetails) -> Self {
-        if details.model.is_none() {
-            return Self::default();
-        }
-
+        let params = details.model.as_ref().map(|_| &details.params);
         Self {
             model: details.model.as_ref().map(ToString::to_string),
-            effort: Some(details.params.effort.to_string()),
-            verbosity: Some(details.params.verbosity.to_string()),
-            thinking_summary: Some(details.params.thinking_summary.to_string()),
-            service_tier: details
-                .params
-                .service_tier
+            configured_model: details.configured_model.as_ref().map(ToString::to_string),
+            effort: params.map(|p| p.effort.to_string()),
+            verbosity: params.map(|p| p.verbosity.to_string()),
+            thinking_summary: params.map(|p| p.thinking_summary.to_string()),
+            service_tier: params
+                .and_then(|p| p.service_tier)
                 .map(|tier| tier.as_str().to_owned()),
             tools: details.tools.as_ref().map(|tools| join_names(tools)),
             enable_tool_groups: (!details.enable_tool_groups.is_empty())
@@ -64,21 +62,7 @@ impl RoleCompletionDetails {
     }
 
     fn from_description(description: &str) -> Self {
-        let mut details = Self {
-            model: None,
-            effort: None,
-            verbosity: None,
-            thinking_summary: None,
-            service_tier: None,
-            tools: None,
-            enable_tool_groups: None,
-            disable_tool_groups: None,
-            enable_tools: None,
-            disable_tools: None,
-            inference_compaction: None,
-            compactions: None,
-            role_description: None,
-        };
+        let mut details = Self::default();
 
         if description == "no model" {
             return details;
@@ -120,7 +104,7 @@ impl RoleCompletionDetails {
         }
         // Terminal completion rows have a strict horizontal budget; do not add
         // unrelated role metadata before this branch's compact `:role` fields.
-        if include_tool_details {
+        if include_tool_details && self.model.is_some() {
             if let Some(service_tier) = self.service_tier.as_deref() {
                 parts.push(format!("st={service_tier}"));
             }
@@ -160,7 +144,12 @@ impl RoleCompletionDetails {
 
     fn current_description(&self, field: &str) -> String {
         match field {
-            "model" => self.model.as_deref().unwrap_or("unset").to_owned(),
+            "model" => self
+                .configured_model
+                .as_deref()
+                .or(self.model.as_deref())
+                .unwrap_or("unset")
+                .to_owned(),
             "effort" => self.effort.as_deref().unwrap_or("unset").to_owned(),
             "verbosity" => self.verbosity.as_deref().unwrap_or("unset").to_owned(),
             "thinking-summary" => self
@@ -222,24 +211,6 @@ fn join_names<T: ToString>(names: &[T]) -> String {
 }
 fn role_completion_matches(value: &str, needle: &str) -> bool {
     needle.is_empty() || value.starts_with(needle) || value.contains(needle)
-}
-
-fn empty_role_completion_details() -> RoleCompletionDetails {
-    RoleCompletionDetails {
-        model: None,
-        effort: None,
-        verbosity: None,
-        thinking_summary: None,
-        service_tier: None,
-        tools: None,
-        enable_tool_groups: None,
-        disable_tool_groups: None,
-        enable_tools: None,
-        disable_tools: None,
-        inference_compaction: None,
-        compactions: None,
-        role_description: None,
-    }
 }
 
 fn role_setting_completions(
@@ -329,7 +300,7 @@ fn role_command_completions(
                 .iter()
                 .find(|(item, _)| item.value == args[0])
                 .map(|(_, details)| details.clone())
-                .unwrap_or_else(empty_role_completion_details);
+                .unwrap_or_default();
             role_setting_completions(&details, args[1])
         }
         3 => {

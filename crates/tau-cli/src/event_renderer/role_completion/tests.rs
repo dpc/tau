@@ -63,6 +63,7 @@ fn role_details_prefer_structured_fields_over_description_text() {
         description: "free-form text, not parsed as settings".to_owned(),
         role_description: None,
         details: Some(tau_proto::HarnessRoleDetails {
+            configured_model: None,
             inference_compaction: None,
             compactions: Vec::new(),
             model: Some("provider/model".into()),

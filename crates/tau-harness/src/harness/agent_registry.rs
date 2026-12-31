@@ -339,15 +339,7 @@ impl Harness {
             .config
             .available_roles
             .keys()
-            .filter(|name| {
-                model_for_role(
-                    &self.config.accepted_harness_settings.provider_aliases,
-                    &self.provider_runtime.model_info,
-                    &self.config.available_roles,
-                    name,
-                )
-                .is_some()
-            })
+            .filter(|name| self.delegate_preview_model(name).is_some())
             .cloned()
             .collect();
         names.sort();
