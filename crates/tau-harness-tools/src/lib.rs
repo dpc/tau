@@ -272,7 +272,7 @@ impl InternalToolHandler for BuiltinTools {
              {{#if capabilities.tools.exec_status}}Prefer trailers over tool calls. {{/if}}\
              Keep descriptions short, with no trailing whitespace. Don't narrate routine plans, steps, or expected test failures. \
              Speak up for blockers, decisions, surprises, or updates the user asks for. End silently if no reply or status change is needed. \
-             Before yielding from `working`, report `waiting` for an event or `blocked` for help; report `working` again on resuming. \
+             Stay `working` across tool calls, including `wait`. Before ending your turn, report `waiting`, `blocked`, or `done`. \
              If you reported `working`, put a `done` trailer on its own line at the end of your completed answer.",
         ))
     }

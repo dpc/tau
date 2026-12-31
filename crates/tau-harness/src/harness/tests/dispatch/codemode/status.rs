@@ -169,7 +169,7 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
                 "The trailer can be the only commentary alongside a tool call",
                 "Don't narrate routine plans, steps, or expected test failures.",
                 "End silently if no reply or status change is needed.",
-                "Before yielding from `working`, report `waiting`",
+                "Stay `working` across tool calls, including `wait`. Before ending your turn, report `waiting`, `blocked`, or `done`.",
                 "put a `done` trailer on its own line",
             ] {
                 assert_eq!(
