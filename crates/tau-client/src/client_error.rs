@@ -18,8 +18,15 @@ pub enum ClientError {
     InitialConfigureRejected,
     /// The writer thread stopped before accepting the outbound frame.
     WriterClosed,
-    /// A frame exceeds 8 MiB or detached output exhausted its bounded FIFO.
+    /// Output capacity is exhausted, or a send without a capacity token
+    /// rejected a frame exceeding 8 MiB.
+    ///
+    /// For [`crate::ClientHandle::send_detached_or_arm`], this means the FIFO
+    /// lacked capacity for the frame and the capacity wake was armed.
     Overloaded,
+    /// [`crate::ClientHandle::send_detached_or_arm`] rejected a frame exceeding
+    /// the 8 MiB individual limit without arming a capacity wake.
+    FrameTooLarge,
     /// A Blob caller supplied an invalid operation or oversized frame.
     InvalidBlobRequest,
     /// The reader thread stopped before reporting input EOF or decode failure.
@@ -71,6 +78,7 @@ impl fmt::Display for ClientError {
             Self::Overloaded => {
                 f.write_str("tau client detached FIFO or frame byte limit is exhausted")
             }
+            Self::FrameTooLarge => f.write_str("tau client frame exceeds the 8 MiB byte limit"),
             Self::InvalidBlobRequest => f.write_str("invalid blob request"),
             Self::ReaderClosed => f.write_str("tau client reader thread is closed"),
             Self::ReaderPanicked => f.write_str("tau client reader thread panicked"),
@@ -91,6 +99,7 @@ impl std::error::Error for ClientError {
             | Self::NameScope(_)
             | Self::WriterClosed
             | Self::Overloaded
+            | Self::FrameTooLarge
             | Self::InvalidBlobRequest
             | Self::ReaderClosed
             | Self::ReaderPanicked

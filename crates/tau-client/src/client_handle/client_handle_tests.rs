@@ -204,6 +204,80 @@ impl Write for GatedWriter {
     }
 }
 
+/// Only a retryable rejection should wake when the writer frees FIFO space.
+#[test]
+fn armed_detached_send_distinguishes_frame_size_from_fifo_capacity() {
+    use std::task::Wake;
+
+    /// Reports each wake to the test without blocking the writer.
+    struct Notify(mpsc::Sender<()>);
+
+    impl Wake for Notify {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).expect("record wake");
+        }
+    }
+
+    let (flushing, started) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let written = TestWriter::default();
+    let writer = GatedWriter {
+        writer: written.clone(),
+        flushing: Some(flushing),
+        release: resume,
+    };
+    let (sender, receiver) = crate::writer_thread::writer_channel();
+    let handle = ClientHandle::new(sender);
+    let writer_thread =
+        std::thread::spawn(move || crate::writer_thread::run_writer(writer, receiver));
+    handle.finish_startup().expect("activate runtime output");
+
+    let oversized = handle.reserve_detached_capacity().expect("reserve token");
+    let (oversized_notify, oversized_wakes) = mpsc::channel();
+    oversized.set_waker(Arc::new(Notify(oversized_notify)).into());
+    let large = tau_proto::HarnessInputMessage::ConfigError(tau_proto::ConfigError {
+        message: "x".repeat(8 * 1024 * 1024),
+    });
+    assert!(matches!(
+        handle.send_detached_or_arm(large, &oversized),
+        Err(ClientError::FrameTooLarge)
+    ));
+
+    handle.send_detached(declaration()).expect("admit prefix");
+    started
+        .recv_timeout(Duration::from_secs(5))
+        .expect("writer held in prefix flush");
+    for _ in 0..crate::detached_output::MAX_FRAMES {
+        handle.send_detached(declaration()).expect("fill FIFO");
+    }
+    let capacity = handle.reserve_detached_capacity().expect("reserve token");
+    let (capacity_notify, capacity_wakes) = mpsc::channel();
+    capacity.set_waker(Arc::new(Notify(capacity_notify)).into());
+    let retry = tau_proto::HarnessInputMessage::ConfigError(tau_proto::ConfigError {
+        message: "admitted only on retry".to_owned(),
+    });
+    assert!(matches!(
+        handle.send_detached_or_arm(retry.clone(), &capacity),
+        Err(ClientError::Overloaded)
+    ));
+    assert_eq!(capacity_wakes.try_recv(), Err(mpsc::TryRecvError::Empty));
+    release.send(()).expect("resume the writer");
+    capacity_wakes
+        .recv_timeout(Duration::from_secs(5))
+        .expect("FIFO space wakes the saturated producer");
+    handle
+        .send_detached_or_arm(retry.clone(), &capacity)
+        .expect("retry after capacity wake");
+    handle.shutdown().expect("shutdown");
+    writer_thread.join().expect("join writer").expect("writer");
+
+    assert_eq!(oversized_wakes.try_iter().count(), 0);
+    assert_eq!(capacity_wakes.try_iter().count(), 0);
+    let mut expected = vec![declaration(); crate::detached_output::MAX_FRAMES + 1];
+    expected.push(retry);
+    assert_eq!(frames(&written), expected);
+}
+
 #[test]
 fn detached_config_error_admits_while_startup_command_lane_is_full() {
     use tau_proto::HarnessInputMessage::*;

@@ -215,8 +215,11 @@ under the queue lock. When capacity is released or the writer closes, the client
 takes armed callbacks under that lock and invokes them outside it. Payload-free
 wakes are coalesced retry hints, not reservations. The queue shares waker
 references without cloning or destroying caller wakers under the queue lock.
-Oversized individual frames fail permanently without arming; dropping a token
-releases its registration. Callbacks must not block or retain output payloads.
+When the FIFO lacks capacity for a frame, `send_detached_or_arm` returns
+`Overloaded` and arms a wake. An oversized frame fails permanently with
+`FrameTooLarge` without arming a wake.
+Dropping a token releases its registration. Callbacks must not block or retain
+output payloads.
 The checked `send_after_detached` call provides an acknowledged runtime ordering
 barrier behind earlier accepted detached frames, so producers can send final
 output after accepted reports. Ordinary `send` does not provide that barrier.

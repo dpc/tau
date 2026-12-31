@@ -604,14 +604,17 @@ impl ClientHandle {
     /// Admit a runtime frame or atomically arm a capacity wake on exhaustion.
     ///
     /// No report is retained on failure. Capacity wakes are advisory and
-    /// coalesced; retry can lose a race and arm again. Oversized frames fail
-    /// permanently without arming. The token must belong to this writer.
+    /// coalesced; retry can lose a race and arm again. The token must belong
+    /// to this writer.
     ///
     /// # Errors
     ///
-    /// Returns `Overloaded`, `WriterClosed`, encoding errors, or a handler
-    /// error for an invalid token, missing waker, pre-Ready use, or raw
-    /// `Ready`.
+    /// Returns [`ClientError::Overloaded`] when FIFO capacity is exhausted
+    /// and the wake is armed, or [`ClientError::FrameTooLarge`] when the
+    /// encoded frame exceeds 8 MiB and cannot be retried unchanged. The
+    /// latter does not arm a wake. Other failures include `WriterClosed`,
+    /// encoding errors, or a handler error for an invalid token, missing
+    /// waker, pre-Ready use, or raw `Ready`.
     pub fn send_detached_or_arm(
         &self,
         message: tau_proto::HarnessInputMessage,
@@ -626,14 +629,11 @@ impl ClientHandle {
         }
         let output = PeerOutput::prepare(message)?;
         let observation = output.begin_admission(OutputLane::Detached);
-        let frame = match QueuedFrame::admit(output) {
-            Ok(frame) => frame,
-            Err(error) => {
-                if let Some(observation) = observation {
-                    observation.rejected("frame_overloaded");
-                }
-                return Err(error);
+        let Some(frame) = QueuedFrame::admit(output) else {
+            if let Some(observation) = observation {
+                observation.rejected("frame_overloaded");
             }
+            return Err(ClientError::FrameTooLarge);
         };
         self.sender
             .lock()
@@ -713,14 +713,11 @@ impl ClientHandle {
     ) -> ClientResult<(WriterSender, QueuedFrame, Option<AdmissionObservation>)> {
         let output = PeerOutput::prepare(message)?;
         let observation = output.begin_admission(OutputLane::Detached);
-        let frame = match QueuedFrame::admit(output) {
-            Ok(frame) => frame,
-            Err(error) => {
-                if let Some(observation) = observation {
-                    observation.rejected("frame_overloaded");
-                }
-                return Err(error);
+        let Some(frame) = QueuedFrame::admit(output) else {
+            if let Some(observation) = observation {
+                observation.rejected("frame_overloaded");
             }
+            return Err(ClientError::Overloaded);
         };
         let sender = self.sender.lock().expect("lock client handle sender");
         let sender = sender

@@ -125,13 +125,14 @@ pub(crate) struct QueuedFrame {
 }
 
 impl QueuedFrame {
-    /// Checks and wraps one prepared frame for detached FIFO admission.
-    pub(crate) fn admit(output: PeerOutput) -> ClientResult<Self> {
+    /// Wraps a prepared frame for detached FIFO admission if it fits the frame
+    /// limit.
+    pub(crate) fn admit(output: PeerOutput) -> Option<Self> {
         let encoded_bytes = EncodedBytes::from_output(&output);
         if encoded_bytes.exceeds_frame_limit() {
-            return Err(ClientError::Overloaded);
+            return None;
         }
-        Ok(Self {
+        Some(Self {
             output,
             completion: None,
             encoded_bytes,
