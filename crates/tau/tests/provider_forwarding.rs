@@ -412,10 +412,13 @@ fn create(ws: &mut Ws, key: &str) -> Value {
     body
 }
 fn read_json(ws: &mut Ws) -> Value {
+    serde_json::from_str(&read_text(ws)).expect("JSON")
+}
+fn read_text(ws: &mut Ws) -> String {
     loop {
         let frame = ws.read().expect("WS frame");
         if frame.is_text() {
-            return serde_json::from_str(frame.to_text().expect("text")).expect("JSON");
+            return frame.into_text().expect("text").to_string();
         }
     }
 }
@@ -529,26 +532,16 @@ fn request(endpoint: &str, body: Value) -> Value {
 }
 fn check_lite_rejections(endpoint: &str, lite_grant: bool) {
     let mut body = probe_body();
-    body["parallel_tool_calls"] = json!(false);
-    body["input"] = json!([{"type":"additional_tools","role":"developer","tools":[{"type":"custom","name":"exec"}]}]);
+    body["input"] = json!([{"type":"additional_tools","tools":[{"type":"web_search"}]}]);
     assert_eq!(request(endpoint, body.clone())["status"], 400);
     body["client_metadata"][LITE_MARKER] = json!("true");
     if !lite_grant {
+        body["input"][0]["tools"][0]["type"] = json!("custom");
         assert_eq!(request(endpoint, body)["status"], 400);
         return;
     }
-    for (path, value) in [
-        ("/input/0/tools/0/type", json!("web_search")),
-        ("/input/0/role", json!("user")),
-        ("/parallel_tool_calls", json!(true)),
-        ("/input", json!([])),
-    ] {
-        let mut invalid = body.clone();
-        *invalid.pointer_mut(path).expect("field") = value;
-        assert_eq!(request(endpoint, invalid)["status"], 400);
-    }
+    assert_eq!(request(endpoint, body.clone())["status"], 400);
     body["previous_response_id"] = json!("resp");
-    body["input"][0]["tools"][0]["type"] = json!("web_search");
     assert_eq!(request(endpoint, body)["status"], 400);
 }
 fn exercise_native_pair(listener: &UnixListener, endpoints: &[String], lite_grant: bool) {
@@ -556,10 +549,9 @@ fn exercise_native_pair(listener: &UnixListener, endpoints: &[String], lite_gran
     for (field, value) in [
         ("service_tier", json!("fast")),
         ("tools", json!([{"type":"web_search"}])),
-        ("prompt_cache_key", json!("mismatch")),
         (
             "client_metadata",
-            json!({"ws_request_header_x_openai_internal_codex_responses_lite":"true"}),
+            json!({"x-codex-routing-hint":"model=gpt-5.6-sol;tier=priority"}),
         ),
     ] {
         let mut body = probe_body();
@@ -569,15 +561,21 @@ fn exercise_native_pair(listener: &UnixListener, endpoints: &[String], lite_gran
     let mut ws = probe(inner);
     let mut warm = probe_body();
     warm["generate"] = json!(false);
+    warm["stream"] = json!(true);
+    warm["instructions"] = json!("A native client, not Tau");
+    warm["prompt_cache_key"] = json!("not-the-handshake-id");
+    warm["client_metadata"] = json!({"originator":"eval"});
     if lite_grant {
-        warm["parallel_tool_calls"] = json!(false);
+        warm["parallel_tool_calls"] = json!(true);
         warm["client_metadata"][LITE_MARKER] = json!("true");
-        warm["input"] = json!([{"type":"additional_tools","role":"developer","tools":[{"type":"custom","name":"exec"}]}]);
+        warm["input"] = json!([{"type":"message","role":"user","content":"warm"},{"type":"additional_tools","role":"developer","tools":[{"type":"custom","name":"exec"}]}]);
     }
-    event(&mut ws, warm.clone());
+    let raw = format!(" {warm:#}\n");
+    ws.send(tungstenite::Message::text(raw.clone()))
+        .expect("send native create");
     let (mut upstream, key) = accept(listener);
     assert_eq!(key, "probe");
-    assert_eq!(create(&mut upstream, &key), warm);
+    assert_eq!(read_text(&mut upstream), raw);
     event(
         &mut upstream,
         json!({"type":"codex.rate_limits","private":"private"}),

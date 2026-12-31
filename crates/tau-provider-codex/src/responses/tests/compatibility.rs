@@ -374,17 +374,14 @@ fn raw_tool_grammars_in_standard_and_lite_websocket_requests() {
             let delta = serde_json::to_value(&next).expect("serialize delta");
             assert_eq!(delta["previous_response_id"], "resp_parent");
             assert_eq!(delta["input"][0]["tools"], serde_json::json!([expected[0]]));
-            let thread = delta["prompt_cache_key"].as_str().expect("thread");
             let grants = [tau_proto::ModelName::new(&config.model_id)];
             assert_eq!(
-                super::super::relay::create_model(&delta.to_string(), thread, &grants),
+                super::super::relay::create_model(&delta.to_string(), &grants).as_deref(),
                 Some(config.model_id.as_str())
             );
             let mut hosted = delta.clone();
             hosted["input"][0]["tools"][0]["type"] = "web_search".into();
-            assert!(
-                super::super::relay::create_model(&hosted.to_string(), thread, &grants).is_none()
-            );
+            assert!(super::super::relay::create_model(&hosted.to_string(), &grants).is_none());
 
             anchor.lite_tools = next.body.lite_tools.take();
             // A fresh harness window can have the same history and prompt

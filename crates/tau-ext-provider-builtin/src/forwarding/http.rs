@@ -75,12 +75,12 @@ impl Drop for Reset {
 }
 async fn connection(socket: Stream, service: Arc<Service>) {
     let guard = Reset(socket.clone());
-    let limit = match &service.route {
-        Destination::Chat(route) => route.bytes,
-        Destination::Native(_) => 1024,
+    let (limit, native) = match &service.route {
+        Destination::Chat(route) => (route.bytes, false),
+        Destination::Native(_) => (1024, true),
     };
     let reader = socket.clone();
-    let read = spawn_blocking(move || read_request(reader, limit));
+    let read = spawn_blocking(move || read_request(reader, limit, native));
     let Ok(Ok(parsed)) = timeout(Duration::from_secs(15), read).await else {
         return;
     };
@@ -165,7 +165,11 @@ struct Request {
     /// Exact content-length bytes.
     body: Vec<u8>,
 }
-fn read_request(socket: Stream, limit: usize) -> Result<(Request, BufReader<Stream>), u16> {
+fn read_request(
+    socket: Stream,
+    limit: usize,
+    native: bool,
+) -> Result<(Request, BufReader<Stream>), u16> {
     let mut reader = BufReader::new(socket);
     let mut head = vec![];
     while !head.ends_with(b"\r\n\r\n") {
@@ -187,6 +191,7 @@ fn read_request(socket: Stream, limit: usize) -> Result<(Request, BufReader<Stre
     }
     let mut upgrade = false;
     let mut length = None;
+    let mut credential_headers = false;
     for h in req.headers.iter() {
         match h.name.to_ascii_lowercase().as_str() {
             "upgrade" if !upgrade => upgrade = true,
@@ -198,17 +203,21 @@ fn read_request(socket: Stream, limit: usize) -> Result<(Request, BufReader<Stre
                         .ok_or(400u16)?,
                 )
             }
-            "content-length"
-            | "content-encoding"
-            | "transfer-encoding"
-            | "authorization"
-            | "proxy-authorization"
-            | "x-api-key"
-            | "upgrade" => return Err(400),
+            "authorization" | "proxy-authorization" | "x-api-key" => credential_headers = true,
+            "content-length" | "content-encoding" | "transfer-encoding" | "upgrade" => {
+                return Err(400);
+            }
             _ => (),
         }
     }
     let path = req.path.ok_or(400u16)?;
+    // Native WebSocket clients may supply their usual credentials. The relay
+    // rebuilds the upstream headers using only the publisher's credentials.
+    if credential_headers
+        && !(native && upgrade && matches!(scoped_path(path), Ok((_, "v1/codex/responses"))))
+    {
+        return Err(400);
+    }
     let length = length.unwrap_or(0);
     if upgrade && (length != 0 || req.method != Some("GET")) {
         return Err(400);

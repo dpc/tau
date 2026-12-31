@@ -2657,12 +2657,20 @@ WebSocket. To use a scope, make a private copy of the generated configuration
 directory for the benchmark client. In that copy, set the profile's `base_url`
 to `http://localhost/scopes/<id>/v1`.
 
-Raw clients must send both `thread-id` and `session-id` on the WebSocket
-upgrade, with byte-for-byte identical values. The relay accepts 1–256 bytes of
-printable ASCII (space through `~`) or horizontal tabs in the parsed value.
-The sending Tau client sets both headers automatically. If either header is
-missing or the values fail validation, the relay can return `101 Switching
-Protocols` and then immediately close the socket.
+Clients can send `thread-id` or `session-id` headers on the WebSocket upgrade.
+Tau sends both. The relay prefers a nonempty ASCII thread ID, falls back to
+the session ID, and assigns a fresh ID to the socket if neither is usable.
+It sets both upstream headers to the chosen ID and builds the upstream
+handshake without forwarding caller credentials or other caller-supplied
+headers.
+
+The relay checks each `response.create` against the export's model grant,
+Lite entitlement, normal service tier, local tool declarations, and
+per-export limits. If the request includes a routing hint, the hint must
+name the exact model requested and omit any tier override. The relay
+forwards accepted text unchanged. Clients can omit Tau metadata and need
+not match `prompt_cache_key` to an upgrade ID. The backend validates the
+prompt and other request options, including `store`.
 
 Every exported model supports Standard. The optional `lite_models` list
 grants Lite by exact model ID. Each hop must include that ID for a receiving

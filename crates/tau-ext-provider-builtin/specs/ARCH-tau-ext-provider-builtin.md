@@ -45,6 +45,17 @@ or model publication. Ordinary startup continues to require its existing
 credential acceptance before publishing usable models. See
 [SPEC-extension-declaration-inspection](../../../specs/SPEC-extension-declaration-inspection.md).
 
+## Nested provider access
+
+Nested Tau instances and other software, including clients under evaluation,
+can call a provider export using the exported provider's protocol. Clients
+can connect to the first publisher or reach it through a re-export. Each
+publisher owns the grant and meters traffic at its hop. Only the publisher
+that owns the account supplies its credentials.
+
+The ChatGPT WebSocket relay checks requests against the grant and forwards
+accepted request text unchanged. The backend validates the prompt.
+
 ## Ownership boundaries
 
 Public `chatgpt_plan` profiles use `tau-provider-chatgpt` for independently

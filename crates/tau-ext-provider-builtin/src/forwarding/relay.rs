@@ -102,19 +102,20 @@ async fn session(
             let headers = req.headers();
             thread = headers
                 .get("thread-id")
-                .filter(|id| Some(*id) == headers.get("session-id"))
-                .and_then(|v| v.to_str().ok())
-                .filter(|s| !s.is_empty() && s.len() <= 256)
+                .into_iter()
+                .chain(headers.get("session-id"))
+                .filter_map(|v| v.to_str().ok())
+                .find(|s| !s.is_empty())
                 .map(str::to_owned);
             Ok(response)
         },
         Some(config),
     );
-    let (Ok(Ok(mut down)), Some(thread)) =
-        (timeout(Duration::from_secs(15), upgrade).await, thread)
-    else {
+    let Ok(Ok(mut down)) = timeout(Duration::from_secs(15), upgrade).await else {
         return Exit::Reset;
     };
+    // Rebuild the upstream handshake; never copy caller credentials or headers.
+    let thread = thread.unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
     let mut idle_exit = Exit::Reset;
     let mut up = None;
     let mut generation = None;
@@ -139,7 +140,7 @@ async fn session(
         };
         // From admission until another completion, only an explicitly
         // enqueued final error warrants draining.
-        let (model, mut ticket) = match admit(native, scope, &thread, &text) {
+        let (model, mut ticket) = match admit(native, scope, &text) {
             Ok(turn) => turn,
             Err(failure) => return error(&mut down, failure).await,
         };
@@ -237,14 +238,10 @@ async fn read_create_or_close(down: &mut Down) {
         Some(Ok(Message::Ping(_) | Message::Pong(_)))
     ) {}
 }
-fn admit(
-    native: &Native,
-    scope: Option<&str>,
-    thread: &str,
-    text: &str,
-) -> Result<(String, Ticket), Failure> {
-    if let Some(model) = wire::create_model(text, thread, &native.lite_models) {
-        return Ok((model.to_owned(), native.admit(scope, model, text.len())?));
+fn admit(native: &Native, scope: Option<&str>, text: &str) -> Result<(String, Ticket), Failure> {
+    if let Some(model) = wire::create_model(text, &native.lite_models) {
+        let ticket = native.admit(scope, &model, text.len())?;
+        return Ok((model.into_owned(), ticket));
     }
     let mut meter = native.meter.lock().expect("meter");
     meter
@@ -356,3 +353,6 @@ async fn turn(
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests;

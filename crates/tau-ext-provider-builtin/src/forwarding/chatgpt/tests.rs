@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tau_client::{ExtensionBuilder, TauExtension, TauExtensionRunner};
 use tau_proto::socket::{Delivery, Frame, Notice, Op};
 use tau_proto::{HarnessInputMessage as Input, HarnessOutputMessage as Output};
+use tungstenite::handshake::server::Request as WsRequest;
 use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
@@ -112,7 +113,10 @@ impl Pair {
             .to_string()
     }
     fn create(&mut self) -> Request {
-        self.upload(&encode(r#"{"type":"response.create","model":"gpt-5.6-sol","store":false,"prompt_cache_key":"leaf","input":[],"client_metadata":{"originator":"tau","x-codex-routing-hint":"model=gpt-5.6-sol"}}"#));
+        self.submit(r#"{"type":"response.create","model":"gpt-5.6-sol","store":false,"prompt_cache_key":"leaf","input":[],"client_metadata":{"originator":"tau","x-codex-routing-hint":"model=gpt-5.6-sol"}}"#)
+    }
+    fn submit(&mut self, text: &str) -> Request {
+        self.upload(&encode(text));
         let WorkerMessage::Forward(req) = self.requests.recv_timeout(WAIT).expect("resolve") else {
             panic!("request")
         };
@@ -196,6 +200,14 @@ impl Pair {
 }
 
 fn with_pair(test: impl FnOnce(&mut Pair)) {
+    with_raw_pair("Thread-Id: leaf\r\nSession-Id: leaf\r\n", vec![], test);
+}
+
+fn with_raw_pair(
+    headers: &str,
+    lite_models: Vec<tau_proto::ModelName>,
+    test: impl FnOnce(&mut Pair),
+) {
     let (host, client) = UnixStream::pair().expect("pair");
     host.set_read_timeout(Some(WAIT)).expect("deadline");
     let mut writer = tau_proto::HarnessOutputWriter::new(host.try_clone().expect("clone"));
@@ -226,7 +238,7 @@ fn with_pair(test: impl FnOnce(&mut Pair)) {
             "gpt-5.6-sol".into(),
             "chatgpt/gpt-5.6-sol".parse().expect("model"),
         )]),
-        lite_models: vec![],
+        lite_models,
         bytes: 16000000,
         meter: Arc::new(Mutex::new(Meter::new(limits))),
         pending: Arc::new(Semaphore::new(1)),
@@ -262,7 +274,7 @@ fn with_pair(test: impl FnOnce(&mut Pair)) {
     pair.endpoint = 0;
     assert_eq!(pair.op(), Op::Accept { offer: 2 });
     pair.deliver(Notice::Ready(3));
-    pair.upload(b"GET /v1/codex/responses HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nThread-Id: leaf\r\nSession-Id: leaf\r\n\r\n");
+    pair.upload(format!("GET /v1/codex/responses HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{headers}\r\n").as_bytes());
     assert!(pair.data().starts_with(b"HTTP/1.1 101"));
     pair.frame(Frame::Consumed);
     test(&mut pair);
@@ -383,6 +395,142 @@ fn relay_frames_upgrade_failures_before_fin() {
             assert_eq!(event["status"], status);
             assert_eq!(event["error"]["code"], code);
             assert_eq!(event["error"]["resets_in_seconds"], 7);
+            assert_eq!(pair.op(), Op::Stream(Frame::Fin));
+            pair.frame(Frame::Fin);
+            pair.reset();
+        });
+    }
+}
+
+#[test]
+fn relay_preserves_raw_creates_and_rebuilds_identity_headers() {
+    const PI_STYLE: &str = r#"{ "stream":true, "type":"response.create", "model":"gpt-5.6-sol",
+      "instructions":"Use a local tool", "store":false, "prompt_cache_key":"independent",
+      "input":[{"type":"message","role":"user","content":"hello"}],
+      "client_metadata":{"originator":"pi","future_metadata":42},
+      "tools":[{"type":"function","name":"lookup"}],
+      "tool_choice":{"type":"function","name":"lookup"}, "future_option":{"arbitrary":1} }"#;
+    // No store or cache key; the input and tool choice are for the backend to
+    // interpret. Even an inference-invalid request must reach it as sent.
+    const NATIVE_LITE: &str = r#"{"type":"response.create","model":"gpt-5.6-s\u006fl",
+      "client_metadata":{"x-codex-routing-hint":"model=gpt-5.6-sol","ws_request_header_x_openai_internal_codex_responses_lite":"true"},
+      "parallel_tool_calls":true,
+      "input":[null,{"type":4},{"type":"additional_tools","role":"other","future":true,"tools":[{"type":"custom"}]}],
+      "tools":[{"type":"function"}],"tool_choice":"required"}"#;
+    let mut generated = Vec::new();
+    for (headers, expected) in [
+        (
+            "Thread-Id: thread\r\nSession-Id: session\r\n",
+            Some("thread"),
+        ),
+        ("Session-Id: session\r\n", Some("session")),
+        ("Thread-Id: only\r\n", Some("only")),
+        ("", None),
+        ("", None),
+    ] {
+        let headers = format!(
+            "{headers}Authorization: Bearer caller\r\nChatGPT-Account-Id: caller\r\nX-Arbitrary: caller\r\n"
+        );
+        with_raw_pair(
+            &headers,
+            vec![tau_proto::ModelName::new("gpt-5.6-sol")],
+            |pair| {
+                let req = pair.submit(PI_STYLE);
+                pair.release(req);
+                let socket = pair.connect();
+                let mut ws = tungstenite::accept_hdr(
+                    socket,
+                    #[allow(clippy::result_large_err)]
+                    |req: &WsRequest, response| {
+                        let headers = req.headers();
+                        let thread = headers["thread-id"].to_str().expect("thread id");
+                        assert_eq!(headers["session-id"], thread);
+                        if let Some(expected) = expected {
+                            assert_eq!(thread, expected);
+                        } else {
+                            assert!(!thread.is_empty());
+                            generated.push(thread.to_owned());
+                        }
+                        assert_eq!(headers["authorization"], "Bearer synthetic");
+                        assert_eq!(headers["chatgpt-account-id"], "account");
+                        assert!(!headers.contains_key("x-arbitrary"));
+                        Ok(response)
+                    },
+                )
+                .expect("upgrade");
+                assert_eq!(ws.read().expect("raw request"), Message::text(PI_STYLE));
+                ws.send(Message::text(DONE)).expect("completion");
+                assert_eq!(pair.event(), DONE);
+
+                let req = pair.submit(NATIVE_LITE);
+                pair.release(req);
+                assert_eq!(
+                    ws.read().expect("second raw request"),
+                    Message::text(NATIVE_LITE)
+                );
+                ws.send(Message::text(DONE)).expect("completion");
+                assert_eq!(pair.event(), DONE);
+                assert_eq!(pair.totals()["upstream_attempts"], 2);
+            },
+        );
+    }
+    assert_ne!(generated[0], generated[1]);
+}
+
+#[test]
+fn relay_rejects_grant_violations_before_upstream() {
+    for (model, extra, status) in [
+        ("other", "", 400),
+        ("gpt-5.6-sol", r#","type":"response.cancel""#, 400),
+        ("gpt-5.6-sol", r#","model":"other""#, 400),
+        ("gpt-5.6-sol", r#","service_tier":"priority""#, 400),
+        (
+            "gpt-5.6-sol",
+            r#","client_metadata":{"x-codex-routing-hint":"model=other"}"#,
+            400,
+        ),
+        (
+            "gpt-5.6-sol",
+            r#","client_metadata":{"x-codex-routing-hint":"model=gpt-5.6-sol;tier=priority"}"#,
+            400,
+        ),
+        (
+            "gpt-5.6-sol",
+            r#","client_metadata":{},"client_metadata":{"x-codex-routing-hint":"model=other"}"#,
+            400,
+        ),
+        (
+            "gpt-5.6-sol",
+            r#","client_metadata":{"ws_request_header_x_openai_internal_codex_responses_lite":"true"}"#,
+            400,
+        ),
+        ("gpt-5.6-sol", r#","tools":[{"type":"web_search"}]"#, 400),
+        (
+            "gpt-5.6-sol",
+            r#","input":[0,{"type":"additional_tools","tools":[{"type":"web_search"}]}]"#,
+            400,
+        ),
+        (
+            "gpt-5.6-sol",
+            r#","input":[{"type":"additional_tools","type":"message","tools":[{"type":"web_search"}]}]"#,
+            400,
+        ),
+        (
+            "gpt-5.6-sol",
+            r#","input":[{"type":"message","type":"addition\u0061l_tools","tools":[{"type":"web_search"}]}]"#,
+            400,
+        ),
+    ] {
+        let create = format!(r#"{{"type":"response.create","model":"{model}"{extra}}}"#);
+        with_raw_pair("", vec![], |pair| {
+            pair.upload(&encode(&create));
+            let error: Value = serde_json::from_str(&pair.event()).expect("error event");
+            assert_eq!(error["status"], status, "{create}");
+            assert!(matches!(
+                pair.requests.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            assert!(pair.totals()["upstream_attempts"].as_u64().unwrap_or(0) == 0);
             assert_eq!(pair.op(), Op::Stream(Frame::Fin));
             pair.frame(Frame::Fin);
             pair.reset();

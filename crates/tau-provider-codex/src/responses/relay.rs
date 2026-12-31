@@ -1,5 +1,6 @@
 //! Preserve the native product wire contract without entering the client
 //! pool.
+use std::borrow::Cow;
 use std::time::SystemTime;
 
 use serde::de;
@@ -21,56 +22,37 @@ pub async fn connect(
     ws::connect_relay(config.wire(), thread, network).await
 }
 
-// Decode only routing and action authority. Derived structs reject duplicate
-// fields; a generic map could validate the last model and dispatch the first.
-// Leave native context and tool schemas on the wire in their original form.
+// Inspect only fields that can exercise a grant. Derived structs reject
+// duplicate authority fields rather than leaving their precedence to upstream.
+// The original text, not this projection, goes on the wire.
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Create<'a> {
     /// Standard WebSocket operation.
-    #[serde(rename = "type")]
-    kind: &'a str,
-    /// The caller checks this against the export before dial or reuse.
-    model: &'a str,
-    /// Must match both handshake identities.
-    prompt_cache_key: &'a str,
-    /// Closed set of per-create routing metadata.
-    client_metadata: Metadata<'a>,
-    /// Standard session state stays on the dedicated connection.
-    store: bool,
-    /// Opaque replay items and local tool results.
+    #[serde(rename = "type", borrow)]
+    kind: Cow<'a, str>,
+    /// Model to check against the export before dial or reuse.
     #[serde(borrow)]
-    input: Vec<&'a RawValue>,
-    /// Client-owned actions only.
-    #[serde(default)]
-    tools: Vec<Kind<'a>>,
-    /// Standard selection, never a hosted tool override.
-    tool_choice: Option<&'a str>,
-    /// Optional prewarm switch.
-    generate: Option<bool>,
-    /// Native inference controls are interpreted at the endpoints.
-    parallel_tool_calls: Option<bool>,
-    reasoning: Option<de::IgnoredAny>,
-    text: Option<de::IgnoredAny>,
-    include: Option<de::IgnoredAny>,
-    context_management: Option<de::IgnoredAny>,
-    previous_response_id: Option<&'a str>,
+    model: Cow<'a, str>,
+    /// Optional service tier; only the normal tier is granted.
+    #[serde(borrow)]
+    service_tier: Option<Cow<'a, str>>,
+    /// Optional native routing controls.
+    #[serde(borrow)]
+    client_metadata: Option<&'a RawValue>,
+    /// Top-level tool declarations, when supplied.
+    #[serde(borrow)]
+    tools: Option<&'a RawValue>,
+    /// Opaque prompt, inspected only for additional tool declarations.
+    #[serde(borrow)]
+    input: Option<&'a RawValue>,
 }
+
 #[derive(serde::Deserialize)]
-struct Kind<'a> {
-    /// Standard item or action discriminator.
-    #[serde(rename = "type")]
-    kind: Option<&'a str>,
-}
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Metadata<'a> {
-    /// Native caller name.
-    originator: &'a str,
-    /// No service tier or alternative route.
-    #[serde(rename = "x-codex-routing-hint")]
-    routing_hint: &'a str,
-    /// Only the native string marker is valid, including on chained turns.
+    /// May name the granted model, but not override it or the service tier.
+    #[serde(rename = "x-codex-routing-hint", borrow)]
+    routing_hint: Option<Cow<'a, str>>,
+    /// The native string marker opts into Lite.
     #[serde(
         default,
         deserialize_with = "lite_marker",
@@ -80,81 +62,145 @@ struct Metadata<'a> {
 }
 
 fn lite_marker<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    match <&str as serde::Deserialize>::deserialize(deserializer)? {
+    match <Cow<'_, str> as serde::Deserialize>::deserialize(deserializer)?.as_ref() {
         "true" => Ok(true),
         _ => Err(de::Error::custom("invalid Lite marker")),
     }
 }
 
-/// Lite may prepend a full catalog or a chained declaration delta.
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AdditionalTools<'a> {
-    #[serde(rename = "type")]
-    kind: &'a str,
-    role: &'a str,
-    tools: Vec<Kind<'a>>,
+struct ToolKind<'a> {
+    /// Tool to check against the allowed set of local actions.
+    #[serde(rename = "type", borrow)]
+    kind: Cow<'a, str>,
 }
 
-fn local_tools(tools: &[Kind<'_>]) -> bool {
-    tools
-        .iter()
-        .all(|tool| matches!(tool.kind, Some("function" | "custom")))
+/// Determine whether an input object declares tools, without validating other
+/// input items.
+struct DeclaresTools(bool);
+
+impl<'de> serde::Deserialize<'de> for DeclaresTools {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(field_identifier, rename_all = "snake_case")]
+        enum Field {
+            Type,
+            #[serde(other)]
+            Other,
+        }
+
+        struct Item;
+        impl<'de> de::Visitor<'de> for Item {
+            type Value = DeclaresTools;
+
+            fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                fmt.write_str("an input object")
+            }
+
+            fn visit_map<M: de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut saw_type = false;
+                let mut declares_tools = false;
+                while let Some(field) = map.next_key()? {
+                    match field {
+                        Field::Type => {
+                            let raw: &RawValue = map.next_value()?;
+                            let kind = raw.get();
+                            let declares = kind == r#""additional_tools""#
+                                || (kind.contains('\\')
+                                    && serde_json::from_str::<String>(kind)
+                                        .is_ok_and(|value| value == "additional_tools"));
+                            if saw_type && (declares_tools || declares) {
+                                return Err(de::Error::duplicate_field("type"));
+                            }
+                            saw_type = true;
+                            declares_tools = declares;
+                        }
+                        Field::Other => {
+                            map.next_value::<de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(DeclaresTools(declares_tools))
+            }
+        }
+
+        deserializer.deserialize_map(Item)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AdditionalTools<'a> {
+    /// Tool declarations embedded in a native input item.
+    #[serde(borrow)]
+    tools: Option<&'a RawValue>,
+}
+
+fn local_tools(tools: Option<&RawValue>) -> Option<()> {
+    if let Some(tools) = tools {
+        let declarations: Vec<ToolKind<'_>> = serde_json::from_str(tools.get()).ok()?;
+        for tool in declarations {
+            matches!(tool.kind.as_ref(), "function" | "custom").then_some(())?;
+        }
+    }
+    Some(())
+}
+
+fn local_input_item(item: &RawValue) -> Option<()> {
+    if item.get().starts_with('{') && serde_json::from_str::<DeclaresTools>(item.get()).ok()?.0 {
+        let declaration: AdditionalTools<'_> = serde_json::from_str(item.get()).ok()?;
+        local_tools(declaration.tools)?;
+    }
+    Some(())
 }
 
 impl Create<'_> {
-    fn valid_tools(&self, lite_models: &[tau_proto::ModelName]) -> Option<()> {
-        let mut history = self.input.iter();
-        if self.client_metadata.lite {
-            if !lite_models.iter().any(|model| model.as_str() == self.model)
-                || self.parallel_tool_calls != Some(false)
-                || !self.tools.is_empty()
-            {
-                return None;
-            }
-            let declares = history.clone().next().is_some_and(|first| {
-                serde_json::from_str::<Kind<'_>>(first.get())
-                    .is_ok_and(|item| item.kind == Some("additional_tools"))
-            });
-            if self.previous_response_id.is_none() || declares {
-                let prefix: AdditionalTools<'_> =
-                    serde_json::from_str(history.next()?.get()).ok()?;
-                if prefix.kind != "additional_tools"
-                    || prefix.role != "developer"
-                    || !local_tools(&prefix.tools)
-                {
-                    return None;
+    fn valid_tools(&self) -> Option<()> {
+        local_tools(self.tools)?;
+        if let Some(input) = self.input {
+            if input.get().starts_with('[') {
+                for item in serde_json::from_str::<Vec<&RawValue>>(input.get()).ok()? {
+                    local_input_item(item)?;
                 }
-            }
-        } else {
-            local_tools(&self.tools).then_some(())?;
-        }
-        for item in history {
-            let item: Kind<'_> = serde_json::from_str(item.get()).ok()?;
-            if item.kind == Some("additional_tools") {
-                return None;
+            } else {
+                local_input_item(input)?;
             }
         }
         Some(())
     }
 }
 
-/// Return the requested model only for native creates within the Lite grant.
+/// Return the requested model only if the create stays within native relay
+/// authority.
 #[must_use]
 pub fn create_model<'a>(
     text: &'a str,
-    thread: &str,
     lite_models: &[tau_proto::ModelName],
-) -> Option<&'a str> {
+) -> Option<Cow<'a, str>> {
+    // The WebSocket create envelope is an object, not positional fields.
+    text.trim_start().starts_with('{').then_some(())?;
     let body: Create<'_> = serde_json::from_str(text).ok()?;
-    (body.kind == "response.create"
-        && !body.store
-        && body.prompt_cache_key == thread
-        && body.client_metadata.originator == "tau"
-        && body.client_metadata.routing_hint == format!("model={}", body.model)
-        && matches!(body.tool_choice, None | Some("auto" | "none"))
-        && body.valid_tools(lite_models).is_some())
-    .then_some(body.model)
+    if body.kind != "response.create"
+        || !matches!(body.service_tier.as_deref(), None | Some("default"))
+    {
+        return None;
+    }
+    if let Some(raw) = body
+        .client_metadata
+        .filter(|raw| raw.get().starts_with('{'))
+    {
+        let metadata: Metadata<'_> = serde_json::from_str(raw.get()).ok()?;
+        let overrides_route = metadata
+            .routing_hint
+            .as_deref()
+            .is_some_and(|hint| hint.strip_prefix("model=") != Some(body.model.as_ref()));
+        let ungranted_lite =
+            metadata.lite && !lite_models.iter().any(|model| model.as_str() == body.model);
+        if overrides_route || ungranted_lite {
+            return None;
+        }
+    }
+    body.valid_tools()?;
+    Some(body.model)
 }
 
 /// Keep only known classification and retry evidence, even across repeated

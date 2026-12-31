@@ -533,6 +533,14 @@ Each hop checks every create against its own rolling request and concurrency
 limits. Processes that can reach a projected socket share the export's
 rolling limits, and retries can spend the allowance again.
 
+Other software, including evaluation clients, can use the exported
+provider's protocol on the same socket. On a ChatGPT WebSocket upgrade, you
+can send `thread-id` or `session-id`, or omit both. The relay forwards
+accepted `response.create` text unchanged and requires no Tau-specific
+metadata or cache-key conventions. At each hop the export checks the model
+grant, Lite entitlement, normal service tier, local tool declarations, and
+export limits.
+
 Add `responses: true` to a compatible `chat_completions` export to serve
 `POST /scopes/<id>/v1/responses` on the same socket. Both APIs share one meter
 and model list. Send the full text history with `stream: true` and use local
