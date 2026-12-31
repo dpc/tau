@@ -72,6 +72,61 @@ fn history_record(seq: u64, event: Event) -> PersistedAgentEvent {
     }
 }
 
+/// Tool calls count before the turn ends; synthetic failures do not.
+/// Repeated identical notices must track the latest occurrence after eviction.
+#[test]
+fn unanswered_internal_prompt_tracks_success_in_managed_and_ephemeral_history() {
+    let temp = tempfile::tempdir().expect("root");
+    let id = AgentId::parse("notice").expect("agent");
+    let notice = Event::AgentUserMessageInjected(tau_proto::AgentUserMessageInjected {
+        discovery_context: None,
+        agent_id: id.clone(),
+        text: "notice".to_owned(),
+        message_class: tau_proto::PromptMessageClass::Internal,
+        inference_activation: false,
+    });
+    let Event::ProviderResponseFinished(mut failure) = history_response(&id, "failed") else {
+        unreachable!()
+    };
+    failure.output_items.clear();
+    failure.interrupted_retry = true;
+    failure.stop_reason = tau_proto::ProviderStopReason::Error;
+
+    let mut records = vec![history_record(0, notice.clone())];
+    for (event, unanswered) in [
+        (Event::ProviderResponseFinished(failure), true),
+        (history_response(&id, "tools"), false),
+        (notice, true),
+    ] {
+        records.push(history_record(records.len() as u64, event));
+        let mut store = AgentStore::read_only(temp.path());
+        store.ephemeral_events.insert(id.clone(), records.clone());
+        let check = |store: &AgentStore| {
+            assert_eq!(
+                store.loaded_internal_prompt_matches(&id, |s| s == "notice"),
+                Some(true)
+            );
+            assert_eq!(
+                store.loaded_unanswered_internal_prompt_matches(&id, |s| s == "notice"),
+                Some(unanswered)
+            );
+        };
+        check(&store);
+        let mut history = AgentHistory::from_records(records.clone());
+        history.evict_before(history.accepted_count);
+        store.managed_projections.insert(
+            id.clone(),
+            ManagedAgentProjection {
+                origin: AgentJournalOrigin::ExistingPrepared,
+                tree: AgentTree::from_events(id.clone(), &[]),
+                summary: AgentSummary::default(),
+                history,
+            },
+        );
+        check(&store);
+    }
+}
+
 /// Every internal input variant contributes exact branch-independent facts;
 /// ordinary user inputs do not. Repeated text shares one retained payload,
 /// while distinct payload storage necessarily grows with accepted history.
@@ -134,17 +189,17 @@ fn managed_history_internal_text_facts_are_exact_and_quantified() {
     assert_eq!(
         history
             .internal_prompt_texts
-            .iter()
+            .keys()
             .map(String::len)
             .sum::<usize>(),
         65_552
     );
-    assert!(!history.internal_prompt_texts.contains("user only"));
-    assert!(!history.internal_prompt_texts.contains("Submitted"));
+    assert!(!history.internal_prompt_texts.contains_key("user only"));
+    assert!(!history.internal_prompt_texts.contains_key("Submitted"));
     history.evict_before(history.accepted_count);
     assert!(history.records.is_empty());
-    assert!(history.internal_prompt_texts.contains("submitted"));
-    assert!(history.internal_prompt_texts.contains("steered"));
+    assert!(history.internal_prompt_texts.contains_key("submitted"));
+    assert!(history.internal_prompt_texts.contains_key("steered"));
     let mut appended = AgentHistory::default();
     for record in records {
         appended.push(record, 0);
@@ -169,7 +224,7 @@ fn managed_history_internal_text_facts_are_exact_and_quantified() {
     assert_eq!(
         history
             .internal_prompt_texts
-            .iter()
+            .keys()
             .map(String::len)
             .sum::<usize>(),
         8_454_160

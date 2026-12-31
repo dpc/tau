@@ -1115,13 +1115,37 @@ impl AgentStore {
                 projection
                     .history
                     .internal_prompt_texts
-                    .iter()
+                    .keys()
                     .any(|text| matches_text(text)),
             );
         }
         self.ephemeral_events.get(agent_id).map(|records| {
             records
                 .iter()
+                .filter_map(|record| AgentHistory::internal_prompt_text(&record.event))
+                .any(matches_text)
+        })
+    }
+
+    /// Like `loaded_internal_prompt_matches`, but only for inputs after the
+    /// agent's last successful ordinary inference, regardless of branch.
+    #[must_use]
+    pub fn loaded_unanswered_internal_prompt_matches(
+        &self,
+        agent_id: &AgentId,
+        matches_text: impl Fn(&str) -> bool,
+    ) -> Option<bool> {
+        if let Some(projection) = self.managed_projections.get(agent_id) {
+            let history = &projection.history;
+            return Some(history.internal_prompt_texts.iter().any(|(text, &seq)| {
+                history.last_success_seq.is_none_or(|last| seq > last) && matches_text(text)
+            }));
+        }
+        self.ephemeral_events.get(agent_id).map(|records| {
+            records
+                .iter()
+                .rev()
+                .take_while(|record| !AgentHistory::successful_inference(&record.event))
                 .filter_map(|record| AgentHistory::internal_prompt_text(&record.event))
                 .any(matches_text)
         })

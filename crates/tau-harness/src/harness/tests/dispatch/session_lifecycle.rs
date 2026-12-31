@@ -324,16 +324,71 @@ fn readiness_deferred_linear_activations_share_one_checkpoint() {
     assert!(h.runtime_io.publication.idle_dispatches.is_empty());
 }
 
-/// The restore notice is a one-shot durable fact. Follow-up prompts and later
-/// cold resumes may replay the original notice in history, but must not append
-/// another copy.
+/// A crash after committing only the passive prefix must not wake the
+/// recipient or accumulate notices. A sibling can consume a later resume.
 #[test]
-fn restore_notice_is_not_duplicated_by_followups_or_later_resumes() {
+fn unanswered_restore_notice_only_suppresses_its_recipient() {
+    let td = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let main = ensure_test_user_agent(&mut h);
+    let session = h.session_runtime.current_session_id.clone();
+    let role = h.config.selected_role.clone();
+    let side = h.create_durable_user_agent(session.clone(), &role);
+    let side_id = durable_agent_id_for_conversation(&h, &side);
+    h.publish_pending_prompt_for_agent(
+        &main,
+        PendingPrompt::passive_restore_notice(restore_notice_prompt_for_elapsed(None)),
+    )
+    .expect("commit only the passive prefix");
+    h.shutdown().expect("shutdown");
+    drop(h);
+
+    for attempt in 0..3 {
+        wait_for_session_unlock(td.path(), "s1");
+        let mut h = quiet_provider_harness_with_start_reason(
+            td.path(),
+            tau_proto::SessionStartReason::Resume,
+        )
+        .expect("resume");
+        h.try_advance_queue();
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            0
+        );
+        assert_eq!(restore_notice_event_count(&h), 1);
+        if attempt < 2 {
+            let main = ensure_test_user_agent(&mut h);
+            assert!(
+                h.take_pending_restore_prompts_for_user_prompt(&main)
+                    .is_empty()
+            );
+            assert!(
+                !h.prompt_coordination
+                    .pending_notices
+                    .restore_sessions
+                    .contains_key(&session)
+            );
+        } else {
+            h.submit_prompt_to_agent(session.clone(), side_id.as_str(), "continue".to_owned())
+                .expect("activate sibling");
+            assert_eq!(
+                restore_notice_context_count(&read_nth_prompt_created(&h, 0)),
+                1
+            );
+            assert_eq!(restore_notice_event_count(&h), 2);
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// Progress permits a new notice on the next cold resume, not on followups.
+#[test]
+fn restore_notice_rearms_on_resume_after_successful_inference() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     seed_prior_user_message(&sp, "before restore");
 
-    let notice = {
+    {
         let mut h =
             quiet_provider_harness_with_start_reason(&sp, tau_proto::SessionStartReason::Resume)
                 .expect("first resume");
@@ -367,8 +422,7 @@ fn restore_notice_is_not_duplicated_by_followups_or_later_resumes() {
         .expect("finish second prompt before cold resume");
 
         h.shutdown().expect("shutdown");
-        notice
-    };
+    }
     wait_for_session_unlock(&sp, "s1");
 
     {
@@ -379,9 +433,8 @@ fn restore_notice_is_not_duplicated_by_followups_or_later_resumes() {
         h.submit_user_prompt(test_session_id("s1"), "third after restore".to_owned())
             .expect("submit after second resume");
         let prompt = read_nth_prompt_created(&h, 0);
-        assert_eq!(context_text_count(&prompt, notice.as_str()), 1);
-        assert_eq!(restore_notice_context_count(&prompt), 1);
-        assert_eq!(restore_notice_event_count(&h), 1);
+        assert_eq!(restore_notice_context_count(&prompt), 2);
+        assert_eq!(restore_notice_event_count(&h), 2);
 
         h.shutdown().expect("shutdown");
     }

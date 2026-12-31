@@ -846,44 +846,25 @@ impl Harness {
             .unwrap_or(false)
     }
 
-    pub(super) fn restore_notice_already_persisted(&self, session_id: &SessionId) -> bool {
-        self.loaded_agent_ids_for_session(session_id)
-            .into_iter()
-            .any(|agent_id| {
-                self.session_runtime
-                    .agent_store
-                    .loaded_internal_prompt_matches(&agent_id, is_restore_notice_prompt_text)
-                    .unwrap_or(false)
-            })
-    }
-
     pub(super) fn last_recorded_session_event_at(
         &self,
         session_id: &SessionId,
     ) -> Option<tau_proto::UnixMicros> {
         self.loaded_agent_ids_for_session(session_id)
             .into_iter()
-            .filter_map(|agent_id| match self.session_runtime.agent_store.agent_events(agent_id.as_str()) {
-                Ok(events) => Some(events),
+            .filter_map(|agent_id| match self.session_runtime.agent_store.agent_event_history(agent_id.as_str()) {
+                Ok(events) => events.iter().map(|entry| entry.recorded_at).max_by_key(|at| at.get()),
                 Err(error) => {
                     tracing::warn!(target: "tau_harness", %agent_id, %error, "failed to load agent events while checking restored timestamps");
                     None
                 }
             })
-            .flatten()
-            .filter_map(|entry| (entry.recorded_at.get() != 0).then_some(entry.recorded_at))
             .max_by_key(|recorded_at| recorded_at.get())
+            .filter(|at| at.get() != 0)
     }
 
     pub(super) fn queue_restore_notice_for_resumed_session(&mut self, session_id: &SessionId) {
         if session_id != &self.session_runtime.current_session_id {
-            return;
-        }
-        if self.restore_notice_already_persisted(session_id) {
-            self.prompt_coordination
-                .pending_notices
-                .restore_sessions
-                .remove(session_id);
             return;
         }
         let last_recorded_at = self.last_recorded_session_event_at(session_id);
@@ -942,16 +923,18 @@ impl Harness {
         }
 
         let mut prompts = Vec::new();
-        if self.restore_notice_already_persisted(&session_id) {
-            self.prompt_coordination
-                .pending_notices
-                .restore_sessions
-                .remove(&session_id);
-        } else if let Some(last_recorded_at) = self
+        // The first recipient consumes the session slot even when its last
+        // notice is still unanswered. A dormant sibling cannot veto delivery.
+        if let Some(last_recorded_at) = self
             .prompt_coordination
             .pending_notices
             .restore_sessions
             .remove(&session_id)
+            && !self
+                .session_runtime
+                .agent_store
+                .loaded_unanswered_internal_prompt_matches(&agent_id, is_restore_notice_prompt_text)
+                .unwrap_or(false)
         {
             prompts.push(PendingPrompt::passive_restore_notice(
                 restore_notice_prompt(last_recorded_at, tau_proto::UnixMicros::now()),

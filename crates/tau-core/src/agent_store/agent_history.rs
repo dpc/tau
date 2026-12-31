@@ -1,7 +1,7 @@
 //! Accepted replay records and exact facts needed without scanning those
 //! records.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use tau_proto::{ContextItem, Event, ToolCallId, ToolCallRef};
 
@@ -29,9 +29,11 @@ pub(super) struct AgentHistory {
     /// First declaration occurrence for every historical provider-visible call
     /// id.
     pub(super) tool_declarations: BTreeMap<ToolCallId, ToolCallRef>,
-    /// Exact distinct internal-message texts across all accepted branches.
+    /// Latest sequence per internal-message text across all accepted branches.
     /// Live notice deduplication must survive replay-cache eviction.
-    pub(super) internal_prompt_texts: BTreeSet<String>,
+    pub(super) internal_prompt_texts: BTreeMap<String, u64>,
+    /// Last successful ordinary inference across all accepted branches.
+    pub(super) last_success_seq: Option<u64>,
     /// First unused numeric suffix across persisted prompt/transaction ids,
     /// including successors reserved by failure records.
     pub(super) next_prompt_index: u64,
@@ -81,10 +83,22 @@ impl AgentHistory {
                 self.tool_declarations.len(),
                 calls,
             ))
-            .saturating_add(btree_growth::<String, ()>(
+            .saturating_add(btree_growth::<String, u64>(
                 self.internal_prompt_texts.len(),
                 usize::from(text.is_some()),
             ))
+    }
+
+    /// Standalone compaction commits AgentCompacted, not an ordinary response.
+    /// Incomplete output and restart repair failures do not establish progress.
+    pub(super) fn successful_inference(event: &Event) -> bool {
+        use tau_proto::ProviderStopReason::{Continue, EndTurn, ToolCalls};
+
+        matches!(event, Event::ProviderResponseFinished(response)
+            if matches!(response.stop_reason, EndTurn | ToolCalls | Continue)
+                && response.error.is_none()
+                && response.failure_kind.is_none()
+                && !response.interrupted_retry)
     }
 
     /// Extracts persisted internal input text without including ordinary user
@@ -184,7 +198,10 @@ impl AgentHistory {
     /// prefix.
     fn observe(&mut self, record: &PersistedAgentEvent) {
         if let Some(text) = Self::internal_prompt_text(&record.event) {
-            self.internal_prompt_texts.insert(text.to_owned());
+            self.internal_prompt_texts
+                .insert(text.to_owned(), record.seq.get());
+        } else if Self::successful_inference(&record.event) {
+            self.last_success_seq = Some(record.seq.get());
         }
         if self.accepted_count == 0 {
             self.first_record = Some(record.clone());
