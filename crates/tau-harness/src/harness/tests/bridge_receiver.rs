@@ -854,6 +854,37 @@ fn bridge_receiver_ingress_replays_after_activation() {
     h.shutdown().expect("shutdown");
 }
 
+/// Cancellation can drain declarations before shutdown advances the session
+/// generation. Even current admissions must not create a receiver then.
+#[test]
+fn bridge_receiver_ingress_rejects_deferred_ensure_before_generation_change() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let frames = park_bridge_activation(&mut h);
+    h.ui_runtime.shutdown_requested = true;
+    h.handle_extension_message(
+        &crate::test_connection_id("activation-interceptor"),
+        HarnessInputMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        }),
+    )
+    .expect("release activation");
+    assert!(!h.session_runtime.shutdown_published);
+    assert_eq!(
+        ingress_outcomes(&frames),
+        vec![Outcome::Unavailable {
+            reason: Unavailable::NoEligibleAgent,
+        }]
+    );
+    assert!(h.agent_runtime.agent_registry.agents.is_empty());
+    assert!(
+        event_log_events(&h)
+            .iter()
+            .all(|event| !matches!(event, Event::AgentStarted(_) | Event::SessionAgentLoaded(_)))
+    );
+    h.shutdown().expect("shutdown");
+}
+
 /// Shutdown may release activation while quiescing declarations, but that
 /// release must not turn an old-generation queued Ensure into a newly created
 /// receiver.
@@ -872,7 +903,7 @@ fn bridge_receiver_ingress_shutdown_rejects_deferred_ensure() {
         vec![Outcome::Unavailable {
             reason: Unavailable::NoEligibleAgent,
         }],
-        "the deferred RPC must reach its stale-admission rejection"
+        "shutdown must reject the deferred RPC"
     );
     assert!(h.agent_runtime.agent_registry.agents.is_empty());
     assert!(

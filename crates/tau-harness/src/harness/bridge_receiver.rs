@@ -87,9 +87,10 @@ impl Harness {
         }
         // Shutdown can release activation-deferred RPCs while settling a
         // declaration, before its terminal SessionShutdown fact is published.
-        // Those frames retain their old admission and cannot provision
-        // receivers.
-        if !self.extension_frame_admission_is_current(admission)
+        // Cancellation can even do this before the admission generation
+        // changes.
+        if self.ui_runtime.shutdown_requested
+            || !self.extension_frame_admission_is_current(admission)
             || self.session_runtime.shutdown_published
         {
             return unavailable(Unavailable::NoEligibleAgent);

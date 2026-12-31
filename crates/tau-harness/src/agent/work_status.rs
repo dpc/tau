@@ -276,6 +276,8 @@ impl WorkStatus {
     /// Retire an installed-wait interval at teardown without scheduling
     /// cleanup-time threshold delivery.
     pub(crate) fn retire_wait_at(&mut self, now: Instant) {
+        // Synchronization can still scan completed time without a deadline.
+        self.next_wait_threshold_minutes = None;
         self.synchronize_wait_at(false, now);
         self.wait_catchup_deadline = None;
     }

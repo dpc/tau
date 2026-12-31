@@ -143,6 +143,8 @@ fn cleanup_detaches_tree_before_removal_and_writer_reload() {
                 0,
                 "recreated journal must start at sequence zero"
             );
+            std::fs::remove_dir_all(detached_path).expect("delete detached session");
+            assert!(!detached_path.try_exists().expect("check detached session"));
             Ok(())
         },
     );

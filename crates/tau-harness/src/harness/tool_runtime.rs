@@ -1301,6 +1301,11 @@ impl Harness {
     /// Close peer calls and retire background work and waits while the runtime
     /// is still installed, including when startup fails after load.
     pub(super) fn retire_tools_before_agent_unload(&mut self, cid: &AgentId) {
+        // Terminals can commit inline and synchronize every wait. Retire the
+        // clock now, but keep call ownership until cancellation finishes.
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+            agent.turn.work_status.retire_wait_at(Instant::now());
+        }
         // Nested extension work outlives its VM: retain the exact route and
         // capacity charge until the producer settles or disconnects.
         let runtime = &self.tool_routing.tool_runtime;

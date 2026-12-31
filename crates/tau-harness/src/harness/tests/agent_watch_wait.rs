@@ -364,13 +364,18 @@ fn overdue_watched_wait() -> (TempDir, Harness, AgentId, Instant, ToolCallId) {
     let td = TempDir::new().expect("tempdir");
     let mut harness = echo_harness(td.path().join("state")).expect("start");
     let cid = ensure_test_user_agent(&mut harness);
+    let (start, wait) = install_overdue_watched_wait(&mut harness, &cid);
+    (td, harness, cid, start, wait)
+}
+
+fn install_overdue_watched_wait(harness: &mut Harness, cid: &AgentId) -> (Instant, ToolCallId) {
     let watcher = harness.create_durable_user_agent(
         harness.session_runtime.current_session_id.clone(),
         &harness.config.selected_role.clone(),
     );
     harness
         .report_agent_work_status(
-            &cid,
+            cid,
             crate::WorkStatusReport::new(
                 tau_proto::AgentWorkStatusPhase::Working,
                 "waiting for input".to_owned(),
@@ -379,8 +384,8 @@ fn overdue_watched_wait() -> (TempDir, Harness, AgentId, Instant, ToolCallId) {
         )
         .expect("report status");
     harness.set_agent_watch(
-        durable_agent_id_for_conversation(&harness, &watcher).as_str(),
-        durable_agent_id_for_conversation(&harness, &cid).as_str(),
+        durable_agent_id_for_conversation(harness, &watcher).as_str(),
+        durable_agent_id_for_conversation(harness, cid).as_str(),
         true,
         tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
     );
@@ -392,11 +397,11 @@ fn overdue_watched_wait() -> (TempDir, Harness, AgentId, Instant, ToolCallId) {
         CborValue::Text("timeout_minutes".to_owned()),
         CborValue::Integer(60.into()),
     )]);
-    seed_tools_running(&mut harness, &cid, vec![call.id.clone()]);
+    seed_tools_running(harness, cid, vec![call.id.clone()]);
     harness
-        .handle_wait_tool_call_at(&cid, &call, ToolName::new("wait"), start)
+        .handle_wait_tool_call_at(cid, &call, ToolName::new("wait"), start)
         .expect("install input wait");
-    (td, harness, cid, start, call.id)
+    (start, call.id)
 }
 
 /// Queue an activating prompt with a deterministic delivery deadline.
@@ -545,6 +550,46 @@ fn installed_waits_feed_the_combined_runtime_deadline_scheduler() {
             .is_empty()
     );
     harness.shutdown().expect("shutdown");
+}
+
+/// A background cancellation can commit inline and synchronize all waits
+/// while the retiring owner and its watcher are still registered.
+#[test]
+fn agent_unload_cancels_background_work_without_reporting_overdue_wait() {
+    let call_id = ToolCallId::from("cancel-on-unload");
+    let (_td, mut h) = super::dispatch::setup_routed_test_tool_calls_with_background(
+        &[call_id.as_str()],
+        "slow",
+        Some(tau_proto::BackgroundSupport::Instant),
+    );
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    install_overdue_watched_wait(&mut h, &cid);
+    assert!(
+        h.next_work_wait_threshold_deadline()
+            .expect("installed wait")
+            < Instant::now()
+    );
+
+    h.remove_agent(&cid);
+
+    assert!(!h.agent_runtime.agent_registry.agents.contains_key(&cid));
+    assert_eq!(h.agent_runtime.agent_registry.agents.len(), 1);
+    assert!(
+        h.session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent_id.as_str())
+            .expect("owner journal")
+            .iter()
+            .any(|record| matches!(&record.event,
+                Event::ToolBackgroundError(error) if error.call_id == call_id
+                    && error.outcome == tau_proto::ToolBackgroundErrorOutcome::Cancelled
+            ))
+    );
+    assert!(!h.is_running_tool_call(&call_id));
+    assert_eq!(h.next_work_wait_threshold_deadline(), None);
+    assert!(long_wait_deliveries(&h).is_empty());
+    h.shutdown().expect("shutdown");
 }
 
 /// Unloading an agent removes its runtime-only accounting and deadline without

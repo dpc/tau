@@ -56,6 +56,7 @@ fn terminating_agent_route_rejects_direct_work() {
         h.agent_message_recipient_status(&recipient_id),
         crate::harness::AgentMessageRecipientStatus::Live
     );
+    let receipt = tau_proto::ObservationId::from_bytes([1; 16]);
     h.activate_received_agent_message(
         &tau_proto::AgentMessageReceived {
             delivery_delay: None,
@@ -79,7 +80,7 @@ fn terminating_agent_route_rejects_direct_work() {
             message: "must be rejected".to_owned().into(),
         },
         Some(&tau_core::AgentAppendOutcome {
-            observation_id: tau_proto::ObservationId::from_bytes([1; 16]),
+            observation_id: receipt,
             seq: tau_core::PersistedAgentEventSeq::new(1),
             folded_node_id: None,
             selected_head_id: None,
@@ -89,9 +90,17 @@ fn terminating_agent_route_rejects_direct_work() {
     assert!(
         h.agent_runtime.agent_registry.agents[&cid]
             .dispatch
-            .pending_prompts
+            .pending_message_wakes
             .is_empty()
     );
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(recipient_id.as_str())
+        .expect("recipient journal");
+    assert!(!records.iter().any(|record| matches!(&record.event,
+        Event::AgentActivationQueued(activation) if activation.source_observation == Some(receipt)
+    )));
     assert!(
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("rejected".to_owned()))
             .is_err()
@@ -413,20 +422,34 @@ fn delegated_agent_user_interaction_prevents_auto_suspend() {
         .and_then(|conv| conv.identity.agent_id.clone())
         .expect("side agent id");
 
-    h.submit_prompt_to_agent(
-        test_session_id("s1"),
-        &side_agent_id,
-        "user follow-up".to_owned(),
-    )
-    .expect("user prompt to delegate");
-
     let side_spid = h
         .prompt_coordination
         .prompt_runtime
         .agents
         .iter()
-        .find_map(|(spid, prompt_cid)| (prompt_cid.as_str() != "default").then_some(spid.clone()))
+        .find_map(|(spid, prompt_cid)| (prompt_cid == &side_cid).then_some(spid.clone()))
         .expect("side prompt id");
+    assert!(
+        !h.agent_runtime.agent_registry.agents[&side_cid]
+            .identity
+            .originator
+            .is_user()
+    );
+    h.handle_authenticated_ui_prompt_submitted(
+        crate::harness::harness_connection_id(),
+        UiPromptSubmitted {
+            response_schema: None,
+            delivery_delay: None,
+            literal: false,
+            session_id: test_session_id("s1"),
+            text: "user follow-up".to_owned(),
+            agent_id: side_agent_id.clone(),
+            message_class: tau_proto::PromptMessageClass::User,
+            originator: tau_proto::PromptOriginator::User,
+            ctx_id: None,
+        },
+    )
+    .expect("user prompt to delegate");
     h.handle_provider_response_finished(ProviderResponseFinished {
         dispatch_to_first_semantic_us: None,
         compaction_input_bytes: None,
@@ -437,7 +460,7 @@ fn delegated_agent_user_interaction_prevents_auto_suspend() {
         estimated_api_cost_increment: None,
 
         agent_prompt_id: side_spid,
-        agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
+        agent_id: side_agent_id.clone(),
         output_items: vec![ContextItem::Message(MessageItem {
             provider_content: Vec::new(),
             role: ContextRole::Assistant,
@@ -472,10 +495,24 @@ fn delegated_agent_user_interaction_prevents_auto_suspend() {
     .expect("side finished");
 
     assert!(
+        h.agent_runtime.agent_registry.agents[&side_cid]
+            .identity
+            .originator
+            .is_user()
+    );
+    assert_eq!(
+        h.agent_runtime
+            .agent_registry
+            .navigation_modes
+            .get(&side_agent_id),
+        Some(&tau_proto::AgentNavigationMode::Active)
+    );
+    assert_eq!(
         h.agent_runtime
             .agent_registry
             .agent_routes
-            .contains_key(&side_agent_id),
+            .get(&side_agent_id),
+        Some(&side_cid),
         "interacted delegate remains targetable"
     );
 
