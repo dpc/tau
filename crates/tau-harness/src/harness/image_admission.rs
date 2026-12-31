@@ -632,13 +632,13 @@ impl Harness {
         let runtime = &mut self.tool_routing.tool_runtime;
         if let Some(pending) = runtime.pending_terminal_observations.get_mut(id) {
             pending.append_rejected = true;
-            if let Some((_, _, received)) = runtime
+            if let Some(receipt) = runtime
                 .background_completion_receipts
                 .remove(&pending.observation_id)
             {
                 runtime
                     .terminal_report_receipts
-                    .insert(id.clone(), received);
+                    .insert(id.clone(), receipt.received_at);
             }
         }
         self.omit_exec_media(

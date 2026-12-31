@@ -217,7 +217,7 @@ impl Harness {
         });
         let start_operation_id = prompt.start_operation_id;
         let user_response_baseline = prompt.user_response_baseline;
-        let tool_runtime_reminder = prompt.tool_runtime_reminder_id();
+        let tool_prompt = prompt.tool_prompt_provenance();
         let event = Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
             internal_content: prompt.internal_content,
             delayed: false,
@@ -259,7 +259,7 @@ impl Harness {
                 completion,
                 notify_watchers,
                 user_response_baseline,
-                tool_runtime_reminder,
+                tool_prompt,
             );
         }
         Ok(())

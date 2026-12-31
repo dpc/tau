@@ -812,7 +812,7 @@ impl Harness {
         completion: Option<AgentPublishCompletion>,
         notify_watchers: bool,
         baseline: Option<u64>,
-        tool_runtime_reminder: Option<crate::agent::ToolRuntimeReminderId>,
+        tool_prompt: Option<crate::agent::ToolPromptProvenance>,
     ) {
         self.publish_event_for_agent_inner(
             cid,
@@ -822,7 +822,7 @@ impl Harness {
             notify_watchers,
             None,
             baseline,
-            tool_runtime_reminder,
+            tool_prompt,
         );
     }
 
@@ -838,7 +838,7 @@ impl Harness {
         let persist = event.defaults_to_persist();
         let agent_id = self.agent_id_for_event(&event);
         let sync = Some(ConversationHeadSync {
-            tool_runtime_reminder: None,
+            tool_prompt: None,
             user_response_baseline: None,
             cid: cid.clone(),
             agent_id,
@@ -883,7 +883,7 @@ impl Harness {
         notify_watchers: bool,
         prompt_acceptance: Option<PromptAcceptanceTiming>,
         user_response_baseline: Option<u64>,
-        tool_runtime_reminder: Option<crate::agent::ToolRuntimeReminderId>,
+        tool_prompt: Option<crate::agent::ToolPromptProvenance>,
     ) {
         if let Event::ProviderResponseFinished(finished) = &event
             && (matches!(
@@ -1038,7 +1038,7 @@ impl Harness {
             })
             .unwrap_or_default();
         let sync = Some(ConversationHeadSync {
-            tool_runtime_reminder,
+            tool_prompt,
             user_response_baseline,
             cid: cid.clone(),
             agent_id,
@@ -3459,7 +3459,15 @@ impl Harness {
             && let Some(outcome) = append_outcome.as_ref()
             && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&sync.cid)
         {
-            agent.dispatch.prompt_triggers.prompts.push(outcome.seq);
+            let live_completion = matches!(
+                sync.tool_prompt,
+                Some(crate::agent::ToolPromptProvenance::LiveCompletion)
+            );
+            agent
+                .dispatch
+                .prompt_triggers
+                .prompts
+                .push((outcome.seq, live_completion));
         }
         if commits_inference_activation
             && let Some(sync) = sync_head_for
@@ -3922,7 +3930,7 @@ impl Harness {
                 false,
                 true,
                 Some(ConversationHeadSync {
-                    tool_runtime_reminder: None,
+                    tool_prompt: None,
                     user_response_baseline: None,
                     cid: sync.cid.clone(),
                     agent_id: sync.agent_id.clone(),

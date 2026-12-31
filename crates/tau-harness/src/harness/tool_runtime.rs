@@ -155,6 +155,18 @@ thread_local! {
     };
 }
 
+/// Original live receipt, indexed by canonical terminal observation.
+pub(super) struct BackgroundReceipt {
+    /// Runtime agent that received the terminal.
+    pub(super) owner: AgentId,
+    /// Display identity used for wait retirement.
+    pub(super) call_id: ToolCallId,
+    /// Exact declaration, excluding restart repairs from live provenance.
+    live_call: Option<tau_proto::ToolCallRef>,
+    /// Monotonic origin of delivery advice.
+    pub(super) received_at: Instant,
+}
+
 /// Exact source authority and runtime preview for one queued completion prompt.
 struct BackgroundCompletionPromptSource {
     /// Canonical terminal observation that owns the preview.
@@ -223,8 +235,7 @@ pub(crate) struct ToolRuntimeState {
     /// Original terminal receipts for live completion notices, including
     /// generations temporarily suppressed by plural waits. Recovery has no
     /// monotonic receipt and remains immediately ready.
-    pub(super) background_completion_receipts:
-        HashMap<tau_proto::ObservationId, (AgentId, ToolCallId, Instant)>,
+    pub(super) background_completion_receipts: HashMap<tau_proto::ObservationId, BackgroundReceipt>,
     /// First authenticated terminal report receipt while its call is live.
     /// Canonical publication may wait behind interception, images or output.
     pub(super) terminal_report_receipts: HashMap<ToolCallId, Instant>,
@@ -985,11 +996,26 @@ impl Harness {
                 .get(call_id)
                 .copied()
                 .unwrap_or_else(Instant::now);
+            let live_call = self
+                .tool_routing
+                .tool_runtime
+                .pending_terminal_observations
+                .get(call_id)
+                .filter(|pending| {
+                    pending.observation_id == terminal
+                        && !matches!(pending.cause, tau_proto::ToolTerminalCause::RestartRepair)
+                })
+                .and_then(|_| self.wait_tool_call_ref(owner, call_id));
             self.tool_routing
                 .tool_runtime
                 .background_completion_receipts
                 .entry(terminal)
-                .or_insert_with(|| (owner.clone(), call_id.clone(), received_at));
+                .or_insert_with(|| BackgroundReceipt {
+                    owner: owner.clone(),
+                    call_id: call_id.clone(),
+                    live_call,
+                    received_at,
+                });
         }
     }
 
@@ -1117,13 +1143,19 @@ impl Harness {
             source_terminal: source.terminal,
         };
         let activation = tau_proto::ObservationId::random();
-        let received_at = source.terminal.and_then(|terminal| {
+        let receipt = source.terminal.and_then(|terminal| {
             self.tool_routing
                 .tool_runtime
                 .background_completion_receipts
                 .get(&terminal)
-                .map(|(_, _, received_at)| *received_at)
         });
+        let live = receipt.is_some_and(|receipt| {
+            &receipt.owner == cid
+                && &receipt.call_id == call_id
+                && source.call.is_some()
+                && source.call == receipt.live_call
+        });
+        let received_at = receipt.map(|receipt| receipt.received_at);
         let schedule = received_at.map(|received_at| {
             DeliverySchedule::advised(
                 received_at,
@@ -1160,6 +1192,7 @@ impl Harness {
                 }
             }
             prompt.background_completion = Some(correlation);
+            prompt.live_background_completion = live;
             let inference_activation = prompt.creates_inference_activation();
             prompt.activation_observation = inference_activation.then_some(activation);
             if inference_activation {
@@ -1360,7 +1393,7 @@ impl Harness {
             .retain(|(owner, _)| owner != cid);
         runtime
             .background_completion_receipts
-            .retain(|_, (owner, _, _)| owner != cid);
+            .retain(|_, receipt| &receipt.owner != cid);
         for call_id in self.background_completion_call_ids_for_teardown(cid) {
             self.tool_routing
                 .tool_runtime
@@ -1872,7 +1905,7 @@ impl Harness {
                     })
                 });
             let user_response_baseline = prompt.user_response_baseline;
-            let tool_runtime_reminder = prompt.tool_runtime_reminder_id();
+            let tool_prompt = prompt.tool_prompt_provenance();
             let event = Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
                 internal_content: prompt.internal_content,
                 delayed: false,
@@ -1892,7 +1925,7 @@ impl Harness {
                 event_completion,
                 notify_watchers,
                 user_response_baseline,
-                tool_runtime_reminder,
+                tool_prompt,
             );
             if self
                 .prompt_coordination

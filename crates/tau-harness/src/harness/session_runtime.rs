@@ -2861,9 +2861,11 @@ impl Harness {
                     }
                     let triggers = &mut conv.dispatch.prompt_triggers;
                     triggers.first_live = tree.next_event_seq();
-                    triggers
-                        .prompts
-                        .extend(replay_prompt_activations.iter().map(|occ| occ.source_seq));
+                    triggers.prompts.extend(
+                        replay_prompt_activations
+                            .iter()
+                            .map(|occ| (occ.source_seq, false)),
+                    );
                 }
                 conv.dispatch.pending_message_wakes = replay_message_wakes;
             }

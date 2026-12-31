@@ -4232,7 +4232,7 @@ fn earlier_gated_terminal_cannot_claim_later_prompt_cancellation() {
             },
         };
         let sync = ConversationHeadSync {
-            tool_runtime_reminder: None,
+            tool_prompt: None,
             user_response_baseline: None,
             cid: cid.clone(),
             agent_id: Some(agent_id.clone()),

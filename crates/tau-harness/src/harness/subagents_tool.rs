@@ -915,8 +915,10 @@ impl Harness {
             .retain(|call_id, owner| retained.contains(&(&*owner, call_id)));
         runtime
             .background_completion_receipts
-            .retain(|terminal, (owner, call_id, _)| {
-                retained.contains(&(&*owner, &*call_id))
+            .retain(|terminal, receipt| {
+                let owner = &receipt.owner;
+                let call_id = &receipt.call_id;
+                retained.contains(&(owner, call_id))
                     || runtime
                         .pending_background_completions
                         .get(call_id)
@@ -2026,7 +2028,7 @@ impl Harness {
                 message: tau_proto::ContextMessage::default(),
             });
             let sync = ConversationHeadSync {
-                tool_runtime_reminder: None,
+                tool_prompt: None,
                 user_response_baseline: None,
                 cid: watcher_cid,
                 agent_id: Some(watcher_id.clone()),

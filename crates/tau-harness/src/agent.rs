@@ -456,6 +456,15 @@ pub(crate) struct ToolRuntimeReminderId {
     pub(crate) generation: tau_proto::ObservationId,
 }
 
+/// Volatile tool provenance retained through publication and retries.
+#[derive(Clone)]
+pub(crate) enum ToolPromptProvenance {
+    /// Exact invocation required by a retractable reminder.
+    Reminder(ToolRuntimeReminderId),
+    /// This notice matched its live terminal receipt before queue handoff.
+    LiveCompletion,
+}
+
 /// Where a queued prompt came from.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum PendingPromptSource {
@@ -529,6 +538,8 @@ pub(crate) struct PendingPrompt {
     pub(crate) activation_observation: Option<tau_proto::ObservationId>,
     /// Runtime-only generation identity for one background completion notice.
     pub(crate) background_completion: Option<BackgroundCompletionCorrelation>,
+    /// Proof frozen before wait consumption can retire the terminal receipt.
+    pub(crate) live_background_completion: bool,
     /// Runtime-only immutable delivery deadlines, absent for immediate classes.
     pub(crate) delivery_schedule: Option<DeliverySchedule>,
     /// Correlation retained until this accepted initial prompt materializes.
@@ -605,6 +616,7 @@ impl PendingPrompt {
             skill_read_reservation: None,
             activation_observation: None,
             background_completion: None,
+            live_background_completion: false,
             delivery_schedule: None,
             initial_prompt_correlation: None,
             self_compaction_terminal: None,
@@ -661,6 +673,7 @@ impl PendingPrompt {
             skill_read_reservation: None,
             activation_observation: None,
             background_completion: None,
+            live_background_completion: false,
             delivery_schedule: None,
             initial_prompt_correlation: None,
             self_compaction_terminal: None,
@@ -927,10 +940,17 @@ impl PendingPrompt {
         }
     }
 
-    /// Retain the exact live invocation guard through publication and retries.
-    pub(crate) fn tool_runtime_reminder_id(&self) -> Option<ToolRuntimeReminderId> {
+    /// Retain the live tool provenance through publication and retries.
+    pub(crate) fn tool_prompt_provenance(&self) -> Option<ToolPromptProvenance> {
         match &self.source {
-            PendingPromptSource::ToolRuntimeReminder(id) => Some(id.clone()),
+            PendingPromptSource::ToolRuntimeReminder(id) => {
+                Some(ToolPromptProvenance::Reminder(id.clone()))
+            }
+            PendingPromptSource::ActivatingBackgroundCompletion
+                if self.live_background_completion =>
+            {
+                Some(ToolPromptProvenance::LiveCompletion)
+            }
             _ => None,
         }
     }

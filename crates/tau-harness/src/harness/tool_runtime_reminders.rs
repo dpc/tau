@@ -180,7 +180,7 @@ impl Harness {
         let Some(sync) = sync else {
             return false;
         };
-        let Some(id) = &sync.tool_runtime_reminder else {
+        let Some(crate::agent::ToolPromptProvenance::Reminder(id)) = &sync.tool_prompt else {
             return false;
         };
         if self

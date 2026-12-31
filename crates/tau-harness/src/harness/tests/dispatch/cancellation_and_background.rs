@@ -5260,6 +5260,81 @@ fn completed_internal_delegate_with_background_tool_accepts_followup_input() {
     restored.shutdown().expect("shutdown reader");
 }
 
+/// A post-resume notice is not itself evidence that its terminal is new.
+#[test]
+fn resumed_background_trigger_requires_a_live_terminal_for_every_notice() {
+    for (live, requeue, repair, steer) in [
+        (true, false, false, false),
+        (true, false, false, true),
+        (false, true, false, false),
+        (false, true, true, false),
+        (true, true, false, true),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let state = td.path().join("state");
+        seed_background_placeholder(&state, "old", "slow_bg");
+        if !repair {
+            seed_background_result(&state, "old", "slow_bg", "old output");
+        }
+        let mut h =
+            quiet_provider_harness_with_start_reason(&state, tau_proto::SessionStartReason::Resume)
+                .expect("resume");
+        let cid = ensure_test_user_agent(&mut h);
+        if live {
+            connect_ready_configured_extension(
+                &mut h,
+                "worker",
+                "worker",
+                tau_proto::ClientKind::Tool,
+            );
+            let connection = crate::test_connection_id("worker");
+            h.tool_routing
+                .registry
+                .register(&connection, instant_background_test_tool_spec("live_work"));
+            start_background_tool_and_finish_placeholder_turn(&mut h, &cid, "new", "live_work");
+            h.handle_extension_event_inner(
+                &connection,
+                Event::ToolResultReported(final_tool_result("new", "live_work", "new output")),
+            )
+            .expect("live completion");
+        }
+        let observer = PromptStartObserver::connect(&mut h);
+        if requeue {
+            let old = ToolCallId::from("old");
+            assert!(h.wait_tool_terminal_observation(&cid, &old).is_some());
+            h.queue_background_completion_prompt_without_advancing(&cid, &old);
+        }
+        if steer {
+            seed_tools_running(&mut h, &cid, vec!["sibling".into()]);
+            h.maybe_complete_agent_turn_for(&cid, "sibling");
+        } else if live {
+            let deadline = h
+                .next_notification_delivery_deadline()
+                .expect("completion advice");
+            h.process_runtime_deadlines_at(deadline);
+        } else {
+            h.try_advance_queue();
+        }
+        let notices = event_log_events(&h)
+            .into_iter()
+            .filter(|event| match event {
+                Event::AgentPromptSteered(prompt) if steer => {
+                    prompt.internal_kind
+                        == Some(tau_proto::InternalPromptKind::BackgroundToolCompletion)
+                }
+                Event::AgentPromptSubmitted(prompt) if !steer => {
+                    prompt.internal_kind
+                        == Some(tau_proto::InternalPromptKind::BackgroundToolCompletion)
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(notices, usize::from(live) + usize::from(requeue));
+        observer.assert_start(&active_prompt_for(&h, &cid), live && !requeue);
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// An active tool round folds the real background completion notice into a
 /// typed steering fact rather than relying on text classification in the UI.
 #[test]
@@ -5275,6 +5350,7 @@ fn active_background_completion_steering_carries_typed_provenance() {
         },
     );
 
+    let observer = PromptStartObserver::connect(&mut h);
     h.queue_background_completion_prompt_without_advancing(&cid, &call_id);
     h.maybe_complete_agent_turn_for(&cid, call_id.as_str());
 
@@ -5286,6 +5362,7 @@ fn active_background_completion_steering_carries_typed_provenance() {
                 && steered.internal_kind
                     == Some(tau_proto::InternalPromptKind::BackgroundToolCompletion)
     )));
+    observer.assert_start(&active_prompt_for(&h, &cid), false);
     h.shutdown().expect("shutdown");
 }
 

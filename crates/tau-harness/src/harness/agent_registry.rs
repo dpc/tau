@@ -1110,7 +1110,7 @@ impl Harness {
                 true,
                 true,
                 Some(ConversationHeadSync {
-                    tool_runtime_reminder: None,
+                    tool_prompt: None,
                     user_response_baseline: None,
                     cid: cid.clone(),
                     agent_id: Some(agent_id_proto.clone()),
@@ -2389,7 +2389,7 @@ impl Harness {
             true,
             true,
             Some(ConversationHeadSync {
-                tool_runtime_reminder: None,
+                tool_prompt: None,
                 user_response_baseline: None,
                 cid: cid.clone(),
                 agent_id: Some(agent_id_proto.clone()),
@@ -2526,7 +2526,7 @@ impl Harness {
             true,
             true,
             Some(ConversationHeadSync {
-                tool_runtime_reminder: None,
+                tool_prompt: None,
                 user_response_baseline: None,
                 cid: cid.clone(),
                 agent_id: Some(agent_id_proto.clone()),
@@ -2675,7 +2675,7 @@ impl Harness {
                 true,
                 true,
                 Some(ConversationHeadSync {
-                    tool_runtime_reminder: None,
+                    tool_prompt: None,
                     user_response_baseline: None,
                     cid: cid.clone(),
                     agent_id: Some(agent_id.clone()),
@@ -2861,7 +2861,7 @@ impl Harness {
                     true,
                     false,
                     Some(ConversationHeadSync {
-                        tool_runtime_reminder: None,
+                        tool_prompt: None,
                         user_response_baseline: None,
                         cid: cid.clone(),
                         agent_id: Some(agent_id.clone()),

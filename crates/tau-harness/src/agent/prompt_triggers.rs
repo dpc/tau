@@ -12,8 +12,8 @@ use super::PendingMessageWake;
 pub(crate) struct PromptTriggers {
     /// First journal position outside the recovered prefix.
     pub(crate) first_live: PersistedAgentEventSeq,
-    /// Activating submissions and steers, including ones still awaiting a node.
-    pub(crate) prompts: Vec<PersistedAgentEventSeq>,
+    /// Activating submissions and steers, with live background receipt proof.
+    pub(crate) prompts: Vec<(PersistedAgentEventSeq, bool)>,
     /// Predecessor verdict captured before the successor checkpoint folds.
     pub(crate) claim: Option<(AgentPromptId, Option<bool>)>,
     /// The one proven-fresh checkpoint eligible to emit output or pass lineage
@@ -86,7 +86,7 @@ impl PromptTriggers {
         let mut include = |fresh: bool| {
             sources = Some(sources.unwrap_or(true) && fresh);
         };
-        self.prompts.retain(|seq| {
+        self.prompts.retain(|(seq, live_completion)| {
             let selected = tree
                 .node_for_durable_event_seq(*seq)
                 .filter(|node| branch.contains(node));
@@ -96,7 +96,7 @@ impl PromptTriggers {
                 // newly observed terminal.
                 include(
                     seq.get() >= self.first_live.get()
-                        && (self.first_live.get() == 0
+                        && (*live_completion
                             || !tree.node_has_background_completion_prompt_provenance(node)),
                 );
             }

@@ -966,7 +966,7 @@ impl Harness {
             false,
             true,
             Some(ConversationHeadSync {
-                tool_runtime_reminder: None,
+                tool_prompt: None,
                 user_response_baseline: None,
                 cid: cid.clone(),
                 agent_id: Some(agent_id),
@@ -1126,7 +1126,7 @@ impl Harness {
             false,
             true,
             Some(ConversationHeadSync {
-                tool_runtime_reminder: None,
+                tool_prompt: None,
                 user_response_baseline: None,
                 cid: cid.clone(),
                 agent_id: Some(agent_id),
