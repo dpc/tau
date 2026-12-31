@@ -11,7 +11,11 @@ fn fixture(td: &TempDir) -> (Harness, AgentPromptCreated) {
         .push(ToolName::new("cancel"));
     h.runtime_io.codemode.set_nested_call_limit_for_test(1);
     let prompt = start_exec_prompt(&mut h, true);
-    assert!(prompt.system_prompt.contains("cancel(*, handle: int"));
+    assert!(
+        prompt
+            .system_prompt
+            .contains("cancel(*, handle: int = ..., tool_call_id: str = ..., timeout: int = 0);")
+    );
     (h, prompt)
 }
 
@@ -51,8 +55,8 @@ try:
     assert False
 except RuntimeError:
     pass
-assert await tools.cancel(handle=job.handle, timeout=300) == {}
-assert await tools.cancel(handle=job.handle) == {}
+assert await tools.cancel(handle=job.handle, timeout=300) is None
+assert await tools.cancel(handle=job.handle) is None
 assert (await job).cancelled
 assert await next_update(job.handle) is None
 try:
@@ -95,7 +99,7 @@ try:
     assert False
 except RuntimeError:
     pass
-assert await tools.cancel(tool_call_id='queued') == {}
+assert await tools.cancel(tool_call_id='queued') is None
 'scheduled'
 "#,
             ),

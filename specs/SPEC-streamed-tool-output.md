@@ -91,8 +91,9 @@ and `active_tool_call_id`. The latter names the call active on that VM at
 reservation, not necessarily the previous call in queue order.
 Both statuses use the same background completion and wait rules.
 
-`cancel` returns `status: ok` only to
-acknowledge acceptance of the request, not terminal completion. Completion notices
+A successful `cancel` result has no payload. It reports committed acceptance
+of the cancellation schedule, regardless of whether the target has terminated.
+Completion notices
 retain their durable scheduling role but have no model-visible projection when
 canonical terminal source already supplies completion. A legacy or recovery
 completion without terminal source retains a visible session notice. Text grammar

@@ -225,7 +225,7 @@ impl Harness {
                 completion.call_id,
                 completion.name,
                 completion.tool_type,
-                tau_proto::CborValue::Map(Vec::new()),
+                tau_proto::CborValue::Null,
                 Some(tau_proto::ToolUseState {
                     args: event.target_call_id.to_string(),
                     status: tau_proto::ToolUseStatus::Success,

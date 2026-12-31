@@ -166,9 +166,9 @@ fn builtin_cancel_terminals_retain_target_without_claiming_termination()
         })
         .collect::<Vec<_>>();
     let [result] = results.as_slice() else {
-        panic!("expected one acknowledgement: {results:?}");
+        panic!("expected one successful completion: {results:?}");
     };
-    assert_eq!(result.result, CborValue::Map(Vec::new()));
+    assert_eq!(result.result, CborValue::Null);
     let display = result.display.as_ref().expect("accepted display");
     assert_eq!(display.args, "cancel-display-target");
     assert_eq!(display.status, ToolUseStatus::Success);

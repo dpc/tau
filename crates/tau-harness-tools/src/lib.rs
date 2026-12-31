@@ -2351,7 +2351,7 @@ fn agent_list_tool_spec() -> ToolSpec {
 fn cancel_tool_spec() -> ToolSpec {
     ToolSpec {
         exec_signature: Some(concat!(
-            "(*, handle: int = ..., tool_call_id: str = ..., timeout: int = 0) -> {}; ",
+            "(*, handle: int = ..., tool_call_id: str = ..., timeout: int = 0); ",
             "choose one live VM handle or another owned outer call ID. Replace the delay ",
             "(0..31536000 seconds) before cooperative cancellation. Wait separately for the outcome."
         ).into()),

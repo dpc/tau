@@ -51,12 +51,12 @@ fn exec_attention_uses_its_own_grant_and_emits_one_live_request() {
                 scheme::select(&mut h, &cid, "test/scheme");
                 (
                     "request_attention: (",
-                    r#"(wait ((import-tool "functions" "request_attention") 'reason " Approve? "))"#,
+                    r#"(if (= (wait ((import-tool "functions" "request_attention") 'reason " Approve? ")) null) "continued" "unexpected result")"#,
                 )
             } else {
                 (
-                    "request_attention(*, reason:",
-                    "await tools.request_attention(reason=' Approve? ')",
+                    "request_attention(*, reason: str);",
+                    "assert await tools.request_attention(reason=' Approve? ') is None\n'continued'",
                 )
             };
             let prompt = start_exec_prompt(&mut h, true);
@@ -95,7 +95,7 @@ fn exec_attention_uses_its_own_grant_and_emits_one_live_request() {
             if enabled {
                 assert_eq!(
                     snippet_result_for(&mut h, "ask").as_text(),
-                    Some("Attention requested.")
+                    Some("continued")
                 );
                 assert_control_display(&h, "ask", "request_attention", "", "Approve?");
             } else {
@@ -156,7 +156,8 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
                 prompt
                     .system_prompt
                     .lines()
-                    .any(|line| line.starts_with("status(*, state:")),
+                    .any(|line| line.starts_with("status(*, state:")
+                        && line.contains("description: str);")),
                 enabled,
                 "{mode:?}: sandbox signature"
             );
@@ -197,13 +198,16 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
                 &[(
                     "report",
                     "main",
-                    r"await tools.status(state='working', description=' Checking the revision\u2063\u2063\x01 ')",
+                    r"
+assert await tools.status(state='working', description=' Checking the revision\u2063\u2063\x01 ') is None
+'continued'
+",
                 )],
             );
             if enabled {
                 assert_eq!(
                     snippet_result_for(&mut h, "report").as_text(),
-                    Some("Status reported.")
+                    Some("continued")
                 );
                 assert_control_display(&h, "report", "status", "working", "Checking the revision");
             } else {
@@ -244,7 +248,7 @@ fn exec_status_rejection_does_not_display_a_rejected_report() {
             "main",
             r#"
 title = 'x' + 'é' * 79 + 'x'
-assert await tools.status(state='waiting', description=' ' + title + ' ') == 'Status reported.'
+assert await tools.status(state='waiting', description=' ' + title + ' ') is None
 failure = await tools.status(state='done', description='é' * 81)
 assert isinstance(failure, ToolError)
 failure.message

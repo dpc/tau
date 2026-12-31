@@ -20,7 +20,15 @@ Common anti-patterns include:
 - Restating information already implied by the tool or context.
 - Success confirmations or separate notices that add no information.
 
-An empty result is appropriate when there is nothing useful to report.
+If completion tells the caller everything they need to know, omit the success
+payload. A traditional call still produces a terminal result with empty
+output. In code mode, return `None` in Python or `null` in Scheme and omit the
+return annotation from the catalog.
+
+Keep meaningful results, errors, and operator-facing feedback unchanged.
+`papercut` has a separate best-effort contract: it returns no payload even if
+recording fails. The caller does not check delivery or retry. Operator
+diagnostics remain separate.
 
 Use the shortest practical unambiguous identifiers in model-visible tool inputs
 and outputs. Size them for their actual scope and lifetime, not an assumed need

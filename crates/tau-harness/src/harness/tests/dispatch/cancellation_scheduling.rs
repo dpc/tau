@@ -203,6 +203,16 @@ fn cancellation_schedule_success_waits_for_informational_commit() {
     )
     .expect("commit information");
     assert_eq!(tool_result_count(&h, call.id.as_str()), 1);
+    assert!(event_log_contains_any_source(&h, |event| matches!(
+        event,
+        Event::ToolResult(result)
+            if result.call_id == call.id
+                && result.result == CborValue::Null
+                && result.display.as_ref().is_some_and(|display| {
+                    display.status == tau_proto::ToolUseStatus::Success
+                        && display.args == target.as_str()
+                })
+    )));
     assert_eq!(effective_requests(&h, &target), 0);
     h.process_tool_cancellation_deadlines(Instant::now());
     assert_eq!(effective_requests(&h, &target), 1);

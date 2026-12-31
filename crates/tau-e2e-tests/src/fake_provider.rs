@@ -1106,11 +1106,11 @@ impl FakeState {
         index: usize,
         prompt: &tau_proto::AgentPromptCreated,
     ) -> ClientResult<Event> {
-        for (id, text) in [
-            ("status-policy-hidden-status", "Status reported."),
-            ("status-policy-hidden-attention", "Attention requested."),
+        for id in [
+            "status-policy-hidden-status",
+            "status-policy-hidden-attention",
         ] {
-            require_tool_result(prompt, id, text)
+            require_empty_tool_result(prompt, id)
                 .map_err(|message| self.mismatch(index, message))?;
         }
         Ok(status_policy_premature_final(prompt))
@@ -1971,7 +1971,7 @@ exact['name']
             ScenarioActionV2::ExecFinish { .. } => {
                 let code = r#"result = await tools.restart_test_dummy()
 assert result == 'restart succeeded', result
-assert await tools.status(state='done', description='Checked restart') == 'Status reported.'
+assert await tools.status(state='done', description='Checked restart') is None
 print('diagnostic only')
 finish('"' + result + '"')"#;
                 emit_tool_call(
@@ -4123,13 +4123,7 @@ fn validate_shell_stream_prompt(
         }
     }
     if step == ShellStreamStep::Receipt {
-        let results = result("stream-cancel");
-        if results.len() != 1
-            || results[0].status != tau_proto::ToolResultStatus::Success
-            || !results[0].render_provider_text().is_empty()
-        {
-            return Err("accepted cancellation must have an empty model receipt");
-        }
+        require_empty_tool_result(prompt, "stream-cancel")?;
     }
     Ok(())
 }
@@ -4346,6 +4340,27 @@ fn require_tool_result(
     (matches == 1)
         .then_some(())
         .ok_or("successful tool result mismatch")
+}
+
+/// Require one successful result with no payload for this control call.
+fn require_empty_tool_result(
+    prompt: &tau_proto::AgentPromptCreated,
+    call_id: &str,
+) -> Result<(), &'static str> {
+    let mut results = prompt.context.flatten_iter().filter_map(|item| match item {
+        ContextItem::ToolResult(result) if result.call_id.as_str() == call_id => Some(result),
+        _ => None,
+    });
+    if results.next().is_some_and(|result| {
+        result.status == tau_proto::ToolResultStatus::Success
+            && result.output == tau_proto::ToolResponse::from_cbor(&CborValue::Null)
+            && result.render_provider_text().is_empty()
+    }) && results.next().is_none()
+    {
+        Ok(())
+    } else {
+        Err("expected one empty successful control result")
+    }
 }
 
 /// Requires the one fixed image-bearing dummy result in a provider prompt.

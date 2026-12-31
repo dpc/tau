@@ -281,7 +281,11 @@ receipt = await tools.message(recipient_id="@engineer-abcd", message="The focuse
 print(receipt.message if isinstance(receipt, ToolError) else receipt)
 ```
 
-In both hybrid and exclusive code mode, Tau exposes `status` and `request_attention` in Python and Scheme according to each tool's role grant. In Python, use `await tools.request_attention(reason="Approve the release?")` in place of the trailer.
+In both hybrid and exclusive code mode, Tau exposes `status` and `request_attention` in Python and Scheme according to each tool's role grant. In Python, use `await tools.request_attention(reason="Approve the release?")` in place of the trailer. On success, both tools return `None` in Python or `null` in Scheme.
+
+In traditional mode, you can call either tool with its grant even though Tau
+does not advertise it in the tool list. A successful direct call has empty
+output.
 
 Besides shell, ordinary extension functions tagged `tool:output-stream` support ordered text updates in `exec` when both sides support protocol 29.44, even if the function has no explicit signature. Tools can also report structured progress. Other harness-internal tools, unsupported custom tools, provider-native tools, and provider-content images remain direct-only.
 
@@ -417,10 +421,12 @@ or cancellation. Monitors have an 8 KiB final capture limit and can't use
 media, `print_user`, or `finish`, even if they send no updates.
 
 With the `cancel` grant, `await tools.cancel(handle=f.handle)` returns
-`{}` when Tau accepts a request to cancel a nested call on this VM. To
-cancel an outer call you own, pass `tool_call_id` instead of `handle`.
-`timeout` replaces the cancellation delay in seconds (default: 0).
-Await the original future to learn how the call ended.
+`None` once Tau commits acceptance of the cancellation schedule for a nested
+call on this VM. On success, Scheme returns `null` and a traditional call has
+empty output. To cancel an outer call you own, pass `tool_call_id` instead of
+`handle`. `timeout` replaces the cancellation delay in seconds (default: 0).
+To learn how the target call ended, await its future for a nested call or use
+`wait` for an outer call.
 
 In `exec`, use `shell(command=...)` or `exec_command(cmd=...)`, according to your role. Both stream by default; set `stream=False` to suppress intermediate source updates. Process the captured streams from `stdout` and `stderr`. For a short preview in output order, read `body`, which uses `out ` and `err ` prefixes. `shell_process_facts` reports the observed exit code or signal. A nonzero exit is a command result. Direct shell calls keep their usual stream and terminal-tail presentation.
 

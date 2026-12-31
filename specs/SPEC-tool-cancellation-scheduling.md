@@ -20,13 +20,13 @@ The protected transient `tool.cancellation_scheduled` event reports an already
 accepted replacement. Admission in the committed cancel invocation's handler
 captures the monotonic deadline and supersedes any older generation. The harness
 waits for that generation's informational publication to commit before allowing
-expiry, without resetting the acceptance clock. The cancel invocation acknowledges
-success only after this publication commits.
+expiry, without resetting the acceptance clock. After that publication commits, the
+cancel invocation reports success without a payload.
 
 If natural completion or a newer accepted update wins while information is
 pending, the old informational commit cannot resurrect or arm the old
 generation. The original acceptance remains successful; it does not promise that
-the target will still be running when the acknowledgment arrives.
+the target will still be running when the cancel invocation completes.
 
 Extensions must not start timers or cancel work on the informative event. Its
 revision distinguishes replacements; ordinary delivery timestamps are

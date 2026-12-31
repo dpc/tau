@@ -45,9 +45,9 @@ pub(crate) fn tool_spec(status: bool) -> ToolSpec {
     };
     ToolSpec {
         exec_signature: Some(if status {
-            "(*, state: 'working' | 'waiting' | 'blocked' | 'done', description: str) -> str; report your working state with a short, standalone description (up to 160 UTF-8 bytes)".into()
+            "(*, state: 'working' | 'waiting' | 'blocked' | 'done', description: str); report your working state with a short, standalone description (up to 160 UTF-8 bytes)".into()
         } else {
-            "(*, reason: str) -> str; ask the user to act or decide in one short sentence (up to 256 UTF-8 bytes)".into()
+            "(*, reason: str); ask the user to act or decide in one short sentence (up to 256 UTF-8 bytes)".into()
         }),
         cancellable: false,
         provider_scope: None,
@@ -96,14 +96,7 @@ pub(crate) fn handle_started(host: &mut InternalToolHost<'_>, started: &tau_prot
             call.id.clone(),
             owner.visible_tool_name().clone(),
             call.tool_type,
-            CborValue::Text(
-                if call.name.as_str() == STATUS_TOOL_NAME {
-                    "Status reported."
-                } else {
-                    "Attention requested."
-                }
-                .to_owned(),
-            ),
+            CborValue::Null,
             Some(display),
         ),
         Err(error) => host.finish_tool_with_error(

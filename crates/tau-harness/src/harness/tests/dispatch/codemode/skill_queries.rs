@@ -96,7 +96,7 @@ fn nested_skill_cancellation_reaches_python_and_releases_the_read() {
             "main",
             r#"
 job = tools.skill(query='fixtureguide', search_content=True)
-assert await tools.cancel(handle=job.handle) == {}
+assert await tools.cancel(handle=job.handle) is None
 assert (await job).cancelled
 'cancelled'
 "#,
