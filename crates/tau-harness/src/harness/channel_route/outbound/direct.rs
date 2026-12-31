@@ -258,9 +258,12 @@ impl Harness {
         let Some(direct) = self.direct_message_for(actor, prompt, &locator)? else {
             return Ok(None);
         };
-        let (_, native) = arguments::parse_message(args).map_err(|_| "invalid native message")?;
-        arguments::validate(&direct.action(), &native)
+        let native = arguments::parse_message(args).map_err(|_| "invalid native message")?;
+        native
+            .validate_direct(&direct.action())
             .map_err(|_| "invalid native message arguments")?;
+        // Validate the backing's whole schema against the original call. In
+        // particular, omitted options are not an explicitly empty object.
         tau_proto::validate_tool_arguments(&direct.spec, args)
             .map_err(|_| "invalid bridge message arguments")?;
         Ok(Some(direct))

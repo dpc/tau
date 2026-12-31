@@ -30,13 +30,26 @@ pub(super) fn valid_actions(actions: &[RouteAction]) -> bool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NativeMessage {
+pub(super) struct NativeMessage {
     recipient_id: String,
     message: Option<String>,
     #[serde(default)]
     attachments: Vec<RouteAttachment>,
     attachment_mode: Option<AttachmentMode>,
     options: Option<serde_json::Value>,
+}
+
+impl NativeMessage {
+    /// Check native limits without replacing omitted direct options.
+    pub(super) fn validate_direct(&self, action: &RouteAction) -> Result<(), String> {
+        validate_options_object(self.options.as_ref())?;
+        validate_message_and_attachments(
+            action,
+            self.message.as_deref(),
+            &self.attachments,
+            self.attachment_mode,
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -49,7 +62,15 @@ struct NativeAction {
 
 pub(super) fn parse(call: &AgentToolCall) -> Result<(String, OutboundArguments), String> {
     if call.name.as_str() == "message" {
-        return parse_message(&call.arguments);
+        let a = parse_message(&call.arguments)?;
+        return native_args(
+            a.recipient_id,
+            "message".into(),
+            a.message,
+            a.attachments,
+            a.attachment_mode,
+            a.options,
+        );
     }
     let a: NativeAction = call
         .arguments
@@ -68,18 +89,10 @@ pub(super) fn parse(call: &AgentToolCall) -> Result<(String, OutboundArguments),
     )
 }
 
-pub(super) fn parse_message(arguments: &CborValue) -> Result<(String, OutboundArguments), String> {
-    let a: NativeMessage = arguments
+pub(super) fn parse_message(arguments: &CborValue) -> Result<NativeMessage, String> {
+    arguments
         .deserialized()
-        .map_err(|e| format!("invalid native message: {e}"))?;
-    native_args(
-        a.recipient_id,
-        "message".into(),
-        a.message,
-        a.attachments,
-        a.attachment_mode,
-        a.options,
-    )
+        .map_err(|e| format!("invalid native message: {e}"))
 }
 
 fn native_args(
@@ -90,10 +103,8 @@ fn native_args(
     attachment_mode: Option<AttachmentMode>,
     options: Option<serde_json::Value>,
 ) -> Result<(String, OutboundArguments), String> {
+    validate_options_object(options.as_ref())?;
     let options = options.unwrap_or_else(|| serde_json::json!({}));
-    if !options.is_object() || options.to_string().len() > 8192 {
-        return Err("expected a bounded options object".into());
-    }
     Ok((
         address,
         OutboundArguments {
@@ -106,22 +117,43 @@ fn native_args(
     ))
 }
 
+fn validate_options_object(options: Option<&serde_json::Value>) -> Result<(), String> {
+    if options.is_some_and(|value| !value.is_object() || value.to_string().len() > 8192) {
+        return Err("expected a bounded options object".into());
+    }
+    Ok(())
+}
+
 pub(super) fn validate(action: &RouteAction, args: &OutboundArguments) -> Result<(), String> {
-    if args.attachments.len() > 10
-        || args.attachments.is_empty() != args.attachment_mode.is_none()
-        || args
-            .attachment_mode
-            .is_some_and(|mode| !action.modes.contains(&mode))
+    validate_message_and_attachments(
+        action,
+        args.message.as_deref(),
+        &args.attachments,
+        args.attachment_mode,
+    )?;
+    tau_proto::validate_argument_schema(&action.options, &tau_proto::json_to_cbor(&args.options))
+        .map_err(|e| format!("invalid native options: {e}"))
+}
+
+fn validate_message_and_attachments(
+    action: &RouteAction,
+    message: Option<&str>,
+    attachments: &[RouteAttachment],
+    attachment_mode: Option<AttachmentMode>,
+) -> Result<(), String> {
+    if attachments.len() > 10
+        || attachments.is_empty() != attachment_mode.is_none()
+        || attachment_mode.is_some_and(|mode| !action.modes.contains(&mode))
     {
         return Err("unsupported attachment count or mode".into());
     }
     if action.name == "message"
-        && args.message.as_deref().is_none_or(|m| m.trim().is_empty())
-        && (args.attachments.is_empty() || !action.attachments_only)
+        && message.is_none_or(|m| m.trim().is_empty())
+        && (attachments.is_empty() || !action.attachments_only)
     {
         return Err("destination requires text".into());
     }
-    for file in &args.attachments {
+    for file in attachments {
         if file.filename.as_deref().is_some_and(|s| {
             s.is_empty()
                 || s.len() > 255
@@ -136,6 +168,5 @@ pub(super) fn validate(action: &RouteAction, args: &OutboundArguments) -> Result
             return Err("invalid attachment metadata".into());
         }
     }
-    tau_proto::validate_argument_schema(&action.options, &tau_proto::json_to_cbor(&args.options))
-        .map_err(|e| format!("invalid native options: {e}"))
+    Ok(())
 }

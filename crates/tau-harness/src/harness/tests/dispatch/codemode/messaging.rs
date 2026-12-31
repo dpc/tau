@@ -945,6 +945,69 @@ await tools.message(recipient_id=room,message="body",options={"reply_to":"ts"})
     }
 }
 
+/// A bridge can require a reply target only when the caller supplies options.
+#[test]
+fn direct_message_bridge_preserves_optional_options() {
+    use serde_json::json;
+
+    for (options, accepted) in [
+        (None, true),
+        (Some(json!({})), false),
+        (Some(json!({"reply_to":"target-1"})), true),
+    ] {
+        let td = TempDir::new().expect("state");
+        let mut h = messaging(&td);
+        let main = h.main_agent_id().expect("main").clone();
+        h.config.accepted_harness_settings.startup.codemode = Codemode::Disabled.into();
+        let _sink = bridge::connect(&mut h);
+        let owner = crate::test_connection_id("bridge");
+        let mut spec = bridge::direct_spec("bridge_send");
+        spec.parameters.as_mut().expect("parameters")["properties"]["options"]["required"] =
+            json!(["reply_to"]);
+        assert!(h.valid_direct_registration(&owner, &spec));
+        h.tool_routing.registry.register(&owner, spec);
+        finish_test_agent_context_wait(&mut h, &main);
+        h.dispatch_prompt_for_agent(&main, PendingPrompt::user("send".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let mut args = json!({"recipient_id":"!bridge/room","message":"body"});
+        if let Some(options) = options {
+            args["options"] = options;
+        }
+        let args = tau_proto::json_to_cbor(&args);
+        h.handle_provider_response_finished(provider_tool_response(
+            &prompt,
+            "outer",
+            "message",
+            args.clone(),
+        ))
+        .expect("dispatch");
+
+        let events = event_log_events(&h);
+        let starts = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::ToolStarted(start) if start.tool_name.as_str() == "bridge_send" => {
+                    Some(&start.arguments)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if accepted {
+            assert_eq!(starts, [&args], "forward original arguments unchanged");
+        } else {
+            assert!(starts.is_empty(), "invalid options reached the bridge");
+            assert!(events.iter().any(|event| {
+                matches!(event, Event::ProviderToolError(error)
+                    if error.call_id.as_str() == "outer"
+                    && error.tool_name.as_str() == "message"
+                    && error.message == "invalid bridge message arguments")
+            }));
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// Changing the hidden declaration while a start is intercepted must not
 /// forward the original send to the replacement or retry via scoped routes.
 #[test]
