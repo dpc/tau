@@ -1138,7 +1138,7 @@ impl AgentStore {
         if let Some(projection) = self.managed_projections.get(agent_id) {
             let history = &projection.history;
             return Some(history.internal_prompt_texts.iter().any(|(text, &seq)| {
-                history.last_success_seq.is_none_or(|last| seq > last) && matches_text(text)
+                history.last_success_seq.is_none_or(|last| last < seq) && matches_text(text)
             }));
         }
         self.ephemeral_events.get(agent_id).map(|records| {
