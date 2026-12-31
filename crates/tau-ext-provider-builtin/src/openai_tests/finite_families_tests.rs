@@ -25,42 +25,49 @@ fn finite_successors_preserve_all_builtin_routing_families() {
     let (sent, received) = mpsc::channel();
     let executor: PromptExecutor = Arc::new(move |execution| {
         let family = execution.job.prompt.model.provider.as_str();
-        let class = match (family, &execution.job.backend) {
-            ("chatgpt", PromptBackend::Responses(config)) => {
-                assert!(config.credentials_match("access", Some("account")));
-                RetryClass::Transport
-            }
+        let (class, route_matches) = match (family, &execution.job.backend) {
+            ("chatgpt", PromptBackend::Responses(config)) => (
+                RetryClass::Transport,
+                config.credentials_match("access", Some("account")),
+            ),
             (
                 "generic",
                 PromptBackend::ChatCompletions {
                     provider,
                     model_index,
                 },
-            ) => {
-                assert_eq!(provider.base_url, "https://generic.invalid/v1");
-                assert_eq!(provider.models[*model_index].id.as_str(), "generic-model");
-                RetryClass::Overload
-            }
+            ) => (
+                RetryClass::Overload,
+                provider.base_url == "https://generic.invalid/v1"
+                    && provider
+                        .models
+                        .get(*model_index)
+                        .is_some_and(|model| model.id.as_str() == "generic-model"),
+            ),
             (
                 "router",
                 PromptBackend::ChatCompletions {
                     provider,
                     model_index,
                 },
-            ) => {
-                assert_eq!(provider.base_url, "https://openrouter.ai/api/v1");
-                assert_eq!(provider.api_key, "router-key");
-                assert_eq!(provider.models[*model_index].id.as_str(), "router-model");
-                RetryClass::Unknown
-            }
-            _ => panic!("routing family changed: {family}"),
+            ) => (
+                RetryClass::Unknown,
+                provider.base_url == "https://openrouter.ai/api/v1"
+                    && provider.api_key == "router-key"
+                    && provider
+                        .models
+                        .get(*model_index)
+                        .is_some_and(|model| model.id.as_str() == "router-model"),
+            ),
+            _ => (RetryClass::Unknown, false),
         };
-        sent.send((
+        // A route mismatch must not strand the runtime waiting for PromptDone.
+        let _ = sent.send((
             family.to_owned(),
             execution.job.agent_prompt_id.clone(),
             execution.job.attempt,
-        ))
-        .expect("observed execution");
+            route_matches,
+        ));
         if execution.job.attempt == tau_proto::ProviderAttempt::ONE {
             send_worker_message(
                 &execution.output_tx,
@@ -103,12 +110,16 @@ fn finite_successors_preserve_all_builtin_routing_families() {
             Event::ProviderAttemptFailedReported(_)
         ));
         assert_eq!(
-            received.recv().expect("first"),
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("first route observation"),
             (
                 family.to_owned(),
                 first.agent_prompt_id.clone(),
                 tau_proto::ProviderAttempt::ONE,
-            )
+                true,
+            ),
+            "first {family} attempt must use its configured route"
         );
         assert!(
             received.try_recv().is_err(),
@@ -132,12 +143,16 @@ fn finite_successors_preserve_all_builtin_routing_families() {
         };
         assert_eq!(terminal.provider_attempt.get(), 2);
         assert_eq!(
-            received.recv().expect("second"),
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("second route observation"),
             (
                 family.to_owned(),
                 second.agent_prompt_id,
                 tau_proto::ProviderAttempt::new(2).expect("ordinal"),
-            )
+                true,
+            ),
+            "second {family} attempt must use its configured route"
         );
     }
     let frames = runtime.finish();

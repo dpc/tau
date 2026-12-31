@@ -20,6 +20,28 @@ struct PrewarmAbortInner {
     canceled: AtomicBool,
     /// Wakers registered by the current connect or response wait.
     wakers: Mutex<PrewarmWakers>,
+    /// Notifies the test when guard drop encounters the held registry lock.
+    #[cfg(test)]
+    unregister_blocked: std::sync::OnceLock<std::sync::mpsc::Sender<()>>,
+}
+
+impl PrewarmAbortInner {
+    /// Acquires the registry for unregistering, joining callbacks in progress.
+    fn lock_for_unregister(
+        &self,
+    ) -> std::sync::LockResult<std::sync::MutexGuard<'_, PrewarmWakers>> {
+        #[cfg(test)]
+        if let Some(observer) = self.unregister_blocked.get() {
+            match self.wakers.try_lock() {
+                Ok(wakers) => return Ok(wakers),
+                Err(std::sync::TryLockError::Poisoned(error)) => return Err(error),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    let _ = observer.send(());
+                }
+            }
+        }
+        self.wakers.lock()
+    }
 }
 
 #[derive(Default)]
@@ -46,14 +68,15 @@ impl PrewarmAbort {
         }
     }
 
-    /// Reports whether a cancellation callback currently owns the registry
-    /// lock.
+    /// Observes contention on this worker's callback unregistration.
     #[cfg(test)]
-    pub(super) fn callback_registry_is_locked(&self) -> bool {
-        matches!(
-            self.inner.wakers.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        )
+    pub(super) fn observe_unregister_contention(&self) -> std::sync::mpsc::Receiver<()> {
+        let (send, receive) = std::sync::mpsc::channel();
+        self.inner
+            .unregister_blocked
+            .set(send)
+            .expect("one observer");
+        receive
     }
 }
 
@@ -105,7 +128,7 @@ impl Drop for PrewarmAbortWaker {
         let Some(inner) = &self.inner else {
             return;
         };
-        if let Ok(mut wakers) = inner.wakers.lock() {
+        if let Ok(mut wakers) = inner.lock_for_unregister() {
             wakers.entries.remove(&self.id);
         }
     }

@@ -108,7 +108,9 @@ fn provider_cooldown_cancels_transport_but_retains_owner() {
 /// that callback to finish.
 #[test]
 fn cancellation_callback_finishes_before_guard_unregisters() {
+    const WAIT: Duration = Duration::from_secs(5);
     let mut abort = PrewarmAbort::default();
+    let contention = abort.observe_unregister_contention();
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let release_rx = Mutex::new(release_rx);
@@ -126,23 +128,32 @@ fn cancellation_callback_finishes_before_guard_unregisters() {
     let cancel_abort = abort.clone();
     let cancel = thread::spawn(move || cancel_abort.cancel());
     entered_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(WAIT)
         .expect("cancel callback starts");
-    assert!(
-        abort.callback_registry_is_locked(),
-        "active cancellation callback must retain the registry lock"
-    );
+    let (returned_tx, returned_rx) = mpsc::channel();
     let callback_done_after_drop = Arc::clone(&callback_done);
     let dropper = thread::spawn(move || {
         drop(guard);
-        assert!(
-            callback_done_after_drop.load(Ordering::Acquire),
-            "guard drop returned before cancellation callback completed"
-        );
+        returned_tx
+            .send(callback_done_after_drop.load(Ordering::Acquire))
+            .expect("report guard drop");
     });
+    let blocked = contention.recv_timeout(WAIT);
+    // With the lock known to be held, give an incorrectly nonblocking drop
+    // time to report its return while the callback is still held.
+    let early_return = returned_rx.recv_timeout(Duration::from_millis(100));
     release_tx.send(()).expect("release callback");
     cancel.join().expect("cancel thread");
     dropper.join().expect("guard drop thread");
+    blocked.expect("unregister contends with the active cancellation callback");
+    assert!(
+        matches!(early_return, Err(mpsc::RecvTimeoutError::Timeout)),
+        "guard drop must wait for the callback"
+    );
+    assert!(
+        returned_rx.recv().expect("guard drop reported"),
+        "callback must finish before guard drop returns"
+    );
 }
 
 /// If callback unregistration completes first, later cancellation starts

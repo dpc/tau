@@ -1,4 +1,5 @@
-use std::{io as path_std_io, net as path_std_net, sync as path_std_sync};
+use std::time::Duration;
+use std::{io as path_std_io, net as path_std_net};
 
 use super::*;
 
@@ -18,15 +19,30 @@ fn rolling_duration_overflow_is_not_an_omitted_duration() {
 fn full_fetch_uses_expected_endpoint_and_auth_headers() {
     let listener = path_std_net::TcpListener::bind(("127.0.0.1", 0)).expect("bind usage server");
     let address = listener.local_addr().expect("usage server address");
-    let (request_tx, request_rx) = path_std_sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept usage request");
-        let mut request = vec![0_u8; 8192];
-        let read = path_std_io::Read::read(&mut stream, &mut request).expect("read usage request");
-        request.truncate(read);
-        request_tx
-            .send(String::from_utf8(request).expect("HTTP request is UTF-8"))
-            .expect("send captured request");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("usage request timeout");
+        // Read the whole header before replying; TCP can split it across reads.
+        let mut buffer = [0_u8; 8192];
+        let mut len = 0;
+        let request = loop {
+            assert!(len < buffer.len(), "usage request headers exceeded 8 KiB");
+            let read = path_std_io::Read::read(&mut stream, &mut buffer[len..])
+                .expect("read usage request");
+            assert!(read > 0, "usage request ended before its headers");
+            // Search only the new bytes and possible split terminator.
+            let start = len.saturating_sub(3);
+            len += read;
+            if let Some(end) = buffer[start..len]
+                .windows(4)
+                .position(|part| part == b"\r\n\r\n")
+            {
+                break String::from_utf8(buffer[..start + end + 4].to_vec())
+                    .expect("HTTP request is UTF-8");
+            }
+        };
         let body = r#"{"rate_limit":{"secondary_window":{"used_percent":42,"limit_window_seconds":604800,"reset_after_seconds":300000,"reset_at":2000000000}}}"#;
         let response = format!(
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -34,6 +50,7 @@ fn full_fetch_uses_expected_endpoint_and_auth_headers() {
         );
         path_std_io::Write::write_all(&mut stream, response.as_bytes())
             .expect("write usage response");
+        request
     });
     let snapshot = fetch_usage(
         &format!("http://{address}/backend-api/"),
@@ -42,7 +59,7 @@ fn full_fetch_uses_expected_endpoint_and_auth_headers() {
         &crate::test_network_policy(),
     )
     .expect("fetch usage");
-    let request = request_rx.recv().expect("captured usage request");
+    let request = server.join().expect("usage server");
     assert!(request.starts_with("GET /backend-api/wham/usage HTTP/1.1\r\n"));
     assert!(
         request

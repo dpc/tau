@@ -1,6 +1,6 @@
 //! Run the native publisher with real SDK credit, a controlled credential
 //! reply and a loopback-only WebSocket peer.
-use std::io::{BufRead, BufReader, Cursor, Write};
+use std::io::{BufRead, BufReader, Cursor, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
@@ -142,7 +142,24 @@ impl Pair {
         );
     }
     fn connect(&self) -> TcpStream {
-        let (socket, _) = self.listener.accept().expect("accept");
+        self.listener
+            .set_nonblocking(true)
+            .expect("nonblocking upstream listener");
+        let deadline = Instant::now() + WAIT;
+        let socket = loop {
+            match self.listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    assert!(!remaining.is_zero(), "timed out waiting for upstream dial");
+                    std::thread::sleep(remaining.min(Duration::from_millis(5)));
+                }
+                Err(error) => panic!("accept upstream dial: {error}"),
+            }
+        };
+        socket
+            .set_nonblocking(false)
+            .expect("blocking upstream socket");
         socket.set_read_timeout(Some(WAIT)).expect("timeout");
         socket
     }

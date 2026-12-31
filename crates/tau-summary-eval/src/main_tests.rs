@@ -18,9 +18,10 @@ fn bounded_reader_enforces_limit_during_the_read() {
         read_bounded(Cursor::new(vec![b'x'; MAXIMUM_INPUT_BYTES])).expect("exact limit accepted");
     assert_eq!(exact.len(), MAXIMUM_INPUT_BYTES);
 
-    let error = read_bounded(Cursor::new(vec![b'x'; MAXIMUM_INPUT_BYTES + 1]))
-        .expect_err("one byte over must fail");
+    let mut oversized = Cursor::new(vec![b'x'; MAXIMUM_INPUT_BYTES + 2]);
+    let error = read_bounded(&mut oversized).expect_err("oversized input must fail");
     assert!(error.contains("4 MiB"));
+    assert_eq!(oversized.position(), MAXIMUM_INPUT_BYTES as u64 + 1);
 }
 
 /// The CLI pins complete v1 output, creates it privately, and refuses
