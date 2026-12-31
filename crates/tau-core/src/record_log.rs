@@ -19,9 +19,13 @@ pub(crate) const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
 /// truncating durable state.
 pub(crate) fn read_record_length(reader: &mut impl Read) -> io::Result<Option<u64>> {
     let mut length_bytes = [0_u8; 8];
-    let bytes_read = match reader.read(&mut length_bytes)? {
-        0 => return Ok(None),
-        bytes_read => bytes_read,
+    let bytes_read = loop {
+        match reader.read(&mut length_bytes) {
+            Ok(0) => return Ok(None),
+            Ok(bytes_read) => break bytes_read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
     };
     if bytes_read < length_bytes.len() {
         reader.read_exact(&mut length_bytes[bytes_read..])?;
