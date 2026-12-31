@@ -6112,6 +6112,7 @@ fn response_failed_context_rejection_is_typed_terminal() {
     let error = response_failed_error(
         &event,
         path_crate_attempt_failure::ProviderEvidenceMode::Persistent,
+        None,
     );
     assert_eq!(error.retry_decision(), None);
     assert_eq!(
@@ -6238,6 +6239,7 @@ fn response_failed_retry_headers_preserve_failure_classification() {
         let baseline = response_failed_error(
             &event,
             path_crate_attempt_failure::ProviderEvidenceMode::Persistent,
+            None,
         );
         event["response"]["error"]["headers"] = serde_json::json!({"Retry-After": "12"});
         let mut state = path_crate_common::StreamState::new();
@@ -6456,6 +6458,95 @@ fn explicit_request_block_is_terminal() {
     }
 }
 
+/// A metadata event is not semantic output or a policy decision. It can
+/// refine only a canonical terminal block for the same response.
+#[test]
+fn moderation_diagnostics_refine_only_correlated_explicit_blocks() {
+    use serde_json::json;
+    let mut metadata = json!({
+        "type": "response.metadata", "response_id": "resp_blocked",
+        "metadata": {"openai_chatgpt_moderation_metadata": {
+            "prompt": {"omnimod": {
+                "protection_type": "omnimod", "outputs": [{"is_blocked": false}]
+            }},
+            "tool_call": {"hascot_v11": {
+                "protection_type": "private-detail-canary",
+                "outputs": [{"is_blocked": false}, {"is_blocked": true}]
+            }}
+        }}
+    });
+    let mut terminal = json!({
+        "type": "error", "response_id": "resp_blocked",
+        "error": {"code":"invalid_request_error","type":"invalid_request_error",
+                  "message":"Request blocked.","param":null}
+    });
+    fn classify(metadata: &[&serde_json::Value], event: &serde_json::Value) -> crate::CodexError {
+        let mut state = StreamState::new();
+        let on_update = &mut |_: &StreamState| panic!("moderation is not a live update");
+        for event in metadata {
+            assert!(!apply_event(&mut state, event, on_update).expect("metadata"));
+        }
+        assert!(!state.has_semantic_progress());
+        crate::CodexError(apply_event(&mut state, event, on_update).expect_err("terminal error"))
+    }
+    let assert_terminal_label =
+        |metadata: &[&serde_json::Value], event: &serde_json::Value, label| {
+            let error = classify(metadata, event);
+            assert_eq!(error.retry_decision(), None);
+            assert_eq!(
+                error.failure_kind(),
+                Some(tau_proto::ProviderFailureKind::RequestRejected)
+            );
+            assert_eq!(
+                error.error_category(),
+                tau_proto::ProviderErrorCategory::RequestRejected
+            );
+            assert_eq!(
+                error.to_string(),
+                format!("provider rejected the request ({label})")
+            );
+        };
+    assert_terminal_label(
+        &[&metadata],
+        &terminal,
+        "request_blocked: tool_call.hascot_v11",
+    );
+    assert_terminal_label(
+        &[&metadata],
+        &json!({"type":"response.failed", "response":{"id":"resp_blocked","error":terminal["error"]}}),
+        "request_blocked: tool_call.hascot_v11",
+    );
+    terminal["response_id"] = json!("resp_different");
+    assert_terminal_label(&[&metadata], &terminal, "request_blocked");
+    terminal
+        .as_object_mut()
+        .expect("object")
+        .remove("response_id");
+    assert_terminal_label(&[&metadata], &terminal, "request_blocked");
+    terminal["response_id"] = json!("resp_blocked");
+    terminal["code"] = json!("rate_limit_exceeded");
+    assert!(classify(&[&metadata], &terminal).retry_decision().is_some());
+    terminal.as_object_mut().expect("object").remove("code");
+    let tool_metadata = metadata.clone();
+    metadata["metadata"]["openai_chatgpt_moderation_metadata"]["prompt"]["omnimod"]["outputs"][0]
+        ["is_blocked"] = json!(true);
+    let ambiguous_metadata = metadata.clone();
+    assert_terminal_label(
+        &[&ambiguous_metadata, &tool_metadata],
+        &terminal,
+        "request_blocked",
+    );
+    metadata["metadata"]["openai_chatgpt_moderation_metadata"]["tool_call"]["hascot_v11"]["outputs"]
+        [1]["is_blocked"] = json!("true");
+    assert_terminal_label(&[&metadata], &terminal, "request_blocked: prompt.omnimod");
+    for events in [
+        [&metadata, &tool_metadata, &metadata],
+        [&tool_metadata, &metadata, &tool_metadata],
+    ] {
+        assert_terminal_label(&events, &terminal, "request_blocked");
+    }
+}
+
 /// Model absence is a terminal request rejection only for canonical error
 /// fields and upstream-supported status shapes, never provider prose.
 #[test]
@@ -6572,6 +6663,7 @@ fn response_failed_canonical_policy_codes_are_typed_terminal_rejections() {
         let error = response_failed_error(
             &event,
             path_crate_attempt_failure::ProviderEvidenceMode::Persistent,
+            None,
         );
 
         assert_eq!(error.retry_decision(), None, "{code} must not retry");
@@ -6603,6 +6695,7 @@ fn response_failed_policy_rejection_preserves_direct_code_type_precedence() {
     let typed_error = response_failed_error(
         &typed,
         path_crate_attempt_failure::ProviderEvidenceMode::Persistent,
+        None,
     );
     assert_eq!(
         typed_error.failure_kind(),
@@ -6622,6 +6715,7 @@ fn response_failed_policy_rejection_preserves_direct_code_type_precedence() {
     let conflicting_error = response_failed_error(
         &conflicting,
         path_crate_attempt_failure::ProviderEvidenceMode::Persistent,
+        None,
     );
     assert_eq!(
         conflicting_error
@@ -6653,6 +6747,7 @@ fn response_failed_policy_rejection_requires_direct_canonical_code() {
         let error = response_failed_error(
             &event,
             path_crate_attempt_failure::ProviderEvidenceMode::Persistent,
+            None,
         );
 
         assert_eq!(
@@ -6679,6 +6774,7 @@ fn response_failed_overload_code_requires_direct_canonical_identifier() {
     let canonical_error = response_failed_error(
         &canonical,
         path_crate_attempt_failure::ProviderEvidenceMode::Persistent,
+        None,
     );
     assert_eq!(
         canonical_error
@@ -6704,6 +6800,7 @@ fn response_failed_overload_code_requires_direct_canonical_identifier() {
         let error = response_failed_error(
             &event,
             path_crate_attempt_failure::ProviderEvidenceMode::Persistent,
+            None,
         );
         assert_eq!(
             error.retry_decision().map(|decision| decision.class),
@@ -6870,6 +6967,7 @@ fn relay_upgrade_failures_keep_retry_policy_across_hops() {
             let error = stream_error_event(
                 &event,
                 path_crate_attempt_failure::ProviderEvidenceMode::LiveOnly,
+                None,
             );
             assert_eq!(
                 error.retry_decision().map(|decision| decision.class),

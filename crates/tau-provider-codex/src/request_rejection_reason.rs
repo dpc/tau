@@ -1,5 +1,7 @@
 //! Closed public labels for recognized Codex request rejections.
 
+use crate::moderation::ModerationBlock;
+
 /// An explicit provider rejection whose fixed label is safe to show to users.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RequestRejectionReason {
@@ -17,6 +19,8 @@ pub(crate) enum RequestRejectionReason {
     ModelNotFound,
     /// The provider explicitly blocked the request without naming a policy.
     RequestBlocked,
+    /// The provider blocked the request and named an allowlisted detector.
+    RequestBlockedBy(ModerationBlock),
 }
 
 impl RequestRejectionReason {
@@ -44,6 +48,14 @@ impl RequestRejectionReason {
         }
     }
 
+    /// Refine only an already classified request block for display.
+    pub(crate) fn with_moderation(self, block: Option<ModerationBlock>) -> Self {
+        match (self, block) {
+            (Self::RequestBlocked, Some(block)) => Self::RequestBlockedBy(block),
+            _ => self,
+        }
+    }
+
     /// Return a display-only category without retaining provider prose.
     pub(crate) const fn error_category(self) -> tau_proto::ProviderErrorCategory {
         use tau_proto::ProviderErrorCategory as Category;
@@ -63,6 +75,7 @@ impl RequestRejectionReason {
             Self::InvalidPrompt | Self::InvalidPromptFlagged => "invalid_prompt",
             Self::ModelNotFound => "model_not_found",
             Self::RequestBlocked => "request_blocked",
+            Self::RequestBlockedBy(block) => block.label(),
         }
     }
 }

@@ -157,6 +157,7 @@ fn failed_accounting_survives_policy_classification() {
         let error = response_failed_error(
             &event,
             path_crate_attempt_failure::ProviderEvidenceMode::LiveOnly,
+            None,
         );
         assert_eq!(error.retry_decision().is_some(), code == "server_error");
         let error = crate::CodexError::compact_terminal(error, crate::SemanticProgress::Parsed);

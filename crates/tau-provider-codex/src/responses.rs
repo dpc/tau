@@ -41,6 +41,7 @@ use crate::common::{
     citation_retained_payload_bytes, effort_wire, json_to_cbor, output_item_retained_payload_bytes,
 };
 use crate::decoded_event::DecodedEvent;
+use crate::moderation::{ModerationBlock, ModerationObservation};
 use crate::request_rejection_reason::RequestRejectionReason;
 use crate::{TurnAbort, attempt_failure as path_crate_attempt_failure};
 
@@ -1147,8 +1148,24 @@ pub(super) fn apply_parsed_json_event_observed(
             event,
             state.provider_evidence_mode,
         )),
-        "response.failed" => Err(response_failed_error(event, state.provider_evidence_mode)),
-        "error" => Err(stream_error_event(event, state.provider_evidence_mode)),
+        "response.failed" | "error" => {
+            let moderation = state
+                .moderation
+                .as_ref()
+                .and_then(|observation| observation.for_terminal(event));
+            Err(if event_type == "response.failed" {
+                response_failed_error(event, state.provider_evidence_mode, moderation)
+            } else {
+                stream_error_event(event, state.provider_evidence_mode, moderation)
+            })
+        }
+        "response.metadata" => {
+            ModerationObservation::observe(&mut state.moderation, event);
+            Ok(ParsedEventApplication {
+                terminal: false,
+                disposition: ParsedEventDisposition::Recognized,
+            })
+        }
         "response.created" | "response.in_progress" | "response.compaction.compacting" => {
             Ok(ParsedEventApplication {
                 terminal: false,
@@ -2029,6 +2046,7 @@ fn response_incomplete_error(
 fn response_failed_error(
     event: &serde_json::Value,
     mode: crate::attempt_failure::ProviderEvidenceMode,
+    moderation: Option<ModerationBlock>,
 ) -> LlmError {
     let error = event
         .get("response")
@@ -2060,7 +2078,9 @@ fn response_failed_error(
     }
     if let Some(reason) = event_request_rejection(event, code.as_deref()) {
         return LlmError::RequestRejected {
-            reason: reason.with_display_message(&detail),
+            reason: reason
+                .with_display_message(&detail)
+                .with_moderation(moderation),
             detail: body,
         }
         .observed_response(
@@ -2156,6 +2176,7 @@ fn stream_error_retry_hint(event: &serde_json::Value, now: SystemTime) -> Option
 fn stream_error_event(
     event: &serde_json::Value,
     mode: crate::attempt_failure::ProviderEvidenceMode,
+    moderation: Option<ModerationBlock>,
 ) -> LlmError {
     let detail = event["error"]["message"]
         .as_str()
@@ -2194,7 +2215,9 @@ fn stream_error_event(
     }
     if let Some(reason) = event_request_rejection(event, error_code.as_deref()) {
         return LlmError::RequestRejected {
-            reason: reason.with_display_message(&detail),
+            reason: reason
+                .with_display_message(&detail)
+                .with_moderation(moderation),
             detail: body,
         }
         .observed(

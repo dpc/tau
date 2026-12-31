@@ -676,6 +676,8 @@ pub struct StreamState {
     pub(crate) quota_observation: Option<crate::quota::RollingQuotaObservation>,
     /// Parser evidence work permitted for this response.
     pub(crate) provider_evidence_mode: crate::attempt_failure::ProviderEvidenceMode,
+    /// Closed moderation observation for this finite response.
+    pub(crate) moderation: Option<crate::moderation::ModerationObservation>,
     /// Exact logical retained-state bytes admitted by the live WebSocket owner.
     retained_state_bytes: u64,
     /// Assistant bytes copied by terminal aggregate fallback in test builds.
@@ -1073,6 +1075,7 @@ impl StreamState {
             repetition_guard: StreamRepetitionGuard::new(),
             quota_observation: None,
             provider_evidence_mode: path_crate_attempt_failure::ProviderEvidenceMode::LiveOnly,
+            moderation: None,
             retained_state_bytes: 0,
             #[cfg(test)]
             aggregate_assistant_text_copied_bytes: Cell::new(0),

@@ -71,6 +71,7 @@ mod canonical_identifier;
 pub(crate) mod common;
 mod compact_prompt;
 mod hosted_action_guard;
+mod moderation;
 pub mod oauth;
 mod output_conservation;
 pub(crate) mod quota;
