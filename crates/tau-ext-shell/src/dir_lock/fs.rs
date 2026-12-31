@@ -1078,16 +1078,17 @@ impl FsWaitBackoff {
     }
 }
 
+// Returns whether the condition-variable timed wait was invoked.
 fn wait_for_lock_change(
     manager: &DirLockManager,
     next_liveness_check: Instant,
     backoff: &mut FsWaitBackoff,
     observed_wake_generation: DirLockWakeGeneration,
-) {
+) -> bool {
     let guard = manager.inner.state.lock().expect("dir lock state poisoned");
     if guard.wake_generation != observed_wake_generation {
         backoff.reset();
-        return;
+        return false;
     }
     let now = Instant::now();
     // Timed waits intentionally consume backoff even when the liveness deadline
@@ -1106,6 +1107,7 @@ fn wait_for_lock_change(
     if guard.wake_generation != observed_wake_generation || !wait_timeout.timed_out() {
         backoff.reset();
     }
+    true
 }
 
 fn select_wait_duration(backoff: &mut FsWaitBackoff, until_liveness_check: Duration) -> Duration {
@@ -1119,20 +1121,19 @@ pub(super) fn wait_backoff_delays_for_test(count: usize) -> Vec<Duration> {
 }
 
 #[cfg(test)]
-pub(super) fn wait_after_observed_wake_for_test(manager: &DirLockManager) -> (Duration, Duration) {
+pub(super) fn wait_after_observed_wake_for_test(manager: &DirLockManager) -> (bool, Duration) {
     let observed_wake_generation = manager.wake_generation();
     let mut backoff = FsWaitBackoff {
         next_delay: FS_WAIT_POLL_MAX_INTERVAL,
     };
     manager.notify_lock_waiters();
-    let started = Instant::now();
-    wait_for_lock_change(
+    let entered_timed_wait = wait_for_lock_change(
         manager,
-        started + Duration::from_secs(60),
+        Instant::now() + Duration::from_secs(60),
         &mut backoff,
         observed_wake_generation,
     );
-    (started.elapsed(), backoff.advance())
+    (entered_timed_wait, backoff.advance())
 }
 
 #[cfg(test)]

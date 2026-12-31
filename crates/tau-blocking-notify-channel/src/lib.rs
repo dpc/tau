@@ -64,6 +64,8 @@ pub fn channel() -> (Sender, Receiver) {
         Receiver {
             shared,
             single_consumer: PhantomData,
+            #[cfg(test)]
+            timed_wait_ready: Cell::new(None),
         },
     )
 }
@@ -247,6 +249,9 @@ pub struct Receiver {
     // `Receiver` remains movable to another thread while preventing shared
     // references from being used concurrently without external synchronization.
     single_consumer: PhantomData<Cell<()>>,
+    // Signals the first timed wait while the receiver still holds the mutex.
+    #[cfg(test)]
+    timed_wait_ready: Cell<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl std::fmt::Debug for Receiver {
@@ -315,6 +320,10 @@ impl Receiver {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(RecvTimeoutError::Timeout);
+            }
+            #[cfg(test)]
+            if let Some(ready) = self.timed_wait_ready.take() {
+                let _ = ready.send(());
             }
             let (next_state, _) = self
                 .shared

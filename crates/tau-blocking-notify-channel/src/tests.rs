@@ -155,20 +155,28 @@ fn recv_timeout_delivers_pending_notification_before_disconnect() {
     );
 }
 
-/// Ensures a timed waiter wakes promptly when a barrier-released producer
-/// notifies it rather than sleeping until its deadline.
+/// Ensures notification wakes a timed waiter before its deadline, without
+/// relying on a last-sender disconnect to wake it.
 #[test]
 fn recv_timeout_wakes_on_notification() {
     let (tx, rx) = channel();
-    let start = Arc::new(Barrier::new(2));
-    let sender_start = Arc::clone(&start);
-    let sender = thread::spawn(move || {
-        sender_start.wait();
-        tx.notify();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (result_tx, result_rx) = mpsc::channel();
+    rx.timed_wait_ready.set(Some(ready_tx));
+    let receiver = thread::spawn(move || {
+        let _ = result_tx.send(rx.recv_timeout(Duration::from_secs(60)));
     });
-    start.wait();
-    assert_eq!(rx.recv_timeout(RESULT_WAIT), Ok(()));
-    sender.join().expect("sender thread panicked");
+
+    let ready = ready_rx.recv_timeout(RESULT_WAIT);
+    // Readiness is sent under the mutex, so notify cannot set the bit until
+    // wait_timeout has released the mutex and started waiting.
+    tx.notify();
+    let result = result_rx.recv_timeout(RESULT_WAIT);
+    drop(tx); // Only wake by disconnect after observing the result or watchdog.
+    receiver.join().expect("receiver thread panicked");
+
+    assert_eq!(ready, Ok(()), "receiver did not reach the timed wait");
+    assert_eq!(result, Ok(Ok(())), "notification did not wake the receiver");
 }
 
 /// Ensures a barrier-aligned sender cohort coalesces concurrent notifications

@@ -1449,7 +1449,6 @@ fn active_same_owner_auto_prevents_abandoned_lock_error() {
             || {},
         )
         .expect("manual lock");
-    make_manual_lock_stale(&manager, "/repo/a");
     let guard = manager
         .acquire_auto(
             "auto-a".into(),
@@ -1459,34 +1458,28 @@ fn active_same_owner_auto_prevents_abandoned_lock_error() {
         )
         .expect("same-owner active automatic lock");
 
-    // The manual lock is old, but it is not abandoned while the owner has a
-    // mutating tool running inside it.
-    let (tx, rx) = path_std_sync::mpsc::channel();
-    let waiter = std::thread::spawn({
-        let manager = manager.clone();
-        move || {
-            let result = manager.acquire_auto_with_policy(
-                "auto-b".into(),
-                agent_id("agent-b"),
-                vec![path("/repo/a/child")],
-                || {},
-                fast_liveness_policy(),
-            );
-            let _ = tx.send(());
-            result
-        }
-    });
+    // Both guard acquisition and release refresh last_used_at. Advance past
+    // that timestamp on each observation, so only active work can prevent
+    // abandonment.
+    let abandoned_blocker = || {
+        let state = manager.inner.state.lock().expect("state");
+        let lock = &state.manual[0];
+        state.abandoned_blocker(
+            &agent_id("agent-b"),
+            &[path("/repo/a/child")],
+            WaitKind::Automatic,
+            lock.last_used_at + Duration::from_secs(10),
+            Duration::from_secs(5),
+        )
+    };
     assert!(
-        rx.recv_timeout(Duration::from_millis(30)).is_err(),
-        "waiter should stay blocked while owner has an active automatic tool"
+        abandoned_blocker().is_none(),
+        "active automatic work must prevent abandonment"
     );
-
     drop(guard);
-    manager
-        .unlock_manual(&agent_id("agent-a"), Path::new("/repo/a"))
-        .expect("unlock");
-    let acquired = waiter.join().expect("waiter").expect("lock acquired");
-    drop(acquired);
+    let blocker = abandoned_blocker().expect("idle manual lock can become abandoned again");
+    assert_eq!(blocker.owner, agent_id("agent-a"));
+    assert_eq!(blocker.dir, path("/repo/a"));
 }
 
 fn fast_liveness_policy() -> LockWaitPolicy {
@@ -1514,6 +1507,18 @@ fn wait_until(mut predicate: impl FnMut() -> bool) {
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
         std::thread::sleep(path_std_time::Duration::from_millis(5));
     }
+}
+
+const WAITER_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn waiter_registration() -> (impl FnOnce(), path_std_sync::mpsc::Receiver<()>) {
+    let (tx, rx) = path_std_sync::mpsc::channel();
+    (
+        move || {
+            let _ = tx.send(());
+        },
+        rx,
+    )
 }
 
 fn filesystem_lock_config(state_dir: &Path) -> DirLockConfig {
@@ -1567,19 +1572,26 @@ fn filesystem_backend_blocks_conflicting_cross_instance_lock_until_unlock() {
         )
         .expect("manual lock a");
 
+    let (on_wait, waiting) = waiter_registration();
     let waiter = std::thread::spawn({
         let manager_b = manager_b.clone();
         move || {
-            manager_b.acquire_manual("manual-b".into(), agent_id("agent-b"), path("/repo"), || {})
+            manager_b.acquire_manual(
+                "manual-b".into(),
+                agent_id("agent-b"),
+                path("/repo"),
+                on_wait,
+            )
         }
     });
-    std::thread::sleep(Duration::from_millis(150));
-    assert!(!waiter.is_finished(), "cross-instance waiter must block");
+    let registered = waiting.recv_timeout(WAITER_REGISTRATION_TIMEOUT);
 
     manager_a
         .unlock_manual(&agent_id("agent-a"), Path::new("/repo/a"))
         .expect("unlock a");
-    waiter.join().expect("waiter").expect("waiter acquired");
+    let result = waiter.join().expect("waiter");
+    assert_eq!(registered, Ok(()), "cross-instance waiter must block");
+    result.expect("waiter acquired");
 }
 
 /// Ensures non-overlapping sibling paths remain independent even when lock
@@ -1900,22 +1912,28 @@ fn filesystem_backend_queued_same_owner_manual_waiter_errors_instead_of_duplicat
 #[test]
 fn filesystem_backend_shutdown_releases_instance_locks() {
     let tempdir = tempfile::TempDir::new().expect("tempdir");
-    {
-        let manager_a = filesystem_lock_manager(tempdir.path());
-        manager_a
-            .acquire_manual("manual-a".into(), agent_id("agent-a"), path("/repo"), || {})
-            .expect("manual lock a");
-        manager_a.shutdown();
-    }
+    let manager_a = filesystem_lock_manager(tempdir.path());
+    manager_a
+        .acquire_manual("manual-a".into(), agent_id("agent-a"), path("/repo"), || {})
+        .expect("manual lock a");
+    assert_eq!(
+        manager_a.shutdown(),
+        (1, 0),
+        "shutdown must remove the lock"
+    );
+
     let manager_b = filesystem_lock_manager(tempdir.path());
     manager_b
         .acquire_manual(
             "manual-b".into(),
             agent_id("agent-b"),
             path("/repo"),
-            || panic!("dead instance should be reaped before waiting"),
+            || panic!("shutdown should remove the lock before the peer tries to acquire"),
         )
         .expect("manual lock b");
+    // Keep the original lease alive so dead-instance reaping cannot hide a
+    // failure to remove the record.
+    drop(manager_a);
 }
 
 /// Ensures force-unlock removes overlapping manual locks from the shared
@@ -2012,6 +2030,7 @@ fn filesystem_backend_same_text_agent_ids_are_distinct_owners() {
         .acquire_manual("manual-a".into(), agent_id("agent-a"), path("/repo"), || {})
         .expect("manual lock a");
 
+    let (on_wait, waiting) = waiter_registration();
     let waiter = std::thread::spawn({
         let manager_b = manager_b.clone();
         move || {
@@ -2019,20 +2038,21 @@ fn filesystem_backend_same_text_agent_ids_are_distinct_owners() {
                 "auto-b".into(),
                 agent_id("agent-a"),
                 vec![path("/repo")],
-                || {},
+                on_wait,
             )
         }
     });
-    std::thread::sleep(Duration::from_millis(150));
-    assert!(
-        !waiter.is_finished(),
-        "same visible agent id in another instance must not reenter"
-    );
+    let registered = waiting.recv_timeout(WAITER_REGISTRATION_TIMEOUT);
     manager_a
         .unlock_manual(&agent_id("agent-a"), Path::new("/repo"))
         .expect("unlock a");
-    let guard = waiter.join().expect("waiter").expect("auto acquired");
-    drop(guard);
+    let result = waiter.join().expect("waiter");
+    assert_eq!(
+        registered,
+        Ok(()),
+        "same visible agent id in another instance must not reenter"
+    );
+    drop(result.expect("auto acquired"));
 }
 
 /// Ensures a failed filesystem backend reconfiguration reports an error without
@@ -2055,19 +2075,28 @@ fn failed_filesystem_reconfigure_preserves_existing_memory_locks() {
             .configure(&filesystem_lock_config(tempdir.path()))
             .is_err()
     );
+    let (on_wait, waiting) = waiter_registration();
     let waiter = std::thread::spawn({
         let manager = manager.clone();
-        move || manager.acquire_manual("manual-b".into(), agent_id("agent-b"), path("/repo"), || {})
+        move || {
+            manager.acquire_manual(
+                "manual-b".into(),
+                agent_id("agent-b"),
+                path("/repo"),
+                on_wait,
+            )
+        }
     });
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(
-        !waiter.is_finished(),
+    let registered = waiting.recv_timeout(WAITER_REGISTRATION_TIMEOUT);
+    let unlocked = manager.unlock_manual(&agent_id("agent-a"), Path::new("/repo"));
+    let result = waiter.join().expect("waiter");
+    assert_eq!(
+        registered,
+        Ok(()),
         "old memory lock must survive failed reconfigure"
     );
-    manager
-        .unlock_manual(&agent_id("agent-a"), Path::new("/repo"))
-        .expect("unlock old memory lock");
-    waiter.join().expect("waiter").expect("manual b acquired");
+    unlocked.expect("unlock old memory lock");
+    result.expect("manual b acquired");
 }
 
 /// Ensures automatic guards retain the original filesystem lease and release
@@ -2078,6 +2107,9 @@ fn filesystem_auto_guard_survives_backend_disable_until_drop() {
     let tempdir = tempfile::TempDir::new().expect("tempdir");
     let manager_a = filesystem_lock_manager(tempdir.path());
     let manager_b = filesystem_lock_manager(tempdir.path());
+    manager_a
+        .acquire_manual("manual-a".into(), agent_id("agent-a"), path("/repo"), || {})
+        .expect("manual lock a");
     let guard = manager_a
         .acquire_auto(
             "auto-a".into(),
@@ -2086,23 +2118,35 @@ fn filesystem_auto_guard_survives_backend_disable_until_drop() {
             || {},
         )
         .expect("auto lock a");
-    manager_a
-        .configure(&DirLockConfig::default())
-        .expect("disable filesystem backend");
+    assert_eq!(
+        manager_a.disable(),
+        (1, 0),
+        "disable must release the manual lock"
+    );
 
+    let (on_wait, waiting) = waiter_registration();
     let waiter = std::thread::spawn({
         let manager_b = manager_b.clone();
         move || {
-            manager_b.acquire_manual("manual-b".into(), agent_id("agent-b"), path("/repo"), || {})
+            manager_b.acquire_manual(
+                "manual-b".into(),
+                agent_id("agent-b"),
+                path("/repo"),
+                on_wait,
+            )
         }
     });
-    std::thread::sleep(Duration::from_millis(150));
-    assert!(
-        !waiter.is_finished(),
+    let registered = waiting.recv_timeout(WAITER_REGISTRATION_TIMEOUT);
+    let waiter_count = registry_waiter_count(tempdir.path());
+    drop(guard);
+    let result = waiter.join().expect("waiter");
+    assert_eq!(
+        registered,
+        Ok(()),
         "original automatic lease should block until guard drops"
     );
-    drop(guard);
-    waiter.join().expect("waiter").expect("manual b acquired");
+    assert_eq!(waiter_count, Ok(1), "peer should be queued in the registry");
+    result.expect("manual b acquired");
 }
 
 /// Ensures waiter polling is read-only after the initial enqueue and does not
@@ -2161,10 +2205,11 @@ fn filesystem_wait_polling_uses_adaptive_backoff() {
 /// must skip the full backoff delay instead of losing the notification.
 #[test]
 fn filesystem_wait_polling_skips_sleep_after_observed_wake() {
-    let (elapsed, next_delay) = wait_after_observed_wake_for_test(&DirLockManager::default());
+    let (entered_timed_wait, next_delay) =
+        wait_after_observed_wake_for_test(&DirLockManager::default());
     assert!(
-        elapsed < Duration::from_millis(50),
-        "observed same-process wake must not sleep for the cross-process backoff: {elapsed:?}"
+        !entered_timed_wait,
+        "observed same-process wake must skip the cross-process timed wait"
     );
     assert_eq!(
         next_delay,
@@ -2266,15 +2311,12 @@ fn disabled_filesystem_backend_does_not_initialize_state_dir() {
     );
 }
 
-fn subprocess_helper_env() -> Option<(PathBuf, PathBuf, PathBuf, PathBuf, bool)> {
+fn subprocess_helper_env() -> Option<(PathBuf, PathBuf, PathBuf, bool)> {
     let state_dir = std::env::var_os("TAU_DIR_LOCK_SUBPROCESS_STATE").map(PathBuf::from)?;
     let ready = std::env::var_os("TAU_DIR_LOCK_SUBPROCESS_READY").map(PathBuf::from)?;
     let release = std::env::var_os("TAU_DIR_LOCK_SUBPROCESS_RELEASE").map(PathBuf::from)?;
-    let lock_dir = std::env::var_os("TAU_DIR_LOCK_SUBPROCESS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| path("/repo"));
     let abort = std::env::var_os("TAU_DIR_LOCK_SUBPROCESS_ABORT").is_some();
-    Some((state_dir, ready, release, lock_dir, abort))
+    Some((state_dir, ready, release, abort))
 }
 
 /// Helper invoked as a separate test process by the subprocess filesystem
@@ -2283,7 +2325,7 @@ fn subprocess_helper_env() -> Option<(PathBuf, PathBuf, PathBuf, PathBuf, bool)>
 #[test]
 #[ignore]
 fn filesystem_subprocess_lock_holder_helper() {
-    let Some((state_dir, ready, release, lock_dir, abort)) = subprocess_helper_env() else {
+    let Some((state_dir, ready, release, abort)) = subprocess_helper_env() else {
         return;
     };
     let manager = filesystem_lock_manager(&state_dir);
@@ -2291,7 +2333,7 @@ fn filesystem_subprocess_lock_holder_helper() {
         .acquire_manual(
             "manual-child".into(),
             agent_id("agent-child"),
-            lock_dir,
+            path("/repo"),
             || {},
         )
         .expect("child manual lock");
@@ -2312,16 +2354,6 @@ fn spawn_lock_holder(
     release: &Path,
     abort: bool,
 ) -> std::process::Child {
-    spawn_lock_holder_for_dir(state_dir, ready, release, Path::new("/repo"), abort)
-}
-
-fn spawn_lock_holder_for_dir(
-    state_dir: &Path,
-    ready: &Path,
-    release: &Path,
-    lock_dir: &Path,
-    abort: bool,
-) -> std::process::Child {
     let current_exe = std::env::current_exe().expect("current test binary");
     let mut command = path_std_process::Command::new(current_exe);
     command
@@ -2330,8 +2362,7 @@ fn spawn_lock_holder_for_dir(
         .arg("dir_lock::tests::filesystem_subprocess_lock_holder_helper")
         .env("TAU_DIR_LOCK_SUBPROCESS_STATE", state_dir)
         .env("TAU_DIR_LOCK_SUBPROCESS_READY", ready)
-        .env("TAU_DIR_LOCK_SUBPROCESS_RELEASE", release)
-        .env("TAU_DIR_LOCK_SUBPROCESS_DIR", lock_dir);
+        .env("TAU_DIR_LOCK_SUBPROCESS_RELEASE", release);
     if abort {
         command.env("TAU_DIR_LOCK_SUBPROCESS_ABORT", "1");
     }
@@ -2350,6 +2381,7 @@ fn filesystem_backend_blocks_real_subprocess_until_exit() {
     wait_until(|| ready.exists());
 
     let manager = filesystem_lock_manager(&state_dir);
+    let (on_wait, waiting) = waiter_registration();
     let waiter = std::thread::spawn({
         let manager = manager.clone();
         move || {
@@ -2357,7 +2389,7 @@ fn filesystem_backend_blocks_real_subprocess_until_exit() {
                 "manual-parent".into(),
                 agent_id("agent-parent"),
                 path("/repo"),
-                || {},
+                on_wait,
                 LockWaitPolicy {
                     liveness_interval: Duration::from_millis(25),
                     abandoned_after: Duration::from_secs(60),
@@ -2365,11 +2397,13 @@ fn filesystem_backend_blocks_real_subprocess_until_exit() {
             )
         }
     });
-    std::thread::sleep(Duration::from_millis(150));
-    assert!(!waiter.is_finished(), "subprocess lease must block parent");
+    let registered = waiting.recv_timeout(WAITER_REGISTRATION_TIMEOUT);
     std::fs::write(&release, b"release").expect("release child");
-    child.wait().expect("child exits");
-    waiter.join().expect("waiter").expect("parent acquired");
+    let status = child.wait().expect("child exits");
+    let result = waiter.join().expect("waiter");
+    assert!(status.success(), "lock holder exited with {status}");
+    assert_eq!(registered, Ok(()), "subprocess lease must block parent");
+    result.expect("parent acquired");
 }
 
 /// Ensures an abnormal process exit releases the OS lease and lets a peer reap
@@ -2397,39 +2431,41 @@ fn filesystem_backend_reaps_abnormally_exited_subprocess() {
 
 /// Ensures uncertain lease-liveness errors fail closed: if a peer lease exists
 /// but cannot be opened for liveness probing, the filesystem backend reports an
-/// explicit backend error instead of reaping the peer and granting a
-/// conflicting lock.
+/// explicit backend error instead of reaping the peer, even on a request that
+/// would not conflict with its lock.
 #[cfg(unix)]
 #[test]
 fn filesystem_backend_preserves_peer_record_on_lease_open_error() {
-    use std::os::unix::fs::PermissionsExt;
-
     let tempdir = tempfile::TempDir::new().expect("tempdir");
     let state_dir = tempdir.path().join("state");
-    let ready = tempdir.path().join("ready");
-    let release = tempdir.path().join("release");
-    let mut child =
-        spawn_lock_holder_for_dir(&state_dir, &ready, &release, Path::new("/unrelated"), false);
-    wait_until(|| ready.exists());
-
-    let manager = filesystem_lock_manager(&state_dir);
+    let peer = filesystem_lock_manager(&state_dir);
+    let requester = filesystem_lock_manager(&state_dir);
+    peer.acquire_manual(
+        "manual-peer".into(),
+        agent_id("agent-peer"),
+        path("/unrelated"),
+        || {},
+    )
+    .expect("peer acquires unrelated lock");
     let instances_dir = state_dir.join("instances");
-    let original_permissions = std::fs::metadata(&instances_dir)
-        .expect("instances metadata")
-        .permissions();
-    std::fs::set_permissions(&instances_dir, path_std_fs::Permissions::from_mode(0o000))
-        .expect("hide instances dir");
-    let result = manager.acquire_manual(
-        "manual-parent".into(),
-        agent_id("agent-parent"),
+    let backup = state_dir.join("instances-backup");
+    std::fs::rename(&instances_dir, &backup).expect("move instances directory aside");
+    // A regular file forces ENOTDIR even for a privileged test runner.
+    std::fs::File::create(&instances_dir).expect("replace instances directory with a file");
+    let result = requester.acquire_manual(
+        "manual-requester".into(),
+        agent_id("agent-requester"),
         path("/repo"),
-        || panic!("uncertain lease liveness should not wait or acquire"),
+        || {},
     );
-    assert!(matches!(result, Err(ManualLockAcquireError::Backend(_))));
-
-    std::fs::set_permissions(&instances_dir, original_permissions).expect("restore instances dir");
-    std::fs::write(&release, b"release").expect("release child");
-    child.wait().expect("child exits");
+    std::fs::remove_file(&instances_dir).expect("remove placeholder file");
+    std::fs::rename(&backup, &instances_dir).expect("restore instances directory");
+    assert!(
+        matches!(&result, Err(ManualLockAcquireError::Backend(message))
+            if message.contains("while checking liveness")),
+        "expected a lease-liveness error, got {result:?}"
+    );
+    assert_eq!(peer.shutdown(), (1, 0), "peer's manual lock must survive");
 }
 
 /// Ensures backend-error exits after a filesystem waiter has been persisted
