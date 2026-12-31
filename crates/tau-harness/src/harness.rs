@@ -1789,6 +1789,7 @@ mod peer_lane_selection;
 mod peer_send;
 pub(crate) use peer_send::ObservedPeer;
 pub(crate) mod catalog_window;
+mod discovery_tool;
 mod message_routing;
 mod peer_messaging;
 mod peer_reports;

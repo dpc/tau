@@ -5,7 +5,7 @@
 
 use tau_config::settings::{Codemode, CodemodeSelection, Interpreter};
 
-use super::catalog_window::CatalogWindow;
+use super::catalog_window::{CatalogWindow, ExecCatalog};
 use super::prompt_discovery_render::PromptRenderMetadata;
 #[cfg(test)]
 use super::prompt_materialization_timing::note_count_work;
@@ -237,7 +237,7 @@ fn hosted_web_search_collides(
 /// Fully compiled provider-visible prompt surface.
 pub(super) struct MaterializedPromptSurface {
     /// Effective nested declarations before applying the window baseline.
-    exec_catalog: super::catalog_window::ExecCatalog,
+    exec_catalog: ExecCatalog,
     /// Original render inputs retained without repeating one-shot accounting.
     pub(super) discovery_render: super::prompt_discovery_render::PromptDiscoveryRender,
     /// Media grants selected alongside the template capabilities.
@@ -270,7 +270,7 @@ pub(super) struct MaterializedPromptSurface {
 /// snapshot.
 struct RenderedRolePrompt {
     /// Effective nested declarations before applying the window baseline.
-    exec_catalog: super::catalog_window::ExecCatalog,
+    exec_catalog: ExecCatalog,
     /// Complete rendered system prompt.
     system_prompt: String,
     /// Optional reusable prefix in that same render.
@@ -1699,12 +1699,7 @@ impl Harness {
             if let Some(window) = catalog.as_mut().filter(|_| metadata.exec_catalog.is_some()) {
                 window.project(through, &mut context, &mut tools, exec_catalog);
             } else {
-                let mut lines = exec_catalog
-                    .values()
-                    .map(|entry| entry.0.as_str())
-                    .collect::<Vec<_>>();
-                lines.sort_unstable();
-                let baseline = lines.join("\n");
+                let baseline = exec_catalog.baseline();
                 metadata.exec_catalog = Some(baseline.clone());
                 *catalog = Some(CatalogWindow::new(
                     route,
@@ -2987,90 +2982,97 @@ impl Harness {
         // During discovery refresh the snapshot is frozen, but catalog
         // eligibility still consults the live registry. Record actual owners.
         let mut catalog_shell_owners = HashMap::new();
-        let mut exec_catalog = BTreeMap::new();
+        let mut exec_catalog = ExecCatalog::default();
         capabilities.tools.exec_only = mode == Codemode::ExecOnly;
         if effective_tool_names.contains(&ToolName::new(crate::codemode::NAME)) {
             capabilities.tools.exec_scheme = selection.interpreter == Interpreter::Scheme;
             let mut shell_example: Option<(&ToolName, &str)> = None;
-            let mut catalog: Vec<_> = tool_specs
+            for spec in tool_specs
                 .iter()
-                .filter(|spec| {
-                    !self.is_model_hidden_tool(spec)
-                        || matches!(spec.name.as_str(), "status" | "request_attention")
-                })
-                .filter_map(|spec| {
-                    let provider = self
-                        .tool_routing
-                        .registry
-                        .resolve_provider(spec.name.as_str())?;
-                    let projection = self.exec_eligible(spec, provider, context_agent_id)?;
-                    let alias = self.tool_model_visible_name(spec);
-                    if spec.tags.iter().any(|tag| tag.as_str() == "shell:exec") {
-                        catalog_shell_owners
-                            .insert(spec.name.clone(), provider.connection_id.clone());
-                    }
-                    // Same public names as the Python worker's is_bare_tool.
-                    if selection.interpreter == Interpreter::Python
-                        && matches!(
-                            alias.as_str(),
-                            "read" | "edit" | "apply_patch" | "shell" | "exec_command"
-                        )
+                .filter(|spec| self.exec_catalog_candidate(spec))
+            {
+                let Some(provider) = self
+                    .tool_routing
+                    .registry
+                    .resolve_provider(spec.name.as_str())
+                else {
+                    continue;
+                };
+                let Some(projection) = self.exec_eligible(spec, provider, context_agent_id) else {
+                    continue;
+                };
+                let alias = self.tool_model_visible_name(spec);
+                if spec.tags.iter().any(|tag| tag.as_str() == "shell:exec") {
+                    catalog_shell_owners.insert(spec.name.clone(), provider.connection_id.clone());
+                }
+                // Same public names as the Python worker's is_bare_tool.
+                if selection.interpreter == Interpreter::Python
+                    && matches!(
+                        alias.as_str(),
+                        "read" | "edit" | "apply_patch" | "shell" | "exec_command"
+                    )
+                {
+                    capabilities.tools.exec_bare_tools.push(alias.to_string());
+                }
+                capabilities.tools.exec_status |= self.is_status_capability(spec);
+                capabilities.tools.exec_attention |= spec.name.as_str() == "request_attention"
+                    && self.has_internal_capability("request_attention");
+                capabilities.tools.exec_cancel |= spec.name.as_str() == "cancel";
+                capabilities.tools.exec_agent_start |= spec.name.as_str() == "agent_start";
+                capabilities.tools.exec_dir_lock |=
+                    spec.tags.iter().any(|tag| tag.as_str() == "shell:lock");
+                if projection.output == OutputMode::Shell
+                    && spec.tags.iter().any(|tag| tag.as_str() == "shell:exec")
+                {
+                    let command_arg = if spec
+                        .parameters
+                        .as_ref()
+                        .and_then(|schema| schema.get("required"))
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|required| required.iter().any(|name| name == "cmd"))
                     {
-                        capabilities.tools.exec_bare_tools.push(alias.to_string());
-                    }
-                    capabilities.tools.exec_status |= self.is_status_capability(spec);
-                    capabilities.tools.exec_attention |= spec.name.as_str() == "request_attention"
-                        && self.has_internal_capability("request_attention");
-                    capabilities.tools.exec_cancel |= spec.name.as_str() == "cancel";
-                    capabilities.tools.exec_agent_start |= spec.name.as_str() == "agent_start";
-                    capabilities.tools.exec_dir_lock |=
-                        spec.tags.iter().any(|tag| tag.as_str() == "shell:lock");
-                    if projection.output == OutputMode::Shell
-                        && spec.tags.iter().any(|tag| tag.as_str() == "shell:exec")
+                        "cmd"
+                    } else {
+                        "command"
+                    };
+                    // Keep the generic shell example when both dialects are
+                    // granted.
+                    let key = (command_arg == "cmd", alias.as_str());
+                    if shell_example
+                        .is_none_or(|(current, arg)| key < (arg == "cmd", current.as_str()))
                     {
-                        let command_arg = if spec
-                            .parameters
-                            .as_ref()
-                            .and_then(|schema| schema.get("required"))
-                            .and_then(serde_json::Value::as_array)
-                            .is_some_and(|required| required.iter().any(|name| name == "cmd"))
-                        {
-                            "cmd"
-                        } else {
-                            "command"
-                        };
-                        // Keep the generic shell example when both dialects are
-                        // granted.
-                        let key = (command_arg == "cmd", alias.as_str());
-                        if shell_example
-                            .is_none_or(|(current, arg)| key < (arg == "cmd", current.as_str()))
-                        {
-                            shell_example = Some((alias, command_arg));
-                        }
+                        shell_example = Some((alias, command_arg));
                     }
-                    let signature = self.exec_signature(
-                        alias,
-                        spec,
-                        projection.suffix,
-                        selection.interpreter,
-                        Some(&metadata.delegates.hint),
-                    );
-                    exec_catalog.insert(
-                        alias.to_string(),
-                        (
-                            signature.clone(),
-                            provider.connection_id.clone(),
-                            spec.clone(),
-                        ),
-                    );
-                    Some(signature)
-                })
-                .collect();
-            catalog.sort_unstable();
-            capabilities.tools.exec_catalog = metadata
+                }
+                let signature = self.exec_signature(
+                    alias,
+                    spec,
+                    projection.suffix,
+                    selection.interpreter,
+                    Some(&metadata.delegates.hint),
+                );
+                exec_catalog.aliases.insert(
+                    alias.to_string(),
+                    (signature, provider.connection_id.clone(), spec.clone()),
+                );
+            }
+            exec_catalog.discovery = self.discovery_line(selection, tool_specs);
+            let media = super::discovery_tool::media_help(selection.interpreter, &metadata.media);
+            if mode == Codemode::ExecOnly {
+                exec_catalog.media = media;
+            } else {
+                // Hybrid guidance remains live, independent of catalog pinning.
+                capabilities.tools.exec_media = media;
+            }
+            let baseline = metadata
                 .exec_catalog
                 .clone()
-                .unwrap_or_else(|| catalog.join("\n"));
+                .unwrap_or_else(|| exec_catalog.baseline());
+            capabilities.tools.exec_catalog = baseline.full;
+            capabilities.tools.exec_display = baseline.display;
+            if mode == Codemode::ExecOnly {
+                capabilities.tools.exec_media = baseline.media;
+            }
             capabilities.tools.exec_bare_tools.sort_unstable();
             capabilities.tools.exec_shell_bare = shell_example.is_some_and(|(alias, _)| {
                 capabilities
@@ -3462,6 +3464,12 @@ impl Harness {
     /// Identify the registration reserved for role-controlled status reporting.
     pub(super) fn is_status_capability(&self, spec: &tau_proto::ToolSpec) -> bool {
         spec.name.as_str() == "status" && self.has_internal_status_capability()
+    }
+
+    /// Hidden trailer controls have a nested form but no direct selector.
+    pub(super) fn exec_catalog_candidate(&self, spec: &tau_proto::ToolSpec) -> bool {
+        !self.is_model_hidden_tool(spec)
+            || matches!(spec.name.as_str(), "status" | "request_attention")
     }
 
     fn is_model_hidden_tool(&self, spec: &tau_proto::ToolSpec) -> bool {
@@ -4425,37 +4433,38 @@ impl Harness {
         requested_name: &ToolName,
         matches: impl Fn(&tau_proto::ToolSpec) -> bool,
     ) -> Option<tau_proto::ToolSpec> {
-        let role_name = self.role_name_for_agent_id(cid);
+        if let Some(backings) = self.selected_backings(cid) {
+            return backings.into_iter().find(matches);
+        }
+        self.resolve_enabled_tool_spec_for_role(requested_name, &self.role_name_for_agent_id(cid))
+            .filter(|spec| self.tool_identity_is_authorized(&spec.name, Some(cid)))
+            .filter(|spec| matches(spec))
+            .cloned()
+    }
+
+    /// Project once for a batch of lookups. Only absence of a model permits
+    /// generic role lookup; a failed projection selects nothing.
+    pub(super) fn selected_backings(&self, cid: &AgentId) -> Option<Vec<tau_proto::ToolSpec>> {
         let model = self
             .agent_runtime
             .agent_registry
             .agents
             .get(cid)
-            .and_then(|agent| self.model_for_agent_role(agent));
-        let Some(model) = model else {
-            return self
-                .resolve_enabled_tool_spec_for_role(requested_name, &role_name)
-                .filter(|spec| self.tool_identity_is_authorized(&spec.name, Some(cid)))
-                .filter(|spec| matches(spec))
-                .cloned();
+            .and_then(|agent| self.model_for_agent_role(agent))?;
+        let Ok(mut surface) = self.prepare_prompt_surface_for_dispatch_timed(
+            &self.role_name_for_agent_id(cid),
+            Some(cid),
+            Some(cid),
+            &model,
+            false,
+            false,
+            None,
+            None,
+        ) else {
+            return Some(Vec::new());
         };
-        let surface = self
-            .prepare_prompt_surface_for_dispatch_timed(
-                &role_name,
-                Some(cid),
-                Some(cid),
-                &model,
-                false,
-                false,
-                None,
-                None,
-            )
-            .ok()?;
-        surface
-            .tool_specs
-            .into_iter()
-            .chain(surface.route_backings)
-            .find(matches)
+        surface.tool_specs.extend(surface.route_backings);
+        Some(surface.tool_specs)
     }
 
     /// Final harness-owned veto; in-flight main candidates confer no authority.

@@ -133,6 +133,16 @@ impl Harness {
         outer: &ToolCallId,
         media: tau_proto::ToolMedia,
     ) -> Result<(ToolName, Target), &'static str> {
+        self.checked_print_target(cid, outer, media, None)
+    }
+
+    pub(super) fn checked_print_target(
+        &self,
+        cid: &AgentId,
+        outer: &ToolCallId,
+        media: tau_proto::ToolMedia,
+        selected: Option<&[tau_proto::ToolSpec]>,
+    ) -> Result<(ToolName, Target), &'static str> {
         let runtime = &self.prompt_coordination.prompt_runtime;
         let unavailable = "media helper unavailable for this snippet";
         let prompt = runtime.tool_call_prompt(outer).ok_or(unavailable)?;
@@ -153,7 +163,7 @@ impl Harness {
         {
             return Err(unavailable);
         }
-        let target = self.resolve_exec_target(cid, outer, &grant.visible, Some(grant))?;
+        let target = self.resolve_exec_target(cid, outer, &grant.visible, Some(grant), selected)?;
         Ok((grant.visible.clone(), target))
     }
 }
@@ -537,25 +547,30 @@ impl Harness {
                         .is_some_and(|kind| self.print_target(cid, outer, kind).is_ok())
                 })
             })
-            && self
-                .tool_routing
-                .registry
-                .resolve_provider(expected.tool_name.as_str())
-                .is_some_and(|p| {
-                    &p.connection_id == connection
-                        && match p.kind {
-                            tau_core::ToolProviderKind::Internal => {
-                                supports_internal_exec(&expected.tool_name)
+            && ((expected.tool_name.as_str() == discovery_tool::BACKING
+                && connection == harness_connection_id()
+                && self
+                    .live_exec_internal_owner(&expected.call_id, discovery_tool::BACKING)
+                    .is_some())
+                || self
+                    .tool_routing
+                    .registry
+                    .resolve_provider(expected.tool_name.as_str())
+                    .is_some_and(|p| {
+                        &p.connection_id == connection
+                            && match p.kind {
+                                tau_core::ToolProviderKind::Internal => {
+                                    supports_internal_exec(&expected.tool_name)
+                                }
+                                tau_core::ToolProviderKind::Extension => {
+                                    self.tool_routing
+                                        .tool_runtime
+                                        .pending_tool_providers
+                                        .get(&expected.call_id)
+                                        == Some(connection)
+                                }
                             }
-                            tau_core::ToolProviderKind::Extension => {
-                                self.tool_routing
-                                    .tool_runtime
-                                    .pending_tool_providers
-                                    .get(&expected.call_id)
-                                    == Some(connection)
-                            }
-                        }
-                })
+                    }))
             && self
                 .tool_routing
                 .tool_runtime
@@ -650,15 +665,34 @@ impl Harness {
         outer: &ToolCallId,
         visible: &ToolName,
     ) -> Result<Target, &'static str> {
-        self.resolve_exec_target(cid, outer, visible, None)
+        if visible.as_str() == discovery_tool::NAME {
+            let runtime = &self.prompt_coordination.prompt_runtime;
+            if let Some(prompt) = runtime.tool_call_prompt(outer)
+                && let Some(specs) = runtime.tool_specs.get(prompt)
+                && self.discovery_enabled(self.prompt_selection(prompt), specs)
+            {
+                let spec = discovery_tool::spec();
+                return Ok(Target {
+                    suffix: discovery_tool::SUFFIX.to_owned(),
+                    spec,
+                    prompt: prompt.clone(),
+                    connection: harness_connection_id().clone(),
+                    internal: true,
+                    policy: Default::default(),
+                    output: OutputMode::Ordinary,
+                });
+            }
+        }
+        self.resolve_exec_target(cid, outer, visible, None, None)
     }
 
-    fn resolve_exec_target(
+    pub(super) fn resolve_exec_target(
         &self,
         cid: &AgentId,
         outer: &ToolCallId,
         visible: &ToolName,
         print: Option<&PrintGrant>,
+        selected: Option<&[tau_proto::ToolSpec]>,
     ) -> Result<Target, &'static str> {
         let prompt = self
             .prompt_coordination
@@ -727,6 +761,13 @@ impl Harness {
                 &self.role_name_for_agent_id(cid),
                 &selection.model_tags,
             )
+        } else if let Some(backings) = selected {
+            backings
+                .iter()
+                .find(|current| self.tool_model_visible_name(current) == visible)
+                .is_some_and(|current| {
+                    !current.is_route_backing_only() && current.name == spec.name
+                })
         } else {
             self.resolve_enabled_tool_spec_for_agent(visible, cid)
                 .is_some_and(|current| current.name == spec.name)
@@ -950,15 +991,34 @@ impl Harness {
             return Err("tool backing changed".into());
         }
         let registry = &self.tool_routing.registry;
-        let mut route = if target.spec.is_direct_message_backing() {
-            registry.route_direct_message(request.clone(), &target.spec.name, &target.connection)
-        } else {
-            registry.route_tool_request(ToolRequest {
-                tool_name: target.spec.name.clone(),
-                ..request.clone()
-            })
-        }
-        .map_err(|_| "exec tool unavailable")?;
+        let mut route =
+            if target.internal && target.spec.name.as_str() == discovery_tool::BACKING {
+                Ok(tau_core::ToolRouteReport {
+                    target: ToolRouteTarget::Internal,
+                    invoke: tau_proto::ToolStarted {
+                        tool_name: target.spec.name.clone(),
+                        model_visible_name: None,
+                        parent_call_id: None,
+                        invocation_policy: Default::default(),
+                        call_id: request.call_id.clone(),
+                        arguments: request.arguments.clone(),
+                        agent_id: request.agent_id.clone(),
+                        originator: request.originator.clone(),
+                    },
+                })
+            } else if target.spec.is_direct_message_backing() {
+                registry.route_direct_message(
+                    request.clone(),
+                    &target.spec.name,
+                    &target.connection,
+                )
+            } else {
+                registry.route_tool_request(ToolRequest {
+                    tool_name: target.spec.name.clone(),
+                    ..request.clone()
+                })
+            }
+            .map_err(|_| "exec tool unavailable")?;
         let expected_route = if target.internal {
             ToolRouteTarget::Internal
         } else {

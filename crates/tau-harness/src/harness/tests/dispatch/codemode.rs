@@ -279,10 +279,14 @@ fn nested_web_results_keep_adapter_attribution_in_python_and_scheme() {
         }
         let prompt = start_exec_prompt(&mut h, true);
         assert_exclusive_tools(&prompt, ["exec", "wait"]);
+        let outer = ToolCallId::from("catalog");
+        h.prompt_coordination
+            .prompt_runtime
+            .record_tool_call_prompt(outer.clone(), prompt.agent_prompt_id.clone());
+        let family = h.discover(&prompt.agent_id, &outer, "web");
         for alias in ["web_search", "web_fetch"] {
             assert!(
-                prompt
-                    .system_prompt
+                family
                     .lines()
                     .any(|line| line.starts_with(alias)
                         && line.contains("providers: exa, parallel.")),
@@ -966,6 +970,78 @@ file['path']
 }
 
 #[test]
+fn discovery_uses_only_granted_aliases_and_respects_extension_opt_in() {
+    for collision in [false, true] {
+        let td = TempDir::new().expect("state");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        enable_worker(&mut h, Codemode::ExecOnly);
+        connect_ready_configured_extension(
+            &mut h,
+            "inventory",
+            "inventory",
+            tau_proto::ClientKind::Tool,
+        );
+        for name in [
+            "fleet",
+            "fleet_snapshot",
+            "fleet_snapshot_list",
+            "quick_read",
+            "denied_read",
+            "tool",
+        ] {
+            if name == "tool" && !collision {
+                continue;
+            }
+            let mut spec = shared_test_tool_spec(&format!("private_{name}"));
+            spec.model_visible_name = Some(ToolName::new(name));
+            spec.exec_signature = Some("() -> str".into());
+            spec.description = Some("Fetch asset metadata".into());
+            spec.enabled_by_default = name != "denied_read";
+            if name.ends_with("read") {
+                spec.tags.push(tau_proto::ToolTag::new("tool:core"));
+            }
+            h.tool_routing
+                .registry
+                .register(&crate::test_connection_id("inventory"), spec);
+        }
+        let prompt = start_exec_prompt(&mut h, true);
+        let text = &prompt.system_prompt;
+        assert!(text.contains("quick_read() -> str"));
+        assert!(!text.contains("denied_read"));
+        assert_eq!(text.contains("fleet_snapshot() -> str"), collision);
+        if collision {
+            assert!(text.contains("tool() -> str"));
+            assert!(!text.contains("More families:"));
+            assert_snippet(
+                &mut h,
+                &prompt,
+                "pending = tools.tool()\n'launched'",
+                "launched",
+            );
+            assert_eq!(nested_calls(&h, "outer", "private_tool").len(), 1);
+        } else {
+            assert_snippet(
+                &mut h,
+                &prompt,
+                r#"
+family = await tools.tool(query="fleet")
+assert family.startswith("fleet_snapshot() -> str\nfleet_snapshot_list() -> str\nUse =fleet"), family
+assert (await tools.tool(query="=fleet")) == "fleet() -> str\nFetch asset metadata"
+assert "Fetch asset metadata" in (await tools.tool(query="snapshot LIST"))
+assert "exact name" in (await tools.tool(query="asset snapshot snapshot"))
+assert "denied_read" not in (await tools.tool(query="denied_read"))
+assert "private" not in (await tools.tool(query="private"))
+assert "fleet" in (await tools.tool(query="=denied_read"))
+"ok"
+"#,
+                "ok",
+            );
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
 fn catalog_and_binding_exclude_ineligible_tools() {
     let state = TempDir::new().expect("test state");
     let (mut h, prompt) = setup(state.path(), true);
@@ -1055,7 +1131,17 @@ fn unhinted_extension_alias_routes_kwargs_progress_and_result() {
             .map(str::to_owned)
             .collect::<Vec<_>>();
         assert_eq!(updates.len(), 1);
-        assert!(updates[0].contains(line));
+        if mode == Codemode::Hybrid {
+            assert!(updates[0].contains(line));
+        } else {
+            assert!(updates[0].contains("Exec family find changed"));
+            assert!(!updates[0].contains(line));
+            let outer = ToolCallId::new("discovery");
+            h.prompt_coordination
+                .prompt_runtime
+                .record_tool_call_prompt(outer.clone(), prompt.agent_prompt_id.clone());
+            assert_eq!(h.discover(&prompt.agent_id, &outer, "find"), line);
+        }
         assert!(!updates[0].contains("lookup_impl"));
         assert_eq!(updates[0].contains("direct tool"), mode == Codemode::Hybrid);
         let code = r#"
@@ -3698,12 +3784,8 @@ fn nested_lite_search_freezes_native_and_explicit_external_routes() {
     let external = crate::test_connection_id("web");
     let prompt = start_exec_prompt(&mut h, true);
     assert!(prompt.hosted_tools.is_empty());
-    assert!(
-        prompt
-            .system_prompt
-            .contains("web_search_external(*, query: str)")
-    );
-    assert!(prompt.system_prompt.contains("web_search(*, query: str)"));
+    assert!(prompt.system_prompt.contains("More families:"));
+    assert!(!prompt.system_prompt.contains("web_search(*, query: str)"));
     batch(
         &mut h,
         &prompt,
@@ -3763,5 +3845,67 @@ assert "adapter: tavily" in (await b)
             .expect("terminal");
     }
     assert_snippet_result(&mut h, "both-routed");
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn discovery_survives_a_window_with_a_temporary_alias_collision() {
+    let dir = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(dir.path()).expect("harness");
+    enable_worker(&mut h, Codemode::ExecOnly);
+    connect_ready_configured_extension(
+        &mut h,
+        "inventory",
+        "inventory",
+        tau_proto::ClientKind::Tool,
+    );
+    let owner = crate::test_connection_id("inventory");
+    let mut fleet = shared_test_tool_spec("fleet_lookup");
+    fleet.exec_signature = Some("() -> str".into());
+    h.tool_routing.registry.register(&owner, fleet);
+    let mut prompt = start_exec_prompt(&mut h, true);
+    let cid = prompt.agent_id.clone();
+    let baseline = prompt.system_prompt.clone();
+    assert!(!baseline.contains("fleet_lookup("));
+    for index in 1..=2 {
+        pressure::finish(&mut h, prompt);
+        if index == 1 {
+            let mut ordinary = shared_test_tool_spec("tool");
+            ordinary.exec_signature = Some("() -> str".into());
+            h.tool_routing.registry.register(&owner, ordinary);
+        } else {
+            assert!(h.tool_routing.registry.unregister(&owner, "tool"));
+        }
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("next".into()))
+            .expect("dispatch");
+        prompt = read_nth_prompt_created(&h, index);
+        assert_eq!(prompt.system_prompt, baseline);
+        let items = prompt.context.flatten();
+        let update = items
+            .iter()
+            .filter_map(text_part)
+            .rfind(|s| s.contains("<tool_availability"))
+            .expect("update");
+        if index == 1 {
+            assert!(
+                update.contains("Discovery unavailable")
+                    && update.contains("fleet_lookup()")
+                    && update.contains("tool()"),
+                "{update}"
+            );
+        } else {
+            assert!(
+                update.contains("Use discovery") && update.contains("Exec family fleet changed"),
+                "{update}"
+            );
+            assert!(!update.contains("no longer available in exec"), "{update}");
+        }
+    }
+    assert_snippet(
+        &mut h,
+        &prompt,
+        "await tools.tool(query='fleet')",
+        "fleet_lookup() -> str",
+    );
     h.shutdown().expect("shutdown");
 }

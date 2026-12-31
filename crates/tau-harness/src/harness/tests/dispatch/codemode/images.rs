@@ -12,6 +12,16 @@ pub(super) fn fixture(
     durable: bool,
     capable: bool,
 ) -> (Harness, AgentPromptCreated) {
+    media_fixture(dir, durable, capable, false, Codemode::ExecOnly)
+}
+
+fn media_fixture(
+    dir: &std::path::Path,
+    durable: bool,
+    capable: bool,
+    scheme: bool,
+    mode: Codemode,
+) -> (Harness, AgentPromptCreated) {
     if durable {
         // Keep startup retention out of the blob verification cuts.
         crate::retention_cleanup::finish_next_cleanup_during_startup();
@@ -26,7 +36,7 @@ pub(super) fn fixture(
         },
     )
     .expect("fixture");
-    enable_worker(&mut h, Codemode::ExecOnly);
+    enable_worker(&mut h, mode);
     connect_ready_configured_extension(&mut h, "reader", "reader", tau_proto::ClientKind::Tool);
     for model in h.provider_runtime.model_info.values_mut() {
         model.input_modalities.push(InputModality::Image);
@@ -73,8 +83,16 @@ pub(super) fn fixture(
             .any(|tool| tool.name.as_str() == "read_audio"),
         capable
     );
+    if scheme {
+        scheme::add_scheme(&mut h, false, false);
+        let cid = ensure_test_user_agent(&mut h);
+        scheme::select(&mut h, &cid, "test/scheme");
+    }
     let prompt = start_exec_prompt(&mut h, true);
-    assert_eq!(prompt.system_prompt.contains("`audio(key)`"), capable);
+    if mode == Codemode::Hybrid {
+        return (h, prompt);
+    }
+    assert!(!prompt.system_prompt.contains("`audio(key)`"));
     assert!(!prompt.tools.iter().any(|s| s.name.as_str() == "read_audio"));
     if durable {
         // The private read_image dispatch freezes its storage mode. Wait
@@ -87,7 +105,14 @@ pub(super) fn fixture(
         );
     }
     assert!(!prompt.tools.iter().any(|s| s.name.as_str() == "read_image"));
-    assert_eq!(prompt.system_prompt.contains("print_image("), capable);
+    assert!(!prompt.system_prompt.contains("print_image("));
+    assert_eq!(
+        prompt
+            .system_prompt
+            .lines()
+            .any(|l| l.starts_with("More families:") && l.contains("media")),
+        capable
+    );
     (h, prompt)
 }
 
@@ -620,4 +645,72 @@ fn audio_helper_gates_private_reads_and_preserves_background_ownership() {
         assert!(text.as_text().expect("text").contains("[audio 1]"));
         h.shutdown().expect("shutdown");
     }
+}
+
+#[test]
+fn discovery_describes_helpers_only_while_granted() {
+    for scheme in [false, true] {
+        let dir = TempDir::new().expect("state");
+        let (mut h, prompt) = media_fixture(dir.path(), false, true, scheme, Codemode::ExecOnly);
+        let code = if scheme {
+            r#"(wait ((import-tool "functions" "tool") 'query "media"))"#
+        } else {
+            "await tools.tool(query='media')"
+        };
+        batch(&mut h, &prompt, &[("outer", "main", code)]);
+        let result = snippet_result(&mut h);
+        let text = result.as_text().expect("media guidance");
+        assert!(
+            text.contains(if scheme {
+                "(print-image key)"
+            } else {
+                "print_image(key"
+            }),
+            "{text}"
+        );
+        assert!(
+            text.contains("8 MiB") && text.contains("whole file") && text.contains("four media"),
+            "{text}"
+        );
+        assert!(!text.contains("view_image") && !text.contains("read_audio"));
+        let next = read_nth_prompt_created(&h, 1);
+        assert!(
+            h.tool_routing
+                .registry
+                .unregister(&crate::test_connection_id("reader"), "read_audio")
+        );
+        batch(&mut h, &next, &[("revoked", "main", code)]);
+        let result = snippet_result_for(&mut h, "revoked");
+        let text = result.as_text().expect("image guidance");
+        assert!(text.contains("PNG") && !text.contains("audio"), "{text}");
+        h.shutdown().expect("shutdown");
+    }
+}
+
+#[test]
+fn hybrid_media_instructions_remain_live() {
+    let dir = TempDir::new().expect("state");
+    let (mut h, prompt) = media_fixture(dir.path(), false, true, false, Codemode::Hybrid);
+    assert!(prompt.system_prompt.contains("`audio(key)`"));
+    let cid = prompt.agent_id.clone();
+    pressure::finish(&mut h, prompt);
+    assert!(
+        h.tool_routing
+            .registry
+            .unregister(&crate::test_connection_id("reader"), "read_audio")
+    );
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("next".into()))
+        .expect("dispatch");
+    let next = read_nth_prompt_created(&h, 1);
+    assert!(!next.system_prompt.contains("`audio(key)`"));
+    assert!(next.system_prompt.contains("print_image("));
+    assert!(
+        !next
+            .context
+            .flatten()
+            .iter()
+            .filter_map(text_part)
+            .any(|s| s.contains("Current media helpers"))
+    );
+    h.shutdown().expect("shutdown");
 }

@@ -15,13 +15,8 @@ Use `(print-user text)` to show intermediate Markdown only to the user. You get 
 
 Save the directory lock update handle in a global. Wait for acquisition before protected work; wait for the work to finish before unlocking. Cancellation can leave acquisition pending: wait on the saved handle later and unlock if acquired.
 {{/if}}
-{{#if capabilities.tools.print_image}}
-
-Use `(print-image key)` for PNG, JPEG or WebP; optional `'mode "overview"` or `'region (object 'x 0 'y 0 'width 512 'height 512)` for an oriented pixel crop. Up to four media items per successful snippet.
-{{/if}}
-{{#if capabilities.tools.audio}}
-
-Use `(audio key)` for WAV, MP3, M4A, WebM or Ogg including Opus, up to 8 MiB including metadata. The provider receives the whole file. Up to four media items per successful snippet.
+{{#if capabilities.tools.exec_media}}
+{{{capabilities.tools.exec_media}}}
 {{/if}}
 {{#if capabilities.tools.exec_shell}}
 
@@ -42,5 +37,5 @@ Process shell `stdout` and `stderr` (1 MiB combined); check `truncated`, `valid_
 
 Each line describes a tool: its name, argument names and types, the successful wait result after `->`, and the optional `update:` shape. The catalog is metadata, not call syntax. `...` marks an omittable argument and `key?` an optional field.
 ```
-{{{capabilities.tools.exec_catalog}}}
+{{{capabilities.tools.exec_display}}}
 ```

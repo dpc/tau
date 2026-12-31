@@ -1,5 +1,5 @@
 //! Process-local presentation of tool changes. This is never grant authority.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tau_config::settings::CodemodeSelection;
 use tau_proto::{
@@ -7,9 +7,21 @@ use tau_proto::{
     SemanticEnvelope, ToolDefinition, ToolName,
 };
 
-/// Public aliases mapped to their signature and binding identity.
-pub(super) type ExecCatalog =
-    BTreeMap<String, (String, tau_proto::ConnectionId, tau_proto::ToolSpec)>;
+/// Nested declarations and their presentation. Only real registrations
+/// participate in template capability checks.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ExecCatalog {
+    pub(super) aliases: BTreeMap<String, (String, tau_proto::ConnectionId, tau_proto::ToolSpec)>,
+    pub(super) discovery: Option<String>,
+    pub(super) media: String,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Baseline {
+    pub(super) full: String,
+    pub(super) display: String,
+    pub(super) media: String,
+}
 
 /// A single agent's provider window. Only the first declarations and the
 /// notices stay pinned. Invocation validation always uses the live projection.
@@ -22,7 +34,7 @@ pub(crate) struct CatalogWindow {
     /// Number of original blocks already represented, excluding notices.
     blocks: usize,
     /// Initial system-template catalog input.
-    pub(super) baseline: String,
+    pub(super) baseline: Baseline,
     /// Hosted tool selection cannot be pinned as an ordinary schema.
     pub(super) hosted: Vec<tau_proto::HostedToolDefinition>,
     /// Whether direct schemas can be updated inside this window.
@@ -41,7 +53,7 @@ impl CatalogWindow {
     pub(super) fn new(
         route: (String, ModelId, CodemodeSelection),
         (head, blocks): (AgentHead, usize),
-        baseline: String,
+        baseline: Baseline,
         hosted: Vec<tau_proto::HostedToolDefinition>,
         incremental: bool,
         tools: &[ToolDefinition],
@@ -98,13 +110,65 @@ impl CatalogWindow {
                 ));
             }
         }
-        for name in self.exec.keys().filter(|name| !exec.contains_key(*name)) {
-            updates.push(format!("`{name}` is no longer available in exec."));
-        }
-        for (name, entry) in &exec {
-            if self.exec.get(name) != Some(entry) {
-                updates.push(format!("New or updated in exec (bind again): {}", entry.0));
+        let old = self.exec.deferred();
+        let new = exec.deferred();
+        let mut changed = BTreeSet::new();
+        if self.exec.discovery != exec.discovery {
+            if let Some(line) = &exec.discovery {
+                updates.push(format!("Use discovery in exec (bind again): {line}"));
+            } else {
+                updates.push("Discovery unavailable; do not use `tool` for lookup.".into());
             }
+        }
+        if (self.exec.media != exec.media || self.exec.discovery != exec.discovery)
+            && (!self.exec.media.is_empty() || !exec.media.is_empty())
+        {
+            if exec.discovery.is_some() && !exec.media.is_empty() {
+                changed.insert("media");
+            } else if exec.media.is_empty() {
+                updates.push("Media helpers no longer available.".into());
+            } else {
+                updates.push(format!("Current media helpers: {}", exec.media));
+            }
+        }
+        for (name, entry) in &self.exec.aliases {
+            if Some(entry) == exec.aliases.get(name)
+                && old.get(name.as_str()) == new.get(name.as_str())
+            {
+                continue;
+            }
+            if let Some(group) = old.get(name.as_str()) {
+                if exec.discovery.is_some() {
+                    changed.insert(*group);
+                }
+            } else if !exec.aliases.contains_key(name)
+                && !(name == super::discovery_tool::NAME && exec.discovery.is_some())
+            {
+                updates.push(format!("`{name}` is no longer available in exec."));
+            }
+        }
+        for (name, entry) in &exec.aliases {
+            if self.exec.aliases.get(name) != Some(entry)
+                || old.get(name.as_str()) != new.get(name.as_str())
+            {
+                if let Some(group) = new.get(name.as_str()) {
+                    changed.insert(*group);
+                } else {
+                    updates.push(format!("New or updated in exec (bind again): {}", entry.0));
+                }
+            }
+        }
+        for group in changed {
+            updates.push(
+                if new.values().any(|g| *g == group) || (group == "media" && !exec.media.is_empty())
+                {
+                    format!(
+                        "Exec family {group} changed; query discovery for {group} and bind again."
+                    )
+                } else {
+                    format!("Exec family {group} no longer available.")
+                },
+            );
         }
         self.head = head;
         self.direct = direct;

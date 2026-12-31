@@ -62,15 +62,7 @@ fn coordinator(td: &TempDir, ephemeral: bool) -> (Harness, AgentPromptCreated) {
 fn exclusive_exec_delegates_and_contacts_a_real_child() {
     let td = TempDir::new().expect("state");
     let (mut h, prompt) = coordinator(&td, false);
-    let signature = prompt
-        .system_prompt
-        .lines()
-        .find(|l| l.starts_with("agent_start("))
-        .expect("delegation");
-    assert!(
-        signature.contains("Roles: ") && signature.contains("engineer"),
-        "{signature}"
-    );
+    assert!(!prompt.system_prompt.contains("agent_start("));
     batch(
         &mut h,
         &prompt,
@@ -79,6 +71,13 @@ fn exclusive_exec_delegates_and_contacts_a_real_child() {
             "main",
             r#"
 start = tools.agent_start
+family = await tools.tool(query="agent")
+assert "agent_start(" in family and "Roles: " in family and "engineer" in family, family
+assert "agent_list(" in family and "agent_watch(" in family
+look = import_tool("functions", "tool")
+assert "agent_start(" in (await look(query="agent_start"))
+bound = tools.tool
+assert (await bound(query="AGENT")) == family
 me = [a["agent_id"] for a in (await tools.agent_list())["agents"] if a["self"]][0]
 assert isinstance(await tools.agent_watch(agent_id=me, enable=True), ToolError)
 failure = await start(role="absent", prompt="ignore")

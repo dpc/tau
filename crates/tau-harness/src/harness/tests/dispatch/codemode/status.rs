@@ -60,7 +60,10 @@ fn exec_attention_uses_its_own_grant_and_emits_one_live_request() {
                 )
             };
             let prompt = start_exec_prompt(&mut h, true);
-            assert_eq!(prompt.system_prompt.contains(signature), enabled);
+            assert_eq!(
+                prompt.system_prompt.contains(signature),
+                enabled && mode == Codemode::Hybrid
+            );
             assert!(
                 prompt
                     .system_prompt
@@ -158,7 +161,7 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
                     .lines()
                     .any(|line| line.starts_with("status(*, state:")
                         && line.contains("description: str);")),
-                enabled,
+                enabled && mode == Codemode::Hybrid,
                 "{mode:?}: sandbox signature"
             );
             for guidance in [

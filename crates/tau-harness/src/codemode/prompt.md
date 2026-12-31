@@ -29,15 +29,8 @@ To request cancellation of a nested call, `await tools.cancel(handle=f.handle)`,
 
 For directory locks, save the `update` future in a VM global. Response barriers apply only to direct calls, so await acquisition before starting protected work and await that work before calling `unlock`. Canceling the snippet can leave the request pending, and it can still acquire the lock. Await the saved future in a later snippet on the same VM to recover the result. If you acquired the lock, call `unlock` when you're done.
 {{/if}}
-{{#if capabilities.tools.print_image}}
-
-Use `image(key, *, mode="high", region=None)` (alias `print_image(key, ...)`) for PNG, JPEG or WebP. Use `mode="overview"` for coarse inspection or `region={"x":0,"y":0,"width":512,"height":512}` to crop in oriented source pixels.
-{{/if}}
-{{#if capabilities.tools.audio}}
-Use `audio(key)` for WAV, MP3, M4A, WebM or Ogg including Opus (up to 8 MiB). The whole file including metadata goes to the provider.
-{{/if}}
-{{#if (or capabilities.tools.print_image capabilities.tools.audio)}}
-Media helpers return None and add a numbered label, or raise. Successful snippets deliver up to four media items after text, in order, including in background.
+{{#if capabilities.tools.exec_media}}
+{{{capabilities.tools.exec_media}}}
 {{/if}}
 {{#if capabilities.tools.exec_shell}}
 
@@ -61,5 +54,5 @@ for r in results:
 
 Signatures: `->` successful result, `update:` payload of `event["update"]`, `...` omittable argument, `key?` optional field.
 ```
-{{{capabilities.tools.exec_catalog}}}
+{{{capabilities.tools.exec_display}}}
 ```

@@ -84,7 +84,7 @@ agents:
                 );
                 if exec_only {
                     assert_eq!(
-                        prompt.system_prompt.contains(&format!("{name}(")),
+                        h.discover(&cid, &outer, name).contains(&format!("{name}(")),
                         granted,
                         "{role}: {name}"
                     );

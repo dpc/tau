@@ -171,12 +171,7 @@ fn exec_only_rejects_direct_calls_even_to_catalog_tools() {
             prompt.tools.iter().any(|spec| spec.name.as_str() == "wait"),
             grant_wait
         );
-        assert_eq!(
-            prompt
-                .system_prompt
-                .contains("structured(**kwargs) -> object"),
-            grant_exec
-        );
+        assert_eq!(prompt.system_prompt.contains("More families:"), grant_exec);
         assert_eq!(
             prompt
                 .system_prompt
@@ -482,7 +477,11 @@ fn exec_only_selects_hosted_search_or_a_reachable_configured_fallback() {
     let (_, _, fallback_prompt) = h
         .prepare_prompt_surface_for_dispatch(&role, Some(&cid), Some(&cid), &model, false, false)
         .expect("reachable fallback");
-    assert!(fallback_prompt.contains("web_search(query: str) -> dict"));
+    assert!(
+        fallback_prompt
+            .lines()
+            .any(|line| line.starts_with("More families:") && line.contains("web"))
+    );
     assert!(!fallback_prompt.contains("DIRECT-SEARCH"));
     h.config
         .available_roles
@@ -512,10 +511,17 @@ fn exec_only_selects_hosted_search_or_a_reachable_configured_fallback() {
     let prompt = read_nth_prompt_created(&h, 0);
     assert_eq!(prompt.hosted_tools, hosted);
     assert!(prompt.system_prompt.contains("DIRECT-SEARCH"));
+    let outer = tau_proto::ToolCallId::from("web");
+    h.prompt_coordination
+        .prompt_runtime
+        .record_tool_call_prompt(outer.clone(), prompt.agent_prompt_id.clone());
     assert!(
-        prompt
-            .system_prompt
+        h.discover(&cid, &outer, "other")
             .contains("other_search(query: str) -> dict")
+    );
+    assert!(
+        !h.discover(&cid, &outer, "web")
+            .contains("web_search(query: str) -> dict")
     );
     assert!(!prompt.system_prompt.contains("DIRECT-ALIAS"));
     assert!(

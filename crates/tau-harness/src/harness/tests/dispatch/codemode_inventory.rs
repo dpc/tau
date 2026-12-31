@@ -64,6 +64,10 @@ fn inventory_agent(h: &mut Harness, style: ShellToolStyle, main: bool) -> tau_pr
         policy.enable_tools.retain(|name| !denied.contains(name));
         policy.disable_tools.extend(denied);
     }
+    policy.prompt_fragments.push(tau_config::settings::RolePromptFragment {
+        section:None,name:"test.capability".into(),priority:tau_proto::PromptPriority::new(900),
+        text:r#"{{#if (regex_match capabilities.tools.exec_catalog "(?m)^agent_start[(]")}}Delegation available.{{/if}}"#.into(),
+    });
     configure_main_role(h, &role);
     let parent = h.ensure_main_agent().expect("ensure").expect("main");
     let cid = if main {
@@ -111,10 +115,12 @@ fn assert_live_authority(h: &mut Harness, cid: &tau_proto::AgentId, outer: &tau_
     policy.enable_tools.retain(|name| name != &read);
     policy.disable_tools.push(read.clone());
     assert!(h.exec_target(cid, outer, &read).is_err());
+    assert!(!h.discover(cid, outer, "read").contains("read("));
     let registry = &mut h.tool_routing.registry;
     let provider = registry.resolve_provider("workdir").expect("shell").clone();
     assert!(registry.unregister(&provider.connection_id, "workdir"));
     registry.register(&crate::test_connection_id("replacement"), provider.tool);
+    assert!(!h.discover(cid, outer, "workdir").contains("workdir("));
     assert_eq!(
         h.exec_target(cid, outer, &ToolName::new("workdir")).err(),
         Some("tool backing changed")
@@ -203,6 +209,8 @@ fn exec_inventory_matches_granted_direct_backings() {
         );
         assert!(prompt.system_prompt.contains("Use native `wait`"));
         assert_eq!(prompt.system_prompt.contains("For child replies"), main);
+        assert_eq!(prompt.system_prompt.contains("Delegation available."), main);
+        assert!(!prompt.system_prompt.contains("agent_start("));
         let outer = tau_proto::ToolCallId::from("inventory");
         h.prompt_coordination
             .prompt_runtime
@@ -277,12 +285,34 @@ fn exec_inventory_matches_granted_direct_backings() {
             .find(|line| line.starts_with("message("))
             .expect("message catalog entry");
         assert!(message.contains("recipient_id:") && !message.contains("delivery_delay"));
-        assert!(
-            prompt
-                .system_prompt
-                .contains(&format!("```\n{}\n```", expected.join("\n"))),
-            "catalog mismatch: {main} {style:?}: {expected:?}"
-        );
+        let mut actual = Vec::new();
+        let mut families = None;
+        for line in catalog
+            .split_once("```\n")
+            .expect("catalog")
+            .1
+            .split_once("\n```")
+            .expect("end")
+            .0
+            .lines()
+        {
+            if let Some(list) = line.strip_prefix("More families: ") {
+                families = Some(list);
+            } else if !line.starts_with("tool(") && !line.starts_with("For native message") {
+                actual.push(line.to_owned());
+            }
+        }
+        for group in families.expect("families").split(", ") {
+            let discovered = h.discover(&cid, &outer, group);
+            actual.extend(
+                discovered
+                    .lines()
+                    .filter(|line| line.split_once("(").is_some_and(|(n, _)| !n.contains(" ")))
+                    .map(str::to_owned),
+            );
+        }
+        actual.sort();
+        assert_eq!(actual, expected, "catalog mismatch: {main} {style:?}");
         assert_live_authority(&mut h, &cid, &outer);
         h.shutdown().expect("shutdown");
     }
@@ -322,10 +352,10 @@ fn scheme_prompt_uses_granted_shell_alias_and_status() {
             "missing Scheme example for {alias}"
         );
         assert!(text.contains(&format!("(run '{argument} ")));
-        assert!(text.contains("status: ("));
+        assert!(!text.contains("status: ("));
         assert!(text.contains("The trailer can be the only commentary alongside a tool call"));
         assert!(!text.contains(r#"(import-tool "functions" "status")"#));
-        assert!(text.contains("request_attention: ("));
+        assert!(!text.contains("request_attention: ("));
         assert!(text.contains("dir_lock: ("));
         assert!(!text.contains("Python") && !text.contains("tools.status("));
         assert!(!text.contains("asyncio.gather("));
@@ -420,7 +450,11 @@ fn function_prompt_matches_mode_and_grants() {
                 native && granted,
                 "{case}: direct {name}"
             );
-            assert_eq!(nested(name), python && granted, "{case}: nested {name}");
+            assert_eq!(
+                nested(name),
+                python && granted && (native || name != "agent_start"),
+                "{case}: nested {name}"
+            );
             let bare = matches!(name, "read" | "edit" | "shell" | "exec_command");
             assert_eq!(
                 advertises_bare_alias(text, name),
@@ -457,7 +491,7 @@ fn function_prompt_matches_mode_and_grants() {
             assert!(!nested(name), "{case}: nested {name}");
         }
         assert!(direct("wait").is_some());
-        assert_eq!(nested("status"), python && status, "{case}");
+        assert_eq!(nested("status"), python && status && native, "{case}");
         for legacy in ["wait(tools.", "wait(h)", "select([", "results = wait("] {
             assert!(!text.contains(legacy), "{case}: legacy guidance {legacy}");
         }

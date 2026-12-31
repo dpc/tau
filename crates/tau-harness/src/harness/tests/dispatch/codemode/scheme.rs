@@ -76,12 +76,12 @@ fn language_switch_preserves_both_main_vms_and_routes_pending_children() {
             );
         }
         let prompt = &scheme.system_prompt;
-        assert!(prompt.contains("structured: () -> dict"));
+        assert!(!prompt.contains("structured: () -> dict"));
         assert!(!prompt.contains("Python") && !prompt.contains("tools.status("));
         select(&mut h, &cid, "test/model");
         let launch = r#"(define f (import-tool "functions" "structured"))
 (define pending (f))
-(signature f)"#;
+(slice (wait ((import-tool "functions" "tool") 'query "structured")) 0 (length (signature f)))"#;
         batch(&mut h, &scheme, &[("scm", "main", launch)]);
         assert_eq!(
             snippet_result_for(&mut h, "scm").as_text(),

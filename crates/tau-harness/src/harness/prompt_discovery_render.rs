@@ -26,7 +26,7 @@ pub(super) struct PromptRenderMetadata {
     /// Media helpers backed by the original prompt grants.
     pub(super) media: Vec<tau_proto::ToolMedia>,
     /// Window baseline for both initial and deferred discovery rendering.
-    pub(super) exec_catalog: Option<String>,
+    pub(super) exec_catalog: Option<super::catalog_window::Baseline>,
     /// Model tags from the declaration that owned the original render.
     pub(super) tags: Vec<tau_proto::ModelTag>,
     /// Whether the original route allowed batched tool calls.

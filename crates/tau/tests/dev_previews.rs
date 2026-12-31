@@ -1281,7 +1281,15 @@ agents:
         catalog:
           model: chatgpt/gpt-5.6-luna
           tools: [exec, read, edit, web_search]
-"#
+          prompt_fragments:
+            - name: preview.full
+              priority: 10
+              text: |
+                BEGIN FULL CATALOG
+                {full}
+                END FULL CATALOG
+"#,
+                full = "{{{capabilities.tools.exec_catalog}}}"
             ),
         )
         .expect("write catalog preview config");
@@ -1303,9 +1311,22 @@ agents:
             String::from_utf8_lossy(&output.stderr)
         );
         let prompt = String::from_utf8(output.stdout).expect("UTF-8 prompt");
-        let (_, catalog) = prompt
+        // The default display defers search; role templates can still
+        // inspect its complete granted signature and argument guidance.
+        let (before, tail) = prompt
+            .split_once("BEGIN FULL CATALOG")
+            .expect("full catalog");
+        let (full, after) = tail.split_once("END FULL CATALOG").expect("end catalog");
+        let display = format!("{before}{after}");
+        let (_, catalog) = display
             .split_once("### Python functions inside `exec`")
             .expect("Python catalog heading");
+        assert!(!catalog.lines().any(|line| line.starts_with("web_search(")));
+        assert!(
+            catalog
+                .lines()
+                .any(|line| line.starts_with("More families: ") && line.contains("web"))
+        );
         for (name, guidance) in [
             (
                 "read",
@@ -1324,7 +1345,7 @@ agents:
             ),
         ] {
             let prefix = format!("{name}(*,");
-            let line = catalog
+            let line = if name == "web_search" { full } else { catalog }
                 .lines()
                 .find(|line| line.starts_with(&prefix))
                 .unwrap_or_else(|| panic!("{style} catalog is missing {name}"));

@@ -1747,6 +1747,7 @@ impl Harness {
         event: &Event,
     ) -> Result<(), HarnessError> {
         let handlers = match event {
+            Event::ToolStarted(started) if self.dispatch_discovery(started) => return Ok(()),
             Event::ToolStarted(started) => {
                 let Some(internal_name) = self
                     .tool_routing

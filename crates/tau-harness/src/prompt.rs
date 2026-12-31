@@ -301,6 +301,10 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) exec_scheme: bool,
     /// Registered signatures for the effective nested tool surface.
     pub(crate) exec_catalog: String,
+    /// Presentation only; custom templates can still inspect exec_catalog.
+    pub(crate) exec_display: String,
+    /// Interpreter-specific helper instructions when discovery is unavailable.
+    pub(crate) exec_media: String,
     /// Granted nested names callable directly in the Python REPL.
     pub(crate) exec_bare_tools: Vec<String>,
     /// Whether exec can report status through the hidden status tool.
@@ -333,6 +337,8 @@ impl Default for PromptToolCapabilities {
             exec_only: false,
             exec_scheme: false,
             exec_catalog: String::new(),
+            exec_display: String::new(),
+            exec_media: String::new(),
             exec_bare_tools: Vec::new(),
             exec_status: false,
             exec_attention: false,
