@@ -649,11 +649,30 @@ impl FakeState {
                 .copied()
                 .ok_or_else(|| ClientError::handler("CLI receipt has no seeded lane"))?;
             let cursor = self.lane_cursors[lane];
-            if !matches!(&self.v2()?.lanes[lane].actions.get(cursor),
+            let actions = &self.v2()?.lanes[lane].actions;
+            let expired = matches!(
+                actions.get(cursor),
+                Some(ScenarioActionV2::CliReplyReminder {
+                    allow_expired: true,
+                    ..
+                })
+            );
+            let next = cursor + usize::from(expired);
+            if !matches!(actions.get(next),
                 Some(ScenarioActionV2::CliMessage { message: expected, .. }) if expected == message.message.body())
-                || self.cli_messages.contains_key(&message.recipient_id)
+                || self.cli_messages.contains_key(&message.recipient_id) != expired
             {
                 return Err(ClientError::handler("unexpected CLI receipt"));
+            }
+            if expired {
+                let lane_id = self.v2()?.lanes[lane].ctx_id.clone();
+                let remaining = actions.len() - next;
+                self.cli_messages.remove(&message.recipient_id);
+                self.lane_cursors[lane] = next;
+                self.persist_cursors()?;
+                self.trace(&format!(
+                    "lane={lane_id} action={cursor} matched expired-without-reminder remaining={remaining}"
+                ))?;
             }
             self.cli_messages
                 .insert(message.recipient_id.clone(), message.clone());
@@ -1803,7 +1822,9 @@ exact['name']
             ScenarioActionV2::CliMessage {
                 response, call_id, ..
             }
-            | ScenarioActionV2::CliReplyReminder { response, call_id } => {
+            | ScenarioActionV2::CliReplyReminder {
+                response, call_id, ..
+            } => {
                 let receipt = self
                     .cli_messages
                     .remove(&prompt.agent_id)
@@ -2915,7 +2936,7 @@ finish('"' + result + '"')"#;
                 }
                 Ok(())
             }
-            ScenarioActionV2::CliReplyReminder { .. } => {
+            ScenarioActionV2::CliReplyReminder { allow_expired, .. } => {
                 let Some(tau_proto::CliMessageOrigin::FinalResponse { recipient }) = self
                     .cli_messages
                     .get(&prompt.agent_id)
@@ -2927,9 +2948,11 @@ finish('"' + result + '"')"#;
                     let ContextItem::Message(message) = item else { return false; };
                     message.role == tau_proto::ContextRole::System && message.content.iter().any(|part| {
                         matches!(part, ContentPart::Text { text }
-                            if text.contains(recipient)
-                            && text.contains("message tool")
-                            && tau_proto::SemanticEnvelope::SessionNotice.family().matches_whole(text))
+                            if tau_proto::SemanticEnvelope::SessionNotice.family().matches_whole(text)
+                            && ((text.contains(recipient) && text.contains("message tool"))
+                                || (*allow_expired && text.contains(
+                                    "The CLI reply is no longer pending. Finish normally."
+                                ))))
                     })
                 }) {
                     return Err(self.mismatch(cursor, "missing CLI reply reminder"));

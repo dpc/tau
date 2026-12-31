@@ -713,6 +713,24 @@ pub(super) fn submit_prompt(
     ctx_id: &str,
     prompt: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    submit_prompt_with_context(peer, agent_id, Some(ctx_id), prompt)
+}
+
+/// Sends a UI input without claiming a separately correlated response.
+pub(super) fn submit_uncorrelated_prompt(
+    peer: &mut SocketPeer,
+    agent_id: &tau_proto::AgentId,
+    prompt: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    submit_prompt_with_context(peer, agent_id, None, prompt)
+}
+
+fn submit_prompt_with_context(
+    peer: &mut SocketPeer,
+    agent_id: &tau_proto::AgentId,
+    ctx_id: Option<&str>,
+    prompt: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     peer.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
         tau_proto::UiPromptSubmitted {
             response_schema: None,
@@ -725,7 +743,7 @@ pub(super) fn submit_prompt(
             agent_id: agent_id.clone(),
             message_class: tau_proto::PromptMessageClass::User,
             originator: tau_proto::PromptOriginator::User,
-            ctx_id: Some(ctx_id.to_owned()),
+            ctx_id: ctx_id.map(str::to_owned),
         },
     )))?;
     Ok(())

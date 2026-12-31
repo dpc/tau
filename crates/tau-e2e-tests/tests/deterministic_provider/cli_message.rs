@@ -55,6 +55,7 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
                     call_id: tau_proto::ToolCallId::new("missed-schema-reply"),
                 },
                 ScenarioActionV2::CliReplyReminder {
+                    allow_expired: false,
                     response: Some(" 42\n".to_owned()),
                     call_id: schema_call.clone(),
                 },
@@ -62,11 +63,25 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
                     call_id: schema_call,
                 },
                 ScenarioActionV2::CliMessage {
+                    message: "reply after reminder".to_owned(),
+                    response: None,
+                    call_id: tau_proto::ToolCallId::new("missed-plain-reply"),
+                },
+                ScenarioActionV2::CliReplyReminder {
+                    allow_expired: false,
+                    response: Some("explicit tool reply\n".to_owned()),
+                    call_id: tau_proto::ToolCallId::new("cli-plain-reminded-reply"),
+                },
+                ScenarioActionV2::CliResponseResult {
+                    call_id: tau_proto::ToolCallId::new("cli-plain-reminded-reply"),
+                },
+                ScenarioActionV2::CliMessage {
                     message: schema_message("no JSON reply"),
                     response: None,
                     call_id: tau_proto::ToolCallId::new("unused-timeout-call"),
                 },
                 ScenarioActionV2::CliReplyReminder {
+                    allow_expired: true,
                     response: None,
                     call_id: tau_proto::ToolCallId::new("ignored-timeout-reminder"),
                 },
@@ -76,6 +91,7 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
                     call_id: tau_proto::ToolCallId::new("unused-disconnect-call"),
                 },
                 ScenarioActionV2::CliReplyReminder {
+                    allow_expired: false,
                     response: None,
                     call_id: tau_proto::ToolCallId::new("ignored-disconnect-reminder"),
                 },
@@ -201,6 +217,25 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
     assert_eq!(output.stdout, b" 42\n");
     wait_for_idle(&mut ui, AGENT)?;
 
+    // The fake provider first returns ordinary assistant text. Only the
+    // distinct tool reply issued after the reminder may appear on stdout.
+    let waiting = cli(&fixture)
+        .args([
+            "message",
+            "--wait-response",
+            "--timeout",
+            "5s",
+            AGENT,
+            "reply after reminder",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let output = wait_for_deadline_exit(waiting)?;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"explicit tool reply\n");
+    wait_for_idle(&mut ui, AGENT)?;
+
     // Like exec, a caller deadline also applies while stdin is still open.
     let mut waiting = cli(&fixture)
         .args(["message", "--wait-response", "--timeout", "100ms", AGENT])
@@ -218,6 +253,8 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
         "{output:?}"
     );
 
+    // ACK confirms receipt, not the timing of inference or reminder
+    // publication. The timeout scenario accepts an expired reminder or none.
     let waiting = cli(&fixture)
         .args([
             "message",
@@ -270,7 +307,7 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
     wait_for_idle(&mut ui, AGENT)?;
     assert!(
         waiting.try_wait()?.is_none(),
-        "assistant text must not become a CLI response"
+        "the caller must still be waiting before SIGINT"
     );
     kill(Pid::from_raw(waiting.id().try_into()?), Signal::SIGINT)?;
     let output = waiting.wait_with_output()?;

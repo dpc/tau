@@ -1038,10 +1038,10 @@ fn recv_end_turn_with_sibling_handoff(
         match recv_event(peer)? {
             Event::ToolStarted(tool) if call_ids.contains(&tool.call_id) => {
                 if started.insert(tool.call_id) && started.len() == call_ids.len() {
-                    // A real independent input requests continuation, but the
-                    // production minimum still gates each placeholder. Reuse
-                    // the closed scenario's text and authenticated UI surface.
-                    submit_prompt(peer, agent_id, "core-shell-parallel-lane", prompt)?;
+                    // Steer the active turn without claiming a separate
+                    // response. The original context ID still owns the
+                    // fake-provider lane.
+                    submit_uncorrelated_prompt(peer, agent_id, prompt)?;
                 }
             }
             Event::ToolResultDisplay(result)

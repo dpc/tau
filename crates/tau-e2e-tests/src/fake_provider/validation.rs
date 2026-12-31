@@ -588,8 +588,9 @@ fn validate_v2_lane_header(
             )
         })
     {
-        // The CLI lane exercises three same-turn reminders.
-        MAX_TURNS + 3
+        // The CLI lane covers direct and reminded replies, timeout, and
+        // disconnect.
+        MAX_TURNS + 6
     } else {
         MAX_TURNS
     };
@@ -622,7 +623,9 @@ fn validate_v2_action(
         ScenarioActionV2::CliMessage {
             response, call_id, ..
         }
-        | ScenarioActionV2::CliReplyReminder { response, call_id } => {
+        | ScenarioActionV2::CliReplyReminder {
+            response, call_id, ..
+        } => {
             if matches!(action, ScenarioActionV2::CliReplyReminder { .. })
                 && !matches!(
                     action_index
@@ -633,6 +636,22 @@ fn validate_v2_action(
             {
                 return Err(ClientError::handler(
                     "CLI reminder lacks an unanswered request",
+                ));
+            }
+            if matches!(
+                action,
+                ScenarioActionV2::CliReplyReminder {
+                    allow_expired: true,
+                    ..
+                }
+            ) && (response.is_some()
+                || !matches!(
+                    lane.actions.get(action_index + 1),
+                    Some(ScenarioActionV2::CliMessage { .. })
+                ))
+            {
+                return Err(ClientError::handler(
+                    "optional CLI reminder must have no reply and precede another CLI receipt",
                 ));
             }
             if response.is_some()
@@ -652,7 +671,7 @@ fn validate_v2_action(
                 .is_some_and(|action| {
                     matches!(action, ScenarioActionV2::CliMessage {
                     response: Some(_), call_id: prior, ..
-                } | ScenarioActionV2::CliReplyReminder { response: Some(_), call_id: prior } if prior == call_id)
+                } | ScenarioActionV2::CliReplyReminder { response: Some(_), call_id: prior, .. } if prior == call_id)
                 })
             {
                 return Err(ClientError::handler("CLI reply result lacks its call"));

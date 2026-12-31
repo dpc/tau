@@ -57,6 +57,17 @@ fn editing_mode_command_switches_live_and_persists_valid_values() {
             .send(RawEvent::Key(KeyEvent::new(code, modifiers)))
             .expect("key");
     };
+    let queue_sentinel = |label: &str| {
+        input
+            .send(RawEvent::ClipboardExportNotice(label.to_owned()))
+            .expect("queue notice sentinel");
+    };
+    let expect_sentinel = |label: &str| {
+        assert!(matches!(
+            term.get_next_event().expect("read notice sentinel"),
+            Event::Notice(notice) if notice == label
+        ));
+    };
     for (command, mode) in [
         (":set editing-mode helix-dpc", EditingMode::HelixDpc),
         (":set editing-mode default", EditingMode::Default),
@@ -65,16 +76,19 @@ fn editing_mode_command_switches_live_and_persists_valid_values() {
         send_key(KeyCode::Esc, KeyModifiers::NONE);
         if mode == EditingMode::HelixDpc {
             send_key(KeyCode::Enter, KeyModifiers::CONTROL);
+            queue_sentinel(command);
             assert!(matches!(
                 term.get_next_event().expect("submit"),
                 Event::Line(_, _)
             ));
         } else {
+            queue_sentinel(command);
             assert!(matches!(
                 term.get_next_event().expect("escape"),
                 Event::Escape
             ));
         }
+        expect_sentinel(command);
         let RendererCmd::Set { name, value } = scheduler
             .recv_timeout(Duration::from_secs(1))
             .expect("validated setting")
@@ -96,10 +110,12 @@ fn editing_mode_command_switches_live_and_persists_valid_values() {
     });
     assert!(feedback.into_inner().contains("invalid value `helix`"));
     send_key(KeyCode::Esc, KeyModifiers::NONE);
+    queue_sentinel("invalid mode");
     assert!(matches!(
         term.get_next_event().expect("escape"),
         Event::Escape
     ));
+    expect_sentinel("invalid mode");
     assert!(scheduler.recv_timeout(Duration::ZERO).is_err());
     assert_eq!(CliState::load(&dirs).editing_mode(), EditingMode::Default);
 }
@@ -108,8 +124,23 @@ const TEST_DELIVERY_ID_ONE: RendererDeliveryId = RendererDeliveryId::new(1);
 const TEST_DELIVERY_ID_TWO: RendererDeliveryId = RendererDeliveryId::new(2);
 const TEST_DELIVERY_ID_THREE: RendererDeliveryId = RendererDeliveryId::new(3);
 
+/// Captures a virtual terminal's rendered bytes.
+struct SharedOutput(Arc<Mutex<Vec<u8>>>);
+
+impl Write for SharedOutput {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect(MUTEX_POISONED).write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A reason-bearing shutdown frame must win over the following EOF, while a
 /// genuinely unexpected EOF still produces the useful transport diagnostic.
+/// An explicit disconnect also waits for byte capacity and releases its
+/// accounting through the real renderer, just like an ordinary delivery.
 #[test]
 fn socket_reader_preserves_remote_shutdown_reason_before_eof() {
     for explicit_shutdown in [true, false] {
@@ -126,18 +157,25 @@ fn socket_reader_preserves_remote_shutdown_reason_before_eof() {
         );
         let admitted = Arc::new(path_std_sync_atomic::AtomicU64::new(0));
         let arbiter = Arc::new(Mutex::new(()));
-        let (remote_tx, local_tx, mut scheduler) =
-            renderer_scheduler_channels(4, admitted.clone(), arbiter.clone());
+        let (wake_tx, wake_rx) = tau_blocking_notify_channel::channel();
+        let (remote_tx, remote_rx) = RemoteRendererSender::channel(4, wake_tx.clone());
+        let (local_tx, local_rx) =
+            LocalRendererSender::channel(admitted.clone(), arbiter.clone(), wake_tx);
+        let budget = Arc::new(RendererByteBudget::new());
+        let queued_items = Arc::new(path_std_sync_atomic::AtomicUsize::new(0));
+        if explicit_shutdown {
+            budget.acquire(RENDERER_QUEUE_MAX_BYTES);
+        }
         let disconnected = Arc::new(AtomicBool::new(false));
         let (quit_tx, _quit_rx) = mpsc::channel();
         let reader = spawn_socket_reader(
             PeerInputReader::new(Box::new(client)),
             true,
             remote_tx,
-            Arc::new(RendererByteBudget::new()),
-            Arc::new(path_std_sync_atomic::AtomicUsize::new(0)),
-            admitted,
-            arbiter,
+            budget.clone(),
+            queued_items.clone(),
+            admitted.clone(),
+            arbiter.clone(),
             Arc::new(Mutex::new(None)),
             Arc::new(Mutex::new(None)),
             disconnected.clone(),
@@ -149,38 +187,104 @@ fn socket_reader_preserves_remote_shutdown_reason_before_eof() {
             paste_upload.clone(),
             clipboard_export.clone(),
             blob_edit::BlobEdit::new(
-                writer,
+                writer.clone(),
                 tau_proto::SessionId::parse("s1").expect("session id"),
             ),
         );
         let mut server = HarnessOutputWriter::new(server);
-        let expected = if explicit_shutdown {
+        let (expected, expected_bytes) = if explicit_shutdown {
             let reason = "session is shutting down: remote kill request";
-            server
-                .write_message(&HarnessOutputMessage::Disconnect(tau_proto::Disconnect {
+            let bytes = server
+                .write_message_with_size(&HarnessOutputMessage::Disconnect(tau_proto::Disconnect {
                     reason: Some(reason.to_owned()),
                 }))
                 .expect("write shutdown");
             server.flush().expect("flush shutdown");
-            reason
+            (
+                reason,
+                usize::try_from(bytes.get()).expect("encoded disconnect size"),
+            )
         } else {
-            "harness connection closed"
+            ("harness connection closed", 0)
         };
         drop(server);
-        let command = scheduler
-            .recv_timeout(Duration::from_secs(2))
-            .expect("disconnect command");
-        assert!(matches!(
-            command,
-            RendererCmd::RemoteDisconnect { reason: Some(reason), .. } if reason == expected
-        ));
+        if explicit_shutdown {
+            // The reader sets this flag only after decoding the frame and
+            // before it attempts to acquire the renderer byte permit.
+            let until = Instant::now() + Duration::from_secs(2);
+            while !disconnected.load(Ordering::Acquire) {
+                assert!(Instant::now() < until, "disconnect not decoded");
+                std::thread::yield_now();
+            }
+            assert!(matches!(
+                wake_rx.recv_timeout(Duration::from_millis(20)),
+                Err(tau_blocking_notify_channel::RecvTimeoutError::Timeout)
+            ));
+            assert_eq!(queued_items.load(Ordering::Acquire), 0);
+            assert_eq!(admitted.load(Ordering::Acquire), 0);
+            assert_eq!(budget.release(RENDERER_QUEUE_MAX_BYTES), 0);
+        }
+        let until = Instant::now() + Duration::from_secs(2);
+        while !reader.is_finished() {
+            assert!(Instant::now() < until, "disconnect was not admitted");
+            std::thread::yield_now();
+        }
         reader.join().expect("reader");
         assert!(disconnected.load(Ordering::Acquire));
+        assert_eq!(queued_items.load(Ordering::Acquire), 1);
+        if explicit_shutdown {
+            assert_eq!(*budget.used.lock().expect(MUTEX_POISONED), expected_bytes);
+        }
+
+        let capture = Arc::new(Mutex::new(Vec::new()));
+        let (_term, handle, _input) = tau_cli_term_raw::Term::new_virtual(
+            80,
+            24,
+            "> ",
+            Box::new(SharedOutput(capture.clone())),
+            tau_cli_term::CursorShape::Block,
+        );
+        let theme = crate::tests::cli_test_theme();
+        let completion = tau_cli_term::CompletionData::new();
+        let renderer = EventRenderer::new(handle.clone(), completion.clone(), theme.clone());
+        let session_id = tau_proto::SessionId::parse("s1").expect("session id");
+        let shell_client = Arc::new(Mutex::new(tau_shell_interaction::Client::new(
+            session_id.clone(),
+        )));
         drop(local_tx);
-        assert!(matches!(
-            scheduler.recv_timeout(Duration::from_secs(2)),
-            Err(mpsc::RecvTimeoutError::Disconnected)
-        ));
+        spawn_renderer_thread(
+            renderer,
+            session_id,
+            None,
+            completion,
+            handle.clone(),
+            UiIoMeter::default(),
+            remote_rx,
+            local_rx,
+            admitted,
+            arbiter,
+            wake_rx,
+            None,
+            queued_items.clone(),
+            budget.clone(),
+            shell_client.clone(),
+            Arc::new(ShellAdmission::default()),
+            shell_completion::ShellCompletion::new(shell_client, writer.clone()),
+            writer,
+            LocalTerminalOutput::new(
+                handle.clone(),
+                theme,
+                Arc::new(TranscriptMarkers::test_default()),
+            ),
+            disconnected,
+        )
+        .join()
+        .expect("renderer");
+        assert_eq!(queued_items.load(Ordering::Acquire), 0);
+        assert_eq!(*budget.used.lock().expect(MUTEX_POISONED), 0);
+        handle.redraw_sync();
+        let output = capture.lock().expect(MUTEX_POISONED);
+        assert!(String::from_utf8_lossy(&output).contains(expected));
         paste_upload.stop();
         clipboard_export.stop();
         paste_worker.join().expect("paste worker");
@@ -239,19 +343,14 @@ fn renderer_scheduler_channels(
 #[test]
 fn initial_quit_disposition_barrier_waits_for_renderer_application() {
     let (applied_tx, applied_rx) = mpsc::sync_channel(1);
-    let (waiting_tx, waiting_rx) = mpsc::channel();
-    let waiter = std::thread::spawn(move || {
-        waiting_tx.send(()).expect("waiter started");
-        await_initial_quit_disposition(&applied_rx, Duration::from_secs(1))
-    });
-
-    waiting_rx.recv().expect("waiter entered barrier");
-    assert!(
-        !waiter.is_finished(),
-        "barrier returned before renderer acknowledgement"
-    );
+    assert!(matches!(
+        await_initial_quit_disposition(&applied_rx, Duration::from_millis(10)),
+        Err(CliError::Participant(message))
+            if message == "timed out waiting for harness quit disposition"
+    ));
     applied_tx.send(Ok(())).expect("renderer acknowledgement");
-    assert!(waiter.join().expect("waiter").is_ok());
+    await_initial_quit_disposition(&applied_rx, Duration::from_secs(1))
+        .expect("applied disposition opens the barrier");
 }
 
 /// The initial projection follows the remote renderer FIFO rather than updating
@@ -345,6 +444,9 @@ fn ui_session_admission_preserves_coalesced_followup() {
 #[test]
 fn ui_session_admission_times_out_and_shuts_down_socket() {
     let (client, mut server) = UnixStream::pair().expect("socket pair");
+    server
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("bound shutdown EOF read");
     let shutdown = client.try_clone().expect("clone client");
     let error = match await_ui_session_admission(
         Box::new(client),
@@ -358,6 +460,7 @@ fn ui_session_admission_times_out_and_shuts_down_socket() {
     assert!(error.to_string().contains("timed out"));
     let mut byte = [0_u8; 1];
     assert_eq!(server.read(&mut byte).expect("read shutdown EOF"), 0);
+    drop(shutdown);
 }
 
 /// The byte budget blocks admission at its exact cap and resumes after
@@ -428,35 +531,6 @@ fn folded_remote_release_accounts_for_every_original_frame_once() {
     assert_eq!(queued_items.load(Ordering::Acquire), 0);
     assert_eq!(*budget.used.lock().expect(MUTEX_POISONED), 0);
     assert_eq!(projections, 1);
-}
-
-/// A disconnect frame must consume the same byte and item permits as a
-/// delivery, including when it waits behind an exactly saturated budget.
-#[test]
-fn renderer_disconnect_waits_at_exact_byte_cap_and_releases_all_permits() {
-    let budget = Arc::new(RendererByteBudget::new());
-    let queued_items = Arc::new(path_std_sync_atomic::AtomicUsize::new(1));
-    budget.acquire(RENDERER_QUEUE_MAX_BYTES);
-    let blocked_budget = budget.clone();
-    let blocked_items = queued_items.clone();
-    let (admitted_tx, admitted_rx) = mpsc::channel();
-    let waiter = std::thread::spawn(move || {
-        blocked_budget.acquire(1);
-        blocked_items.fetch_add(1, Ordering::AcqRel);
-        admitted_tx.send(()).expect("disconnect admitted");
-        blocked_items.fetch_sub(1, Ordering::AcqRel);
-        blocked_budget.release(1);
-    });
-
-    assert!(admitted_rx.recv_timeout(Duration::from_millis(10)).is_err());
-    assert_eq!(budget.release(RENDERER_QUEUE_MAX_BYTES), 0);
-    queued_items.fetch_sub(1, Ordering::AcqRel);
-    admitted_rx
-        .recv_timeout(Duration::from_secs(1))
-        .expect("disconnect admission released");
-    waiter.join().expect("disconnect waiter");
-    assert_eq!(*budget.used.lock().expect(MUTEX_POISONED), 0);
-    assert_eq!(queued_items.load(Ordering::Acquire), 0);
 }
 
 /// Production renderer scheduling must drain admitted deliveries and their
@@ -1348,12 +1422,16 @@ fn saturated_remote_admission_keeps_selection_and_cancel_uplink_live() {
         .set_read_timeout(Some(Duration::from_secs(1)))
         .expect("read timeout");
     let writer = Arc::new(Mutex::new(UiWriter::new(ui_stream, UiIoMeter::default())));
-    send_cancel_prompt_frame(
-        &writer,
-        &tau_proto::SessionId::parse("session").expect("test session id"),
-        Some(tau_proto::AgentId::parse("worker").expect("agent id")),
-    )
-    .expect("direct cancel uplink");
+    let routing = InputRoutingState::new(
+        renderer.current_agent_state(),
+        Arc::new(Mutex::new(vec!["worker".to_owned()])),
+        Arc::new(Mutex::new(AgentNavigation::default())),
+        Arc::new(Mutex::new(HashSet::new())),
+    );
+    let cancel_session = tau_proto::SessionId::parse("session").expect("test session id");
+    let cancellation = std::thread::spawn(move || {
+        route_prompt_cancellation(&routing, &local_tx, &writer, &cancel_session);
+    });
     let mut reader = tau_proto::HarnessInputReader::new(BufReader::new(harness_stream));
     let message = reader
         .read_message()
@@ -1362,7 +1440,18 @@ fn saturated_remote_admission_keeps_selection_and_cancel_uplink_live() {
     let HarnessInputMessage::Emit(emit) = message else {
         panic!("expected emitted cancel event");
     };
-    assert!(matches!(*emit.event, Event::UiCancelPrompt(_)));
+    assert!(matches!(
+        *emit.event,
+        Event::UiCancelPrompt(cancel)
+            if cancel.session_id.as_str() == "session"
+                && cancel.target_agent_id.as_ref().is_some_and(|id| id.as_str() == "worker")
+                && cancel.agent_prompt_id.is_none()
+    ));
+    cancellation.join().expect("input cancellation");
+    assert!(matches!(
+        scheduler.recv_timeout(Duration::from_secs(1)).expect("local shell cancellation"),
+        RendererCmd::CancelShell { agent_id: Some(id) } if id.as_str() == "worker"
+    ));
 
     assert_eq!(budget.release(RENDERER_QUEUE_MAX_BYTES), 0);
     producer.join().expect("blocked producer");

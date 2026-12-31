@@ -417,6 +417,30 @@ pub(crate) fn send_event(writer: &WriterHandle, event: &Event) -> io::Result<()>
     send_frame(writer, &durable_emit_message(event))
 }
 
+/// Routes the input loop's cancellation to the local shell queue and directly
+/// to the harness without waiting for the remote renderer backlog.
+fn route_prompt_cancellation(
+    routing: &InputRoutingState,
+    renderer_tx: &LocalRendererSender,
+    writer: &WriterHandle,
+    session_id: &tau_proto::SessionId,
+) {
+    let target_agent_id = routing.selected_side_agent_id();
+    let _ = renderer_tx.send(RendererCmd::CancelShell {
+        agent_id: target_agent_id.clone(),
+    });
+    tracing::info!(
+        target: "tau_cli::frontend_progress",
+        target_agent_id = target_agent_id.as_ref().map(ToString::to_string),
+        "cancel input received and target resolved"
+    );
+    let _ = send_cancel_prompt_frame(writer, session_id, target_agent_id);
+    tracing::trace!(
+        target: "tau_cli::frontend_progress",
+        "cancel uplink finished"
+    );
+}
+
 /// Sends the production cancellation event through the direct uplink.
 fn send_cancel_prompt_frame(
     writer: &WriterHandle,
@@ -4195,19 +4219,11 @@ impl<'a> TerminalInputSession<'a> {
     }
 
     fn send_cancel_prompt(&self) {
-        let target_agent_id = self.selected_side_agent_id();
-        let _ = self.ctx.renderer_tx.send(RendererCmd::CancelShell {
-            agent_id: target_agent_id.clone(),
-        });
-        tracing::info!(
-            target: "tau_cli::frontend_progress",
-            target_agent_id = target_agent_id.as_ref().map(ToString::to_string),
-            "cancel input received and target resolved"
-        );
-        let _ = send_cancel_prompt_frame(self.writer, self.session_id, target_agent_id);
-        tracing::trace!(
-            target: "tau_cli::frontend_progress",
-            "cancel uplink finished"
+        route_prompt_cancellation(
+            &self.ctx.routing,
+            &self.ctx.renderer_tx,
+            self.writer,
+            self.session_id,
         );
     }
 

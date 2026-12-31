@@ -128,6 +128,9 @@ pub enum ScenarioActionV2 {
     },
     /// Verify a reminder for the preceding unanswered CLI receipt.
     CliReplyReminder {
+        /// A caller deadline can remove the address before the reminder.
+        #[serde(default)]
+        allow_expired: bool,
         /// Optional correction through the same production message tool.
         response: Option<String>,
         /// Fixed identity for the optional tool call.
