@@ -4,6 +4,7 @@ Call catalog functions as Python inside `exec`; tool syntax in a final answer is
 `exec` runs restricted Python. Use catalog tools for external I/O, not `open`, `os`, or `subprocess`. {{#if capabilities.tools.exec_bare_tools}}Bare aliases: {{#each capabilities.tools.exec_bare_tools}}`{{this}}`{{#unless @last}}, {{/unless}}{{/each}}. {{/if}}Bind `f = tools.NAME` or use `f = import_tool("functions", name)` for dynamic names, Python keywords or leading `_`. Binding does not call the tool. Call `f(keyword=value)` to start work; invalid calls raise. Await the future for a result or `ToolError` (`.message`, `.details`, `.cancelled`).
 
 Fresh Python VMs already import `asyncio`, `json`, and `re`; use them directly.
+Prefer shallow nesting. Assign long arguments to variables and use triple quotes for multiline strings.
 Start independent calls together. For dependent chains, put each item’s chain in `async def work(x)`, then `await asyncio.gather(*(work(x) for x in items))`. Results follow input order. To react to the first completion, create tasks and use `asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)`. Share a task when multiple coroutines await one call.{{#if capabilities.tools.exec_shell}} Use separate `{{capabilities.tools.exec_shell}}` calls, not `;` or `&&`.{{/if}}
 
 Final expressions aren’t shown. `view(x)` displays formatted output and returns `x` unchanged. Pass a tool result or list of results; shell output is sanitized.
@@ -38,10 +39,11 @@ For directory locks, save the `update` future in a VM global. Response barriers 
 Shell: use `view` directly on whole results for formatted output with status and omission warnings. For programmatic use check `r["shell_process_facts"]["exit_code"]` (nonzero isn't ToolError), `truncated`, `valid_utf8`. `stdout` + `stderr` ≤1 MiB; `body` preserves order but can be shorter. `stream=False` skips updates only. Stdout may use a terminal; stdin is at EOF. Redirect stdout for machine output. Pipelines can mask upstream exit status.
 
 ```python
-results = view(await asyncio.gather(
-    {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}import_tool("functions", "{{capabilities.tools.exec_shell}}"){{/if}}({{capabilities.tools.exec_shell_command_arg}}="echo one"),
-    {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}import_tool("functions", "{{capabilities.tools.exec_shell}}"){{/if}}({{capabilities.tools.exec_shell_command_arg}}="echo two"),
-))
+run = {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}import_tool("functions", "{{capabilities.tools.exec_shell}}"){{/if}}
+one = run({{capabilities.tools.exec_shell_command_arg}}="echo one")
+two = run({{capabilities.tools.exec_shell_command_arg}}="echo two")
+results = await asyncio.gather(one, two)
+view(results)
 ```
 {{/if}}
 

@@ -307,6 +307,17 @@ fn is_exec_patch(spec: &tau_proto::ToolSpec) -> bool {
             .any(|tag| tag.as_str() == "shell:edit:apply_patch")
 }
 
+/// Whether a patch adapter accepts a single positional Python argument.
+fn accepts_positional_patch(
+    visible: &ToolName,
+    spec: &tau_proto::ToolSpec,
+    interpreter: Interpreter,
+) -> bool {
+    interpreter == Interpreter::Python
+        && visible.as_str() == "apply_patch"
+        && spec.name.as_str() == "apply_patch"
+}
+
 /// Private origin for one independently intercepted nested publication.
 pub(super) enum ExecPublication {
     Request(Arc<Intent>),
@@ -364,6 +375,13 @@ impl Harness {
         delegate_hint: Option<&str>,
     ) -> String {
         // Extension-provided suffixes are opaque type metadata, not programs.
+        if is_exec_patch(spec) && accepts_positional_patch(visible, spec, interpreter) {
+            return concat!(
+                "apply_patch(patch: str) -> str",
+                " Assign patch text to `patch`, then use `result = await apply_patch(patch)`."
+            )
+            .into();
+        }
         let mut signature = match interpreter {
             Interpreter::Python => format!("{visible}{suffix}"),
             Interpreter::Scheme => format!("{visible}: {suffix}"),
@@ -909,10 +927,11 @@ impl Harness {
         let arguments = if is_exec_patch(&target.spec) {
             let patch = match &args {
                 serde_json::Value::String(patch)
-                    if visible.as_str() == "apply_patch"
-                        && target.spec.name.as_str() == "apply_patch"
-                        && self.prompt_selection(&target.prompt).interpreter
-                            == Interpreter::Python =>
+                    if accepts_positional_patch(
+                        visible,
+                        &target.spec,
+                        self.prompt_selection(&target.prompt).interpreter,
+                    ) =>
                 {
                     Some(patch.as_str())
                 }

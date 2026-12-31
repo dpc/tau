@@ -798,8 +798,8 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
             panic!("expected one shell example");
         };
         assert!(
-            group.starts_with("results = view(await asyncio.gather(")
-                && group.contains(shell_alias)
+            group.starts_with(&format!("run = {shell_alias}\n"))
+                && group.ends_with("results = await asyncio.gather(one, two)\nview(results)")
                 && group.contains(&format!("({command_arg}=")),
             "{group}"
         );

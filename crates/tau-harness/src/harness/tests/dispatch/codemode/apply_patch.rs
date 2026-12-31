@@ -46,6 +46,19 @@ fn bare_apply_patch_binding_and_call_follow_the_role_grant() {
             advertises_bare_alias(&prompt.system_prompt, "apply_patch"),
             granted
         );
+        assert_eq!(
+            prompt
+                .system_prompt
+                .contains("result = await apply_patch(patch)"),
+            granted
+        );
+        assert_eq!(
+            prompt
+                .system_prompt
+                .contains("apply_patch(patch: str) -> str"),
+            granted
+        );
+        assert!(!prompt.system_prompt.contains("apply_patch(*, patch: str)"));
 
         let direct = state.path().join("direct.txt");
         let bound = state.path().join("bound.txt");
@@ -127,6 +140,11 @@ fn positional_patch_text_does_not_reach_an_ordinary_tool_with_the_same_name() {
         .register(&crate::test_connection_id("fixture"), spec);
     let prompt = start_exec_prompt(&mut h, true);
     assert!(advertises_bare_alias(&prompt.system_prompt, "apply_patch"));
+    assert!(
+        !prompt
+            .system_prompt
+            .contains("result = await apply_patch(patch)")
+    );
     let code = r#"
 try:
     await tools.apply_patch("not a patch tool")

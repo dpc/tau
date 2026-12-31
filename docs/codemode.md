@@ -241,10 +241,10 @@ Use `view(x)` to display formatted output and keep working with the same
 value. The call returns `x` unchanged:
 
 ```python
-results = view(await asyncio.gather(
-    tools.exec_command(cmd="echo one"),
-    tools.exec_command(cmd="echo two"),
-))
+one = tools.exec_command(cmd="echo one")
+two = tools.exec_command(cmd="echo two")
+results = await asyncio.gather(one, two)
+view(results)
 assert results[0].stdout == "one\n"
 ```
 
@@ -313,8 +313,9 @@ output.
 
 Besides shell, ordinary extension functions tagged `tool:output-stream` support ordered text updates in `exec` when both sides support protocol 29.44, even if the function has no explicit signature. Tools can also report structured progress. Other harness-internal tools, unsupported custom tools, provider-native tools, and provider-content images remain direct-only.
 
-If you have an `apply_patch` grant, pass the Codex patch text as the `patch`
-keyword argument: `await tools.apply_patch(patch=patch_text)`. For direct
+If you have the standard Codex `apply_patch` tool, assign the patch text to
+`patch` and call `result = await apply_patch(patch)` in Python. If the tool
+is renamed, pass the text as the `patch` keyword argument. For direct
 calls, send the same text as raw input using the Codex single-environment
 Lark grammar. Both forms follow the same authorization, file mutation, and
 locking rules. On success, the tool returns the changed-file summary as text.

@@ -537,12 +537,16 @@ fn function_prompt_matches_mode_and_grants() {
                 python && (!denied.contains(&"shell") || !denied.contains(&"exec_command")),
             ),
             (
-                "    shell(command=\"echo one\"",
+                "run = shell\none = run(command=\"echo one\")",
                 python && !denied.contains(&"shell"),
             ),
             (
-                "    exec_command(cmd=\"echo one\"",
+                "run = exec_command\none = run(cmd=\"echo one\")",
                 python && denied.contains(&"shell") && !denied.contains(&"exec_command"),
+            ),
+            (
+                "results = await asyncio.gather(one, two)\nview(results)",
+                python && (!denied.contains(&"shell") || !denied.contains(&"exec_command")),
             ),
             ("print_image", false),
         ] {
