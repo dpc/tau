@@ -177,18 +177,13 @@ impl Harness {
                     enable_agents_md,
                     ..
                 } => {
-                    let (prompt, specs) =
+                    // Discovery-only clients still need the frozen items on a
+                    // render error. Only advertise workdirs for a resolved
+                    // surface.
+                    let (result, specs) =
                         match self.render_prompt_preview(&role, agent_id, model.as_ref(), true) {
-                            Ok(rendered) => rendered,
-                            Err(error) => {
-                                self.send_rendered_prompt(
-                                    &connection_id,
-                                    request_id,
-                                    None,
-                                    Err(preview_error(error)),
-                                );
-                                continue;
-                            }
+                            Ok((prompt, specs)) => (Ok(prompt), specs),
+                            Err(error) => (Err(preview_error(error)), Vec::new()),
                         };
                     let discovery = self
                         .session_runtime
@@ -216,7 +211,7 @@ impl Harness {
                                 updated: Vec::new(),
                             }
                         });
-                    self.send_rendered_prompt(&connection_id, request_id, discovery, Ok(prompt));
+                    self.send_rendered_prompt(&connection_id, request_id, discovery, result);
                 }
                 PendingRenderedPrompt::Tools {
                     connection_id,
