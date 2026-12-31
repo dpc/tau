@@ -64,7 +64,7 @@ impl Fixture {
     }
 
     fn capture(&self) -> RepositoryMetadata {
-        RepositoryMetadata::capture(self.root(), self.root()).expect("owned repository")
+        RepositoryMetadata::capture(self.root(), self.root(), None).expect("owned repository")
     }
 }
 
@@ -115,26 +115,26 @@ fn package_ownership_cannot_borrow_unrelated_identity() {
     for marker in [".cargo_vcs_info.json", ".cargo-checksum.json"] {
         let path = fixture.root().join(marker);
         fs::write(&path, "{}").expect("write marker");
-        assert!(RepositoryMetadata::capture(fixture.root(), fixture.root()).is_none());
+        assert!(RepositoryMetadata::capture(fixture.root(), fixture.root(), None).is_none());
         fs::remove_file(path).expect("remove marker");
     }
     let nested = fixture.root().join("nested");
     fs::create_dir(&nested).expect("create nested package");
     fs::write(nested.join("Cargo.toml"), "[package]\n").expect("write nested manifest");
-    assert!(RepositoryMetadata::capture(&nested, &nested).is_none());
-    let untracked =
-        RepositoryMetadata::capture(&nested, fixture.root()).expect("owned root without manifest");
+    assert!(RepositoryMetadata::capture(&nested, &nested, None).is_none());
+    let untracked = RepositoryMetadata::capture(&nested, fixture.root(), None)
+        .expect("owned root without manifest");
     assert!(untracked.revision.is_none());
     assert!(untracked.dirty.is_none());
     fixture.commit(&["nested/Cargo.toml"]);
     assert_eq!(
-        RepositoryMetadata::capture(&nested, fixture.root())
+        RepositoryMetadata::capture(&nested, fixture.root(), None)
             .expect("tracked workspace package")
             .dirty,
         Some(false)
     );
     let outside = tempfile::tempdir().expect("create unrelated directory");
-    assert!(RepositoryMetadata::capture(outside.path(), fixture.root()).is_none());
+    assert!(RepositoryMetadata::capture(outside.path(), fixture.root(), None).is_none());
 }
 
 /// Unborn repositories must stay unknown but watch Git state so a first commit
@@ -208,4 +208,84 @@ fn symlink_watchability_controls_identity_and_watch_scope() {
         assert!(metadata.dirty.is_none());
         assert!(!metadata.watches.contains(&link));
     }
+}
+
+/// A regular tracked leaf can resolve outside the permitted watch scope when
+/// its parent directory is replaced by a symlink.
+#[test]
+fn redirected_tracked_parent_cannot_watch_excluded_targets() {
+    let fixture = Fixture::new();
+    let parent = fixture.root().join("source");
+    let tracked = parent.join("tracked");
+    fs::create_dir(&parent).expect("create source directory");
+    fs::write(&tracked, "source").expect("write tracked file");
+    fixture.commit(&["Cargo.toml", "source/tracked"]);
+    let clean = fixture.capture();
+    assert!(clean.revision.is_some());
+    assert_eq!(clean.dirty, Some(false));
+    assert!(clean.watches.contains(&tracked));
+    fs::remove_dir_all(&parent).expect("remove source directory");
+
+    let outside = tempfile::tempdir().expect("create outside target");
+    let out_dir = fixture.root().join("build-output");
+    fs::create_dir(&out_dir).expect("create build output directory");
+    for target in [outside.path(), fixture.repo.path(), &out_dir] {
+        fs::write(target.join("tracked"), "replacement").expect("write redirected file");
+        symlink(target, &parent).expect("redirect source directory");
+        assert!(
+            tracked
+                .symlink_metadata()
+                .expect("stat redirected leaf")
+                .is_file()
+        );
+
+        let metadata = RepositoryMetadata::capture(fixture.root(), fixture.root(), Some(&out_dir))
+            .expect("owned repository");
+        assert!(
+            !metadata.watches.contains(&tracked),
+            "watched leaf in {target:?}"
+        );
+        assert_eq!(metadata.revision, None);
+        assert_eq!(metadata.dirty, None);
+        assert!(
+            metadata
+                .watches
+                .contains(&fixture.root().join("Cargo.toml"))
+        );
+        assert!(
+            metadata
+                .watches
+                .contains(&fixture.repo.path().join("index"))
+        );
+        fs::remove_file(&parent).expect("remove source directory symlink");
+    }
+}
+
+/// The explicit watch for an archive manifest must not bypass containment for
+/// a manifest tracked by the owned index.
+#[test]
+fn tracked_manifest_does_not_bypass_watch_scope() {
+    let fixture = Fixture::new();
+    fixture.commit(&["Cargo.toml"]);
+    let manifest = fixture.root().join("Cargo.toml");
+    let capture = || RepositoryMetadata::capture_for_cargo(fixture.root(), fixture.root(), None);
+    assert!(capture().watches.contains(&manifest));
+
+    let outside = tempfile::tempdir().expect("create outside target");
+    let target = outside.path().join("Cargo.toml");
+    fs::rename(&manifest, &target).expect("move manifest outside checkout");
+    symlink(&target, &manifest).expect("redirect manifest");
+    let escaped = capture();
+    assert!(!escaped.watches.contains(&manifest));
+    assert_eq!(escaped.revision, None);
+    assert_eq!(escaped.dirty, None);
+    assert!(escaped.watches.contains(&fixture.repo.path().join("index")));
+
+    fs::remove_file(&manifest).expect("remove redirected manifest");
+    fs::rename(&target, &manifest).expect("restore manifest");
+    fs::write(fixture.root().join(".cargo_vcs_info.json"), "{}").expect("mark archive");
+    let archive = capture();
+    assert_eq!(archive.watches, [manifest].into());
+    assert_eq!(archive.revision, None);
+    assert_eq!(archive.dirty, None);
 }

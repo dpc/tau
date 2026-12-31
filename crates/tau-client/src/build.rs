@@ -52,9 +52,9 @@ pub fn emit() -> io::Result<()> {
 /// can leave identity unknown until another watched Git/index/file change.
 ///
 /// Owned source-directory symlinks use recursive watches; changes beneath them
-/// can cause extra rebuilds. Targets outside the owned root, containing the
-/// current build output, or overlapping Git metadata are not watched. Unchanged
-/// builds do not rerun solely for metadata, including unknown states.
+/// can cause extra rebuilds. No tracked path is watched if it resolves outside
+/// the owned root or overlaps the current build output or Git metadata.
+/// Unchanged builds do not rerun solely for metadata, including unknown states.
 ///
 /// # Errors
 ///
@@ -64,37 +64,37 @@ pub fn emit_from_root(root: impl AsRef<Path>) -> io::Result<()> {
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("Cargo manifest directory is unavailable"))?;
     let root = manifest.join(root);
-    let metadata = RepositoryMetadata::capture(&manifest, &root);
-    println!(
-        "cargo:rerun-if-changed={}",
-        manifest.join("Cargo.toml").display()
-    );
-    if let Some(metadata) = metadata {
-        for path in metadata.watches {
-            println!("cargo:rerun-if-changed={}", path.display());
-        }
-        println!(
-            "cargo:rustc-env=TAU_PACKAGE_GIT_REVISION={}",
-            metadata.revision.as_deref().unwrap_or("")
-        );
-        println!(
-            "cargo:rustc-env=TAU_PACKAGE_GIT_DIRTY={}",
-            metadata
-                .dirty
-                .map(|dirty| dirty.to_string())
-                .unwrap_or_default()
-        );
-    } else {
-        println!("cargo:rustc-env=TAU_PACKAGE_GIT_REVISION=");
-        println!("cargo:rustc-env=TAU_PACKAGE_GIT_DIRTY=");
+    let out_dir = std::env::var_os("OUT_DIR").map(PathBuf::from);
+    let metadata = RepositoryMetadata::capture_for_cargo(&manifest, &root, out_dir.as_deref());
+    for path in metadata.watches {
+        println!("cargo:rerun-if-changed={}", path.display());
     }
+    println!(
+        "cargo:rustc-env=TAU_PACKAGE_GIT_REVISION={}",
+        metadata.revision.as_deref().unwrap_or("")
+    );
+    println!(
+        "cargo:rustc-env=TAU_PACKAGE_GIT_DIRTY={}",
+        metadata
+            .dirty
+            .map(|dirty| dirty.to_string())
+            .unwrap_or_default()
+    );
     Ok(())
 }
 
 impl RepositoryMetadata {
+    fn capture_for_cargo(manifest: &Path, root: &Path, out_dir: Option<&Path>) -> Self {
+        Self::capture(manifest, root, out_dir).unwrap_or_else(|| Self {
+            revision: None,
+            dirty: None,
+            watches: BTreeSet::from([manifest.join("Cargo.toml")]),
+        })
+    }
+
     /// Fail closed to unknown when source ownership or refresh tracking is
     /// unclear.
-    fn capture(manifest: &Path, root: &Path) -> Option<Self> {
+    fn capture(manifest: &Path, root: &Path, out_dir: Option<&Path>) -> Option<Self> {
         if manifest.join(".cargo_vcs_info.json").exists()
             || manifest.join(".cargo-checksum.json").exists()
         {
@@ -144,23 +144,32 @@ impl RepositoryMetadata {
             dirty: None,
             watches,
         };
+        let manifest_file = manifest.join("Cargo.toml");
         // An owned unborn repository still needs Git watches so its first
         // commit can make identity available without touching the
         // package's sources.
         let Ok(index) = repo.index() else {
+            metadata.watches.insert(manifest_file);
             return Some(metadata);
         };
         if index.get_path(&relative_manifest, 0).is_none() {
+            metadata.watches.insert(manifest_file);
             return Some(metadata);
         }
+        // Once the index owns the manifest, watch it only if it passes the
+        // same scope checks as the other tracked files.
+        let (Ok(git_dir), Ok(common_dir)) =
+            (repo.path().canonicalize(), repo.commondir().canonicalize())
+        else {
+            return Some(metadata);
+        };
         metadata.revision = repo
             .head()
             .and_then(|head| head.peel_to_commit())
             .ok()
             .map(|commit| commit.id().to_string());
-        let out_dir =
-            std::env::var_os("OUT_DIR").and_then(|path| PathBuf::from(path).canonicalize().ok());
-        let git_dirs = [repo.path(), repo.commondir()];
+        let out_dir = out_dir.and_then(|path| path.canonicalize().ok());
+        let git_dirs = [git_dir, common_dir];
         let mut complete = true;
         for entry in index.iter() {
             let Ok(relative) = std::str::from_utf8(&entry.path) else {
@@ -177,29 +186,30 @@ impl RepositoryMetadata {
                 complete = false;
                 continue;
             };
-            if info.is_symlink() {
-                let Ok(target) = path.canonicalize() else {
-                    complete = false;
-                    continue;
-                };
-                if !target.starts_with(&root)
-                    || out_dir.as_ref().is_some_and(|out| out.starts_with(&target))
-                    || git_dirs.iter().any(|directory| {
-                        directory.starts_with(&target) || target.starts_with(directory)
-                    })
-                {
-                    complete = false;
-                    continue;
-                }
-                if !target.is_dir() {
-                    // Cargo observes a file symlink's target mtime, not the
-                    // link mtime; retargeting it can
-                    // otherwise leave a false clean flag.
-                    complete = false;
-                }
-            } else if !info.is_file() {
+            if !info.is_file() && !info.is_symlink() {
                 complete = false;
                 continue;
+            }
+            // A regular leaf can still have a symlink in a parent component.
+            let Ok(target) = path.canonicalize() else {
+                complete = false;
+                continue;
+            };
+            if !target.starts_with(&root)
+                || out_dir
+                    .as_ref()
+                    .is_some_and(|out| target.starts_with(out) || out.starts_with(&target))
+                || git_dirs.iter().any(|directory| {
+                    target.starts_with(directory) || directory.starts_with(&target)
+                })
+            {
+                complete = false;
+                continue;
+            }
+            if info.is_symlink() && !target.is_dir() {
+                // Cargo observes a file symlink's target mtime, not the link
+                // mtime; retargeting it can otherwise leave a false clean flag.
+                complete = false;
             }
             metadata.watches.insert(path);
         }
