@@ -6,7 +6,7 @@ Call catalog functions as Python inside `exec`; tool syntax in a final answer is
 Fresh Python VMs already import `asyncio`, `json`, and `re`; use them directly.
 Start independent calls together. For dependent chains, put each item’s chain in `async def work(x)`, then `await asyncio.gather(*(work(x) for x in items))`. Results follow input order. To react to the first completion, create tasks and use `asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)`. Share a task when multiple coroutines await one call.{{#if capabilities.tools.exec_shell}} Use separate `{{capabilities.tools.exec_shell}}` calls, not `;` or `&&`.{{/if}}
 
-Keep parallel read results in named variables. Print required instructions (e.g. scoped `AGENTS.md` and applicable skills) in snippets separate from bulk references, paging as needed. Filter bulk output to relevant fields (16 KiB display including errors; 1 MiB per tool).
+Filter bulk output to relevant fields (16 KiB display including errors; 1 MiB per tool).
 If print truncates, inspect reported overflow in `_tau_last_print` on the same VM. It can be a prefix (up to 1 MiB); the next overflow save replaces it.
 `print_user(text)` sends intermediate Markdown without receipt or echo; `print` is for your own output.
 For a complete computed reply, verify nested results (including shell exit and truncation), then put `finish(text)` last in its own foreground round. It replies literally. Reply normally if status or attention is due.
