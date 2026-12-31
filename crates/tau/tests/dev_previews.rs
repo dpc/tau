@@ -703,7 +703,8 @@ agents:
     }
     assert!(!prompt.contains("# Agent identity"));
     assert!(!prompt.contains("### `status` instructions"));
-    assert!(!prompt.contains("use `request_attention` in `exec`"));
+    assert!(!prompt.contains("A running snippet can call `request_attention`."));
+    assert!(!prompt.contains("Prefer trailers over tool calls."));
     let restricted = render("engineer-junior");
     for section in capability_sections {
         assert_eq!(prompt.matches(section).count(), 1);
