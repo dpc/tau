@@ -38,8 +38,7 @@ const WATCH_PROMPT_NOTICE: &str = "The user is communicating directly with this 
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
 const STATUS_REMINDER: &str = "Reminder: if you’re doing sustained work, report `working` now.";
 const WORKING_FINAL_STATUS_REMINDER: &str = "Your status is still working. Report waiting, blocked, or done. Your previous reply was not accepted as final; include the full intended answer in your next final reply, not just the status.";
-const ATTENTION_GUIDANCE: &str = "### Requesting user attention\n\n\
-    When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.";
+const ATTENTION_TRAILER_SYNTAX: &str = "`tau-request-attention: ";
 const STATUS_GUIDANCE: &str = "### Reporting work status";
 const STATUS_TASK: &str = "Exercise current status policy";
 const INVALID_WORKING_TRAILER: &str = "tau-status: working - bad\u{7}label";
@@ -1207,7 +1206,10 @@ impl FakeState {
             return Err(self.mismatch(index, "status trailer guidance does not match role policy"));
         }
         if index == 0
-            && prompt.system_prompt.matches(ATTENTION_GUIDANCE).count()
+            && prompt
+                .system_prompt
+                .matches(ATTENTION_TRAILER_SYNTAX)
+                .count()
                 != usize::from(status_enabled)
         {
             return Err(self.mismatch(
