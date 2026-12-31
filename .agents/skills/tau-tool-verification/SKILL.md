@@ -418,9 +418,11 @@ a failed source removal leaves `A <dest>`.
 
 For complete terminal-frame budgeting, verify an oversized `view_image` result
 fails as typed content without base64/text fallback. For an oversized
-`edit`/`apply_patch` structured diff, verify only the optional UI diff becomes
-an explicit truncation marker while success or partial failure and changed-file
-evidence remain truthful. Verify `apply_patch` headers name the first changed
+`edit`/`apply_patch` structured diff, verify that success or partial failure,
+changed-file evidence, and the rest of the display state remain intact. The
+optional UI diff becomes a truncation marker if one fits, using the compact
+marker if needed. Omit only the diff payload if even the compact marker cannot
+fit. Verify `apply_patch` headers name the first changed
 path instead of repeating the tool name, append `,…` when other distinct paths
 changed, and show the `NF` file count before aggregate `+N/-M` diff totals.
 

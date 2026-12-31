@@ -133,9 +133,11 @@ mpsc-backed adapter for direct state-machine coverage.
 Before mandatory tool-terminal output, ext-shell measures the complete encoded
 report envelope. If optional structured UI diff data alone makes a successful
 or partially successful file-mutation report too large, ext-shell replaces only
-that diff with an explicit truncation marker. It preserves the model-visible
-success or error, changed-file summary/details, display status, and path/range
-arguments, so an already-applied effect remains truthfully reportable.
+that diff with an explicit truncation marker. If necessary, it uses a shorter
+marker, then omits the diff payload entirely. The model-visible success or
+error, changed-file summary/details, display status, and path/range arguments
+take precedence over the optional diff. If the report still exceeds the cap
+without the diff, mandatory output fails.
 
 ## User-shell execution and completion
 

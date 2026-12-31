@@ -13,7 +13,7 @@ const IMAGE_TOO_LARGE_MESSAGE: &str =
 /// Typed provider images have no alternate representation and become a clean
 /// tool error when their complete envelope is too large. Successful filesystem
 /// effects retain their result and display metadata; only a structured UI diff
-/// is replaced with an explicit truncation marker.
+/// can shrink to a truncation marker or be omitted.
 pub(crate) fn budget_terminal_report(
     event: Event,
 ) -> tau_client::ClientResult<HarnessInputMessage> {
@@ -30,18 +30,18 @@ pub(crate) fn budget_terminal_report(
         }
     };
 
-    let (event, path_labelled_diff) = match event {
+    let (event, truncated_diff) = match event {
         Event::ToolResultReported(result) if !result.provider_content.is_empty() => (
             Event::ToolErrorReported(image_too_large_error(result)),
             false,
         ),
         Event::ToolResultReported(mut result) => {
-            let path_labelled = truncate_diff(&mut result.display);
-            (Event::ToolResultReported(result), path_labelled)
+            let truncated = truncate_diff(&mut result.display);
+            (Event::ToolResultReported(result), truncated)
         }
         Event::ToolErrorReported(mut error) => {
-            let path_labelled = truncate_diff(&mut error.display);
-            (Event::ToolErrorReported(error), path_labelled)
+            let truncated = truncate_diff(&mut error.display);
+            (Event::ToolErrorReported(error), truncated)
         }
         event => (event, false),
     };
@@ -49,10 +49,18 @@ pub(crate) fn budget_terminal_report(
     if message_fits(&message)? {
         return Ok(message);
     }
-    if path_labelled_diff {
-        compact_diff_marker(&mut message);
-        if message_fits(&message)? {
-            return Ok(message);
+    if truncated_diff {
+        // Try to keep a marker, but it must not displace the report itself.
+        for payload in [
+            Some(ToolUsePayload::Text {
+                text: "[diff truncated]".to_owned(),
+            }),
+            None,
+        ] {
+            replace_truncated_diff(&mut message, payload);
+            if message_fits(&message)? {
+                return Ok(message);
+            }
         }
     }
     Err(tau_client::ClientError::Overloaded)
@@ -119,7 +127,6 @@ fn truncate_diff(display: &mut Option<tau_proto::ToolUseState>) -> bool {
         "[diff truncated: complete terminal frame would exceed {} bytes]",
         tau_client::MAX_OUTBOUND_FRAME_BYTES
     );
-    let path_labelled = matches!(payload, ToolUsePayload::Diffs { .. });
     let text = match payload {
         ToolUsePayload::Diff(_) => marker,
         ToolUsePayload::Diffs { files } => format!(
@@ -133,12 +140,11 @@ fn truncate_diff(display: &mut Option<tau_proto::ToolUseState>) -> bool {
         ToolUsePayload::Text { .. } => return false,
     };
     *payload = ToolUsePayload::Text { text };
-    path_labelled
+    true
 }
 
-/// Drop duplicated optional path labels when the truthful result/details
-/// already carry them and the expanded marker still cannot fit.
-fn compact_diff_marker(message: &mut HarnessInputMessage) {
+/// Replace the expanded diff marker with a smaller marker or no payload.
+fn replace_truncated_diff(message: &mut HarnessInputMessage, payload: Option<ToolUsePayload>) {
     let HarnessInputMessage::Emit(emit) = message else {
         return;
     };
@@ -147,11 +153,7 @@ fn compact_diff_marker(message: &mut HarnessInputMessage) {
         Event::ToolErrorReported(error) => &mut error.display,
         _ => return,
     };
-    let Some(ToolUsePayload::Text { text }) = display
-        .as_mut()
-        .and_then(|display| display.payload.as_mut())
-    else {
-        return;
-    };
-    *text = "[diff truncated]".to_owned();
+    if let Some(display) = display {
+        display.payload = payload;
+    }
 }

@@ -108,9 +108,10 @@ path header per changed file before its hunks.
 Complete-terminal frame tests measure the exact transient emit envelope at the
 shared 8 MiB boundary, including producer output after local-to-wire tool-name
 scoping. They require singular edit/replace and path-labelled apply-patch UI
-diffs to become explicit truncation markers while success, partial-failure
-details, display facts, and changed paths remain intact. A focused
-duplicated-path-label case requires the rewritten final frame itself to fit.
+diffs to become explicit truncation markers when space allows, while success,
+partial-failure details, display facts, and changed paths remain intact.
+Exact-cap cases cover compact markers and omission of the diff payload when
+even a compact marker cannot fit.
 
 Workdir coverage includes initialization, replay precedence, malformed state,
 setter admission/commit/cancellation, concurrent rejection, and call-local

@@ -107,7 +107,8 @@ fn output_adapter_budgets_exact_frame_after_wire_name_scope() {
         .report_tool_terminal(Event::ToolResult(result))
         .expect("report exact-limit terminal");
 
-    let tau_proto::HarnessInputMessage::Emit(emit) = rx.recv().expect("terminal message") else {
+    let tau_proto::HarnessInputMessage::Emit(emit) = rx.try_recv().expect("terminal message")
+    else {
         panic!("expected terminal emit");
     };
     let Event::ToolResultReported(result) = *emit.event else {
@@ -379,4 +380,85 @@ fn oversized_path_label_marker_compacts_and_final_frame_fits() {
         })
     );
     assert!(frame_fits(&event).expect("measure compacted path marker"));
+}
+
+/// Checks the last two fallbacks at the exact cap for edit success and a
+/// partially applied patch failure, without sacrificing any report facts.
+#[test]
+fn diff_fallback_preserves_exact_cap_report() {
+    use tau_proto::HarnessInputMessage;
+
+    let cap = tau_client::MAX_OUTBOUND_FRAME_BYTES;
+    for partial_patch in [false, true] {
+        let report = |padding: usize, payload| {
+            let details = CborValue::Map(vec![(
+                CborValue::Text("output".to_owned()),
+                CborValue::Text(format!("M src/applied.rs\n{}", "x".repeat(padding))),
+            )]);
+            let display = ToolUseState {
+                args: "src/applied.rs".to_owned(),
+                info_chips: vec!["1F".to_owned()],
+                status: if partial_patch {
+                    ToolUseStatus::Error
+                } else {
+                    ToolUseStatus::Success
+                },
+                status_text: if partial_patch {
+                    "later hunk failed"
+                } else {
+                    "ok"
+                }
+                .to_owned(),
+                payload,
+                ..Default::default()
+            };
+            if partial_patch {
+                Event::ToolErrorReported(ToolError {
+                    captured_output: None,
+                    presentation: Default::default(),
+                    call_id: ToolCallId::new("call"),
+                    tool_name: ToolName::new("apply_patch"),
+                    tool_type: ToolType::Function,
+                    message: "later hunk failed".to_owned(),
+                    details: Some(details),
+                    display: Some(display),
+                    originator: Default::default(),
+                })
+            } else {
+                result_event(details, Vec::new(), display)
+            }
+        };
+        let diff = || {
+            Some(if partial_patch {
+                oversized_diff_payload("src/applied.rs")
+            } else {
+                ToolUsePayload::Diff(oversized_diff_summary())
+            })
+        };
+        let compact = || {
+            Some(ToolUsePayload::Text {
+                text: "[diff truncated]".to_owned(),
+            })
+        };
+        let measure = |event| {
+            let message = HarnessInputMessage::emit_with_persist(event, false);
+            tau_client::encoded_outbound_frame_bytes(&message).expect("measure terminal frame")
+        };
+        // Use a starting size on the same side of the CBOR text header
+        // threshold as the final size, so each additional byte counts once.
+        let probe = usize::try_from(cap).expect("frame limit fits usize");
+        for marker in [compact(), None] {
+            let excess = measure(report(probe, marker.clone())) - cap;
+            let padding = probe - usize::try_from(excess).expect("frame overhead fits usize");
+            let expected = report(padding, marker.clone());
+            assert_eq!(measure(expected.clone()), cap);
+            assert_eq!(budgeted_event(report(padding, diff())), expected);
+            if partial_patch && marker.is_none() {
+                assert!(matches!(
+                    budget_terminal_report(report(padding + 1, diff())),
+                    Err(tau_client::ClientError::Overloaded)
+                ));
+            }
+        }
+    }
 }
