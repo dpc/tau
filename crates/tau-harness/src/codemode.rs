@@ -1,4 +1,4 @@
-//! Agent-owned, live-only named REPLs. One FIFO per VM, one active feed per
+//! Agent-owned, live-only named VMs. One FIFO per VM, one active feed per
 //! FIFO.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -1083,6 +1083,9 @@ impl crate::Harness {
         let with_log = |mut text: String| {
             if !footer.is_empty() {
                 if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                if !text.is_empty() && !text.ends_with("\n\n") {
                     text.push('\n');
                 }
                 text.push_str(&footer);

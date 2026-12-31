@@ -1,7 +1,7 @@
 [package]
 name = "dpc-tau-codemode-worker"
 version.workspace = true
-description = "Process-isolated REPL workers for Tau."
+description = "Process-isolated VM workers for Tau."
 edition.workspace = true
 license.workspace = true
 rust-version = "1.98"
@@ -18,11 +18,12 @@ workspace = true
 ciborium.workspace = true
 ciborium-ll.workspace = true
 # Keep allocator, interruption and persistent futures on the same fork revision.
-monty = { package = "dpc-monty", version = "=1.8.0-beta.2" }
-monty-alloc = { package = "dpc-monty-alloc", version = "=1.8.0-beta.2", features = [
+monty = { package = "dpc-monty", version = "=1.8.0-beta.3" }
+monty-alloc = { package = "dpc-monty-alloc", version = "=1.8.0-beta.3", features = [
   "exit-code",
 ] }
-monty-types = { package = "dpc-monty-types", version = "=1.8.0-beta.2" }
+monty-types = { package = "dpc-monty-types", version = "=1.8.0-beta.3" }
 serde.workspace = true
 serde_json.workspace = true
+tau-proto.workspace = true
 tau-scheme.workspace = true

@@ -57,7 +57,8 @@ explicit image input and image tool-result modalities, the tool should be
 absent.
 
 The output of `read` and `shell` is intentionally similar, and should support
-the same semantics. The meaning of the line prefix is different: line number vs stdout/stderr information
+the same line-ending markers. Only `read` adds line numbers. Shell output has
+no stream labels.
 
 `read` supports either one top-level inclusive `start_line`/`end_line` range or a `ranges` array of up to 100 inclusive `{ start_line, end_line }` objects. Multi-range output uses the same line-number prefixes as normal read output, with exactly one empty line between requested chunks; overlapping ranges are allowed and return redundant chunks. Verify that mixed `ranges` plus top-level range arguments are rejected. `read` renders only actual file lines: `start_line` past the last actual line is an error, except `start_line: 1` is allowed for an empty file and returns empty content with zero totals. An `end_line` past EOF returns the available suffix rather than an error.
 `shell` tool will add `duration_seconds: {number}` header for commands that took longer
@@ -138,9 +139,9 @@ With an agent selected, compare `!instance command` with `!!instance command`.
 Both show the invocation above plain output in observed read order, with status
 on its own line below the output. Check that `!` leaves the agent idle and that
 `!!` shows `[agent_visible]` and wakes the selected agent with one attributed
-result containing process headers and `out`/`err` source labels. Verify the
+result containing process headers but no stream labels. Verify the
 15 KiB native body limit and the 8 KiB limit on the final attributed frame.
-Read the full source-labeled spill through the same shell instance.
+Read the full formatted spill through the same shell instance.
 
 With idle shutdown enabled, a quiet accepted user command must keep the session
 alive after the UI detaches. Acquisition acknowledgement must precede effects;
@@ -225,11 +226,13 @@ diagnostics. Oversized completed output must still expose its saved file.
 Reject malformed values before command execution.
 UI lifecycle progress remains enabled.
 
-Source records use `out`/`err` and `(no_nl)` for segments. Saved captures and delivered tails retain the same observed pipe-segment order; cross-pipe observation does not establish process write chronology.
+Check for unlabeled output and trailing `[no_nl]` on fragments. Saved captures and
+delivered tails preserve the same observed order. That order does not establish
+when the process wrote to each pipe.
 
 Probe a command that writes partial stdout and stderr, pauses across an update,
 then completes both lines and exits with new no-newline tails. Incremental
-`out` / `err` segments use the ordinary LF, `crlf`, `cr`, and `no_nl`
+segments use the ordinary LF, `crlf`, `cr`, and `no_nl`
 conventions. `no_nl` marks a segment without a source newline at its boundary; later output
 from the same pipe can continue it across updates or an intervening pipe switch.
 Check multiline and newline-terminated batches, CRLF split across updates,
@@ -248,7 +251,7 @@ characters, not the line renderer's `invalid-utf8` flags.
 Use a burst larger than the incremental allowance followed by a recent
 diagnostic and a nonzero exit. Each update retains a bounded recent tail
 (currently at most 8 KiB); `omitted_bytes` counts discarded normalized rendered
-bytes, including segment labels, not raw process bytes or missing lines.
+bytes, including line boundaries and flags, not raw process bytes or missing lines.
 Lifetime update limits can stop publication without stopping pipe draining or
 retention of a final diagnostic tail. Omission in this view is distinct from
 native line/byte truncation and the saved-output cap.
@@ -263,7 +266,7 @@ unavailable-file rules rather than assuming every saved file is complete.
 
 For shell truncation, independently construct the expected rendered records.
 `total_bytes` and saved artifacts count the complete UTF-8 rendering, including
-`out` / `err` prefixes, flags such as `crlf`, `no_nl`, and `invalid-utf8`, plus
+flags such as `crlf`, `no_nl`, and `invalid-utf8`, plus
 inserted separators. They deliberately do not report raw process payload bytes.
 
 Other commands should adhere to pre-existing conventions and naming used in

@@ -100,7 +100,7 @@ fn shell_root(reader: &mut TestExtensionReader, writer: &mut TestExtensionWriter
         if let Event::ToolResult(result) = reader.read_event().expect("read").expect("result") {
             return cbor_map_text(&result.result, "output")
                 .expect("output")
-                .strip_prefix("out(no_nl) ")
+                .strip_suffix(" [no_nl]")
                 .expect("stdout")
                 .into();
         }

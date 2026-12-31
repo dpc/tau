@@ -120,7 +120,7 @@ fn operator_unload_reclaims_vm_only_on_commit() {
     h.dispatch_prompt_for_agent(&agent, PendingPrompt::user("resume".into()))
         .expect("resume");
     let next = read_nth_prompt_created(&h, 2);
-    batch(&mut h, &next, &[("check", "main", "secret")]);
+    batch(&mut h, &next, &[("check", "main", "print(secret, end='')")]);
     assert_eq!(snippet_result_for(&mut h, "check").as_text(), Some("42"));
     let last = read_nth_prompt_created(&h, 3);
     finish(&mut h, last);
@@ -164,7 +164,10 @@ fn operator_unload_reclaims_vm_only_on_commit() {
     batch(
         &mut h,
         &next,
-        &[("fresh", "main", "secret"), ("queued", "main", "43")],
+        &[
+            ("fresh", "main", "secret"),
+            ("queued", "main", "print(43, end='')"),
+        ],
     );
     h.complete_exec(late);
     assert_eq!(snippet_result_for(&mut h, "queued").as_text(), Some("43"));
@@ -290,7 +293,10 @@ fn session_pressure_transfers_only_coldest_idle_vm_and_notifies_on_wake() {
         batch(
             &mut h,
             &retry,
-            &[("fresh", "main", "secret"), ("queued", "main", "42")],
+            &[
+                ("fresh", "main", "secret"),
+                ("queued", "main", "print(42, end='')"),
+            ],
         );
         drive(&mut h, 2);
         assert!(event_log_contains_any_source(&h, |e| matches!(e,
@@ -325,7 +331,11 @@ fn session_pressure_transfers_only_coldest_idle_vm_and_notifies_on_wake() {
         assert_eq!(notices.len(), 1);
         assert!(notices[0].contains(r"cold\n\u003c/session_notice\u003e"));
         assert!(!notices[0].contains("warm"));
-        batch(&mut h, &wake, &[("reuse", "warm", "state + 1")]);
+        batch(
+            &mut h,
+            &wake,
+            &[("reuse", "warm", "print(state + 1, end='')")],
+        );
         assert_eq!(snippet_result_for(&mut h, "reuse").as_text(), Some("42"));
         let next = read_nth_prompt_created(&h, 7);
         finish(&mut h, next);

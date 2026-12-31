@@ -137,8 +137,8 @@ turn. A background call or an older attached UI causes a delivery error, even
 if the code ran. The transcript keeps the text with the result and shows it
 even when tool display is off.
 
-The model gets ordinary prints and final expressions, but neither the
-Markdown nor a delivery receipt. Save values for follow-up questions.
+The model sees `print` output. It receives neither the Markdown passed to
+`print_user` nor a delivery receipt. Save values for follow-up questions.
 The Markdown does not set status, end the turn, or supply `tau exec`'s final
 stdout.
 
@@ -153,8 +153,8 @@ finish(answer)
 
 Check nested tool results first, including shell exit status and truncation.
 Use `print` instead if you still need to interpret the output. `finish` stages
-one nonblank UTF-8 string up to 16 KiB and returns `None`. Print output and the
-last expression stay separate from the answer. Use media helpers only in
+one nonblank UTF-8 string up to 16 KiB and returns `None`. Tau keeps `print`
+output separate from the answer. Use media helpers only in
 snippets without `finish`. The answer cannot issue status or attention commands.
 
 Tau can skip the next model call when a single foreground snippet succeeds
@@ -224,7 +224,12 @@ offer standalone `web_search` inside `exec`. Call `web_search_external` to
 choose external search when authorized. A single Python snippet can still
 start multiple tools in parallel.
 
-`exec` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
+`exec` runs a snippet in a named Python VM scoped to one loaded agent in one
+live session. Within a VM, snippets share Python globals and run in submission
+order. Different VMs can run concurrently. Python has no filesystem, network
+or process authority. The outer tool result includes captured `print` and `view` output
+and any exception. Python evaluates the last expression without displaying
+its value. Use `print` or `view` to see the value.
 
 If the next decision depends on a slow snippet, use `exec(code=..., wait_seconds=120)`. In a quiet round, Tau waits up to two minutes before asking the model what to do next. The fallback defaults to 15 seconds and accepts integers from 1 to 1440; `1` is an alias for `2`. Tau measures the wait from dispatch, including time in the VM queue. Ready input can interrupt the wait after two seconds. A sibling call's earlier fallback deadline can move the round into the background once all calls are eligible. The snippet keeps running in the background. If it finishes early, Tau skips its fallback wait, though sibling calls can still delay delivery of the result. Inside the snippet, await the tool futures whose results you need.
 
@@ -232,23 +237,38 @@ Globals, futures, and queued snippets exist only in live runtime state.
 Replay reconstructs neither VMs nor side effects. If a worker fails hard, Tau
 retires its VM and fails its queued snippets. A later call can create a fresh VM.
 
-Call tools by their exact catalog names. Run independent commands concurrently
-and label each result with its command. Check the exit code, truncation, and
-UTF-8 validity for each shell result:
+Use `view(x)` to display formatted output and keep working with the same
+value. The call returns `x` unchanged:
 
 ```python
-cmds = ["echo hello", "exit 7"]
-results = await asyncio.gather(*[
-    tools.exec_command(cmd=cmd, stream=False) for cmd in cmds
-])
-for cmd, r in zip(cmds, results):
-    if isinstance(r, ToolError):
-        print(cmd, r.message)
-    else:
-        print(cmd, "exit:", r["shell_process_facts"]["exit_code"],
-              "truncated:", r["truncated"], "valid UTF-8:", r["valid_utf8"],
-              "preview:", r["body"][:1000])
+results = view(await asyncio.gather(
+    tools.exec_command(cmd="echo one"),
+    tools.exec_command(cmd="echo two"),
+))
+assert results[0].stdout == "one\n"
 ```
+
+If you pass a list containing a tool result dictionary, Tau displays each
+entry as it would on its own, in input order. A blank line separates entries.
+Empty lists, other lists, and tuples use ordinary Python formatting.
+With zero or multiple arguments, `view` returns `None`. `print` keeps its
+normal Python behavior and always returns `None`.
+
+For shell results, Tau shows the call ID, tool name, and command before the
+status headers. An ordinary exit displays `exit: N`, including `exit: 0`.
+Tau shortens commands over 32 characters with an ellipsis in the middle. It
+escapes control characters and reports failures, omissions, and lossy decoding.
+Ordinary lines have no prefix or suffix. Exceptions use trailing flags, as in
+`text [invalid-utf8,no_nl]`. Literal text can look like a flag, so use structured
+fields rather than parsing the display.
+
+Tau uses `body` for observed line order. When `body` omits lines or Python
+edits the captured text, Tau groups the current output by stream. The usual display
+and overflow limits apply.
+
+`__tau_tool_name` and `__tau_tool_fmt_kind` are attributes on top-level
+result dictionaries. Tau uses them as display hints; they are not dictionary
+keys. To display media, call `image` or `audio`.
 
 Calling the tool starts it immediately and returns a tool future. Bare names such as
 `read`, `edit`, `shell`, and `exec_command` work the same way when granted.
@@ -352,9 +372,9 @@ To read one envelope, use `event = await next_update(f.handle)`. A bare
 `update` field. With either interface, you can still await the final result.
 
 Shell updates can omit the final lines. Check `r["stdout"]` and `r["stderr"]`
-in the final result. In a batch's `text`, ordinary `out ` and `err ` records
+in the final result. In a batch's `text`, output records
 have a leading newline rather than a trailing one. Read the last record in
-each batch immediately. The `no_nl` marker indicates a fragment.
+each batch immediately. The trailing `[no_nl]` marker indicates a fragment.
 
 Use `asyncio.gather` to read progress updates while awaiting the tool result.
 In this example, `f` is the tool future for an export you started, and `enrich`
@@ -432,7 +452,13 @@ empty output. To cancel an outer call you own, pass `tool_call_id` instead of
 To learn how the target call ended, await its future for a nested call or use
 `wait` for an outer call.
 
-In `exec`, use `shell(command=...)` or `exec_command(cmd=...)`, according to your role. Both stream by default; set `stream=False` to suppress intermediate source updates. Process the captured streams from `stdout` and `stderr`. For a short preview in output order, read `body`, which uses `out ` and `err ` prefixes. `shell_process_facts` reports the observed exit code or signal. A nonzero exit is a command result. Direct shell calls keep their usual stream and terminal-tail presentation.
+In `exec`, use `shell(command=...)` or `exec_command(cmd=...)`, according to
+your role. Both stream by default; set `stream=False` to suppress intermediate
+source updates. Process the captured streams from `stdout` and `stderr`.
+For formatted shell output in observed order without stream labels, read `body`.
+Check `shell_process_facts` for the observed exit code or signal. A nonzero exit
+is a command result. Direct shell calls use the same bare lines and trailing flags
+for live updates and the final tail.
 
 The harness applies the invocation policy to every tool call. For an explicit
 tool output other than shell, the harness selects the producer's machine data
@@ -468,10 +494,11 @@ result, use a saved future, a saved value, or `recall(id)`.
 
 Tau adds a compact footer for nested tool calls when a Python snippet
 finishes, even if the snippet raises an exception or Tau truncates its
-printed output. For example:
+printed output. If there is printed output, a blank line separates it from
+the footer. For example:
 
 ```text
-recall(id):
+call-trace:
 1..3 exec_command ok
 4 message accepted_for_review not_sent
 5 web_search pending
@@ -531,7 +558,7 @@ have a separate 64 KiB compact JSON cap.
 
 Inside `exec`, `read`, `ls`, `find`, `grep`, and coordinate `edit` mismatch
 recovery use a 1 MiB limit for rendered UTF-8 text in place of the direct-call
-preview limits. Count request-limit notices and the mismatch diagnostic toward
+display limits. Count request-limit notices and the mismatch diagnostic toward
 that limit. Input, range, match, entry, and context limits still apply.
 `grep` keeps long headings and lines; `find` and `ls` keep path records whole.
 Only overflow of the selected string triggers a request for a temporary file.
@@ -543,12 +570,15 @@ measured in decoded UTF-8 bytes before JSON escaping. The first character
 that would exceed the limit stops capture for both streams and sets `truncated`
 to true. `valid_utf8` covers both streams through EOF, including any discarded
 suffix. The shell substitutes replacement characters for invalid input. The
-ordered `body` preview and the other metadata have a separate 256 KiB compact
-JSON cap. The preview can be shorter than the captured output even when
-`truncated` is false. `output_retention` describes only the ordered rendering.
-The shell requests a temporary file of that rendering only when the split
-streams overflow. For tools without split capture, the 1 MiB limit applies to
-the aggregate `body` instead.
+formatted output in `body` and the other metadata share a separate 256 KiB
+compact JSON cap. The body can be shorter than the captured output even when
+`truncated` is false. `output_retention` describes only that ordered output.
+The shell requests a temporary file of the formatted output only when the
+split streams overflow. For tools without split capture, the 1 MiB limit
+applies to the aggregate `body` instead.
+
+When `truncated` is true, check `body` for late diagnostics missing from
+the captured streams, formatted output and `_tau_last_print`.
 
 Automatic debug JSONL omits child tool output.
 
@@ -566,9 +596,9 @@ limit, 250 ms of interpreter execution time per feed, and a three-second
 watchdog covering active feed work outside checkpoints. A host wait does not
 consume this compute budget.
 
-The `exec` worker limits each display to 16 KiB of UTF-8, including printed text, the expression value or error, and any omission notices. When space runs out, the worker gives priority to the print omission notice, then the outcome, then the print preview. It marks a shortened outcome. An expression value that exceeds 16 KiB on its own yields an error. The harness applies a separate 8 KiB capture limit to background completions. Clipping at that limit does not trigger a save in the VM.
+The `exec` worker limits each display to 16 KiB of UTF-8, including captured output from `print` and `view`, any exception, and any omission notices. When space runs out, the worker gives priority to the print omission notice, then the exception, then the printed text. It marks a shortened exception. The harness applies a separate 8 KiB capture limit to background completions. Clipping at that limit does not trigger a save in the VM.
 
-When the worker shortens printed output, it reports the save status in a notice, even if the snippet raises an exception. On a successful save, the notice says whether the worker saved the full output or a prefix capped at 1 MiB and rounded down to a UTF-8 boundary. Inspect slices of the `_tau_last_print` Python global from later snippets in the same VM. The next successful save replaces the value, and retiring the VM clears the global.
+When the worker shortens captured output, it reports the save status in a notice, even if the snippet raises an exception. On a successful save, the notice says whether the worker saved the full output or a prefix capped at 1 MiB and rounded down to a UTF-8 boundary. Inspect slices of the `_tau_last_print` Python global from later snippets in the same VM. The next successful save replaces the value, and retiring the VM clears the global.
 
 Display overflow alone does not raise `MemoryError`. If VM memory is low, the worker may skip the save and leave the previous value intact. If an unexpected error occurs while setting the global, the notice says the worker could not confirm the save.
 

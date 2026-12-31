@@ -1,9 +1,9 @@
-//! One ephemeral Monty REPL per process. Only the parent speaks on stdio;
+//! One ephemeral Monty VM per process. Only the parent speaks on stdio;
 //! Python output goes into the response, never into the framing stream.
 //! Each feed is UTF-8 source prefixed by a big-endian u32 byte count. Its
 //! outcome is length-prefixed CBOR, as are any host exchanges while it runs.
 //! An ordinary exception retains the mutated
-//! REPL. Child exit retires it; a supervisor must reap the child, discard any
+//! VM. Child exit retires it; a supervisor must reap the child, discard any
 //! incomplete frame, and never replay a snippet to reconstruct its globals.
 //! The allocator bounds live allocations, not RSS. The feed watchdog covers
 //! execution and serialization; end-to-end I/O deadlines belong to the parent.
@@ -42,14 +42,18 @@ pub(super) fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
         sleep: SleepMode::CallHost,
         ..Default::default()
     };
-    let mut repl =
-        MontyRepl::new("exec.py", tracker, CompileOptions::default()).with_os_policy(policy);
+    let mut repl = MontyRepl::new(
+        "exec.py",
+        tracker,
+        CompileOptions::default().without_final_expression(),
+    )
+    .with_os_policy(policy);
     repl.feed_run(include_str!("prelude.py"), vec![], PrintWriter::Disabled)
         .map_err(|error| io::Error::other(format!("initialize exec prelude: {error}")))?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     // Compilation and final-value conversion run outside interpreter
-    // checkpoints. A hard expiry retires this worker and its REPL instead of
+    // checkpoints. A hard expiry retires this worker and its VM instead of
     // hanging the host.
     let watchdog = Watchdog::new(timeout);
     while let Some(code) = read_frame(&mut input, MAX_CODE, "exec code exceeds 32 KiB")? {
@@ -62,16 +66,10 @@ pub(super) fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
         let mut result = loop {
             progress = match progress {
                 Ok(ReplProgress::Complete {
-                    repl: next_repl,
-                    value,
+                    repl: next_repl, ..
                 }) => {
                     repl = next_repl;
-                    if matches!(delivery, host_bridge::Delivery::Conversation(_))
-                        && value == monty_types::MontyObject::none()
-                    {
-                        break Ok(String::new());
-                    }
-                    break render(&value);
+                    break Ok(String::new());
                 }
                 Err(error) => {
                     repl = error.repl;
@@ -191,6 +189,23 @@ fn render(value: &dyn fmt::Display) -> Result<String, String> {
 }
 
 impl PrintWriterCallback for print_capture::PrintCapture {
+    fn use_view(&self) -> bool {
+        true
+    }
+
+    fn format_dict(
+        &mut self,
+        name: &str,
+        kind: &str,
+        heading: &str,
+        value: &dyn monty_types::DisplayDict,
+    ) -> Option<String> {
+        match kind {
+            "shell" => crate::shell_output::format(name, heading, value),
+            _ => None,
+        }
+    }
+
     fn stdout_write(&mut self, output: Cow<'_, str>) -> Result<(), MontyException> {
         self.append(&output);
         Ok(())

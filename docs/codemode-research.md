@@ -17,7 +17,7 @@ An idle VM keeps Python state, not a backlog.
 
 - `exec(code, vm_id="main")` creates a named VM on first use. Names are scoped
   to the agent session. Separate VMs can run concurrently; within one VM,
-  snippets run in submission order and share REPL state.
+  snippets run in submission order and share VM state.
 - Submitting `exec` queues work; it does not interrupt the active snippet.
   Cancel targets the individual `exec` call. Canceling a queued snippet skips
   it. To replace a running snippet without an idle gap, queue the successor

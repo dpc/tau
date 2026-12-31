@@ -26,7 +26,7 @@ let result = ToolOutput::new()
     .duration(Duration::from_millis(12))
     .custom_header("matches", "7")
     .shell_process_facts(ShellProcessFacts::exited(2))
-    .body("out command diagnostics")
+    .body("command diagnostics")
     .data(CborValue::Text("independent machine data".into()))
     .into_cbor()
     .expect("valid output");

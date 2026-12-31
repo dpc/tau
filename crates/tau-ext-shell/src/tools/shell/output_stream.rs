@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use tau_proto::{Event, HarnessInputMessage, ToolOutputReport};
 
-use super::{LineEndingKind, OutputStream, format_output_line, line_ending_marker};
+use super::{LineEndingKind, OutputStream, line_ending_marker, line_suffix};
 use crate::Output;
 
 /// Decode one observation without splitting UTF-8 characters across pipe reads.
@@ -90,7 +90,7 @@ impl Wake for CapacityPipe {
     }
 }
 
-/// One bounded source-line segment. Labels survive rolling-tail truncation.
+/// One bounded source-line segment. Flags survive rolling-tail truncation.
 struct Fragment {
     /// Whether these bytes originated on stderr rather than stdout.
     stderr: bool,
@@ -101,16 +101,9 @@ struct Fragment {
 }
 
 impl Fragment {
-    fn label(&self) -> String {
-        let prefix = if self.stderr { "err" } else { "out" };
-        format!(
-            "\n{}",
-            format_output_line(prefix, line_ending_marker(self.ending), "")
-        )
-    }
-
     fn rendered_bytes(&self) -> usize {
-        self.label().len() + self.text.len()
+        let flags = line_suffix(line_ending_marker(self.ending), self.text.len());
+        1 + self.text.len() + flags.iter().map(|s| s.len()).sum::<usize>()
     }
 }
 
@@ -120,7 +113,7 @@ impl Fragment {
 pub(super) struct PendingOutput {
     /// Recent fragments in pipe-observation order.
     fragments: VecDeque<Fragment>,
-    /// Rendered bytes including stream labels.
+    /// Rendered bytes including line boundaries and flags.
     bytes: usize,
     /// Rendered bytes discarded to preserve the bounded recent tail.
     omitted: u64,
@@ -161,7 +154,7 @@ impl PendingOutput {
         self.push_segment(stderr, text, None);
     }
 
-    /// Append only bounded segments, reusing ordinary shell line-ending labels.
+    /// Append only bounded segments, reusing ordinary shell line-ending flags.
     fn push_segment(&mut self, stderr: bool, text: &str, ending: Option<LineEndingKind>) {
         if text.is_empty() && ending.is_none() {
             return;
@@ -204,26 +197,17 @@ impl PendingOutput {
                 .front_mut()
                 .expect("nonempty bounded fragments");
             let excess = self.bytes - limit;
-            if excess >= first.text.len() {
+            let end = first.text.ceil_char_boundary(excess);
+            let removed = if end >= first.text.len() {
                 let removed = first.rendered_bytes();
                 self.fragments.pop_front();
-                self.bytes -= removed;
-                self.omitted = self.omitted.saturating_add(removed as u64);
+                removed
             } else {
-                let mut end = excess;
-                while !first.text.is_char_boundary(end) {
-                    end += 1;
-                }
                 first.text.drain(..end);
-                self.bytes -= end;
-                self.omitted = self.omitted.saturating_add(end as u64);
-                if first.text.is_empty() {
-                    let label_bytes = first.label().len();
-                    self.fragments.pop_front();
-                    self.bytes -= label_bytes;
-                    self.omitted = self.omitted.saturating_add(label_bytes as u64);
-                }
-            }
+                end
+            };
+            self.bytes -= removed;
+            self.omitted = self.omitted.saturating_add(removed as u64);
         }
     }
 
@@ -231,8 +215,12 @@ impl PendingOutput {
         self.trim(limit);
         let mut text = String::with_capacity(self.bytes);
         for fragment in self.fragments.drain(..) {
-            text.push_str(&fragment.label());
+            text.push('\n');
             text.push_str(&fragment.text);
+            text.extend(line_suffix(
+                line_ending_marker(fragment.ending),
+                fragment.text.len(),
+            ));
         }
         self.bytes = 0;
         (text, std::mem::take(&mut self.omitted))
@@ -477,9 +465,9 @@ impl OutputStreamCapture {
         }
         self.pending.finish_lines();
         let (mut text, omitted) = self.pending.take(tau_proto::MAX_TOOL_OUTPUT_CHUNK_BYTES);
-        // Fragment labels own this LF; the terminal map renderer supplies the
-        // header/body separator. Live batches keep their existing framing.
-        if text.starts_with('\n') {
+        // Fragment boundaries own this LF; the terminal map renderer supplies
+        // the header/body separator. Live batches keep their existing framing.
+        if text.len() > 1 && text.starts_with('\n') {
             text.remove(0);
         }
         if omitted != 0 {

@@ -49,7 +49,11 @@ fn language_switch_preserves_both_main_vms_and_routes_pending_children() {
         batch(
             &mut h,
             &python,
-            &[("py", "main", "pending = tools.structured()\n'launched'")],
+            &[(
+                "py",
+                "main",
+                "pending = tools.structured()\nprint('launched', end='')",
+            )],
         );
         assert_eq!(snippet_result_for(&mut h, "py").as_text(), Some("launched"));
         let next = read_nth_prompt_created(&h, 1);
@@ -127,7 +131,7 @@ fn language_switch_preserves_both_main_vms_and_routes_pending_children() {
                 format!("; tau: {{\"vm_id\":\"main\"}}\n{launch}")
             );
         }
-        assert_snippet(&mut h, &next, "await pending", "python");
+        assert_snippet(&mut h, &next, "print(await pending, end='')", "python");
         h.shutdown().expect("shutdown");
     }
 }
@@ -166,7 +170,7 @@ fn pressure_reselects_the_worker_for_each_successor() {
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("back".into()))
         .expect("dispatch");
     let next = read_nth_prompt_created(&h, 4);
-    assert_snippet(&mut h, &next, "40 + 3", "43");
+    assert_snippet(&mut h, &next, "print(40 + 3, end='')", "43");
     assert!(
         h.runtime_io
             .codemode
@@ -207,7 +211,7 @@ fn missing_scheme_worker_is_not_a_python_fallback() {
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("back".into()))
         .expect("dispatch");
     let next = read_nth_prompt_created(&h, 4);
-    assert_snippet(&mut h, &next, "x", "42");
+    assert_snippet(&mut h, &next, "print(x, end='')", "42");
     h.shutdown().expect("shutdown");
 }
 
@@ -525,7 +529,7 @@ fn deferred_warning_belongs_to_one_loaded_agent_and_only_scheme() {
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("Python".into()))
             .expect("dispatch");
         let next = read_nth_prompt_created(&h, 3);
-        batch(&mut h, &next, &[("python", "main", "42")]);
+        batch(&mut h, &next, &[("python", "main", "print(42, end='')")]);
         assert_eq!(snippet_result_for(&mut h, "python").as_text(), Some("42"));
         let next = read_nth_prompt_created(&h, 4);
         pressure::finish(&mut h, next);

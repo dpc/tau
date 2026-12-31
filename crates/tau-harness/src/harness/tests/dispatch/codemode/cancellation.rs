@@ -29,7 +29,7 @@ fn cancel_live_handle_at_capacity_replaces_delay_and_delivers_one_real_terminal(
         &[(
             "launch",
             "main",
-            "job = tools.exec_command(cmd='sleep 30')\n'launched'",
+            "job = tools.exec_command(cmd='sleep 30')\nprint('launched', end='')",
         )],
     );
     assert_eq!(
@@ -64,7 +64,7 @@ try:
     assert False
 except RuntimeError:
     pass
-'cancelled'
+print('cancelled', end='')
 "#
             .replace("CHILD", child.as_str()),
         )],
@@ -100,7 +100,7 @@ try:
 except RuntimeError:
     pass
 assert await tools.cancel(tool_call_id='queued') is None
-'scheduled'
+print('scheduled', end='')
 "#,
             ),
             ("queued", "main", "assert False"),
@@ -145,7 +145,7 @@ try:
     assert False
 except RuntimeError:
     pass
-'caught'
+print('caught', end='')
 "#;
     let rows = invalid_tool_call::markers(|| assert_snippet(&mut h, &prompt, code, "caught"));
     let call = h

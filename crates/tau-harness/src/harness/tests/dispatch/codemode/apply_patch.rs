@@ -77,7 +77,7 @@ assert (await p(patch={bound_patch})).startswith("A ")
 patch_again = import_tool("functions", "apply_patch")
 assert (await patch_again({direct_patch})).message == "patch-target-exists"
 assert (await tools.apply_patch({bound_patch})).message == "patch-target-exists"
-"done"
+print("done", end='')
 "#
             )
         } else {
@@ -93,7 +93,7 @@ try:
     assert False, "binding should be denied"
 except RuntimeError as exc:
     assert "tool not enabled" in str(exc), exc
-"done"
+print("done", end='')
 "#
             )
         };
@@ -133,7 +133,7 @@ try:
     assert False, "the ordinary tool should reject positional arguments"
 except RuntimeError as exc:
     assert "keyword arguments only" in str(exc), exc
-"done"
+print("done", end='')
 "#;
     assert_snippet(&mut h, &prompt, code, "done");
     assert!(nested_calls(&h, "outer", "apply_patch").is_empty());
@@ -219,7 +219,7 @@ d = (await p(patch={mismatch})).details
 assert d["partial_changes"] == [{{"status": "A", "path": {before_mismatch}}}], d
 assert d["path"] == {first}
 assert "Failed to find expected lines" in d["body"] and ":\nabsent" in d["body"], d
-"patched"
+print("patched", end='')
 "#,
         patch = python_string(&patch),
         first = python_string(first.to_str().expect("path")),
@@ -292,7 +292,7 @@ r = await tools.apply_patch(patch=second)
 assert r.details and len(r.details['partial_changes']) == 29, r.message
 assert r.details['path'].endswith(deep)
 assert 'context truncated' in r.details['body']
-'recovered'
+print('recovered', end='')
 "#;
     assert_snippet(&mut h, &prompt, code, "recovered");
     let dir = h
@@ -333,7 +333,7 @@ assert r.details["blocking_directory"] == {covered}, r.details
 assert r.details["requested_directory"] == {root}, r.details
 assert "Release" in r.details["body"]
 assert await tools.dir_lock(command="unlock", directory={covered}) == {{}}
-"blocked"
+print("blocked", end='')
 "#,
         covered = python_string(covered.to_str().expect("path")),
         root = python_string(state.path().to_str().expect("path")),
@@ -358,7 +358,7 @@ fn lock_queued_patch_survives_cancellation_of_its_waiting_snippet() {
         &mut h,
         &holder,
         &format!(
-            "assert await tools.dir_lock(command='update', directory={lock_dir}) == {{}}\n'held'"
+            "assert await tools.dir_lock(command='update', directory={lock_dir}) == {{}}\nprint('held', end='')"
         ),
         "held",
     );
@@ -401,7 +401,7 @@ fn lock_queued_patch_survives_cancellation_of_its_waiting_snippet() {
     batch(
         &mut h,
         &waiter_next,
-        &[("recover", "main", "await pending")],
+        &[("recover", "main", "print(await pending, end='')")],
     );
     assert_eq!(
         snippet_result_for(&mut h, "recover").as_text(),
@@ -430,7 +430,7 @@ fn intercepted_patch_start_keeps_custom_terminal_and_does_not_edit() {
     let prompt = start_exec_prompt(&mut h, true);
     let path = state.path().join("intercepted.txt");
     let code = format!(
-        "p = import_tool('functions', 'apply_patch')\n(await p(patch={})).message",
+        "p = import_tool('functions', 'apply_patch')\nprint((await p(patch={})).message, end='')",
         python_string(&add_file(&path))
     );
     batch(&mut h, &prompt, &[("outer", "main", &code)]);

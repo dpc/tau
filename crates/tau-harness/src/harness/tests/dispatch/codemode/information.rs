@@ -57,10 +57,10 @@ assert await next_update(missing.handle) is None
 assert isinstance(await missing, ToolError)
 receipt = await tools.agent_trace_export(agent_id=me)
 assert isinstance(receipt,dict) and receipt['bytes'] > 0 and not receipt['truncated'], receipt
-info
+print(info, end='')
 "#,
             ),
-            ("saved", "main", "receipt['blob']"),
+            ("saved", "main", "print(receipt['blob'], end='')"),
         ],
     );
     let result = snippet_result(&mut h);
@@ -176,7 +176,7 @@ fn pending_info_reads_settle_after_outer_completion_and_unload() {
         &[(
             "outer",
             "main",
-            "a = tools.session_list()\nb = tools.agent_trace_summary()\n'queued'",
+            "a = tools.session_list()\nb = tools.agent_trace_summary()\nprint('queued', end='')",
         )],
     );
     // Hold the actual off-loop replies until the VM and agent are gone.

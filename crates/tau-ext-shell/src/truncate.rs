@@ -23,7 +23,7 @@ pub(crate) struct Truncated {
 ///
 /// When the line count is too high, up to 1000 lines from each end are selected
 /// within the byte budget with a literal `...` separator. Individually
-/// oversized lines become marker-only records such as `out(truncated)`.
+/// oversized lines become marker-only records such as `1(truncated)`.
 pub(crate) fn truncate_line_oriented(input: &str) -> Truncated {
     let lines: Vec<&str> = input.lines().collect();
     truncate_line_oriented_lines(lines.iter().copied(), lines.len(), input.len())
@@ -88,7 +88,7 @@ pub(crate) fn truncate_search_preview<'a>(
     preview
 }
 
-fn truncate_records<'a>(
+pub(crate) fn truncate_records<'a>(
     lines: impl IntoIterator<Item = &'a str>,
     total_lines: usize,
     total_bytes: usize,

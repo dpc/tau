@@ -34,6 +34,30 @@ struct Item {
     /// Store the bytes we charge, not a potentially much larger decoded JSON
     /// tree.
     payload: Box<[u8]>,
+    /// Python display hints from the original routing decision, not producer
+    /// data.
+    display: Option<(String, Option<String>)>,
+}
+
+impl Item {
+    /// Add hints outside the payload so await and recall see the same data
+    /// without changing retention or the mapping passed to another tool.
+    fn python_event(&self) -> Value {
+        let mut event: Value = serde_json::from_slice(&self.payload).expect("retained event JSON");
+        if let Some((name, command)) = &self.display {
+            event["__tau_tool_name"] = name.as_str().into();
+            event["__tau_tool_fmt_kind"] = if command.is_some() {
+                "shell"
+            } else {
+                "default"
+            }
+            .into();
+            if let Some(cmd) = command {
+                event["__tau_tool_heading"] = json!([self.handle, cmd]);
+            }
+        }
+        event
+    }
 }
 
 enum Mode {
@@ -125,7 +149,7 @@ impl Events {
         &mut self,
         session_full: bool,
         cancel: bool,
-        python: Option<(&str, bool)>,
+        python: Option<(&str, Option<&str>)>,
     ) -> Result<Admission, &'static str> {
         if !self.active {
             return Err("VM has no active snippet");
@@ -135,8 +159,8 @@ impl Events {
             .checked_add(1)
             .ok_or("VM nested tool handle space exhausted")?;
         self.last_handle = handle;
-        if let Some((name, shell)) = python {
-            self.log.launch(handle, name, shell);
+        if let Some((name, command)) = python {
+            self.log.launch(handle, name, command);
         }
         let admitted =
             !session_full && self.live.len() < self.limits.max_handles + usize::from(cancel);
@@ -188,10 +212,12 @@ impl Events {
             .filter(|v| has_wire_headroom(v, 120))
             .and_then(|v| serde_json::to_vec(v).ok())
             .filter(|encoded| encoded.len() <= max_bytes);
-        if terminal {
+        let display = if terminal {
             self.log
-                .complete(handle, encoded.as_ref().and(value.as_ref()));
-        }
+                .complete(handle, encoded.as_ref().and(value.as_ref()))
+        } else {
+            None
+        };
         let payload = encoded
             .unwrap_or_else(|| {
                 if terminal {
@@ -230,6 +256,7 @@ impl Events {
             handle,
             terminal,
             payload,
+            display,
         });
     }
 
@@ -255,7 +282,7 @@ impl Events {
             .chain(&self.recent)
             .find(|e| e.terminal && e.handle == handle)
         {
-            let event: Value = serde_json::from_slice(&item.payload).expect("retained terminal");
+            let event = item.python_event();
             return Value::Object(serde_json::Map::from_iter([("ok".into(), event)]));
         }
         let reason = if self.live.contains(&handle) {
@@ -445,7 +472,7 @@ impl Events {
                 Value::Null
             } else {
                 let item = self.remove(i);
-                let event = serde_json::from_slice(&item.payload).expect("retained event JSON");
+                let event = item.python_event();
                 if item.terminal {
                     // Transfer custody within the same budget; total usage is
                     // unchanged.

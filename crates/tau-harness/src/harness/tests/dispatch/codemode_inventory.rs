@@ -537,11 +537,11 @@ fn function_prompt_matches_mode_and_grants() {
                 python && (!denied.contains(&"shell") || !denied.contains(&"exec_command")),
             ),
             (
-                r#"import_tool("functions", "shell")"#,
+                "    shell(command=\"echo one\"",
                 python && !denied.contains(&"shell"),
             ),
             (
-                r#"import_tool("functions", "exec_command")"#,
+                "    exec_command(cmd=\"echo one\"",
                 python && denied.contains(&"shell") && !denied.contains(&"exec_command"),
             ),
             ("print_image", false),

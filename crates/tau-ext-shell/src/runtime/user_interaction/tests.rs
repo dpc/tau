@@ -465,8 +465,8 @@ fn user_shell_endpoint_owns_activating_append_policy() {
                 assert!(saw_finish, "UI result must be sent before passive append");
                 assert!(append.inference_activation);
                 assert!(append.body.contains("command: printf completed"));
-                assert!(append.body.contains("exit_code: 0"));
-                assert!(append.body.ends_with("\n\nout(no_nl) completed"));
+                assert!(append.body.contains("exit: 0"));
+                assert!(append.body.ends_with("\n\ncompleted [no_nl]"));
                 saw_append = true;
                 append_request = Some(append.clone());
                 break;

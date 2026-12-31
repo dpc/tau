@@ -20,12 +20,34 @@ pub(super) fn answer(value: Value) -> io::Result<MontyObject> {
     let Value::Object(mut event) = value else {
         return Err(invalid_terminal());
     };
+    let heading = event.remove("__tau_tool_heading");
+    let display = match (
+        event.remove("__tau_tool_name"),
+        event.remove("__tau_tool_fmt_kind"),
+    ) {
+        (Some(Value::String(name)), Some(Value::String(kind))) => Some((name, kind)),
+        (None, None) => None,
+        _ => return Err(invalid_terminal()),
+    };
     match (
         event.remove("result"),
         event.remove("error"),
         event.remove("cancelled"),
     ) {
-        (Some(result), None, None) if event.is_empty() => Ok(python(result).with_dict_attributes()),
+        (Some(result), None, None) if event.is_empty() => {
+            let heading = match (heading, display.as_ref().map(|(_, kind)| kind.as_str())) {
+                (Some(origin), Some("shell")) => {
+                    crate::shell_output::heading(origin, &result).ok_or_else(invalid_terminal)?
+                }
+                (None, Some("shell")) | (Some(_), _) => return Err(invalid_terminal()),
+                (None, _) => String::new(),
+            };
+            let value = python(result).with_dict_attributes();
+            Ok(match display {
+                Some((name, kind)) => value.with_display_hints(name, kind, heading),
+                None => value,
+            })
+        }
         (None, Some(Value::String(message)), None) => {
             let details = event.remove("details").unwrap_or(Value::Null);
             if !event.is_empty() {

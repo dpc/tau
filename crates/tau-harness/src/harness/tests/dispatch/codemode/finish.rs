@@ -367,9 +367,13 @@ fn exec_finish_skips_regeneration_of_checked_shell_output() {
 r = await tools.exec_command(cmd='cat payload', workdir={workdir}, stream=False)
 assert not isinstance(r, ToolError)
 assert r['shell_process_facts']['exit_code'] == 0 and not r['truncated'] and r['valid_utf8']
-{}(r['stdout'])
+{}
 "#,
-            if direct { "finish" } else { "" }
+            if direct {
+                "finish(r['stdout'])"
+            } else {
+                "print(r['stdout'], end='')"
+            }
         );
         batch(&mut h, &prompt, &[("outer", "main", &code)]);
         let receipt = snippet_result_for(&mut h, "outer");
@@ -424,7 +428,11 @@ fn exec_finish_legacy_ui_recovers_the_live_answer_without_reexecution() {
     drive(&mut h, 1);
     assert_eq!(counts(&h), (2, 0, 0));
     let continuation = read_nth_prompt_created(&h, 1);
-    batch(&mut h, &continuation, &[("recover", "main", "answer")]);
+    batch(
+        &mut h,
+        &continuation,
+        &[("recover", "main", "print(answer, end='')")],
+    );
     assert_eq!(snippet_result_for(&mut h, "recover").as_text(), Some("42"));
     let next = read_nth_prompt_created(&h, 2);
     h.handle_provider_response_finished(provider_text_response(

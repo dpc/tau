@@ -158,7 +158,7 @@ fn assert_control_and_session_discovery_rows(mode: Codemode) {
                 .collect::<Vec<_>>()
                 .join(", ");
             let code = format!(
-                "value = await tools.{tool}({kwargs})\nassert isinstance(value, ToolError) == {expect}\n'ok'",
+                "value = await tools.{tool}({kwargs})\nassert isinstance(value, ToolError) == {expect}\nprint('ok', end='')",
                 expect = if failed { "True" } else { "False" }
             );
             batch(&mut h, &prompt, &[("outer", "main", &code)]);
@@ -445,7 +445,7 @@ assert isinstance(await reply(recipient_id=address, message="  "), ToolError)
 receipt = await reply(recipient_id=address, message="final")
 assert isinstance(receipt, str), receipt
 assert isinstance(await reply(recipient_id=address, message="duplicate"), ToolError)
-"ok"
+print("ok", end='')
 "#
         ),
         "ok",
@@ -489,7 +489,7 @@ assert failed['shell_process_facts']['exit_code'] == 7 and not failed['truncated
 assert clipped['shell_process_facts']['exit_code'] == 0 and clipped['truncated']
 receipt = await tools.message(recipient_id={address:?}, message="exit 7; output clipped")
 assert isinstance(receipt, str), receipt
-'sent'
+print('sent', end='')
 "#
     );
     assert_snippet(&mut h, &prompt, &code, "sent");
@@ -534,7 +534,7 @@ for text in ["", " ", "\t"]:
     error = await tools.message(recipient_id={address:?}, message=text)
     assert isinstance(error, ToolError), error
 assert "after 3 attempts" in error.details, error
-"ok"
+print("ok", end='')
 "#
         ),
         "ok",
@@ -654,7 +654,7 @@ await send
     batch(
         &mut h,
         &next,
-        &[("next", "main", "(await send)['receipt']")],
+        &[("next", "main", "print((await send)['receipt'], end='')")],
     );
     callback(&mut h);
     let invokes = sink
@@ -771,7 +771,7 @@ assert len((await tools.route())["assignments"]) == 1
 result = await connect(operation="revoke", peer="offline-peer", generation=consent["local"]["generation"])
 assert result == {"local":None}, result
 assert (await tools.route())["assignments"] == []
-"revoked"
+print("revoked", end='')
 "#,
         "revoked",
     );
@@ -877,7 +877,7 @@ try:
     assert False
 except RuntimeError:
     pass
-await tools.message(recipient_id=room,message="body",options={"reply_to":"ts"})
+print(await tools.message(recipient_id=room,message="body",options={"reply_to":"ts"}), end='')
 "#
             } else {
                 r#"(wait ((import-tool "functions" "message") 'recipient_id "!bridge/room" 'message "body"))"#
@@ -1128,7 +1128,7 @@ fn cli_forward_delegates_once_through_exec() {
             r#"
 result = await tools.route(operation="forward", source={address:?}, target="@{worker}", purpose="Answer directly")
 assert isinstance(result, str), result
-"ok"
+print("ok", end='')
 "#
         ),
         "ok",
@@ -1137,7 +1137,8 @@ assert isinstance(result, str), result
         .map(|i| read_nth_prompt_created(&h, i))
         .find(|p| p.agent_id == worker)
         .expect("worker");
-    let code = format!(r#"await tools.message(recipient_id={address:?},message="42")"#);
+    let code =
+        format!(r#"print(await tools.message(recipient_id={address:?},message="42"), end='')"#);
     batch(&mut h, &prompt, &[("answer", "main", &code)]);
     assert!(snippet_result_for(&mut h, "answer").as_text().is_some());
     assert!(matches!(

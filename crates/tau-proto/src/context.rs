@@ -752,7 +752,8 @@ fn write_sanitized_provider_text(
 }
 
 fn is_provider_unsafe_control(ch: char) -> bool {
-    matches!(ch, '\u{0000}'..='\u{001f}' | '\u{007f}'..='\u{009f}')
+    matches!(ch, '\u{0000}'..='\u{001f}' | '\u{007f}'..='\u{009f}' |
+    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 fn cbor_tool_response_text(value: &CborValue) -> String {
@@ -1571,6 +1572,11 @@ fn visit_explicit_tool_output(
         ops.prefix_header(key, value)?;
         wrote_header = true;
     }
+    // Existing extensions may already use `exit` as a custom header.
+    // Keep the original process keys rather than duplicating that name.
+    let compact_exit = !headers.iter().any(|header| {
+        crate::cbor_field(header, "key").and_then(CborValue::as_text) == Some("exit")
+    });
     for header in headers {
         let CborValue::Map(fields) = header else {
             unreachable!("validated header")
@@ -1585,10 +1591,22 @@ fn visit_explicit_tool_output(
         let (Some(key), Some(value)) = (text("key"), text("value")) else {
             unreachable!("validated header fields")
         };
+        // Keep the explicit process facts and wire headers intact. Only the
+        // human-facing projection folds a normal exit into one status line.
+        if compact_exit
+            && key.as_text() == Some("termination_reason")
+            && value.as_text() == Some("exit")
+        {
+            continue;
+        }
         if wrote_header {
             ops.framing_newline()?;
         }
-        ops.header(key, value)?;
+        if compact_exit && key.as_text() == Some("exit_code") {
+            ops.prefix_header("exit", value.as_text().expect("validated header text"))?;
+        } else {
+            ops.header(key, value)?;
+        }
         wrote_header = true;
     }
     if wrote_header && !ops.value_is_empty(body) {

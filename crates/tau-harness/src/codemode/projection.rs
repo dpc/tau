@@ -56,8 +56,8 @@ fn selected(value: &CborValue) -> Option<Value> {
 struct ShellMetadata<'a> {
     /// Explicit report after interception and commit.
     fields: &'a [(CborValue, CborValue)],
-    /// Ordered preview charged to metadata only when streams are separate.
-    preview: &'a str,
+    /// Ordered body charged to metadata only when streams are separate.
+    ordered_body: &'a str,
 }
 
 impl Serialize for ShellMetadata<'_> {
@@ -65,7 +65,7 @@ impl Serialize for ShellMetadata<'_> {
         let mut record = serializer.serialize_map(None)?;
         for (key, value) in self.fields {
             match key.as_text() {
-                Some("body") => record.serialize_entry(key, self.preview)?,
+                Some("body") => record.serialize_entry(key, self.ordered_body)?,
                 Some("data") if !matches!(value, CborValue::Null) => (),
                 _ => record.serialize_entry(key, value)?,
             }
@@ -91,13 +91,15 @@ fn shell(value: &CborValue, body: &CborValue, data: Option<&CborValue>) -> Optio
         },
         None => body,
     };
-    let preview = if streams.is_some() {
+    let ordered_body = if streams.is_some() {
         capture.as_text()?
     } else {
         ""
     };
-    let mut record =
-        bounded_to::<{ TEXT_RECORD_BYTES - 6 * RESULT_BYTES }>(&ShellMetadata { fields, preview })?;
+    let mut record = bounded_to::<{ TEXT_RECORD_BYTES - 6 * RESULT_BYTES }>(&ShellMetadata {
+        fields,
+        ordered_body,
+    })?;
     if let Some(streams) = streams {
         // An interceptor can replace the selected data. Recheck the shared
         // budget before copying either pipe, even for preselected reports.

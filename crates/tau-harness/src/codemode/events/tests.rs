@@ -587,7 +587,7 @@ fn compact_log_keeps_errors_and_review_state_under_success_pressure() {
     let mut ev = start(1, 2, 1024);
     let mut call = |name: &str, event| {
         let Admission::Live(id) = ev
-            .allocate(false, false, Some((name, false)))
+            .allocate(false, false, Some((name, None)))
             .expect("terminal fixture")
         else {
             panic!()
@@ -611,7 +611,7 @@ fn compact_log_keeps_errors_and_review_state_under_success_pressure() {
         call("b", json!({"result":null}));
     }
     let log = ev.footer();
-    assert!(log.starts_with("recall(id):\n1 message err: delivery failed: line break\n2 message accepted_for_review not_sent\n3 message accepted_for_review pending_review warning: check recall before retry\n"));
+    assert!(log.starts_with("call-trace:\n1 message err: delivery failed: line break\n2 message accepted_for_review not_sent\n3 message accepted_for_review pending_review warning: check recall before retry\n"));
     assert!(log.len() <= 2048 && log.ends_with(" omitted"));
     assert!(ev.footer().is_empty());
 }

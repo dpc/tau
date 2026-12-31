@@ -123,7 +123,7 @@ required-skill repair, source reconnection, and both retained prompt phases.
 Endpoint tests cover explicit instance selection, stale-session/process rejection,
 targeted execution, owner-bound cancellation, bounded IDs, duplicate execution
 rejection, and exactly one terminal result. Capture tests compare interleaved UI output,
-source-labeled agent output, and the bounded recovery file.
+formatted agent output without stream labels, and the bounded recovery file.
 Recovery tests check that a racing worker sends its terminal after its
 running row and that the next snapshot omits the finished command.
 Prompt coverage asserts the shell-owned declaration and prose, default/prefixed
@@ -333,7 +333,7 @@ distinct paths, and report the distinct count as `NF`; failures before any
 filesystem effect leave both fields absent.
 
 The `shell` and model-visible `exec_command` accounting tests construct exact
-rendered stdout/stderr records, including stream prefixes, line-ending/UTF-8
+rendered records for both streams, including line-ending and UTF-8
 flags, and separators. They require `total_bytes` and saved artifacts to equal
 that rendered UTF-8 form and to differ deliberately from raw process-byte
 length where markers expand it.

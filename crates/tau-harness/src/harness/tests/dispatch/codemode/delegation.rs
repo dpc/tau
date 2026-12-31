@@ -91,7 +91,7 @@ assert await tools.agent_watch(agent_id=cid, enable=False) == {}
 assert isinstance(await tools.agent_watch(agent_id="@" + cid, enable=True), dict)
 receipt = await tools.message(recipient_id="@"+cid, message="follow-up")
 assert isinstance(receipt, dict), receipt
-"contacted"
+print("contacted", end='')
 "#,
         )],
     );
@@ -205,7 +205,7 @@ fn intercepted_delegation(accept_after_vm_exit: bool) {
         &[(
             "outer",
             "main",
-            "r = await tools.agent_start(role='engineer', prompt='review')\nassert isinstance(r, ToolError), r\n'rejected'",
+            "r = await tools.agent_start(role='engineer', prompt='review')\nassert isinstance(r, ToolError), r\nprint('rejected', end='')",
         )],
     );
     while h.runtime_io.publication.pending_intercept.is_none() {

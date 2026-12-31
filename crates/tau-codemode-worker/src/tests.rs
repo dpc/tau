@@ -59,9 +59,9 @@ fn hard_limits_retire_only_the_worker() {
                 let _ = tx.send(read_probe(&mut output));
                 output
             });
-            let probe = write_frame(&mut input, b"40 + 2")
+            let probe = write_frame(&mut input, b"print(40 + 2)")
                 .map(|()| rx.recv_timeout(deadline.saturating_duration_since(Instant::now())));
-            if !matches!(&probe, Ok(Ok(Ok(reply))) if reply["result"] == serde_json::json!({"Ok": "42"}))
+            if !matches!(&probe, Ok(Ok(Ok(reply))) if reply == &serde_json::json!({"printed":"42\n","result":{"Ok":""}}))
             {
                 let _ = child.kill();
                 child.wait().expect("reap worker after failed probe");

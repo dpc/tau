@@ -46,7 +46,7 @@ pub(super) struct Outcome {
     pub(super) print_user: Option<FinishText>,
 }
 
-/// A single REPL with a private, deadline-bounded framing socket.
+/// A single VM with a private, deadline-bounded framing socket.
 pub(super) struct Process {
     /// Reaped on every exit, including malformed or partial frames.
     child: Child,

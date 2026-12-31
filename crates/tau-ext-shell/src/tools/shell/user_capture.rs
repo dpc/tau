@@ -23,15 +23,15 @@ pub(super) struct UserCapture {
     carry: [Vec<u8>; 2],
     /// Live endpoint progress has its own bounded budget.
     progress: UserProgressBudget,
-    /// Source-labeled tail, only for commands addressed to an agent.
-    labeled: Option<CapturedOutput>,
+    /// Formatted tail, only for commands addressed to an agent.
+    formatted: Option<CapturedOutput>,
 }
 
 impl UserCapture {
     /// Start capturing shell output for the selected audience.
     pub(super) fn new(include_in_context: bool) -> Self {
         Self {
-            labeled: include_in_context.then(CapturedOutput::default),
+            formatted: include_in_context.then(CapturedOutput::default),
             ..Self::default()
         }
     }
@@ -39,7 +39,7 @@ impl UserCapture {
     /// Decode each pipe separately; present complete characters in observation
     /// order.
     pub(super) fn observe_bytes(&mut self, stream: ShellStream, bytes: &[u8]) -> Option<String> {
-        if let Some(capture) = &mut self.labeled {
+        if let Some(capture) = &mut self.formatted {
             capture.push_bytes(
                 match stream {
                     ShellStream::Stdout => OutputStream::Stdout,
@@ -132,7 +132,7 @@ impl UserCapture {
             )
         });
         let ui = self.render_ui(lines, note.as_deref(), retention.as_ref());
-        let agent = self.labeled.take().map(|mut capture| {
+        let agent = self.formatted.take().map(|mut capture| {
             capture.finish();
             let native = capture.truncate();
             let mut output = command_details_output(CommandDetails {

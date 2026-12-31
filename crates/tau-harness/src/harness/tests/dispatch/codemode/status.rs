@@ -56,7 +56,7 @@ fn exec_attention_uses_its_own_grant_and_emits_one_live_request() {
             } else {
                 (
                     "request_attention(*, reason: str);",
-                    "assert await tools.request_attention(reason=' Approve? ') is None\n'continued'",
+                    "assert await tools.request_attention(reason=' Approve? ') is None\nprint('continued', end='')",
                 )
             };
             let prompt = start_exec_prompt(&mut h, true);
@@ -203,7 +203,7 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
                     "main",
                     r"
 assert await tools.status(state='working', description=' Checking the revision\u2063\u2063\x01 ') is None
-'continued'
+print('continued', end='')
 ",
                 )],
             );
@@ -254,7 +254,7 @@ title = 'x' + 'é' * 79 + 'x'
 assert await tools.status(state='waiting', description=' ' + title + ' ') is None
 failure = await tools.status(state='done', description='é' * 81)
 assert isinstance(failure, ToolError)
-failure.message
+print(failure.message, end='')
 "#,
         )],
     );

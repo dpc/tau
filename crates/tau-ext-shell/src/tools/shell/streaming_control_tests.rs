@@ -93,7 +93,7 @@ fn disabled_streaming_retains_terminal_output() {
                     }
                     if termination == "large" {
                         assert!(aggregate.contains("line-0"));
-                        assert!(aggregate.contains("out line-2999"));
+                        assert!(aggregate.contains("line-2999"));
                         assert!(aggregate.len() <= MAX_MODEL_SHELL_OUTPUT_BYTES);
                         let retention = result.retention().expect("retention facts");
                         assert!(retention.omission.is_some());

@@ -73,9 +73,10 @@ disconnects. Observing UIs do not append.
 
 The agent view uses the `user_command_output` frame with the configured shell
 publisher. The frame uses the same native output limits, process headers,
-source-labeled `out`/`err` lines, and saved-output format as `exec_command`.
+line rendering in observed order without stream labels, and saved-output
+format as `exec_command`.
 The complete frame
-fits the final output allowance. The source-labeled spill is separate
+fits the final output allowance. The formatted spill is separate
 from the plain UI spill. `!` displays feedback without adding context or starting
 inference.
 

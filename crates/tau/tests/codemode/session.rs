@@ -45,26 +45,29 @@ fn fresh_python_vm_preimports_common_modules() {
         r#"async def extract(text):
     return int(re.search(r"\d+", json.loads(text)["id"]).group())
 
-await asyncio.gather(extract('{"id":"job-17"}'), extract('{"id":"job-42"}'))"#,
+print(await asyncio.gather(extract('{"id":"job-17"}'), extract('{"id":"job-42"}')), end='')"#,
         r#"import asyncio as a
 import json as j
 import re as r
-a is asyncio and j is json and r is re"#,
+print(a is asyncio and j is json and r is re, end='')"#,
     ]);
-    assert_eq!(replies[0]["result"], json!({"Ok":"[17, 42]"}));
-    assert_eq!(replies[1]["result"], json!({"Ok":"True"}));
+    assert_eq!(replies[0], json!({"printed":"[17, 42]","result":{"Ok":""}}));
+    assert_eq!(replies[1], json!({"printed":"True","result":{"Ok":""}}));
 }
 
 #[test]
 fn next_stops_at_the_first_matching_row() {
     let replies = run(&[
-        "rows = [{'id': 1}, {'id': 2}, {}]\nnext(row for row in rows if row['id'] == 2)['id']",
-        "matches = (row['id'] for row in rows if 'id' in row)\nnext(matches)",
-        "next(matches), next(matches, None)",
+        "rows = [{'id': 1}, {'id': 2}, {}]\nprint(next(row for row in rows if row['id'] == 2)['id'], end='')",
+        "matches = (row['id'] for row in rows if 'id' in row)\nprint(next(matches), end='')",
+        "print((next(matches), next(matches, None)), end='')",
     ]);
-    assert_eq!(replies[0]["result"], json!({"Ok":"2"}));
-    assert_eq!(replies[1]["result"], json!({"Ok":"1"}));
-    assert_eq!(replies[2]["result"], json!({"Ok":"(2, None)"}));
+    assert_eq!(replies[0], json!({"printed":"2","result":{"Ok":""}}));
+    assert_eq!(replies[1], json!({"printed":"1","result":{"Ok":""}}));
+    assert_eq!(
+        replies[2],
+        json!({"printed":"(2, None)","result":{"Ok":""}})
+    );
 }
 
 #[test]
@@ -72,121 +75,122 @@ fn shlex_preserves_shell_argument_boundaries() {
     let replies = run(&[
         r#"import shlex
 args = ["echo", "it's here", "", "$(date)"]
-shlex.split(shlex.join(args)) == args"#,
-        "shlex.quote('a b; c')",
+print(shlex.split(shlex.join(args)) == args, end='')"#,
+        "print(shlex.quote('a b; c'), end='')",
     ]);
-    assert_eq!(replies[0]["result"], json!({"Ok":"True"}));
-    assert_eq!(replies[1]["result"], json!({"Ok":"'a b; c'"}));
+    assert_eq!(replies[0], json!({"printed":"True","result":{"Ok":""}}));
+    assert_eq!(replies[1], json!({"printed":"'a b; c'","result":{"Ok":""}}));
 }
 
 #[test]
 fn persistent_vm_recovers_after_budget_and_os_denial() {
     let replies = run(&[
-        "state = [41]\nprint('ready')\nstate[0]",
+        "state = [41]\nprint('ready')\nprint(state[0])",
         "open('/etc/passwd').read()",
         "import subprocess\nsubprocess.run(['true'])",
         "import socket\nsocket.socket()",
         "import time\ntime.sleep(30)",
         "while True: pass",
-        "state[0] + 1",
+        "print(state[0] + 1, end='')",
     ]);
     assert_eq!(
         replies[0],
-        json!({"printed":"ready\n","result":{"Ok":"41"}})
+        json!({"printed":"ready\n41\n","result":{"Ok":""}})
     );
     for reply in &replies[1..6] {
         assert!(reply["result"]["Err"].is_string(), "{reply}");
     }
-    assert_eq!(replies[6]["result"], json!({"Ok":"42"}));
+    assert_eq!(replies[6], json!({"printed":"42","result":{"Ok":""}}));
 }
 
 #[test]
-fn print_and_result_limits_preserve_framing() {
+fn view_returns_the_single_argument_and_print_returns_none() {
+    let replies = run(&[r#"assert print('', end='') is None
+item = ['value']
+assert view(item, end='!') is item
+assert view() is None
+assert view('a', 'b', sep=':', end='?') is None
+empty = []
+assert view(empty, end='') is empty
+view(42)"#]);
+    assert_eq!(
+        replies[0],
+        json!({"printed":"['value']!\na:b?[]42\n","result":{"Ok":""}})
+    );
+}
+
+#[test]
+fn unprinted_final_expressions_are_evaluated_but_silent() {
     let replies = run(&[
-        "print('x' * 20000)\nstate = 17\nstate",
-        "if :",
-        "print('y' * 16383)\n''",
-        "_tau_last_print == 'x' * 20000 + '\\n'",
-        "'y' * 20000",
-        "state",
+        "state = [17]\nstate.pop()",
+        "assert state == []\n'🌱' * 5000",
+        "print('visible')\n'🌱' * 5000",
     ]);
-    let printed = replies[0]["printed"].as_str().expect("preview");
+    let silent = json!({"printed":"","result":{"Ok":""}});
+    assert_eq!(replies[0], silent);
+    assert_eq!(replies[1], silent);
+    assert_eq!(
+        replies[2],
+        json!({"printed":"visible\n","result":{"Ok":""}})
+    );
+}
+
+#[test]
+fn print_limit_preserves_framing_and_recovery() {
+    let replies = run(&[
+        "print('x' * 20000)",
+        "if :",
+        "print('y' * 16383)",
+        "assert _tau_last_print == 'x' * 20000 + '\\n'",
+    ]);
+    let printed = replies[0]["printed"].as_str().expect("visible");
     assert!(
         printed.starts_with("Print truncated (20001 bytes): complete output in _tau_last_print")
     );
-    assert_eq!(printed.len() + 2, 16384);
-    assert_eq!(replies[0]["result"], json!({"Ok":"17"}));
+    assert_eq!(printed.len(), 16384);
+    assert_eq!(replies[0]["result"], json!({"Ok":""}));
     assert!(replies[1]["result"]["Err"].is_string());
-    assert_eq!(replies[2]["printed"], format!("{}\n", "y".repeat(16383)));
-    assert_eq!(replies[3]["result"], json!({"Ok":"True"}));
     assert_eq!(
-        replies[4]["result"],
-        json!({"Err":"exec outcome exceeds 16 KiB"})
+        replies[2],
+        json!({"printed":format!("{}\n", "y".repeat(16383)),"result":{"Ok":""}})
     );
-    assert_eq!(replies[5]["result"], json!({"Ok":"17"}));
+    assert_eq!(replies[3], json!({"printed":"","result":{"Ok":""}}));
 }
 
 #[test]
-fn joint_overflow_saves_prints_that_fit_on_their_own() {
+fn print_boundary_preserves_control_characters_and_utf8() {
     let replies = run(&[
-        "'x' * 16384",
-        "print('\\x00\\t\\n' * 2048, end='')\n'🌱' * 2559 + 'abc'",
-        "print('\\x00\\t\\n' * 2048, end='')\n'🌱' * 2560",
-        "print('\\x00\\t\\n' * 2048, end='')\n'🌱' * 2560 + '!'",
-        "_tau_last_print == '\\x00\\t\\n' * 2048",
+        "print('\\x00\\t\\n' * 2048, end='')\nprint('🌱' * 2560, end='')",
+        "print('\\x00\\t\\n' * 2048, end='')\nprint('🌱' * 2560 + '!', end='')",
+        "assert _tau_last_print == '\\x00\\t\\n' * 2048 + '🌱' * 2560 + '!'",
     ]);
-    assert_eq!(
-        replies[0],
-        json!({"printed":"", "result":{"Ok":"x".repeat(16384)}})
-    );
-    for (reply, tail) in [(&replies[1], "abc"), (&replies[2], "")] {
-        assert_eq!(reply["printed"], "\0\t\n".repeat(2048));
-        assert_eq!(
-            reply["result"]["Ok"],
-            "🌱".repeat(if tail.is_empty() { 2560 } else { 2559 }) + tail
-        );
-    }
-    let printed = replies[3]["printed"].as_str().expect("preview");
+    let exact = "\0\t\n".repeat(2048) + &"🌱".repeat(2560);
+    assert_eq!(replies[0], json!({"printed":exact,"result":{"Ok":""}}));
+    let printed = replies[1]["printed"].as_str().expect("visible");
     assert!(
-        printed.starts_with("Print truncated (6144 bytes): complete output in _tau_last_print")
+        printed.starts_with("Print truncated (16385 bytes): complete output in _tau_last_print")
     );
-    let (notice, preview) = printed.split_once('\n').expect("notice line");
-    let prefix = preview.strip_suffix('\n').expect("preview terminator");
-    assert!("\0\t\n".repeat(2048).starts_with(prefix));
-    let outcome = replies[3]["result"]["Ok"].as_str().expect("success");
-    assert_eq!(outcome, "🌱".repeat(2560) + "!");
-    assert_eq!(notice.len() + 1 + preview.len() + outcome.len(), 16384);
-    assert_eq!(replies[4]["result"], json!({"Ok":"True"}));
+    let (_, visible) = printed.split_once('\n').expect("notice line");
+    let prefix = visible.strip_suffix('\n').expect("visible terminator");
+    assert!(exact.starts_with(prefix));
+    assert!((16381..=16384).contains(&printed.len()));
+    assert_eq!(replies[1]["result"], json!({"Ok":""}));
+    assert_eq!(replies[2], json!({"printed":"","result":{"Ok":""}}));
 }
 
 #[test]
-fn joint_overflow_prioritizes_exception_over_print_preview() {
+fn joint_overflow_prioritizes_exception_over_print_visible() {
     let replies = run(&[
         "print('before error' * 1000)\nraise ValueError('🌱' * 4050)",
-        "_tau_last_print == 'before error' * 1000 + '\\n'",
+        "print(_tau_last_print == 'before error' * 1000 + '\\n', end='')",
     ]);
-    let printed = replies[0]["printed"].as_str().expect("preview");
+    let printed = replies[0]["printed"].as_str().expect("visible");
     let outcome = replies[0]["result"]["Err"].as_str().expect("exception");
     assert!(printed.contains("complete output in _tau_last_print"));
     assert!(outcome.contains("ValueError: 🌱"));
     assert!(outcome.ends_with("\n[exec outcome truncated]"));
     assert!((16381..=16384).contains(&(printed.len() + outcome.len())));
-    assert_eq!(replies[1]["result"], json!({"Ok":"True"}));
-}
-
-#[test]
-fn outcome_boundary_slack_does_not_make_print_notice_false() {
-    let replies = run(&["print('a', end='')\n'🌱' * 4096", "_tau_last_print == 'a'"]);
-    let printed = replies[0]["printed"].as_str().expect("notice");
-    assert!(printed.starts_with("Print truncated (1 bytes): complete output in _tau_last_print"));
-    assert_eq!(printed.lines().count(), 1, "notice without print preview");
-    let outcome = replies[0]["result"]["Ok"].as_str().expect("success");
-    let prefix = outcome
-        .strip_suffix("\n[exec outcome truncated]")
-        .expect("outcome omission");
-    assert!("🌱".repeat(4096).starts_with(prefix));
-    assert!((16381..=16384).contains(&(printed.len() + outcome.len())));
-    assert_eq!(replies[1]["result"], json!({"Ok":"True"}));
+    assert_eq!(replies[1], json!({"printed":"True","result":{"Ok":""}}));
 }
 
 #[test]
@@ -194,22 +198,22 @@ fn low_memory_skips_print_recovery_without_replacing_the_previous_output() {
     let replies = run(&[
         "print('old' * 6000)",
         "a = 'z' * 31800000",
-        "for i in range(1024): print('a' * 1024, end='')\n42",
-        "(len(a), len(_tau_last_print), _tau_last_print[:3])",
-        "a = None\n_tau_last_print == 'old' * 6000 + '\\n'",
+        "for i in range(1024): print('a' * 1024, end='')",
+        "print((len(a), len(_tau_last_print), _tau_last_print[:3]), end='')",
+        "a = None\nprint(_tau_last_print == 'old' * 6000 + '\\n', end='')",
     ]);
-    assert_eq!(replies[2]["result"], json!({"Ok":"42"}));
+    assert_eq!(replies[2]["result"], json!({"Ok":""}));
     assert!(
         replies[2]["printed"]
             .as_str()
-            .expect("preview")
+            .expect("visible")
             .starts_with("Print truncated (1048576 bytes): not saved; low VM memory")
     );
     assert_eq!(
-        replies[3]["result"],
-        json!({"Ok":"(31800000, 18001, 'old')"})
+        replies[3],
+        json!({"printed":"(31800000, 18001, 'old')","result":{"Ok":""}})
     );
-    assert_eq!(replies[4]["result"], json!({"Ok":"True"}));
+    assert_eq!(replies[4], json!({"printed":"True","result":{"Ok":""}}));
 }
 
 #[test]
@@ -217,10 +221,10 @@ fn print_overflow_keeps_a_contiguous_prefix_even_on_exception() {
     let replies = run(&[
         "print('old' * 6000)",
         "import sys\nfor i in range(1024): print('a' * 1023, end='')\nprint('b' * 1023, end='', file=sys.stderr)\nprint('🌱', end='!')\nraise ValueError('after print')",
-        "_tau_last_print == 'a' * (1024 * 1023) + 'b' * 1023",
+        "print(_tau_last_print == 'a' * (1024 * 1023) + 'b' * 1023, end='')",
     ]);
-    let preview = replies[1]["printed"].as_str().expect("preview");
-    assert!(preview.starts_with(
+    let visible = replies[1]["printed"].as_str().expect("visible");
+    assert!(visible.starts_with(
         "Print truncated (1048580 bytes): first 1048575 bytes only in _tau_last_print"
     ));
     assert!(
@@ -229,13 +233,13 @@ fn print_overflow_keeps_a_contiguous_prefix_even_on_exception() {
             .expect("exception")
             .contains("after print")
     );
-    assert_eq!(replies[2]["result"], json!({"Ok":"True"}));
+    assert_eq!(replies[2], json!({"printed":"True","result":{"Ok":""}}));
 }
 
 #[test]
 fn result_attributes_survive_reawait_without_repeating_the_call() {
     let mut worker = Session::start();
-    worker.send("pending = tools.echo()\n(await pending)[0].value");
+    worker.send("pending = tools.echo()\nprint((await pending)[0].value, end='')");
     call(&mut worker, "echo", 1);
     resolve(
         &mut worker,
@@ -245,16 +249,16 @@ fn result_attributes_survive_reawait_without_repeating_the_call() {
         false,
         json!({"result":[{"value":42, "get":"data"}]}),
     );
-    assert_eq!(worker.recv()["result"], json!({"Ok":"42"}));
+    assert_eq!(worker.recv(), json!({"printed":"42","result":{"Ok":""}}));
     worker.send(
         r#"import json
 row = (await pending)[0]
 assert row.get('get') == 'data'
 assert row.value == row['value']
 assert not hasattr(json.loads(json.dumps(row)), 'value')
-row.value"#,
+print(row.value, end='')"#,
     );
-    assert_eq!(worker.recv()["result"], json!({"Ok":"42"}));
+    assert_eq!(worker.recv(), json!({"printed":"42","result":{"Ok":""}}));
 }
 
 #[test]
@@ -263,7 +267,7 @@ fn gather_expands_shell_generator_before_waiting_for_results() {
     worker.send(
         r#"import asyncio
 results = await asyncio.gather(*(exec_command(cmd=cmd) for cmd in ["echo a", "echo b"]))
-[r.stdout for r in results]"#,
+print([r.stdout for r in results], end='')"#,
     );
     for (cmd, handle) in [("echo a", 1), ("echo b", 2)] {
         worker.exchange(
@@ -287,7 +291,10 @@ results = await asyncio.gather(*(exec_command(cmd=cmd) for cmd in ["echo a", "ec
         false,
         json!({"result":{"stdout":"a"}}),
     );
-    assert_eq!(worker.recv()["result"], json!({"Ok":"['a', 'b']"}));
+    assert_eq!(
+        worker.recv(),
+        json!({"printed":"['a', 'b']","result":{"Ok":""}})
+    );
 }
 
 #[test]
@@ -304,10 +311,10 @@ assert not all(not isinstance(r, ToolError) for r in outcomes)
 failure, success, cancellation = outcomes
 assert success.error == 'ordinary data'
 assert not hasattr(failure.details, 'exit_code')
-(isinstance(outcomes, list), isinstance(failure, ToolError), failure.message,
+print((isinstance(outcomes, list), isinstance(failure, ToolError), failure.message,
  failure.details, failure.cancelled, success, isinstance(success, ToolError),
  isinstance(cancellation, ToolError), cancellation.cancelled, cancellation.details,
- failure is not cancellation)"#,
+ failure is not cancellation), end='')"#,
     );
     for (value, handle) in [(7, 11), (8, 12), (9, 13)] {
         worker.exchange(
@@ -340,11 +347,11 @@ assert not hasattr(failure.details, 'exit_code')
         json!({"cancelled":true}),
     );
     assert_eq!(
-        worker.recv()["result"],
-        json!({"Ok":"(True, True, 'denied', {'exit_code': 7}, False, {'error': 'ordinary data'}, False, True, True, None, True)"})
+        worker.recv(),
+        json!({"printed":"(True, True, 'denied', {'exit_code': 7}, False, {'error': 'ordinary data'}, False, True, True, None, True)","result":{"Ok":""}})
     );
-    worker.send("isinstance(failure, ToolError)");
-    assert_eq!(worker.recv()["result"], json!({"Ok":"True"}));
+    worker.send("print(isinstance(failure, ToolError), end='')");
+    assert_eq!(worker.recv(), json!({"printed":"True","result":{"Ok":""}}));
 }
 
 #[test]
@@ -356,7 +363,7 @@ a,b,c,d=[tools.echo() for i in range(4)]
 scalar = await a
 single = await asyncio.gather(b)
 group = await asyncio.gather(c,d)
-(scalar, single, len(group[0]), group[0][0], len(group[1]), group[1][0])"#,
+print((scalar, single, len(group[0]), group[0][0], len(group[1]), group[1][0]), end='')"#,
     );
     for id in 1..=4 {
         call(&mut worker, "echo", id);
@@ -380,13 +387,13 @@ group = await asyncio.gather(c,d)
         json!({"result":"a".repeat(110000)}),
     );
     assert_eq!(
-        worker.recv()["result"],
-        json!({"Ok":"(None, [5], 110000, 'a', 110000, 'b')"})
+        worker.recv(),
+        json!({"printed":"(None, [5], 110000, 'a', 110000, 'b')","result":{"Ok":""}})
     );
 }
 
 #[test]
-fn gather_memory_error_is_catchable_and_preserves_the_repl() {
+fn gather_memory_error_is_catchable_and_preserves_the_vm() {
     let mut worker = Session::start();
     worker.send(
         r#"import asyncio
@@ -396,7 +403,7 @@ try:
     answer = await asyncio.gather(*items)
 except MemoryError:
     print('memory limit')
-keep"#,
+print(keep)"#,
     );
     for id in 1..=32 {
         call(&mut worker, "echo", id);
@@ -408,11 +415,11 @@ keep"#,
         if frame.get("host").is_none() {
             assert_eq!(
                 frame,
-                json!({"printed":"memory limit\n","result":{"Ok":"42"}})
+                json!({"printed":"memory limit\n42\n","result":{"Ok":""}})
             );
             assert!(id > 2);
-            worker.send("keep + 1");
-            assert_eq!(worker.recv()["result"], json!({"Ok":"43"}));
+            worker.send("print(keep + 1, end='')");
+            assert_eq!(worker.recv(), json!({"printed":"43","result":{"Ok":""}}));
             return;
         }
         assert_eq!(frame["host"]["terminals"][0], id);
@@ -430,12 +437,12 @@ fn imported_callable_and_awaited_values_survive_feeds() {
         json!({"op":"import","namespace":"example","name":"echo"}),
         json!({"ok":null}),
     );
-    assert!(worker.recv()["result"]["Ok"].is_string());
+    assert_eq!(worker.recv(), json!({"printed":"","result":{"Ok":""}}));
 
     worker.send(
         "handle = tool(message={'items':['hi', True, None], 'amount':1.25})\n\
          event = await handle\n\
-         (event == {'text':'hello','items':[True, None]}, await handle is event)",
+         print((event == {'text':'hello','items':[True, None]}, await handle is event), end='')",
     );
     let handle = u64::MAX;
     worker.exchange(
@@ -452,33 +459,36 @@ fn imported_callable_and_awaited_values_survive_feeds() {
         false,
         json!({"result":{"text":"hello","items":[true,null]}}),
     );
-    assert_eq!(worker.recv()["result"], json!({"Ok":"(True, True)"}));
+    assert_eq!(
+        worker.recv(),
+        json!({"printed":"(True, True)","result":{"Ok":""}})
+    );
 }
 
 #[test]
 fn tools_dispatch_directly_and_bind_callable_aliases_without_invoking_them() {
     let mut worker = Session::start();
-    worker.send("tools.workdir().handle");
+    worker.send("print(tools.workdir().handle, end='')");
     worker.exchange(
         json!({"op":"async_call","namespace":"functions","name":"workdir","arguments":{}}),
         json!({"ok":1}),
     );
-    assert_eq!(worker.recv()["result"], json!({"Ok":"1"}));
+    assert_eq!(worker.recv(), json!({"printed":"1","result":{"Ok":""}}));
 
     worker.send("workdir = tools.workdir");
     worker.exchange(
         json!({"op":"import","namespace":"functions","name":"workdir"}),
         json!({"ok":true}),
     );
-    assert_eq!(worker.recv()["result"], json!({"Ok":"None"}));
+    assert_eq!(worker.recv(), json!({"printed":"","result":{"Ok":""}}));
 
-    worker.send("await workdir(path='/tmp')");
+    worker.send("print(await workdir(path='/tmp'), end='')");
     worker.exchange(
         json!({"op":"async_call","namespace":"functions","name":"workdir","arguments":{"path":"/tmp"}}),
         json!({"ok":2}),
     );
     resolve(&mut worker, &[2], &[], 2, false, json!({"result":"/tmp"}));
-    assert_eq!(worker.recv()["result"], json!({"Ok":"/tmp"}));
+    assert_eq!(worker.recv(), json!({"printed":"/tmp","result":{"Ok":""}}));
     // The binding does not cache authorization across feeds.
     worker.send("workdir()");
     worker.exchange(
@@ -503,7 +513,7 @@ assert [first.handle, second.handle] == [5, 6]
 assert [await second, await first] == ['edited b.txt', 'contents of a.txt']
 def read(path):
     return path.upper()
-read(path='local')
+print(read(path='local'), end='')
 "#,
     );
     worker.exchange(
@@ -526,7 +536,7 @@ read(path='local')
             json!({"result":result}),
         );
     }
-    assert_eq!(worker.recv()["result"], json!({"Ok":"LOCAL"}));
+    assert_eq!(worker.recv(), json!({"printed":"LOCAL","result":{"Ok":""}}));
 
     worker.send("workdir()");
     assert!(
@@ -548,7 +558,7 @@ except KeyboardInterrupt:
 finally:
     cleaned = True
     print('finally')
-cleaned"#,
+assert cleaned"#,
     );
     assert_eq!(
         worker.recv(),
@@ -559,10 +569,10 @@ cleaned"#,
     worker.reply(&json!({"interrupt":true}));
     assert_eq!(
         worker.recv(),
-        json!({"printed":"before\ncaught\nfinally\n","result":{"Ok":"True"}})
+        json!({"printed":"before\ncaught\nfinally\n","result":{"Ok":""}})
     );
-    worker.send("cleaned");
-    assert_eq!(worker.recv()["result"], json!({"Ok":"True"}));
+    worker.send("print(cleaned, end='')");
+    assert_eq!(worker.recv(), json!({"printed":"True","result":{"Ok":""}}));
 }
 
 #[test]
@@ -600,7 +610,7 @@ fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
         let frame = worker.recv();
         assert!(frame["result"]["Err"].is_string(), "{source}: {frame}");
     }
-    worker.send("import_tool('functions', '__call__')().handle");
+    worker.send("print(import_tool('functions', '__call__')().handle, end='')");
     worker.exchange(
         json!({"op":"import","namespace":"functions","name":"__call__"}),
         json!({"ok":true}),
@@ -609,15 +619,15 @@ fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
         json!({"op":"async_call","namespace":"functions","name":"__call__","arguments":{}}),
         json!({"ok":1}),
     );
-    assert_eq!(worker.recv()["result"], json!({"Ok":"1"}));
+    assert_eq!(worker.recv(), json!({"printed":"1","result":{"Ok":""}}));
 
     worker.send("print('x' * 10000)\npending_calls()\nprint('y' * 10000)");
     worker.exchange(json!({"op":"pending_calls"}), json!({"ok":[]}));
     let frame = worker.recv();
-    assert_eq!(frame["result"], json!({"Ok":"None"}));
-    assert_eq!(frame["printed"].as_str().expect("printed").len() + 4, 16384);
-    worker.send("_tau_last_print == 'x' * 10000 + '\\n' + 'y' * 10000 + '\\n'");
-    assert_eq!(worker.recv()["result"], json!({"Ok":"True"}));
+    assert_eq!(frame["result"], json!({"Ok":""}));
+    assert_eq!(frame["printed"].as_str().expect("printed").len(), 16384);
+    worker.send("print(_tau_last_print == 'x' * 10000 + '\\n' + 'y' * 10000 + '\\n', end='')");
+    assert_eq!(worker.recv(), json!({"printed":"True","result":{"Ok":""}}));
 
     worker.send("tool()");
     worker.exchange(
@@ -631,8 +641,8 @@ fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
             .expect("error")
             .contains("admission denied")
     );
-    worker.send("7");
-    assert_eq!(worker.recv()["result"], json!({"Ok":"7"}));
+    worker.send("print(7, end='')");
+    assert_eq!(worker.recv(), json!({"printed":"7","result":{"Ok":""}}));
 }
 
 #[test]
@@ -662,8 +672,8 @@ for step in range(100):
         assert_eq!(frame, json!({"host":{"op":"pending_calls"}}));
         worker.reply(&json!({"ok":[]}));
     }
-    worker.send("17");
-    assert_eq!(worker.recv()["result"], json!({"Ok":"17"}));
+    worker.send("print(17, end='')");
+    assert_eq!(worker.recv(), json!({"printed":"17","result":{"Ok":""}}));
 }
 
 #[test]
@@ -673,14 +683,17 @@ fn event_fits_at_reply_limit() {
     let size = 6656 * 1024 - (event(65536).len() - 65536);
     let reply = event(size);
     assert_eq!(reply.len(), 6656 * 1024);
-    worker.send("len(await tools.echo())");
+    worker.send("print(len(await tools.echo()), end='')");
     call(&mut worker, "echo", 1);
     worker.exchange(
         json!({"op":"resolve","terminals":[1],"updates":[]}),
         json!({"ok":[1,false]}),
     );
     worker.frame(&reply);
-    assert_eq!(worker.recv()["result"], json!({"Ok":size.to_string()}));
+    assert_eq!(
+        worker.recv(),
+        json!({"printed":size.to_string(),"result":{"Ok":""}})
+    );
 }
 
 #[test]
@@ -698,7 +711,7 @@ fn progress_charges_dense_values_and_drains_large_frames_under_pressure() {
     );
     assert_eq!(worker.recv()["printed"], "caught\n");
     worker.send("a = 'z' * 31800000");
-    assert!(worker.recv()["result"]["Ok"].is_string());
+    assert_eq!(worker.recv(), json!({"printed":"","result":{"Ok":""}}));
     worker.send(recover);
     let large = json!({"update":"\u{1}".repeat(1024*1024)});
     resolve(&mut worker, &[], &[1], 1, true, large.clone());
@@ -710,15 +723,18 @@ fn progress_charges_dense_values_and_drains_large_frames_under_pressure() {
         json!({"interrupt":true}),
     );
     assert_eq!(worker.recv()["printed"], "interrupt\n");
-    worker.send("a = None\nlen((await next_update(1))['update'])");
+    worker.send("a = None\nprint(len((await next_update(1))['update']), end='')");
     resolve(&mut worker, &[], &[1], 1, true, large);
-    assert_eq!(worker.recv()["result"], json!({"Ok":"1048576"}));
+    assert_eq!(
+        worker.recv(),
+        json!({"printed":"1048576","result":{"Ok":""}})
+    );
 }
 
 #[test]
 fn event_preserves_integer_bounds_and_unicode() {
     let mut worker = Session::start();
-    worker.send("a, b, text = await tools.echo()\n(a, b, len(text))");
+    worker.send("a, b, text = await tools.echo()\nprint((a, b, len(text)), end='')");
     call(&mut worker, "echo", 1);
     resolve(
         &mut worker,
@@ -729,8 +745,8 @@ fn event_preserves_integer_bounds_and_unicode() {
         json!({"result":[i64::MIN, u64::MAX, "🌱\n\u{0}"]}),
     );
     assert_eq!(
-        worker.recv()["result"],
-        json!({"Ok":"(-9223372036854775808, 18446744073709551615, 3)"})
+        worker.recv(),
+        json!({"printed":"(-9223372036854775808, 18446744073709551615, 3)","result":{"Ok":""}})
     );
 }
 
@@ -790,26 +806,23 @@ fn oversize_host_reply_retires_worker_without_waiting_for_body() {
 #[test]
 fn finish_is_literal_and_isolated_to_one_successful_feed() {
     let replies = run(&[
-        "send = finish\nprint('debug')\nsend(text='  🌱\\n') is None",
+        "send = finish\nprint('debug')\nassert send(text='  🌱\\n') is None",
         "print('finish: not a request')",
         "send('discard')\nraise ValueError('later')",
-        "send('discard')\n'x' * 16385",
         "42",
-        "send('next')\n17",
+        "send('next')\n'🌱' * 5000",
     ]);
     assert_eq!(
         replies[0],
-        json!({"printed":"debug\n","result":{"Ok":"True"},"finish":"  🌱\n"})
+        json!({"printed":"debug\n","result":{"Ok":""},"finish":"  🌱\n"})
     );
-    for reply in &replies[1..5] {
+    for reply in &replies[1..4] {
         assert!(reply.get("finish").is_none(), "{reply}");
     }
-    for reply in &replies[2..4] {
-        assert!(reply["result"]["Err"].is_string(), "{reply}");
-    }
+    assert!(replies[2]["result"]["Err"].is_string(), "{}", replies[2]);
     assert_eq!(
-        replies[5],
-        json!({"printed":"","result":{"Ok":"17"},"finish":"next"})
+        replies[4],
+        json!({"printed":"","result":{"Ok":""},"finish":"next"})
     );
 }
 
@@ -825,12 +838,12 @@ fn invalid_or_duplicate_finish_disarms_even_when_caught() {
         "finish('a'); print_image('key')",
     ] {
         let source = format!(
-            "caught = 0\ntry:\n    {invalid}\nexcept Exception:\n    caught += 1\ntry:\n    finish('retry')\nexcept Exception:\n    caught += 1\ncaught"
+            "caught = 0\ntry:\n    {invalid}\nexcept Exception:\n    caught += 1\ntry:\n    finish('retry')\nexcept Exception:\n    caught += 1\nassert caught == 2"
         );
         let replies = run(&[&source]);
         assert_eq!(
             replies[0],
-            json!({"printed":"","result":{"Ok":"2"}}),
+            json!({"printed":"","result":{"Ok":""}}),
             "{invalid}"
         );
     }
@@ -846,12 +859,13 @@ fn invalid_or_duplicate_finish_disarms_even_when_caught() {
 }
 
 #[test]
-fn finish_and_display_fit_host_frame_with_control_characters() {
+fn finish_and_print_fit_host_frame_with_control_characters() {
     let mut worker = Session::start();
-    worker.send("finish('\\x00' * 16384)\n'\\x00' * 16384");
+    worker.send("finish('\\x00' * 16384)\nprint('\\x00' * 16384, end='')");
     let reply = worker.recv();
     assert_eq!(reply["finish"], "\0".repeat(16384));
-    assert_eq!(reply["result"]["Ok"], "\0".repeat(16384));
+    assert_eq!(reply["printed"], "\0".repeat(16384));
+    assert_eq!(reply["result"], json!({"Ok":""}));
     assert!(common::encode(&reply).len() <= 200 * 1024);
 }
 

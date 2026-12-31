@@ -264,7 +264,7 @@ except RuntimeError:
     assert_eq!(outer.provider_content.len(), 4);
     assert_eq!(
         outer.result.as_text(),
-        Some("a\n[image 1]\nb\n[image 2]\n[image 3]\n[image 4]\nlimit\nNone")
+        Some("a\n[image 1]\nb\n[image 2]\n[image 3]\n[image 4]\nlimit\n")
     );
     let next = results.next().expect("queued snippet");
     assert_eq!(next.call_id.as_str(), "next");
@@ -302,7 +302,7 @@ reject(image, 'could not decode or prepare image')
 reject(image, 'media preparation failed')
 reject(audio, 'unsupported audio format')
 audio('valid')
-'recovered'
+print('recovered', end='')
 "#,
         )],
     );
@@ -499,7 +499,7 @@ fn background_media_waits_for_source_and_rechecks_authority_on_return() {
             &[(
                 "outer",
                 "main",
-                "image('key')\nprint('x' * 30000)\n'completed'",
+                "image('key')\nprint('completed')\nprint('x' * 30000)",
             )],
         );
         callback(&mut h);
@@ -573,7 +573,7 @@ fn print_image_requires_background_capability_even_before_backgrounding() {
     assert_snippet(
         &mut h,
         &prompt,
-        "try:\n print_image('key')\nexcept RuntimeError:\n caught=True\nassert caught\n'denied'",
+        "try:\n print_image('key')\nexcept RuntimeError:\n caught=True\nassert caught\nprint('denied', end='')",
         "denied",
     );
     assert!(nested_calls(&h, "outer", "read_image").is_empty());
@@ -589,7 +589,7 @@ fn audio_helper_gates_private_reads_and_preserves_background_ownership() {
     assert_snippet(
         &mut h,
         &prompt,
-        "try:\n audio('key')\nexcept RuntimeError:\n caught=True\nassert caught\n'denied'",
+        "try:\n audio('key')\nexcept RuntimeError:\n caught=True\nassert caught\nprint('denied', end='')",
         "denied",
     );
     assert!(nested_calls(&h, "outer", "read_audio").is_empty());
@@ -655,7 +655,7 @@ fn discovery_describes_helpers_only_while_granted() {
         let code = if scheme {
             r#"(wait ((import-tool "functions" "tool") 'query "media"))"#
         } else {
-            "await tools.tool(query='media')"
+            "print(await tools.tool(query='media'), end='')"
         };
         batch(&mut h, &prompt, &[("outer", "main", code)]);
         let result = snippet_result(&mut h);

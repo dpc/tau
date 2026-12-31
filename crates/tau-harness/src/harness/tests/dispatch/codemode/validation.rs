@@ -64,7 +64,7 @@ reject(lambda: tools.validate_fixture(query='private_token', options={'labels': 
 enum_error = reject(lambda: tools.validate_fixture(query='private_token', options={'mode': 'private_token'}),
                     '$.options.mode: invalid enum value; allowed values: `choice_0_')
 assert 'and more' in enum_error and 'choice_16_' not in enum_error, enum_error
-'caught schema failures'
+print('caught schema failures', end='')
 "#;
     assert_snippet(&mut h, &prompt, code, "caught schema failures");
     assert!(nested_calls(&h, "outer", "validate_fixture").is_empty());

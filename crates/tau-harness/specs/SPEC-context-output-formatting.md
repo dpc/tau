@@ -160,6 +160,25 @@ Structured blob tool-output fields and headers use bare blob keys.
 Markdown/context prose uses `<tau-blob:…>` autolinks; plain-text UI locators
 may use `tau-blob:…` without brackets.
 
+### Shell commands
+
+For an ordinary process exit, display `exit: N`, including
+`exit: 0`. Keep the structured process facts separate. Direct and nested
+shell output share a line format: render lines in observed order without stream
+labels, leave ordinary lines bare, and append square-bracket flags for
+exceptions. Literal text can look like a flag; use structured fields rather
+than parsing the display.
+
+Python results retain separate stdout and stderr. If the ordered body omits
+output or Python edits the captured text, show the current streams and mark
+the grouping when both streams contain data.
+
+In Python, `view` formats a shell result with its VM-local call ID, public tool name
+and command before the status headers. Shorten commands over 32 characters
+in the middle. Use the same format for single results and list entries,
+with a blank line between entries. The `call-trace:` footer follows any
+printed output after a blank line and uses the same IDs as `recall(id)`.
+
 ### Errors
 
 The `error` header contains a short error identifier rather than a prose explanation. Useful details, such as a conflicting path, belong in separate headers without repeating information already supplied by the agent.

@@ -103,7 +103,7 @@ async and best effort: the success result only means Tau accepted the request,
 not that the child process or agent has already stopped. A canceled shell call
 should close through a successful `wait` receipt with `outcome: canceled`.
 Timing and captured diagnostics belong to source output, not the receipt. The
-process must not keep running to normal `exit_code: 0` completion.
+process must not keep running to normal `exit: 0` completion.
 For an admitted ext-shell model call, cancellation processed before the
 extension's effect-start transition prevents process spawn or file mutation and
 produces one cancelled terminal. If effect start wins first, cancellation keeps
@@ -216,7 +216,7 @@ answer is still available once.
 
 Start a shell command long enough to background, such as `sleep 20`. When the shell placeholder gives a tool call ID, call `cancel` for that ID. Expect the foreground result to be empty.
 
-Then call `wait` for the shell call. Expect a successful receipt with `outcome: canceled`. Check the canonical source for captured diagnostics and timing, not the receipt. If the command ran longer than about 5 seconds, verify that the source includes a `duration_seconds` header. If `cancel` rejects the shell call as not cancellable, or if `wait` later returns `outcome: completed` with normal `exit_code: 0` completion in the source, record this as a discrepancy because shell cancellation is expected to work.
+Then call `wait` for the shell call. Expect a successful receipt with `outcome: canceled`. Check the canonical source for captured diagnostics and timing, not the receipt. If the command ran longer than about 5 seconds, verify that the source includes a `duration_seconds` header. If `cancel` rejects the shell call as not cancellable, or if `wait` later returns `outcome: completed` with normal `exit: 0` completion in the source, record this as a discrepancy because shell cancellation is expected to work.
 
 #### Phase 5: target isolation (legacy/conditional)
 

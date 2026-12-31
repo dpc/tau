@@ -290,3 +290,23 @@ fn malformed_headers_have_one_canonical_diagnostic() {
         expected.len()
     );
 }
+
+#[test]
+fn custom_exit_header_does_not_mask_process_status() {
+    let value = ToolOutput::new()
+        .custom_header("exit", "north")
+        .shell_process_facts(ShellProcessFacts::exited(2))
+        .body("failure")
+        .into_cbor()
+        .expect("valid result");
+    let text = ToolResponse::from_cbor(&value).render();
+    assert_eq!(
+        text,
+        "exit: north\ntermination_reason: exit\nexit_code: 2\n\nfailure"
+    );
+    let status = ProviderToolResultStatus::Success;
+    assert_eq!(
+        measure_provider_tool_result_text(&value, status).rendered_bytes,
+        text.len()
+    );
+}

@@ -3324,7 +3324,7 @@ fn inferred_read_only_shell_bypasses_directory_update_lock() {
             Some(Event::ToolResult(result)) if result.call_id.as_str() == "read-only-shell" => {
                 assert_eq!(
                     optional_argument_text(&result.result, "output"),
-                    Ok(Some("out(no_nl) ro-ok".to_owned()))
+                    Ok(Some("ro-ok [no_nl]".to_owned()))
                 );
                 break;
             }

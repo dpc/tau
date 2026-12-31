@@ -105,7 +105,7 @@ image('valid')
     assert!(events.iter().any(|e| matches!(e,
         Event::ProviderToolResult(r) if r.call_id.as_str() == "outer"
             && matches!(r.provider_content.as_slice(), [ToolResultContentPart::ImageReference(_)])
-            && r.result.as_text() == Some("[image 1]\nNone")
+            && r.result.as_text() == Some("[image 1]\n")
     )));
     h.shutdown().expect("shutdown");
 }
@@ -176,7 +176,7 @@ fn interrupted_verification_frees_nested_slot_before_physical_completion() {
         assert!(loaded_agent_events(&h, "s1").iter().any(|e| matches!(e,
             Event::ProviderToolResult(r) if r.call_id.as_str() == "next"
                 && r.provider_content == expected
-                && r.result.as_text() == Some("[image 1]\nNone")
+                && r.result.as_text() == Some("[image 1]\n")
         )));
         h.shutdown().expect("shutdown");
     }
@@ -221,7 +221,7 @@ fn first_private_terminal_wins_over_disconnect_or_verification() {
             &[(
                 "outer",
                 "main",
-                "try:\n    image('key')\nexcept RuntimeError:\n    print('caught')\n'completed'",
+                "try:\n    image('key')\nexcept RuntimeError:\n    print('caught')\nprint('completed', end='')",
             )],
         );
         callback(&mut h);

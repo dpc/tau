@@ -126,7 +126,7 @@ fn nested_empty_terminal_completes_with_none() {
         &[(
             "outer",
             "main",
-            "assert await tools.structured() is None\n'continued'",
+            "assert await tools.structured() is None\nprint('continued', end='')",
         )],
     );
     callback(&mut h);
@@ -189,7 +189,7 @@ listing = await large
 assert listing.startswith('generation: ' + '1' * 64 + '\ncount: 1\n\n1: ')
 assert len(listing) > 40960 and listing.endswith('[session]\n')
 assert await other == 'plain'
-'listed'
+print('listed', end='')
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
     for _ in 0..4 {
@@ -300,7 +300,7 @@ search = tools.web_search(query="retention policy")
 fetch = tools.web_fetch(url="https://example.com/article?a=b", provider="exa")
 assert await search == 'adapter: parallel\noperation: search\n\nsearch body'
 assert await fetch == 'adapter: exa\noperation: fetch\n\npage body'
-'web-attributed'
+print('web-attributed', end='')
 "#
             }
             Interpreter::Scheme => {
@@ -385,7 +385,7 @@ fn nested_workdir_returns_the_shell_instances_path() {
         &mut h,
         &prompt,
         &format!(
-            "assert await tools.workdir() == {cwd:?}\npath = await tools.workdir(path='alias')\nassert path == await tools.workdir(), path\npath"
+            "assert await tools.workdir() == {cwd:?}\npath = await tools.workdir(path='alias')\nassert path == await tools.workdir(), path\nprint(path, end='')"
         ),
         next.to_str().expect("path"),
     );
@@ -408,7 +408,7 @@ fn nested_lock_survives_snippet_cancellation_and_can_be_released() {
             r#"lock = tools.dir_lock
 r = await lock(command="update", directory=".")
 assert r == {}, r
-"held""#,
+print("held", end='')"#,
         )],
     );
     assert_eq!(snippet_result_for(&mut h, "hold").as_text(), Some("held"));
@@ -464,7 +464,7 @@ await pending"#,
             "release",
             "main",
             r#"assert await lock(command="unlock", directory=".") == {}
-"released""#,
+print("released", end='')"#,
         )],
     );
     assert_eq!(
@@ -483,7 +483,7 @@ assert len(recoverable) == 1 and recoverable[0] is pending
 assert await recoverable[0] == {}
 assert pending_calls() == []
 assert await tools.dir_lock(command="unlock", directory=".") == {}
-blocker"#,
+print(blocker, end='')"#,
         )],
     );
     let recovered = snippet_result_for(&mut h, "recover");
@@ -523,7 +523,7 @@ fn nested_lock_requires_a_role_grant_even_when_shell_locking_is_enabled() {
     assert False
 except RuntimeError:
     denied = "not granted"
-denied"#,
+print(denied, end='')"#,
         "not granted",
     );
     h.shutdown().expect("shutdown");
@@ -588,7 +588,7 @@ fn inline_result_survives_exception_without_repeating_the_call() {
             .expect("render response");
             assert!(error.message.contains("typo"));
             assert!(rendered.contains("typo"));
-            assert!(rendered.ends_with("\nrecall(id):\n1 exec_command exit 7"));
+            assert!(rendered.ends_with("\n\ncall-trace:\n1 exec_command exit 7"));
             true
         })
     });
@@ -605,11 +605,33 @@ lookup = recall
 snapshot = lookup(1)
 snapshot['stdout'] = 'changed'
 assert recall(1).shell_process_facts.exit_code == 7
-recall(1).stdout.strip()
+print(recall(1).stdout.strip(), end='')
 "#,
         )],
     );
     assert_eq!(snippet_with_log(&mut h, "recover").as_text(), Some("once"));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn formatted_shell_output_uses_handles_not_list_positions() {
+    let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
+    let prompt = start_exec_prompt(&mut h, true);
+    let code = r#"a = exec_command(cmd="echo 'ready [cr]'")
+b = exec_command(cmd="printf west >&2; exit 3")
+results = view(await asyncio.gather(b, a))
+assert results[0].stderr == 'west' and results[1].stdout == 'ready [cr]\n'
+view(recall(a.handle))"#;
+    batch(&mut h, &prompt, &[("outer", "main", code)]);
+    let output = snippet_with_log(&mut h, "outer");
+    let east = "1 exec_command: echo 'ready [cr]'\nexit: 0\n\nready [cr]";
+    assert_eq!(
+        output.as_text().expect("formatted output"),
+        format!(
+            "2 exec_command: printf west >&2; exit 3\nexit: 3\n\nwest [no_nl]\n\n{east}\n{east}\n\ncall-trace:\n1 exec_command ok\n2 exec_command exit 3"
+        )
+    );
     h.shutdown().expect("shutdown");
 }
 
@@ -631,7 +653,7 @@ assert first['stdout'] == 'hello\n' and not first['stderr']
 assert second['stderr'] == 'world\n' and not second['stdout']
 assert second['shell_process_facts']['exit_code'] == 0
 streaming_enabled = await tools.shell(command='echo captured', stream=True)
-assert streaming_enabled['body'].strip() == 'out captured', streaming_enabled
+assert streaming_enabled['body'].strip() == 'captured', streaming_enabled
 assert (await tools.exec_command(cmd='echo direct')).stdout == 'direct\n'
 try:
     exec_command(command='echo old')
@@ -639,9 +661,9 @@ except RuntimeError as exc:
     assert 'missing required argument(s): `cmd`' in str(exc), exc
 else:
     assert False, 'the old command keyword must be rejected'
-first['body'].strip() + '; ' + second['body'].strip()
+print(first['body'].strip() + '; ' + second['body'].strip(), end='')
 "#;
-    assert_snippet(&mut h, &prompt, code, "out hello; err world");
+    assert_snippet(&mut h, &prompt, code, "hello; world");
     assert!(event_log_contains_any_source(&h, |e| matches!(e,
         Event::ToolStarted(s) if s.parent_call_id.is_some() && s.tool_name.as_str() == "gpt_shell" &&
         s.model_visible_name.as_ref().is_some_and(|name| name.as_str() == "exec_command")
@@ -689,7 +711,7 @@ try:
     assert False, 'call should be denied'
 except RuntimeError as exc:
     assert 'tool not enabled' in str(exc), exc
-(await {granted}({granted_arg}='echo granted', stream=False))['stdout'].strip()
+print((await {granted}({granted_arg}='echo granted', stream=False))['stdout'].strip(), end='')
 "#
         );
         assert_snippet(&mut h, &prompt, &code, "granted");
@@ -766,30 +788,28 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
                 .lines()
                 .any(|line| line.starts_with(&format!("{shell_alias}(")))
         );
+        assert!(instructions.contains("Shell: use `view` directly on whole results"));
         let examples: Vec<_> = instructions
             .split("```python\n")
             .skip(1)
             .map(|section| section.split_once("\n```").expect("closed example").0)
             .collect();
         let [group] = examples.as_slice() else {
-            panic!("expected one shell batch example");
+            panic!("expected one shell example");
         };
         assert!(
-            group.contains("await asyncio.gather(")
-                && group.contains(&format!("import_tool(\"functions\", \"{shell_alias}\")"))
-                && group.contains(&format!("run({command_arg}=")),
+            group.starts_with("results = view(await asyncio.gather(")
+                && group.contains(shell_alias)
+                && group.contains(&format!("({command_arg}=")),
             "{group}"
         );
         batch(&mut h, &prompt, &[("outer", "main", group)]);
-        let batch_output = snippet_result(&mut h);
-        let text = batch_output.as_text().expect("printed outcome");
-        assert!(
-            text.lines().any(|line| line == "0 False True out ok"),
-            "{text}"
-        );
-        assert!(
-            text.lines().any(|line| line.trim_end() == "7 False True"),
-            "{text}"
+        let output = snippet_result(&mut h);
+        assert_eq!(
+            output.as_text().expect("printed outcome").trim_end(),
+            format!(
+                "1 {shell_alias}: echo one\nexit: 0\n\none\n\n2 {shell_alias}: echo two\nexit: 0\n\ntwo"
+            )
         );
         h.shutdown().expect("shutdown");
     }
@@ -906,7 +926,7 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
             mode != Codemode::Disabled
         );
         assert_eq!(instructions.contains("Prefer `exec`"), hybrid);
-        assert!(!instructions.contains("Shell: check"));
+        assert!(!instructions.contains("Shell: use `view`"));
         assert!(!instructions.contains("```python"));
         h.shutdown().expect("shutdown");
     }
@@ -930,15 +950,15 @@ fn nested_read_passes_a_full_mib_to_python_before_display() {
 text = await tools.read(path="input")
 assert len(text) == 1048576
 assert text.startswith("1 x") and text.endswith("end")
-print(text[:16000])
-text[-1000:]
+print(text[-1000:])
+print(text[:16000], end='')
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
     let result = snippet_with_log(&mut h, "outer");
     let display = result
         .as_text()
         .expect("exec display")
-        .strip_suffix("\nrecall(id):\n1 read ok")
+        .strip_suffix("\n\ncall-trace:\n1 read ok")
         .expect("footer survives truncation");
     assert!(display.len() <= 16 * 1024);
     assert!(display.contains("_tau_last_print") && display.contains("end"));
@@ -962,15 +982,15 @@ r = await tools.shell(command=cmd + '; echo', stream=False)
 assert r['stdout'] == exact['stdout'] and not r['stderr']
 assert r['valid_utf8'] and r['truncated']
 file = r['output_retention']['saved']['available']
-assert file['complete_rendering'] and file['retained_rendered_bytes'] > len(r['stdout']), file
-file['path']
+assert file['complete_rendering'] and file['retained_rendered_bytes'] == len(r['stdout']), file
+print(file['path'], end='')
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
     let path = snippet_result(&mut h);
     let saved = std::fs::read_to_string(path.as_text().expect("file path")).expect("saved output");
     let expected = (1..=16384)
-        .map(|i| format!("out {i:063}"))
-        .chain(std::iter::once("out ".to_owned()))
+        .map(|i| format!("{i:063}"))
+        .chain(std::iter::once(String::new()))
         .collect::<Vec<_>>()
         .join("\n");
     assert_eq!(saved, expected);
@@ -1023,7 +1043,7 @@ fn discovery_uses_only_granted_aliases_and_respects_extension_opt_in() {
             assert_snippet(
                 &mut h,
                 &prompt,
-                "pending = tools.tool()\n'launched'",
+                "pending = tools.tool()\nprint('launched', end='')",
                 "launched",
             );
             assert_eq!(nested_calls(&h, "outer", "private_tool").len(), 1);
@@ -1040,7 +1060,7 @@ assert "exact name" in (await tools.tool(query="asset snapshot snapshot"))
 assert "denied_read" not in (await tools.tool(query="denied_read"))
 assert "private" not in (await tools.tool(query="private"))
 assert "fleet" in (await tools.tool(query="=denied_read"))
-"ok"
+print("ok", end='')
 "#,
                 "ok",
             );
@@ -1080,7 +1100,7 @@ for name in ['direct', 'image', 'scalar', 'hidden', 'exec']:
     except RuntimeError:
         pass
 structured = tools.structured
-'bound'
+print('bound', end='')
 "#;
     assert_snippet(&mut h, &prompt, code, "bound");
     h.shutdown().expect("shutdown");
@@ -1156,7 +1176,7 @@ fn unhinted_extension_alias_routes_kwargs_progress_and_result() {
 f = tools.find_item
 child = f(key='data')
 assert (await next_update(child.handle))['update']['message'] == 'searching'
-(await child)['answer']
+print((await child)['answer'], end='')
 "#;
         batch(&mut h, &prompt, &[("outer", "main", code)]);
         let started = loop {
@@ -1269,7 +1289,7 @@ fn exec_rejects_mismatched_call_type_before_repair() {
 fn snippet_result_for(h: &mut Harness, call_id: &str) -> CborValue {
     let mut result = snippet_with_log(h, call_id);
     if let CborValue::Text(text) = &mut result
-        && let Some(index) = text.rfind("\nrecall(id):\n")
+        && let Some(index) = text.rfind("\n\ncall-trace:\n")
     {
         text.truncate(index);
     }
@@ -1465,8 +1485,12 @@ fn named_exec_dispatches_real_worker_retains_globals_and_isolates_other_names() 
         &mut h,
         &prompt,
         &[
-            ("one", "main", "state = 40\nprint('ready')\nstate"),
-            ("two", "main", "state + 2"),
+            (
+                "one",
+                "main",
+                "state = 40\nprint('ready')\nprint(state, end='')",
+            ),
+            ("two", "main", "print(state + 2, end='')"),
             ("other", "separate", "state"),
         ],
     );
@@ -1563,7 +1587,7 @@ assert await c == 'complete'
 assert 'missing aggregate' in (await d).message
 assert 'retention limit' in (await large).message
 assert await ordinary == {'kind': 'tool_output', 'body': 'preview', 'payload': 42}
-'independent terminals'
+print('independent terminals', end='')
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
     for _ in 0..7 {
@@ -1636,9 +1660,9 @@ fn parked_nested_terminal_wins_over_owner_disconnect() {
         let td = TempDir::new().expect("test directory");
         let (mut h, prompt) = setup(td.path(), true);
         let code = if failed {
-            "assert (await tools.shell_fixture()).message == 'fixture failure'\n'won'"
+            "assert (await tools.shell_fixture()).message == 'fixture failure'\nprint('won', end='')"
         } else {
-            "assert (await tools.shell_fixture())['body'] == 'complete'\n'won'"
+            "assert (await tools.shell_fixture())['body'] == 'complete'\nprint('won', end='')"
         };
         batch(&mut h, &prompt, &[("outer", "main", code)]);
         callback(&mut h);
@@ -1738,7 +1762,7 @@ assert result['stdout'] == 'first\n' + ('\x1b' * 14000)
 assert result['stderr'] == 'replacement\n'
 assert result['valid_utf8'] and not result['truncated']
 assert 'data' not in result
-'stream then aggregate'
+print('stream then aggregate', end='')
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
     callback(&mut h);
@@ -1865,7 +1889,7 @@ legacy = await good
 assert legacy['body'] == 'complete'
 assert 'stdout' not in legacy and 'stderr' not in legacy
 assert 'missing aggregate' in (await bad).message
-'terminal views'
+print('terminal views', end='')
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
     for _ in 0..3 {
@@ -1926,7 +1950,7 @@ snapshot = recall(id=failed.handle)
 assert isinstance(snapshot, ToolError) and snapshot.details == {"code": 7}
 assert recall(1) == value
 assert value == 'completed out of order', value
-'mixed results'
+print('mixed results', end='')
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
     for _ in 0..4 {
@@ -1964,7 +1988,7 @@ assert value == 'completed out of order', value
     assert_eq!(
         snippet_with_log(&mut h, "outer").as_text(),
         Some(
-            "mixed results\nrecall(id):\n1 structured ok\n2 structured err: fixture failure\n3 structured ok"
+            "mixed results\n\ncall-trace:\n1 structured ok\n2 structured err: fixture failure\n3 structured ok"
         )
     );
     let debug = session_debug(&td);
@@ -1983,7 +2007,7 @@ fn nested_gather_retains_terminals_before_and_during_vm_idle() {
         &[(
             "launch",
             "main",
-            "early = tools.structured()\nlate = tools.structured()\n'launched'",
+            "early = tools.structured()\nlate = tools.structured()\nprint('launched', end='')",
         )],
     );
     callback(&mut h);
@@ -2001,7 +2025,7 @@ fn nested_gather_retains_terminals_before_and_during_vm_idle() {
     assert!(event_log_contains_any_source(
         &h,
         |e| matches!(e, Event::ProviderToolResult(r) if r.call_id.as_str() == "launch"
-            && r.result == CborValue::Text("launched\nrecall(id):\n1 structured ok\n2 structured pending".into()))
+            && r.result == CborValue::Text("launched\n\ncall-trace:\n1 structured ok\n2 structured pending".into()))
     ));
     h.handle_extension_event_inner(
         &owner,
@@ -2019,13 +2043,13 @@ fn nested_gather_retains_terminals_before_and_during_vm_idle() {
 import asyncio
 assert recall(2) == "during" and len(pending_calls()) == 2
 values = await asyncio.gather(late, early)
-'/'.join(values)
+print('/'.join(values), end='')
 "#,
         )],
     );
     assert_eq!(
         snippet_with_log(&mut h, "outer").as_text(),
-        Some("during/before\nrecall(id):\n2 structured ok")
+        Some("during/before\n\ncall-trace:\n2 structured ok")
     );
     h.shutdown().expect("shutdown");
 }
@@ -2043,7 +2067,7 @@ fast_task = asyncio.create_task(fast)
 done, pending = await asyncio.wait([slow_task, fast_task], return_when=asyncio.FIRST_COMPLETED)
 assert fast_task in done and len(done) == 1
 assert slow_task in pending and len(pending) == 1
-await fast_task
+print(await fast_task, end='')
 "#;
     batch(&mut h, &prompt, &[("race", "main", code)]);
     for _ in 0..3 {
@@ -2068,7 +2092,7 @@ await fast_task
 recoverable = pending_calls()
 assert len(recoverable) == 1 and recoverable[0] is slow
 assert await fast == 'fast wins'
-await recoverable[0]
+print(await recoverable[0], end='')
 "#;
     batch(&mut h, &continuation, &[("outer", "main", code)]);
     callback(&mut h);
@@ -2103,7 +2127,7 @@ fn nested_batch_survives_queued_handoff_and_reverse_completion() {
             (
                 "outer",
                 "main",
-                "import asyncio\nassert await asyncio.gather(*calls) == list(range(32))\n'joined batch'",
+                "import asyncio\nassert await asyncio.gather(*calls) == list(range(32))\nprint('joined batch', end='')",
             ),
         ],
     );
@@ -2134,7 +2158,7 @@ fn same_vm_followups_wait_for_the_snippet_not_the_nested_call() {
         let launch = if await_in_launcher {
             "phase = 'launching'\njob = tools.structured()\nassert await job == 'released'\nphase = 'ready'"
         } else {
-            "job = tools.structured()\nphase = 'ready'\n'detached'"
+            "job = tools.structured()\nphase = 'ready'\nprint('detached', end='')"
         };
         batch(&mut h, &prompt, &[("launch", "main", launch)]);
         if await_in_launcher {
@@ -2166,14 +2190,14 @@ fn same_vm_followups_wait_for_the_snippet_not_the_nested_call() {
                 (
                     "first",
                     "main",
-                    "assert phase == 'ready'\nphase = 'first'\n'first'",
+                    "assert phase == 'ready'\nphase = 'first'\nprint('first', end='')",
                 ),
                 (
                     "second",
                     "main",
-                    "assert phase == 'first'\nphase = 'second'\n'second'",
+                    "assert phase == 'first'\nphase = 'second'\nprint('second', end='')",
                 ),
-                ("control", "other", "'other VM'"),
+                ("control", "other", "print('other VM', end='')"),
             ],
         );
         assert_eq!(
@@ -2206,7 +2230,12 @@ fn same_vm_followups_wait_for_the_snippet_not_the_nested_call() {
             );
         } else {
             let continuation = read_nth_prompt_created(&h, 2);
-            assert_snippet(&mut h, &continuation, "await job", "released");
+            assert_snippet(
+                &mut h,
+                &continuation,
+                "print(await job, end='')",
+                "released",
+            );
         }
         h.shutdown().expect("shutdown");
     }
@@ -2251,7 +2280,7 @@ fn detached_nested_calls_keep_live_and_catchup_stats_active_until_settled() {
         &[(
             "launch",
             "main",
-            "change = tools.change_fixture()\nfetch = tools.fetch_fixture()\n'detached'",
+            "change = tools.change_fixture()\nfetch = tools.fetch_fixture()\nprint('detached', end='')",
         )],
     );
     assert_eq!(
@@ -2352,14 +2381,14 @@ assert len({first.handle, second.handle, overflow_with_stream.handle, overflow.h
 assert await next_update(overflow_with_stream.handle) is None
 for failure in [await overflow_with_stream, await overflow]:
     assert isinstance(failure, ToolError) and 'capacity' in failure.message, failure
-'capacity failures'
+print('capacity failures', end='')
 "#,
         "capacity failures",
     );
     assert_eq!(
         snippet_with_log(&mut h, "outer").as_text(),
         Some(
-            "capacity failures\nrecall(id):\n1..2 structured pending\n3..4 structured err: nested call capacity reached"
+            "capacity failures\n\ncall-trace:\n1..2 structured pending\n3..4 structured err: nested call capacity reached"
         )
     );
     // The two admitted calls deliberately have no terminal yet.
@@ -2383,7 +2412,7 @@ assert 'display' not in second['update'], second
 assert await next_update(h.handle) is None
 assert await h == 'finished'
 assert await next_update(h.handle) is None
-'read progress and terminal'
+print('read progress and terminal', end='')
 "#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
     callback(&mut h); // Call the structured tool.
@@ -2478,7 +2507,7 @@ fn nested_calls_route_to_owner_and_project_only_explicitly_selected_machine_data
         &[(
             "outer",
             "main",
-            "tool=tools.structured\na=tools.structured()\nb=tool()\n(await b)['answer']",
+            "tool=tools.structured\na=tools.structured()\nb=tool()\nprint((await b)['answer'], end='')",
         )],
     );
     for _ in 0..4 {
@@ -2566,7 +2595,11 @@ fn nested_reports_stay_live_but_out_of_session_debug_jsonl() {
     batch(
         &mut h,
         &prompt,
-        &[("outer", "main", "len(await tools.structured())")],
+        &[(
+            "outer",
+            "main",
+            "print(len(await tools.structured()), end='')",
+        )],
     );
     callback(&mut h);
     callback(&mut h);
@@ -2839,9 +2872,9 @@ except KeyboardInterrupt:
                     "outer",
                     "main",
                     if cancel_first {
-                        "(interrupted, len(pending_calls()))"
+                        "print((interrupted, len(pending_calls())), end='')"
                     } else {
-                        "await child"
+                        "print(await child, end='')"
                     },
                 ),
             ],
@@ -2942,7 +2975,7 @@ fn cancel_queued_and_awaiting_calls_preserves_python_cleanup_and_outstanding_too
             (
                 "successor",
                 "main",
-                "assert cleanup_interrupted\nassert _tau_last_print == \'cleanup' * 2400 + '\\n'\nmarker+1",
+                "assert cleanup_interrupted\nassert _tau_last_print == \'cleanup' * 2400 + '\\n'\nprint(marker + 1, end='')",
             ),
         ],
     );
@@ -2964,7 +2997,7 @@ fn cancel_queued_and_awaiting_calls_preserves_python_cleanup_and_outstanding_too
     }
     assert!(event_log_contains_any_source(&h, |e| matches!(e,
         Event::ToolCancelled(r) if r.call_id.as_str()=="active" &&
-            r.output.as_ref().is_some_and(|output| output.strip_suffix("\nrecall(id):\n1 structured pending").is_some_and(|printed| printed.len() == 16 * 1024) &&
+            r.output.as_ref().is_some_and(|output| output.strip_suffix("\n\ncall-trace:\n1 structured pending").is_some_and(|printed| printed.len() == 16 * 1024) &&
                 output.starts_with("Print truncated (16801 bytes): complete output in _tau_last_print"))
     )));
     assert!(event_log_contains_any_source(
@@ -2977,7 +3010,11 @@ fn cancel_queued_and_awaiting_calls_preserves_python_cleanup_and_outstanding_too
     ));
     assert_eq!(h.tool_routing.tool_runtime.exec_inner_calls.len(), 1);
     let continuation = read_nth_prompt_created(&h, 1);
-    batch(&mut h, &continuation, &[("outer", "main", "await a")]);
+    batch(
+        &mut h,
+        &continuation,
+        &[("outer", "main", "print(await a, end='')")],
+    );
     callback(&mut h);
     let [child]: [ToolCallId; 1] = nested_calls(&h, "active", "structured")
         .try_into()
@@ -3028,7 +3065,7 @@ fn exec_vm_limit_and_teardown_follow_the_agent_lifetime() {
             && r.message == "exec VM limit reached (128 per agent); reuse an existing vm_id"
     )));
     let continuation = read_nth_prompt_created(&h, 1);
-    batch(&mut h, &continuation, &[("reuse", "a", "x")]);
+    batch(&mut h, &continuation, &[("reuse", "a", "print(x, end='')")]);
     drive(&mut h, 1);
     assert!(event_log_contains_any_source(
         &h,
@@ -3235,7 +3272,7 @@ fn exclusive_exec_retries_default_vm_after_session_saturation() {
     )));
     // The session is full again, but reusing the VM preserves its globals.
     let continuation = read_nth_prompt_created(&h, 2);
-    assert_snippet(&mut h, &continuation, "state", "42");
+    assert_snippet(&mut h, &continuation, "print(state, end='')", "42");
     h.shutdown().expect("shutdown");
 }
 
@@ -3305,10 +3342,10 @@ fn exec_quiet_wait_keeps_native_result_unless_input_or_fallback_seals_the_round(
         let arguments = if raw {
             let seconds = seconds.expect("raw monitored wait");
             CborValue::Text(format!(
-                "# tau: {{\"monitor\":true,\"wait_seconds\":{seconds}}}\n42"
+                "# tau: {{\"monitor\":true,\"wait_seconds\":{seconds}}}\nprint(42, end='')"
             ))
         } else {
-            let mut args = serde_json::json!({"code":"42"});
+            let mut args = serde_json::json!({"code":"print(42, end='')"});
             if let Some(seconds) = seconds {
                 args["wait_seconds"] = seconds.into();
             }
@@ -3422,7 +3459,7 @@ fn exec_quiet_wait_applies_before_intercepted_start_commits() {
         &prompt,
         "outer",
         "exec",
-        CborValue::Text("# tau: {\"wait_seconds\":120}\n42".into()),
+        CborValue::Text("# tau: {\"wait_seconds\":120}\nprint(42, end='')".into()),
     );
     let ContextItem::ToolCall(call) = &mut response.output_items[0] else {
         unreachable!()
@@ -3459,14 +3496,19 @@ fn exec_background_placeholder_snapshots_the_current_vm_queue() {
             ("c", vm, "3"),
             ("d", "independent", "4"),
         ];
+        let snippets = calls.map(|(_, _, value)| format!("print({value}, end='')"));
+        let snippets = std::array::from_fn::<_, 4, _>(|i| {
+            let (id, vm, _) = calls[i];
+            (id, vm, snippets[i].as_str())
+        });
         // Hold worker ingress during handoff. In the second case let A finish
         // first, so B is active and C is now waiting on B instead of A.
         let (pending, owner, rendered_vm) = if advance {
-            batch(&mut h, &prompt, &calls[..3]);
+            batch(&mut h, &prompt, &snippets[..3]);
             drive(&mut h, 1);
             (&calls[1..3], "b", r"other\nstatus: forged")
         } else {
-            batch(&mut h, &prompt, &calls);
+            batch(&mut h, &prompt, &snippets);
             (&calls[..], "a", "main")
         };
         let deadline = h.next_provisional_background_deadline().expect("fallback");
@@ -3617,7 +3659,7 @@ fn background_exec_retains_nested_authority_and_returns_cancelled_cleanup_output
         &[(
             "outer",
             "main",
-            "try:\n _tau_last_print\nexcept NameError:\n pass\nelse:\n assert False\n'no overflow save'",
+            "try:\n _tau_last_print\nexcept NameError:\n pass\nelse:\n assert False\nprint('no overflow save', end='')",
         )],
     );
     assert_snippet_result(&mut h, "no overflow save");
@@ -3686,7 +3728,7 @@ try:
 except MemoryError:
     caught = True
 assert caught
-'recovered'
+print('recovered', end='')
 "#;
     batch(&mut h, &prompt, &[("launch", "main", code)]);
     for _ in 0..4 {
@@ -3717,7 +3759,12 @@ assert caught
         Some("recovered")
     );
     let continuation = read_nth_prompt_created(&h, 1);
-    assert_snippet(&mut h, &continuation, "await sibling", "still here");
+    assert_snippet(
+        &mut h,
+        &continuation,
+        "print(await sibling, end='')",
+        "still here",
+    );
     h.shutdown().expect("shutdown");
 }
 
@@ -3805,7 +3852,7 @@ a=tools.web_search(query="native query")
 b=tools.web_search_external(query="external query")
 assert "adapter: native" in (await a)
 assert "adapter: tavily" in (await b)
-"both-routed"
+print("both-routed", end='')
 "#,
         )],
     );
@@ -3912,7 +3959,7 @@ fn discovery_survives_a_window_with_a_temporary_alias_collision() {
     assert_snippet(
         &mut h,
         &prompt,
-        "await tools.tool(query='fleet')",
+        "print(await tools.tool(query='fleet'), end='')",
         "fleet_lookup() -> str",
     );
     h.shutdown().expect("shutdown");

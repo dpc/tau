@@ -22,7 +22,11 @@ fn saved_future_filters_updates_and_wakes_a_reaction_before_its_terminal() {
     batch(
         &mut h,
         &launch,
-        &[("start", "watch", "f = tools.streamed()\n'saved'")],
+        &[(
+            "start",
+            "watch",
+            "f = tools.streamed()\nprint('saved', end='')",
+        )],
     );
     assert_eq!(snippet_result_for(&mut h, "start").as_text(), Some("saved"));
     let [nested]: [_; 1] = nested_calls(&h, "start", "streamed")
@@ -76,7 +80,7 @@ print(await f)
     );
     assert_eq!(source.matches("alert-one").count(), 1);
     assert!(!source.contains("private-noise"));
-    assert_snippet(&mut h, &reaction, "'reacted'", "reacted");
+    assert_snippet(&mut h, &reaction, "print('reacted', end='')", "reacted");
     emit(&mut h, 2, "alert-two");
     callback(&mut h);
     let mut terminal = final_tool_result(nested.as_str(), "streamed", "");
@@ -187,7 +191,7 @@ except RuntimeError:
     pass
 else:
     assert False
-"x"*12000"#,
+print("x"*12000, end='')"#,
         )],
     );
     assert_eq!(
@@ -355,7 +359,11 @@ finally:
     )
     .expect("child completes");
     let next = read_nth_prompt_created(&h, 1);
-    batch(&mut h, &next, &[("recover", "watch", "await pending")]);
+    batch(
+        &mut h,
+        &next,
+        &[("recover", "watch", "print(await pending, end='')")],
+    );
     assert_eq!(
         snippet_result_for(&mut h, "recover").as_text(),
         Some("survived")
@@ -379,12 +387,12 @@ except RuntimeError:
     pass
 else:
     assert False
-"final"
+print("final", end='')
 "#,
     );
     response
         .output_items
-        .extend(request(&prompt, "quiet", "'x'*12000").output_items);
+        .extend(request(&prompt, "quiet", "print('x'*12000, end='')").output_items);
     h.handle_provider_response_finished(response)
         .expect("dispatch");
     drive(&mut h, 2);

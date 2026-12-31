@@ -11,7 +11,7 @@ const MAX_BYTES: usize = 2048;
 #[derive(Default)]
 pub(super) struct Log {
     /// At most the live handle limit, including reserved cancellation.
-    live: BTreeMap<u64, (String, bool)>,
+    live: BTreeMap<u64, (String, Option<String>)>,
     /// Highest allocated handle at the last drain.
     through: u64,
     /// Evict ordinary successes before exceptions and unusual receipts.
@@ -21,21 +21,25 @@ pub(super) struct Log {
 }
 
 impl Log {
-    pub(super) fn launch(&mut self, id: u64, name: &str, shell: bool) {
-        self.live.insert(id, (compact(name, 80), shell));
+    pub(super) fn launch(&mut self, id: u64, name: &str, command: Option<&str>) {
+        self.live
+            .insert(id, (name.to_owned(), command.map(short_command)));
     }
 
-    pub(super) fn complete(&mut self, id: u64, event: Option<&Value>) {
-        let Some((name, shell)) = self.live.remove(&id) else {
-            return;
-        };
-        let note = exception(event, &name, shell);
-        let label = format!("{name} {}", note.as_deref().unwrap_or("ok"));
+    pub(super) fn complete(
+        &mut self,
+        id: u64,
+        event: Option<&Value>,
+    ) -> Option<(String, Option<String>)> {
+        let (name, command) = self.live.remove(&id)?;
+        let note = exception(event, &name, command.is_some());
+        let label = format!("{} {}", compact(&name, 80), note.as_deref().unwrap_or("ok"));
         self.completed.insert((note.is_some(), id), label);
         if self.completed.len() > MAX_ROWS {
             self.completed.pop_first();
             self.omitted += 1;
         }
+        Some((name, command))
     }
 
     pub(super) fn drain(&mut self, last: u64) -> String {
@@ -44,7 +48,7 @@ impl Log {
             .live
             .range((Bound::Excluded(self.through), Bound::Unbounded))
         {
-            rows.insert((false, id), format!("{name} pending"));
+            rows.insert((false, id), format!("{} pending", compact(name, 80)));
         }
         self.through = last;
         if rows.is_empty() {
@@ -79,7 +83,7 @@ impl Log {
                 omitted += (end - start + 1) as usize;
             }
         }
-        let mut out = String::from("recall(id):");
+        let mut out = String::from("call-trace:");
         for line in lines.values() {
             out.push_str(line);
         }
@@ -88,6 +92,25 @@ impl Log {
         }
         out
     }
+}
+
+/// Retain both ends of the invocation without admitting extra header lines.
+fn short_command(command: &str) -> String {
+    let normalized = command.chars().map(|c| {
+        if c.is_whitespace() || c.is_control() {
+            ' '
+        } else {
+            c
+        }
+    });
+    if normalized.clone().take(33).count() <= 32 {
+        return normalized.collect();
+    }
+    let mut text: String = normalized.clone().take(16).collect();
+    text.push('…');
+    let tail: Vec<_> = normalized.rev().take(15).collect();
+    text.extend(tail.into_iter().rev());
+    text
 }
 
 fn compact(text: &str, bytes: usize) -> String {

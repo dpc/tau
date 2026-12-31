@@ -48,7 +48,10 @@ rendering.
 
 In protocol 30, each interceptor sees the complete result or error details,
 including any aggregate and split capture. It may pass, drop, or replace the
-whole report. Malformed report-only fields reject the incoming report or
+whole report. When replacing shell output, keep the split streams, terminal
+tail, aggregate and retention facts consistent. If the new interleaving is
+unknown, keep `aggregate_body` present but empty so Python displays the
+replacement streams instead of stale text. Malformed report-only fields reject the incoming report or
 leave the previous report in place for an invalid replacement.
 
 After interception and before commit, the harness selects the view for the

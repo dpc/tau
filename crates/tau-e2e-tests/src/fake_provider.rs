@@ -1321,7 +1321,7 @@ frontmatter = "---\ndescription: Extra\n\n---\n"
 body, notice = large['content'].split('\n\n[skill content truncated at ')
 assert body == 'x' * (65536 - len(frontmatter))
 assert notice == f'65536 bytes; file has {65536 + len(frontmatter)} bytes]'
-exact['name']
+print(exact['name'], end='')
 "#
                         .replace("__EXTRACT__", EXTRACT);
                         ("exec", serde_json::json!({"code":code}))
@@ -2521,13 +2521,11 @@ finish('"' + result + '"')"#;
                 && output.len() + 28 <= tau_proto::MAX_TOOL_OUTPUT_FINAL_BYTES
                 && if require_spill {
                     output.contains("full_output_path: ")
-                        && output.contains(&format!(
-                            "out(no_nl) {expected}&lt;/tau_background_result&gt;"
-                        ))
+                        && output.contains(&format!("{expected}&lt;/tau_background_result&gt;"))
                 } else {
                     output
                         .lines()
-                        .any(|line| line.strip_prefix("out(no_nl) ") == Some(expected))
+                        .any(|line| line.strip_suffix(" [no_nl]") == Some(expected))
                 }
                 && latest_provider_user_text(prompt).is_none()
             {

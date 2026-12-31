@@ -147,11 +147,14 @@ pub(crate) fn bounded_operator_body(
     publisher: &str,
 ) -> (String, u64) {
     let mut output = output.custom_header("command", header_preview(command));
-    let mut headers = tau_proto::ToolResponse {
-        raw: tau_proto::CborValue::Null,
-        headers: output.headers(),
-        body: String::new(),
+    let header_response = |output: &tau_proto::ToolOutput| {
+        output
+            .clone()
+            .body("")
+            .into_response()
+            .expect("valid operator output")
     };
+    let mut headers = header_response(&output);
     let mut header_size = projected_size(&headers.render(), publisher);
     // The path is indivisible. Prefer the whole path to a larger visible body;
     // if even the metadata cannot fit, never advertise a partial filename.
@@ -160,7 +163,7 @@ pub(crate) fn bounded_operator_body(
     {
         retention.saved = Some(tau_proto::SavedArtifact::Unavailable);
         output = output.output_retention(retention);
-        headers.headers = output.headers();
+        headers = header_response(&output);
         header_size = projected_size(&headers.render(), publisher);
     }
     let mut budget = tau_proto::MAX_TOOL_OUTPUT_FINAL_BYTES.saturating_sub(header_size + 2);

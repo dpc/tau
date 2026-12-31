@@ -38,9 +38,7 @@ use crate::shell_process::ShellProcess;
 #[cfg(unix)]
 use crate::shell_process::ShellStdout;
 use crate::tools::world::ShellWorld;
-use crate::truncate::{
-    MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, truncate_line_oriented_lines_with_byte_limit,
-};
+use crate::truncate::{MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, truncate_records};
 
 pub(crate) const SLOW_COMMAND_EXEC_TIME_THRESHOLD_SECS: u64 = 5;
 const MAX_CAPTURED_LINE_BYTES: usize = MAX_SAVED_OUTPUT_BYTES - 128;
@@ -1852,20 +1850,6 @@ enum OutputStream {
     Stderr,
 }
 
-impl OutputStream {
-    fn prefix(self) -> &'static str {
-        match self {
-            Self::Stdout => "out",
-            Self::Stderr => "err",
-        }
-    }
-}
-
-struct OutputLine {
-    stream: OutputStream,
-    content: OutputContent,
-}
-
 #[derive(Clone)]
 enum OutputContent {
     Text {
@@ -1904,9 +1888,9 @@ struct CapturedOutput {
     /// pipes.
     last_stream: Option<OutputStream>,
     /// Leading lines retained for model rendering.
-    head_lines: Vec<OutputLine>,
+    head_lines: Vec<OutputContent>,
     /// Trailing lines retained for model rendering.
-    tail_lines: Vec<OutputLine>,
+    tail_lines: Vec<OutputContent>,
     /// Complete rendered line count.
     total_lines: usize,
     /// Complete rendered byte count.
@@ -1929,7 +1913,7 @@ impl CapturedOutput {
             let decoder = self.decoder(previous);
             if decoder.has_pending_text() {
                 let segment = decoder.take_pending_line(None);
-                self.push_line(previous, segment);
+                self.push_line(segment);
             }
         }
         self.last_stream = Some(stream);
@@ -1973,14 +1957,13 @@ impl CapturedOutput {
             self.select_stream(stream);
         }
         for line in lines {
-            self.push_line(stream, line);
+            self.push_line(line);
         }
     }
 
-    fn push_line(&mut self, stream: OutputStream, content: OutputContent) {
-        let mut line = OutputLine { stream, content };
-        let full_line = render_saved_output_line(&line);
-        let formatted_len = match &line.content {
+    fn push_line(&mut self, mut line: OutputContent) {
+        let full_line = render_output_line(&line, true);
+        let formatted_len = match &line {
             OutputContent::Truncated {
                 invalid_utf8,
                 ending,
@@ -1994,24 +1977,23 @@ impl CapturedOutput {
                 if let Some(marker) = line_ending_marker(*ending) {
                     markers.push(marker);
                 }
-                format_output_line(
-                    stream.prefix(),
-                    (!markers.is_empty()).then(|| markers.join(",")).as_deref(),
-                    "",
-                )
-                .len()
-                .saturating_add(*original_text_bytes)
+                let flags = markers.join(",");
+                let suffix = line_suffix(
+                    (!flags.is_empty()).then_some(flags.as_str()),
+                    *original_text_bytes,
+                );
+                original_text_bytes.saturating_add(suffix.iter().map(|s| s.len()).sum())
             }
             _ => full_line.len(),
         };
         let separator_bytes = usize::from(self.total_lines != 0);
         self.total_bytes += separator_bytes + formatted_len;
-        let source_line_truncated = matches!(line.content, OutputContent::Truncated { .. });
+        let source_line_truncated = matches!(line, OutputContent::Truncated { .. });
         if source_line_truncated {
             self.saw_truncated_line = true;
         }
         if !self.saved_output_incomplete {
-            let separator_bytes = usize::from(!self.saved_output.is_empty());
+            let separator_bytes = usize::from(self.total_lines != 0);
             let remaining = MAX_SAVED_OUTPUT_BYTES.saturating_sub(self.saved_output.len());
             if separator_bytes.saturating_add(full_line.len()) <= remaining {
                 if separator_bytes != 0 {
@@ -2035,7 +2017,7 @@ impl CapturedOutput {
         }
         if MAX_MODEL_SHELL_OUTPUT_BYTES < formatted_len {
             let content = std::mem::replace(
-                &mut line.content,
+                &mut line,
                 OutputContent::Text {
                     text: String::new(),
                     ending: None,
@@ -2051,7 +2033,7 @@ impl CapturedOutput {
                     ..
                 } => (invalid_utf8, ending, original_text_bytes),
             };
-            line.content = OutputContent::Truncated {
+            line = OutputContent::Truncated {
                 invalid_utf8,
                 ending,
                 original_text_bytes,
@@ -2078,7 +2060,7 @@ impl CapturedOutput {
                 self.select_stream(stream);
                 let (decoder, emit) = self.decoder_with_capture(stream);
                 for line in decoder.finish_utf8(emit) {
-                    self.push_line(stream, line);
+                    self.push_line(line);
                 }
             }
         }
@@ -2088,7 +2070,7 @@ impl CapturedOutput {
                 let mut lines = Vec::new();
                 self.decoder(stream).flush_pending_cr_as_cr(&mut lines);
                 for line in lines {
-                    self.push_line(stream, line);
+                    self.push_line(line);
                 }
             }
         }
@@ -2096,8 +2078,13 @@ impl CapturedOutput {
             let decoder = self.decoder(stream);
             if decoder.has_pending_text() {
                 let line = decoder.take_pending_line(None);
-                self.push_line(stream, line);
+                self.push_line(line);
             }
+        }
+        // A sole empty line needs an LF to distinguish it from no output.
+        if self.total_lines == 1 && self.total_bytes == 0 {
+            self.saved_output.push('\n');
+            self.total_bytes = 1;
         }
     }
 
@@ -2105,11 +2092,20 @@ impl CapturedOutput {
         let mut rendered = self
             .head_lines
             .iter()
-            .map(render_output_line)
+            .map(|line| render_output_line(line, false))
             .collect::<Vec<_>>();
-        rendered.extend(self.tail_lines.iter().map(render_output_line));
+        rendered.extend(
+            self.tail_lines
+                .iter()
+                .map(|line| render_output_line(line, false)),
+        );
+        if let [only] = rendered.as_mut_slice()
+            && only.is_empty()
+        {
+            only.push('\n');
+        }
         let rendered_refs = rendered.iter().map(String::as_str).collect::<Vec<_>>();
-        truncate_line_oriented_lines_with_byte_limit(
+        truncate_records(
             rendered_refs.iter().copied(),
             self.total_lines,
             if self.saw_truncated_line {
@@ -2118,6 +2114,7 @@ impl CapturedOutput {
                 self.total_bytes
             },
             MAX_MODEL_SHELL_OUTPUT_BYTES,
+            |_| "[truncated]".to_owned(),
         )
     }
 }
@@ -2267,22 +2264,22 @@ impl StreamDecoder {
     }
 }
 
-fn render_output_line(line: &OutputLine) -> String {
-    let prefix = line.stream.prefix();
-    match &line.content {
+fn render_output_line(line: &OutputContent, saved: bool) -> String {
+    match line {
         OutputContent::Text { text, ending } => {
-            format_output_line(prefix, line_ending_marker(*ending), text)
+            format_output_line(line_ending_marker(*ending), text)
         }
         OutputContent::InvalidUtf8 { text, ending } => {
             let mut markers = vec!["invalid-utf8"];
             if let Some(marker) = line_ending_marker(*ending) {
                 markers.push(marker);
             }
-            format_output_line(prefix, Some(&markers.join(",")), text)
+            format_output_line(Some(&markers.join(",")), text)
         }
         OutputContent::Truncated {
             invalid_utf8,
             ending,
+            retained_prefix,
             ..
         } => {
             let mut markers = Vec::new();
@@ -2293,20 +2290,12 @@ fn render_output_line(line: &OutputLine) -> String {
                 markers.push(marker);
             }
             markers.push("truncated");
-            format_output_line(prefix, Some(&markers.join(",")), "")
+            format_output_line(
+                Some(&markers.join(",")),
+                if saved { retained_prefix } else { "" },
+            )
         }
     }
-}
-
-fn render_saved_output_line(line: &OutputLine) -> String {
-    let mut rendered = render_output_line(line);
-    if let OutputContent::Truncated {
-        retained_prefix, ..
-    } = &line.content
-    {
-        rendered.push_str(retained_prefix);
-    }
-    rendered
 }
 
 fn line_ending_marker(ending: Option<LineEndingKind>) -> Option<&'static str> {
@@ -2318,11 +2307,19 @@ fn line_ending_marker(ending: Option<LineEndingKind>) -> Option<&'static str> {
     }
 }
 
-fn format_output_line(prefix: &str, marker: Option<&str>, content: &str) -> String {
+/// Share the exact suffix between rendering and byte accounting.
+fn line_suffix(marker: Option<&str>, content_bytes: usize) -> [&str; 3] {
     match marker {
-        Some(marker) => format!("{prefix}({marker}) {content}"),
-        None => format!("{prefix} {content}"),
+        Some(marker) => [if content_bytes == 0 { "[" } else { " [" }, marker, "]"],
+        None => ["", "", ""],
     }
+}
+
+/// Flags are display hints, not an encoding: literal suffixes stay untouched.
+fn format_output_line(marker: Option<&str>, content: &str) -> String {
+    let mut line = content.to_owned();
+    line.extend(line_suffix(marker, content.len()));
+    line
 }
 
 fn command_display(command: &str) -> (String, Option<ToolUsePayload>) {

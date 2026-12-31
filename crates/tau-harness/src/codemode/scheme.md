@@ -20,7 +20,7 @@ Save the directory lock update handle in a global. Wait for acquisition before p
 {{/if}}
 {{#if capabilities.tools.exec_shell}}
 
-Process shell `stdout` and `stderr` (1 MiB combined); check `truncated`, `valid_utf8` and `shell_process_facts.exit_code`. A nonzero exit is a shell result. `body` is a shorter ordered preview. `'stream #f` skips updates but keeps the capture. Core-shell uses a terminal for stdout where available, for readable output; stdin is at EOF. For machine output, redirect stdout or use `| cat`. A pipeline can mask the upstream exit status.
+Process shell `stdout` and `stderr` (1 MiB combined); check `truncated`, `valid_utf8` and `shell_process_facts.exit_code`. A nonzero exit is a shell result. `body` preserves order but can be shorter. `'stream #f` skips updates but keeps the capture. Core-shell uses a terminal for stdout where available, for readable output; stdin is at EOF. For machine output, redirect stdout or use `| cat`. A pipeline can mask the upstream exit status.
 
 ```scheme
 (define run (import-tool "functions" "{{capabilities.tools.exec_shell}}"))

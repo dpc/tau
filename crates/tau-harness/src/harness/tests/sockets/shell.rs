@@ -159,8 +159,7 @@ fn exercise_shells(
     )
     .expect("projection");
     let output = field(&env, "body");
-    let projected =
-        UnixStream::connect(output.strip_prefix("out(no_nl) ").expect("projection path"))?;
+    let projected = UnixStream::connect(output.strip_suffix(" [no_nl]").expect("projection path"))?;
     assert_eq!(
         tau_client::blob_socket::Stream::new(&projected).call(&tau_proto::BlobOp::Stat {
             key: blob.key.clone()

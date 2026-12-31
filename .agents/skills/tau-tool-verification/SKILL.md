@@ -218,7 +218,7 @@ Verify that header-bearing results with an empty body, including an empty
 `output`, end at the final header without a trailing LF or separator. Preserve
 whitespace-only bodies. Check success, error with empty details, and cancellation.
 For streamed shell terminals, check for exactly one blank line between metadata
-and the first `out`/`err` record. Remove one formatter LF, not source blank
+and the first output record. Remove one formatter LF, not source blank
 lines; leave live batch framing unchanged.
 
 The original streamed call's receipt contains only `outcome`, without a
@@ -249,11 +249,12 @@ for token efficiency. Keep tool output compact: include only non-default,
 non-redundant values that help the agent decide what to do next. Do not emit
 aliases or duplicate fields that carry the same information.
 
-Every completed shell process result is an exception: it carries an explicit
-`termination_reason`, including `exit` with `exit_code: 0`, so downstream
-consumers never infer normal termination from an exit status alone.
+Shell process facts always retain the termination reason and any observed
+exit code. The display combines an ordinary exit into `exit: N`, even for
+`exit: 0`. Python also shows the abbreviated command to identify results
+from concurrent calls.
 
-Do not include headers that are straight copies of tool invocation arguments.
+Otherwise, do not include headers that are straight copies of tool invocation arguments.
 The calling agent already knows the arguments it sent, so echoing them wastes
 context and makes the meaningful result harder to scan. Only report a requested
 path, query, command, or similar argument when the tool has transformed it into
@@ -322,10 +323,16 @@ terminal sanitization.
 `read` range operations use inclusive `start_line` and `end_line` fields. `edit` range operations use half-open `start_line` and `end_line_exclusive` fields.
 Newlines are assumed to be `\n`, but other styles are supported
 and displayed as `crlf` (`\r\n`), `cr` (`\r`) or `no_nl` (missing trailing newline).
-This applies to both `read` line-number prefixes and `shell` stdout/stderr prefixes.
+Only `read` adds line numbers. Neither shell surface labels the streams.
+Both shell tools leave ordinary lines bare and append bracketed flags for
+exceptions, as in `text [invalid-utf8,no_nl]`. Literal suffixes are not escaped.
+Check the `exit` header for both zero and nonzero exit codes. In Python, verify
+that single and gathered results show the IDs from `call-trace:` and commands of
+at most 32 characters, shortened in the middle if needed. `recall(id)` must
+retain these details and the separate `stdout` and `stderr` values.
 
-Incremental shell source uses the same `out`/`err` line-ending conventions for
-bounded source-line segments. `(no_nl)` means the segment has no source newline
+Incremental shell source uses the same line-ending conventions for
+bounded source-line segments. `[no_nl]` means the segment has no source newline
 at its boundary; later output from the same pipe can continue it, even across
 updates or intervening output from the other pipe. It does not mean process EOF.
 Use `tau-tool-verification-file-shell` for streaming UTF-8, retention, and
@@ -342,7 +349,7 @@ Total outputs that are too long are truncated; `truncated: true`,
 `total_lines: {lines}` and `total_bytes: {bytes}` headers are added.
 These total headers are omitted when output is not truncated, except `read` may report `total_lines: 0` and `total_bytes: 0` for an empty file.
 For shell output, `total_bytes` and saved artifacts count the complete rendered
-UTF-8 shell form, including `out` / `err` prefixes, line-ending and UTF-8
+UTF-8 shell form, including line-ending and UTF-8
 markers, and inserted record separators. They are not raw stdout/stderr byte
 counts.
 
@@ -488,7 +495,7 @@ In temporary directories, check that a relative `workdir` setter returns its rep
 
 Use the fake history fixtures only: `cargo nextest run -p dpc-tau-ext-utils -p dpc-tau-harness --features codemode-integration-tests -E 'test(papercut_history) | test(nested_papercut)'` after building the Tau binary as described in [Restricted Python tool: Tests](../../../docs/codemode.md#tests). `papercut_list` returns a string starting with `generation: <digest>` and `count: <number>` on separate lines, even for an empty list. A scratch workdir does not isolate live history.
 
-Call `exec` directly with the snippet below. Use `tools.shell` if that is the enabled shell tool.
+Call `exec` directly with the snippet below. For `tools.shell`, replace `tools.exec_command(cmd=` with `tools.shell(command=`.
 
 ```python
 import asyncio
@@ -499,8 +506,8 @@ x, y = await asyncio.gather(a, b)
 assert x["shell_process_facts"]["exit_code"] == 7
 assert x["stdout"] == "first\n" and x["stderr"] == "second\n"
 assert x["valid_utf8"] and not x["truncated"]
-assert "out first" in x["body"] and "err second" in x["body"]
-assert "out sibling" in y["body"]
+assert sorted(x["body"].split("\n")) == ["first", "second"]
+assert y["body"] == "sibling"
 assert y["stdout"] == "sibling\n" and not y["stderr"]
 ```
 

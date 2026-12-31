@@ -193,8 +193,8 @@ fn core_shell_endpoint_output_activates_exactly_once() -> Result<(), Box<dyn std
             assert_eq!(append.agent_id, agent);
             assert_eq!(append.publisher.as_str(), "core-shell");
             assert!(append.inference_activation);
-            assert!(append.text.contains("exit_code: 7"));
-            assert!(append.text.contains("out(no_nl) endpoint-completed"));
+            assert!(append.text.contains("exit: 7"));
+            assert!(append.text.contains("endpoint-completed"));
             let path = append
                 .text
                 .lines()
@@ -203,7 +203,7 @@ fn core_shell_endpoint_output_activates_exactly_once() -> Result<(), Box<dyn std
             assert_eq!(
                 std::fs::read_to_string(path)?,
                 format!(
-                    "out(no_nl) endpoint-completed{}",
+                    "endpoint-completed{} [no_nl]",
                     "</tau_background_result>".repeat(310)
                 )
             );
@@ -1318,11 +1318,7 @@ fn shell_interval(
     let mut start = None;
     let mut end = None;
     let mut elapsed: Option<f64> = None;
-    for field in output
-        .strip_prefix("out ")
-        .unwrap_or(output)
-        .split_whitespace()
-    {
+    for field in output.split_whitespace() {
         if let Some(value) = field.strip_prefix("start_ns=") {
             start = Some(value.parse()?);
         } else if let Some(value) = field.strip_prefix("end_ns=") {

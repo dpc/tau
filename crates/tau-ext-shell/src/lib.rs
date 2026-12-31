@@ -1099,15 +1099,13 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
              The native `output` body is capped at 2000 lines / 15 KiB; small result \
              metadata is deliberately outside that budget, which does not cap fully \
              rendered provider text. Truncated output keeps the first 1000 and last 1000 lines \
-             separated by a literal `...` line. Output lines are prefixed with `out ` \
-             for stdout or `err ` for stderr; missing trailing newlines are marked, e.g. \
-             `out(no_nl)`; CRLF and CR line endings are marked as `out(crlf)` \
-             or `out(cr)`. Streamed source uses these labels for bounded line segments; \
-             `(no_nl)` means no source newline at this segment boundary, not process EOF. \
+             separated by a literal `...` line. Stdout and stderr appear in observed order without stream labels. \
+             Trailing `[crlf]` and `[cr]` mark non-LF endings. \
+             `[no_nl]` means no source newline at this segment boundary, not process EOF. \
              Later same-pipe output can continue it across updates or intervening stderr/stdout. \
              Invalid UTF-8 is shown with Unicode replacement characters and \
              an `invalid-utf8` line flag. Lines that would exceed the 15 KiB output budget \
-             are marker-only, e.g. `err(truncated)`. Truncated results include complete totals, a warning, and normally an exact temporary path to up to 16 MiB of rendered output; output beyond that saved cap is explicitly marked incomplete, while platforms or filesystems that cannot enforce private storage report `saved_output_unavailable: true`. Byte totals and artifacts count the complete rendered UTF-8 records, including stream prefixes, flags, and separators, rather than raw process bytes. \
+             are marker-only, e.g. `[truncated]`. Truncated results include complete totals, a warning, and normally an exact temporary path to up to 16 MiB of rendered output; output beyond that saved cap is explicitly marked incomplete, while platforms or filesystems that cannot enforce private storage report `saved_output_unavailable: true`. Byte totals and artifacts count the complete rendered UTF-8 records, including flags and separators, rather than raw process bytes. \
              Stdin is at EOF; stdout can be a 120×40 terminal, stderr is a separate pipe, and `TERM` defaults to `dumb`. \
              Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors. \
              Commands taking longer than 5 seconds include duration metadata."
@@ -1163,8 +1161,8 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         model_visible_name: Some(tau_proto::ToolName::new("exec_command")),
         description: Some(format!(
             "Run a noninteractive shell command. {dir_lock_guidance}\
-             Output capped; see the saved file if available. `out `/`err ` mark streams, \
-             `(crlf)`/`(cr)` mark line endings. `(no_nl)` is a fragment, not EOF; the same \
+             Output capped; see the saved file if available. Output merges both streams in observed order; \
+             `[crlf]`/`[cr]` mark line endings. `[no_nl]` is a fragment, not EOF; the same \
              stream can continue across updates or interleaving. Stdin is at EOF; stdout may \
              use a 120×40 terminal. Stderr is a pipe; TERM defaults to dumb. Disable prompts, pagers and editors."
         )),

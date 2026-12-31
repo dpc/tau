@@ -34,7 +34,7 @@ impl PrintCapture {
             return self.prefix;
         }
 
-        let preview =
+        let visible =
             self.prefix[..self.prefix.floor_char_boundary(MAX_OUTPUT - outcome.len())].to_owned();
         let total = self.total;
         let recovery = self.save(save);
@@ -50,10 +50,10 @@ impl PrintCapture {
             // could fit the entire print and make the recovery notice false.
             return printed;
         }
-        let preview_budget = (outcome_budget - outcome.len()).saturating_sub(1);
-        let preview = &preview[..preview.floor_char_boundary(preview_budget)];
-        if !preview.is_empty() {
-            printed.push_str(preview);
+        let visible_budget = (outcome_budget - outcome.len()).saturating_sub(1);
+        let visible = &visible[..visible.floor_char_boundary(visible_budget)];
+        if !visible.is_empty() {
+            printed.push_str(visible);
             printed.push('\n');
         }
         printed

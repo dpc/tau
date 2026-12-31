@@ -7,6 +7,7 @@ mod print_capture;
 mod python;
 mod scheme;
 mod shared;
+mod shell_output;
 mod watchdog;
 mod wire;
 

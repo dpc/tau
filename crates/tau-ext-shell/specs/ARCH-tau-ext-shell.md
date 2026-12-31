@@ -270,7 +270,7 @@ sending terminals, so a terminal cannot overtake its recovery row.
 
 The extension sends the checked terminal before requesting an activating context
 append for `!!`. The agent view uses model-shell line capture and final rendering
-limits, with a source-labeled recovery file separate from the plain UI spill.
+limits. The formatted recovery file is separate from the plain UI spill.
 For `!`, the extension sends the terminal without requesting a context append.
 The append outcome is independent of execution and never causes a rerun.
 Path completion uses bounded extension-host filesystem traversal

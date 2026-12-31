@@ -305,7 +305,7 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) exec_display: String,
     /// Interpreter-specific helper instructions when discovery is unavailable.
     pub(crate) exec_media: String,
-    /// Granted nested names callable directly in the Python REPL.
+    /// Granted nested names callable directly in the Python VM.
     pub(crate) exec_bare_tools: Vec<String>,
     /// Whether exec can report status through the hidden status tool.
     pub(crate) exec_status: bool,

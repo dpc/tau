@@ -34,7 +34,7 @@ fn multiple_readers_and_terminal_only_sibling() {
         r#"import asyncio
 a,b,c=read(),tools.echo(),tools.echo()
 r = await asyncio.gather(a,next_update(b.handle),next_update(c.handle),b,c)
-(r[0], r[1], r[2], r[3].cancelled, r[4].details)"#,
+print((r[0], r[1], r[2], r[3].cancelled, r[4].details), end='')"#,
     );
     call(&mut s, "read", 1);
     call(&mut s, "echo", 2);
@@ -59,8 +59,8 @@ r = await asyncio.gather(a,next_update(b.handle),next_update(c.handle),b,c)
         json!({"error":"failed","details":9}),
     );
     assert_eq!(
-        s.recv()["result"],
-        json!({"Ok":"(42, None, {'update': 'progress'}, True, 9)"})
+        s.recv(),
+        json!({"printed":"(42, None, {'update': 'progress'}, True, 9)","result":{"Ok":""}})
     );
 }
 
@@ -72,13 +72,16 @@ fn first_completed_detaches_raw_update_before_terminal_await() {
 f,b = tools.echo(),tools.echo()
 u = next_update(f.handle)
 done,pending = await asyncio.wait([u,b],return_when=asyncio.FIRST_COMPLETED)
-(b in done, u in pending, await f)"#,
+print((b in done, u in pending, await f), end='')"#,
     );
     call(&mut s, "echo", 1);
     call(&mut s, "echo", 2);
     resolve(&mut s, &[2], &[1], 2, false, json!({"result":7}));
     resolve(&mut s, &[1], &[], 1, false, json!({"result":8}));
-    assert_eq!(s.recv()["result"], json!({"Ok":"(True, True, 8)"}));
+    assert_eq!(
+        s.recv(),
+        json!({"printed":"(True, True, 8)","result":{"Ok":""}})
+    );
 }
 
 #[test]
@@ -88,7 +91,7 @@ fn oversize_only_settles_selected_id() {
         r#"import asyncio
 a,b = tools.echo(),tools.echo()
 r=await asyncio.gather(a,b,return_exceptions=True)
-(r[0], isinstance(r[1], MemoryError))"#,
+print((r[0], isinstance(r[1], MemoryError)), end='')"#,
     );
     call(&mut s, "echo", 10);
     call(&mut s, "echo", 11);
@@ -101,9 +104,12 @@ r=await asyncio.gather(a,b,return_exceptions=True)
         json!({"result":vec![0;150000]}),
     );
     resolve(&mut s, &[10], &[], 10, false, json!({"result":"intact"}));
-    assert_eq!(s.recv()["result"], json!({"Ok":"('intact', True)"}));
-    s.send("42");
-    assert_eq!(s.recv()["result"], json!({"Ok":"42"}));
+    assert_eq!(
+        s.recv(),
+        json!({"printed":"('intact', True)","result":{"Ok":""}})
+    );
+    s.send("print(42, end='')");
+    assert_eq!(s.recv(), json!({"printed":"42","result":{"Ok":""}}));
 }
 
 #[test]
@@ -116,7 +122,7 @@ fn bindings_recheck_grants_and_no_old_python_helpers() {
             json!({"ok":true}),
         );
     }
-    assert_eq!(s.recv()["result"], json!({"Ok":"None"}));
+    assert_eq!(s.recv(), json!({"printed":"","result":{"Ok":""}}));
     for (code, name) in [
         ("f()", "echo"),
         ("g()", "_secret"),
@@ -155,7 +161,7 @@ fn saved_live_and_evicted_after_failed_feed() {
     s.send("old=tools.echo()\nraise RuntimeError('stop')");
     call(&mut s, "echo", u64::MAX);
     assert!(s.recv()["result"]["Err"].is_string());
-    s.send("import asyncio\nfresh=tools.echo()\nr=await asyncio.gather(old,fresh)\n(old.handle, isinstance(r[0],ToolError),r[0].message,r[1])");
+    s.send("import asyncio\nfresh=tools.echo()\nr=await asyncio.gather(old,fresh)\nprint((old.handle, isinstance(r[0],ToolError),r[0].message,r[1]), end='')");
     call(&mut s, "echo", 1);
     resolve(
         &mut s,
@@ -167,15 +173,15 @@ fn saved_live_and_evicted_after_failed_feed() {
     );
     resolve(&mut s, &[1], &[], 1, false, json!({"result":42}));
     assert_eq!(
-        s.recv()["result"],
-        json!({"Ok":"(18446744073709551615, True, 'expired', 42)"})
+        s.recv(),
+        json!({"printed":"(18446744073709551615, True, 'expired', 42)","result":{"Ok":""}})
     );
 }
 
 #[test]
 fn unknown_update_is_per_await_and_cancel_uses_local_handle() {
     let mut s = Session::start();
-    s.send("a=tools.echo()\ntry:\n    await next_update(999)\nexcept ValueError:\n    r=await tools.cancel(handle=a.handle)\n(r,(await a).cancelled)");
+    s.send("a=tools.echo()\ntry:\n    await next_update(999)\nexcept ValueError:\n    r=await tools.cancel(handle=a.handle)\nprint((r,(await a).cancelled), end='')");
     call(&mut s, "echo", 7);
     resolve(
         &mut s,
@@ -191,18 +197,21 @@ fn unknown_update_is_per_await_and_cancel_uses_local_handle() {
     );
     resolve(&mut s, &[8], &[], 8, false, json!({"result":"sent"}));
     resolve(&mut s, &[7], &[], 7, false, json!({"cancelled":true}));
-    assert_eq!(s.recv()["result"], json!({"Ok":"('sent', True)"}));
+    assert_eq!(
+        s.recv(),
+        json!({"printed":"('sent', True)","result":{"Ok":""}})
+    );
 }
 
 #[test]
 fn full_interest_boundary_and_cancel_slot() {
     let mut s = Session::start();
-    s.send("import asyncio\nitems=[next_update(i) for i in range(1,1026)]\nlen(await asyncio.gather(*items))");
+    s.send("import asyncio\nitems=[next_update(i) for i in range(1,1026)]\nprint(len(await asyncio.gather(*items)), end='')");
     let mut n = 1025;
     loop {
         let frame = s.recv();
         if n == 0 {
-            assert_eq!(frame["result"], json!({"Ok":"1025"}));
+            assert_eq!(frame, json!({"printed":"1025","result":{"Ok":""}}));
             break;
         }
         assert_eq!(frame["host"]["op"], "resolve", "{n}: {frame}");
@@ -236,8 +245,8 @@ fn oversubscribed_interest_never_overflows_a_frame() {
             .expect("unknown handle")
             .contains("ValueError")
     );
-    s.send("42");
-    assert_eq!(s.recv()["result"], json!({"Ok":"42"}));
+    s.send("print(42, end='')");
+    assert_eq!(s.recv(), json!({"printed":"42","result":{"Ok":""}}));
 }
 
 #[test]
@@ -257,11 +266,11 @@ fn interrupted_direct_await_recovers_late_lock_once() {
             .contains("KeyboardInterrupt"),
         "{out}"
     );
-    s.send("(cleaned, await locked, await locked)");
+    s.send("print((cleaned, await locked, await locked), end='')");
     resolve(&mut s, &[3], &[], 3, false, json!({"result":"acquired"}));
     assert_eq!(
-        s.recv()["result"],
-        json!({"Ok":"(True, 'acquired', 'acquired')"})
+        s.recv(),
+        json!({"printed":"(True, 'acquired', 'acquired')","result":{"Ok":""}})
     );
 }
 
@@ -302,10 +311,13 @@ finally:
                 .contains("KeyboardInterrupt"),
             "{out}"
         );
-        s.send("(sorted(seen),seen[-1],await asyncio.gather(a,b))");
+        s.send("print((sorted(seen),seen[-1],await asyncio.gather(a,b)), end='')");
         resolve(&mut s, &[1, 2], &[], 2, false, json!({"result":20}));
         resolve(&mut s, &[1], &[], 1, false, json!({"result":10}));
-        assert_eq!(s.recv()["result"], json!({"Ok":"([0, 1, 2], 0, [10, 20])"}));
+        assert_eq!(
+            s.recv(),
+            json!({"printed":"([0, 1, 2], 0, [10, 20])","result":{"Ok":""}})
+        );
     }
 }
 
@@ -317,7 +329,7 @@ fn first_completed_progress_keeps_sibling_and_terminals() {
 a,b=tools.echo(),tools.echo()
 x,y=[asyncio.create_task(next_update(f.handle)) for f in [a,b]]
 done,pending=await asyncio.wait([x,y],return_when=asyncio.FIRST_COMPLETED)
-(len(done),len(pending),await y,await x,await asyncio.gather(a,b))"#,
+print((len(done),len(pending),await y,await x,await asyncio.gather(a,b)), end='')"#,
     );
     call(&mut s, "echo", 11);
     call(&mut s, "echo", 12);
@@ -326,8 +338,8 @@ done,pending=await asyncio.wait([x,y],return_when=asyncio.FIRST_COMPLETED)
     resolve(&mut s, &[11, 12], &[], 11, false, json!({"result":"first"}));
     resolve(&mut s, &[12], &[], 12, false, json!({"result":"second"}));
     assert_eq!(
-        s.recv()["result"],
-        json!({"Ok":"(1, 1, {'update': 2}, {'update': 1}, ['first', 'second'])"})
+        s.recv(),
+        json!({"printed":"(1, 1, {'update': 2}, {'update': 1}, ['first', 'second'])","result":{"Ok":""}})
     );
 }
 
@@ -336,14 +348,14 @@ fn inventory_canonical_across_feeds_excludes_progress_and_survives_lookup() {
     let mut s = Session::start();
     s.send("a=read()\nu=next_update(a.handle)");
     call(&mut s, "read", 1);
-    assert_eq!(s.recv()["result"], json!({"Ok":"None"}));
-    s.send("b=pending_calls()[0]\n(b is a, b is u, await u, await b, await a)");
+    assert_eq!(s.recv(), json!({"printed":"","result":{"Ok":""}}));
+    s.send("b=pending_calls()[0]\nprint((b is a, b is u, await u, await b, await a), end='')");
     s.exchange(json!({"op":"pending_calls"}), json!({"ok":[1]}));
     resolve(&mut s, &[], &[1], 1, true, json!({"update":"hello"}));
     resolve(&mut s, &[1], &[], 1, false, json!({"result":"done"}));
     assert_eq!(
-        s.recv()["result"],
-        json!({"Ok":"(True, False, {'update': 'hello'}, 'done', 'done')"})
+        s.recv(),
+        json!({"printed":"(True, False, {'update': 'hello'}, 'done', 'done')","result":{"Ok":""}})
     );
     s.send("pending_calls('not a VM selector')");
     assert!(
@@ -358,13 +370,13 @@ fn inventory_canonical_across_feeds_excludes_progress_and_survives_lookup() {
 fn maximal_inventory_is_bounded_sorted_and_lazy() {
     let mut s = Session::start();
     let ids: Vec<_> = (u64::MAX - 2048..=u64::MAX).collect();
-    s.send("fs=pending_calls()\n(len(fs),fs[-1].handle)");
+    s.send("fs=pending_calls()\nprint((len(fs),fs[-1].handle), end='')");
     s.exchange(json!({"op":"pending_calls"}), json!({"ok":ids}));
     assert_eq!(
-        s.recv()["result"],
-        json!({"Ok":"(2049, 18446744073709551615)"})
+        s.recv(),
+        json!({"printed":"(2049, 18446744073709551615)","result":{"Ok":""}})
     );
-    s.send("await fs[2048]");
+    s.send("print(await fs[2048], end='')");
     resolve(
         &mut s,
         &[u64::MAX],
@@ -373,7 +385,7 @@ fn maximal_inventory_is_bounded_sorted_and_lazy() {
         false,
         json!({"result":"final"}),
     );
-    assert_eq!(s.recv()["result"], json!({"Ok":"final"}));
+    assert_eq!(s.recv(), json!({"printed":"final","result":{"Ok":""}}));
 }
 
 #[test]
@@ -393,13 +405,16 @@ except ValueError:
     pass
 else:
     assert False
-await asyncio.gather(read_task(shared),b,read_task(shared))"#,
+print(await asyncio.gather(read_task(shared),b,read_task(shared)), end='')"#,
     );
     call(&mut s, "echo", 1);
     call(&mut s, "echo", 2);
     resolve(&mut s, &[1, 2], &[], 2, false, json!({"result":20}));
     resolve(&mut s, &[1], &[], 1, false, json!({"result":10}));
-    assert_eq!(s.recv()["result"], json!({"Ok":"[10, 20, 10]"}));
+    assert_eq!(
+        s.recv(),
+        json!({"printed":"[10, 20, 10]","result":{"Ok":""}})
+    );
 }
 
 #[test]
@@ -407,7 +422,7 @@ fn expired_task_cannot_consume_a_fresh_operation() {
     let mut s = Session::start();
     s.send("import asyncio\na=tools.echo()\ntask=asyncio.create_task(a)");
     call(&mut s, "echo", 1);
-    assert_eq!(s.recv()["result"], json!({"Ok":"None"}));
+    assert_eq!(s.recv(), json!({"printed":"","result":{"Ok":""}}));
     s.send(
         r#"b=tools.echo()
 try:
@@ -416,10 +431,10 @@ except RuntimeError as exc:
     assert 'expired' in str(exc)
 else:
     assert False
-await asyncio.gather(a,b)"#,
+print(await asyncio.gather(a,b), end='')"#,
     );
     call(&mut s, "echo", 2);
     resolve(&mut s, &[1, 2], &[], 1, false, json!({"result":10}));
     resolve(&mut s, &[2], &[], 2, false, json!({"result":20}));
-    assert_eq!(s.recv()["result"], json!({"Ok":"[10, 20]"}));
+    assert_eq!(s.recv(), json!({"printed":"[10, 20]","result":{"Ok":""}}));
 }

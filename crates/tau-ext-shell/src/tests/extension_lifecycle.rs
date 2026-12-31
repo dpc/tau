@@ -2402,7 +2402,7 @@ fn shell_tool_applies_configured_prefix_and_command() {
     };
     assert_eq!(
         optional_argument_text(&result.result, "output"),
-        Ok(Some("out(no_nl) ok".to_owned()))
+        Ok(Some("ok [no_nl]".to_owned()))
     );
 
     writer

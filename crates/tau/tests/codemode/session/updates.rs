@@ -22,7 +22,7 @@ else:
     items.append('ended')
 async for event in stream:
     items.append('unexpected')
-(items, await f)"#,
+print((items, await f), end='')"#,
     );
     call(&mut s, "echo", 1);
     update(&mut s, 1, json!({"update":null}));
@@ -30,20 +30,20 @@ async for event in stream:
     update(&mut s, 1, Value::Null);
     terminal(&mut s, 1, json!(7));
     assert_eq!(
-        s.recv()["result"],
-        json!({"Ok":"([{'update': None}, {'update': {'omitted': True}}, 'ended'], 7)"})
+        s.recv(),
+        json!({"printed":"([{'update': None}, {'update': {'omitted': True}}, 'ended'], 7)","result":{"Ok":""}})
     );
 
     s.send(
         r#"f = tools.echo()
 async for event in updates(f):
     raise AssertionError('unexpected update')
-await f"#,
+print(await f, end='')"#,
     );
     call(&mut s, "echo", 2);
     update(&mut s, 2, Value::Null);
     terminal(&mut s, 2, json!(8));
-    assert_eq!(s.recv()["result"], json!({"Ok":"8"}));
+    assert_eq!(s.recv(), json!({"printed":"8","result":{"Ok":""}}));
 }
 
 #[test]
@@ -58,7 +58,7 @@ async def chain(f):
             return (event['update'], nested['update'], await g)
 f = tools.echo()
 item = await asyncio.create_task(chain(f))
-(item, await f)"#,
+print((item, await f), end='')"#,
     );
     call(&mut s, "echo", 1);
     update(&mut s, 1, json!({"update":"outer"}));
@@ -67,20 +67,23 @@ item = await asyncio.create_task(chain(f))
     terminal(&mut s, 2, json!(2));
     terminal(&mut s, 1, json!(1));
     assert_eq!(
-        s.recv()["result"],
-        json!({"Ok":"(('outer', 'inner', 2), 1)"})
+        s.recv(),
+        json!({"printed":"(('outer', 'inner', 2), 1)","result":{"Ok":""}})
     );
 
     s.send(
         r#"f = tools.echo()
 async for event in updates(f):
     break
-(event['update'], await f)"#,
+print((event['update'], await f), end='')"#,
     );
     call(&mut s, "echo", 3);
     update(&mut s, 3, json!({"update":"break"}));
     terminal(&mut s, 3, json!(3));
-    assert_eq!(s.recv()["result"], json!({"Ok":"('break', 3)"}));
+    assert_eq!(
+        s.recv(),
+        json!({"printed":"('break', 3)","result":{"Ok":""}})
+    );
 }
 
 #[test]
@@ -96,7 +99,7 @@ except MemoryError:
     items.append('oversize')
 async for event in stream:
     items.append(event['update'])
-(items, await f)"#,
+print((items, await f), end='')"#,
     );
     call(&mut s, "echo", 1);
     // Exercise the worker's ReplyBudget beyond the harness's normal progress
@@ -105,7 +108,10 @@ async for event in stream:
     update(&mut s, 1, json!({"update":9}));
     update(&mut s, 1, Value::Null);
     terminal(&mut s, 1, json!(10));
-    assert_eq!(s.recv()["result"], json!({"Ok":"(['oversize', 9], 10)"}));
+    assert_eq!(
+        s.recv(),
+        json!({"printed":"(['oversize', 9], 10)","result":{"Ok":""}})
+    );
 }
 
 #[test]
@@ -126,12 +132,12 @@ except KeyboardInterrupt:
     );
     assert_eq!(
         s.recv(),
-        json!({"printed":"interrupted\n","result":{"Ok":"None"}})
+        json!({"printed":"interrupted\n","result":{"Ok":""}})
     );
 
-    s.send("await f");
+    s.send("print(await f, end='')");
     terminal(&mut s, 1, json!(42));
-    assert_eq!(s.recv()["result"], json!({"Ok":"42"}));
+    assert_eq!(s.recv(), json!({"printed":"42","result":{"Ok":""}}));
 }
 
 #[test]
@@ -158,9 +164,12 @@ async for event in next_update(f.handle):
         "{bad}"
     );
 
-    s.send("(await next_update(f.handle), await next_update(f.handle), await f)");
+    s.send("print((await next_update(f.handle), await next_update(f.handle), await f), end='')");
     update(&mut s, 1, json!({"update":5}));
     update(&mut s, 1, Value::Null);
     terminal(&mut s, 1, json!(6));
-    assert_eq!(s.recv()["result"], json!({"Ok":"({'update': 5}, None, 6)"}));
+    assert_eq!(
+        s.recv(),
+        json!({"printed":"({'update': 5}, None, 6)","result":{"Ok":""}})
+    );
 }

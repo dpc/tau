@@ -397,7 +397,9 @@ fn start_tool(
             &[(
                 "outer",
                 "main",
-                &format!("await tools.message(recipient_id='{recipient}',message='probe')\n'ok'"),
+                &format!(
+                    "await tools.message(recipient_id='{recipient}',message='probe')\nprint('ok', end='')"
+                ),
             )],
         );
         lock_loss::pump_until(h, |h| {

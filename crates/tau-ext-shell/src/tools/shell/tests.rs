@@ -190,7 +190,7 @@ fn model_shell_read_pass_yields_then_resumes_capture() {
     shell_wait_read_available(&mut reader, OutputStream::Stdout, &mut capture);
     assert!(reader.is_none(), "close only after EOF");
     assert_eq!(capture.total_lines, 33);
-    let expected = "out x\n".repeat(32) + "out tail";
+    let expected = "x\n".repeat(32) + "tail";
     assert_eq!(capture.total_bytes, expected.len());
     assert_eq!(capture.saved_output, expected);
 }
@@ -354,8 +354,8 @@ fn live_batch_then_natural_completion_exposes_complete_shell_file() {
         result.process_facts().expect("exit facts").exit_code(),
         Some(7)
     );
-    assert_eq!(result.body_text(), "err FINAL");
-    assert_eq!(result.aggregate_text(), "out EARLY\nerr FINAL");
+    assert_eq!(result.body_text(), "FINAL");
+    assert_eq!(result.aggregate_text(), "EARLY\nFINAL");
     assert!(
         result
             .retention()
@@ -372,7 +372,7 @@ fn live_batch_then_natural_completion_exposes_complete_shell_file() {
     assert!(captured.text.contains(&format!("full_output_path: {path}")));
     assert_eq!(
         std::fs::read_to_string(path).expect("ordinary file read"),
-        "out EARLY\nerr FINAL"
+        "EARLY\nFINAL"
     );
 }
 
@@ -761,8 +761,7 @@ fn user_shell_progress_stream_is_bounded() {
     assert!(progress.chunk("more").is_none());
 }
 
-/// The final UI and spool share progress read order; only the agent gets stream
-/// labels.
+/// The UI and spool share read order; only the agent gets line-ending flags.
 #[test]
 fn operator_capture_renders_both_audiences_from_observed_reads() {
     use tau_proto::ShellStream::{Stderr, Stdout};
@@ -784,7 +783,7 @@ fn operator_capture_renders_both_audiences_from_observed_reads() {
     assert_eq!(ui, "first\nsecond\nthirdé");
     assert_eq!(
         agent.expect("agent presentation").body_text(),
-        "err first\nout second\nerr(no_nl) thirdé"
+        "first\nsecond\nthirdé [no_nl]"
     );
 }
 
@@ -831,7 +830,7 @@ fn operator_capture_saves_bounded_ordered_output() {
                 .expect("native spill");
             assert_eq!(
                 std::fs::read_to_string(agent_path).expect("read agent spill"),
-                format!("err(no_nl) e\nout(no_nl) {text}\nerr(no_nl) z")
+                format!("e [no_nl]\n{text} [no_nl]\nz [no_nl]")
             );
             assert_eq!(saved, format!("e{text}z"));
         }
@@ -854,14 +853,14 @@ fn operator_capture_spills_on_frame_only_omission() {
         "core-shell",
     );
     assert!(omitted > 0);
-    assert!(body.contains("exit_code: 19"));
+    assert!(body.contains("exit: 19"));
     let path = body
         .lines()
         .find_map(|l| l.strip_prefix("full_output_path: "))
         .expect("readable spill");
     assert_eq!(
         std::fs::read_to_string(path).expect("open spill"),
-        format!("out(no_nl) {source}")
+        format!("{source} [no_nl]")
     );
     let envelope = tau_proto::USER_COMMAND_OUTPUT_PAYLOAD_ENVELOPE;
     let framed = envelope
@@ -886,7 +885,7 @@ fn operator_capture_preserves_long_spill_path() {
     }
     std::fs::create_dir_all(&dir).expect("long temporary directory");
     let path = dir.join("output");
-    let source = "out line\n".repeat(2000);
+    let source = "line\n".repeat(2000);
     std::fs::write(&path, &source).expect("spill");
     let output = tau_proto::ToolOutput::new()
         .body(&source)
@@ -951,8 +950,7 @@ fn earlier_stream_batches_keep_truthful_saved_headers_without_native_truncation(
     assert!(overflow.saved_output_incomplete);
     for saved in [
         SavedArtifact::Available(
-            crate::shell_output_spool::save("out first\nerr second", false)
-                .expect("complete spool"),
+            crate::shell_output_spool::save("first\nsecond", false).expect("complete spool"),
         ),
         SavedArtifact::Available(
             crate::shell_output_spool::save(
@@ -976,7 +974,7 @@ fn earlier_stream_batches_keep_truthful_saved_headers_without_native_truncation(
             termination_reason: tau_proto::ShellTerminationReason::Exit,
             total_lines: None,
             total_bytes: None,
-            output: "out final".into(),
+            output: "final".into(),
             truncated: false,
             valid_utf8: true,
             saved_output: Some(saved),
@@ -1006,7 +1004,7 @@ fn earlier_stream_batches_keep_truthful_saved_headers_without_native_truncation(
                     assert!(captured.text.contains("saved_output_truncated: true"));
                     assert!(!captured.text.contains("full_output_path"));
                 } else {
-                    assert_eq!(bytes, b"out first\nerr second");
+                    assert_eq!(bytes, b"first\nsecond");
                 }
             }
             None => {
@@ -1028,12 +1026,12 @@ fn captured_output_bounds_no_newline_lines() {
     output.finish();
 
     let truncated = output.truncate();
-    assert_eq!(truncated.content, "out(no_nl,truncated) ");
+    assert_eq!(truncated.content, "[no_nl,truncated]");
     assert!(truncated.was_truncated);
     assert!(MAX_MODEL_SHELL_OUTPUT_BYTES < truncated.total_bytes);
     assert!(output.saved_output_incomplete);
     assert!(output.saved_output.len() <= MAX_SAVED_OUTPUT_BYTES);
-    assert!(output.saved_output.starts_with("out(no_nl,truncated) xxx"));
+    assert!(output.saved_output.ends_with("xxx [no_nl,truncated]"));
 }
 
 /// Ensures shell totals and saved artifacts count the complete rendered UTF-8
@@ -1047,7 +1045,7 @@ fn captured_output_totals_match_rendered_records() {
     output.push_bytes(OutputStream::Stderr, stderr);
     output.finish();
 
-    let expected = "out a\nout(crlf) b\nerr(cr) c\nerr(invalid-utf8,no_nl) d\u{fffd}";
+    let expected = "a\nb [crlf]\nc [cr]\nd\u{fffd} [invalid-utf8,no_nl]";
     assert_eq!(output.saved_output, expected);
     assert_eq!(output.total_lines, 4);
     assert_eq!(output.total_bytes, expected.len());
@@ -1170,7 +1168,7 @@ fn saved_capture_and_model_tail_preserve_observed_pipe_segments() {
     output.push_bytes(OutputStream::Stderr, b"stderr-tail\n");
     output.finish();
     let tail = output.stream.as_mut().expect("capture").finish();
-    let expected = "out stream-start\nout(no_nl) stream-tail\nerr stderr-tail";
+    let expected = "stream-start\nstream-tail [no_nl]\nstderr-tail";
     assert_eq!(tail, expected);
     assert_eq!(output.saved_output, expected);
     assert_eq!(output.truncate().content, expected);
@@ -1188,7 +1186,7 @@ fn saved_capture_and_model_tail_preserve_observed_pipe_segments() {
     });
     assert_eq!(
         tau_proto::ToolResponse::from_cbor(&result).render(),
-        format!("termination_reason: exit\nexit_code: 0\n\n{expected}")
+        format!("exit: 0\n\n{expected}")
     );
 }
 
@@ -1202,16 +1200,16 @@ fn saved_capture_and_tail_preserve_order_across_eof_carries() {
                 (OutputStream::Stdout, &b"a\r"[..]),
                 (OutputStream::Stderr, &b"b"[..]),
             ],
-            "out(no_nl) a\nerr(no_nl) b\nout(cr) ",
-            "out(no_nl) a\nerr(no_nl) b\nout(cr) ",
+            "a [no_nl]\nb [no_nl]\n[cr]",
+            "a [no_nl]\nb [no_nl]\n[cr]",
         ),
         (
             vec![
                 (OutputStream::Stdout, &b"\xc3"[..]),
                 (OutputStream::Stderr, &b"b"[..]),
             ],
-            "err(no_nl) b\nout(no_nl) \u{fffd}",
-            "err(no_nl) b\nout(invalid-utf8,no_nl) \u{fffd}",
+            "b [no_nl]\n\u{fffd} [no_nl]",
+            "b [no_nl]\n\u{fffd} [invalid-utf8,no_nl]",
         ),
         (
             vec![
@@ -1219,8 +1217,8 @@ fn saved_capture_and_tail_preserve_order_across_eof_carries() {
                 (OutputStream::Stderr, &b"\xc3"[..]),
                 (OutputStream::Stdout, &b"b\n"[..]),
             ],
-            "out ab\nerr(no_nl) \u{fffd}",
-            "out ab\nerr(invalid-utf8,no_nl) \u{fffd}",
+            "ab\n\u{fffd} [no_nl]",
+            "ab\n\u{fffd} [invalid-utf8,no_nl]",
         ),
         (
             vec![
@@ -1228,8 +1226,8 @@ fn saved_capture_and_tail_preserve_order_across_eof_carries() {
                 (OutputStream::Stderr, &b"b"[..]),
                 (OutputStream::Stdout, &b"\xa9\r\n"[..]),
             ],
-            "err(no_nl) b\nout(crlf) é",
-            "err(no_nl) b\nout(crlf) é",
+            "b [no_nl]\né [crlf]",
+            "b [no_nl]\né [crlf]",
         ),
     ] {
         let (tx, _rx) = mpsc::channel();
@@ -1257,7 +1255,7 @@ fn saved_capture_and_tail_preserve_order_across_eof_carries() {
     }
 }
 
-/// Ensures many complete prefixed lines stop the saved rendering at its
+/// Ensures many complete lines stop the saved rendering at its
 /// hard cap and later lines cannot grow the retained buffer.
 #[test]
 fn captured_output_stops_saved_rendering_after_hard_cap() {
@@ -1267,10 +1265,10 @@ fn captured_output_stops_saved_rendering_after_hard_cap() {
         ending: Some(LineEndingKind::Lf),
     };
     while !output.saved_output_incomplete {
-        output.push_line(OutputStream::Stdout, line.clone());
+        output.push_line(line.clone());
     }
     let capped_len = output.saved_output.len();
-    output.push_line(OutputStream::Stderr, line);
+    output.push_line(line);
 
     assert!(output.saved_output_incomplete);
     assert!(capped_len <= MAX_SAVED_OUTPUT_BYTES);
@@ -1279,7 +1277,7 @@ fn captured_output_stops_saved_rendering_after_hard_cap() {
         output
             .saved_output
             .lines()
-            .all(|line| { line == "...(saved output truncated)" || line.starts_with("out ") })
+            .all(|line| { line == "...(saved output truncated)" || line.starts_with("é") })
     );
     assert!(std::str::from_utf8(output.saved_output.as_bytes()).is_ok());
 }

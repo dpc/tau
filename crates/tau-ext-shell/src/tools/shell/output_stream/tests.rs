@@ -1,5 +1,6 @@
 use std::sync::mpsc;
 
+use super::super::CapturedOutput;
 use super::*;
 
 fn capture() -> (OutputStreamCapture, mpsc::Receiver<HarnessInputMessage>) {
@@ -37,26 +38,27 @@ fn disabled_updates_retain_final_output_past_publication_deadlines() {
     capture.poll(start + Duration::from_secs(60));
     assert!(capture.deadline().is_none());
     assert!(!capture.emitted());
-    assert_eq!(capture.finish(), "out stdout\nerr stderr");
+    assert_eq!(capture.finish(), "stdout\nstderr");
     assert!(rx.try_recv().is_err());
 }
 
-/// Only the terminal label's framing LF is removed; source blank lines and live
-/// batch framing remain intact, and canonical headers supply one separator.
+/// Only the terminal record's framing LF is removed; source blank lines and
+/// live batch framing remain intact, and canonical headers supply one
+/// separator.
 #[test]
 fn terminal_tail_has_no_extra_separator_and_preserves_source_blank_lines() {
     let (mut capture, rx) = capture();
     let start = Instant::now();
     capture.push(OutputStream::Stdout, b"live\n", start);
     capture.poll(start + Duration::from_secs(15));
-    assert_eq!(receive(&rx).text, "\nout live");
+    assert_eq!(receive(&rx).text, "\nlive");
     capture.push(
         OutputStream::Stdout,
         b"\nxyz\n\n",
         start + Duration::from_secs(16),
     );
     let tail = capture.finish();
-    assert_eq!(tail, "out \nout xyz\nout ");
+    assert_eq!(tail, "\nxyz\n");
     let response = tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Map(vec![
         (
             tau_proto::CborValue::Text("duration_seconds".into()),
@@ -67,10 +69,7 @@ fn terminal_tail_has_no_extra_separator_and_preserves_source_blank_lines() {
             tau_proto::CborValue::Text(tail),
         ),
     ]));
-    assert_eq!(
-        response.render(),
-        "duration_seconds: 1\n\nout \nout xyz\nout "
-    );
+    assert_eq!(response.render(), "duration_seconds: 1\n\n\nxyz\n");
     assert_eq!(capture.finish(), "");
     assert!(rx.try_recv().is_err());
 }
@@ -104,7 +103,7 @@ fn activity_and_absolute_deadlines_bound_batches_without_early_size_flush() {
     capture.poll(start + Duration::from_secs(30));
     let report = receive(&rx);
     assert_eq!(report.sequence, 0);
-    assert!(report.text.starts_with("\nout(no_nl) "));
+    assert!(report.text.ends_with(" [no_nl]"));
     assert!(report.text.len() <= tau_proto::MAX_TOOL_OUTPUT_CHUNK_BYTES);
     assert!(report.omitted_bytes > 0);
     capture.poll(start + Duration::from_secs(300));
@@ -117,7 +116,7 @@ fn activity_and_absolute_deadlines_bound_batches_without_early_size_flush() {
     capture.poll(start + Duration::from_secs(315));
     let report = receive(&rx);
     assert_eq!(report.sequence, 1);
-    assert_eq!(report.text, "\nerr(no_nl) last");
+    assert_eq!(report.text, "\nlast [no_nl]");
     assert_eq!(report.omitted_bytes, 0);
 }
 
@@ -142,13 +141,13 @@ fn split_codepoints_and_terminal_tail_preserve_stream_identity() {
     );
     capture.poll(start + Duration::from_secs(32));
     let report = receive(&rx);
-    assert_eq!(report.text, "\nerr(no_nl) warning\nout(no_nl) €");
+    assert_eq!(report.text, "\nwarning [no_nl]\n€ [no_nl]");
     capture.push(
         OutputStream::Stderr,
         &[0xff, 0xe2],
         start + Duration::from_secs(33),
     );
-    assert_eq!(capture.finish(), "err(no_nl) ��");
+    assert_eq!(capture.finish(), "�� [no_nl]");
     assert!(rx.try_recv().is_err());
 }
 
@@ -182,8 +181,8 @@ fn lifetime_budget_preserves_recent_terminal_diagnostics() {
     assert!(rx.try_recv().is_err());
     let terminal = capture.finish();
     assert!(terminal.contains("rendered bytes omitted before retained terminal tail"));
-    assert!(terminal.ends_with("\nerr(no_nl) fatal: recent diagnostic"));
-    assert!(!terminal.contains("err(no_nl) x"));
+    assert!(terminal.ends_with("\nfatal: recent diagnostic [no_nl]"));
+    assert_eq!(terminal.matches("[no_nl]").count(), 2);
 }
 #[cfg(target_os = "linux")]
 mod pressure;
@@ -203,7 +202,7 @@ fn line_segments_reuse_endings_across_batches_and_pipes() {
     capture.poll(start + Duration::from_secs(15));
     assert_eq!(
         receive(&rx).text,
-        "\nout first\nout(crlf) second\nout(cr) third\nout(no_nl) fourth"
+        "\nfirst\nsecond [crlf]\nthird [cr]\nfourth [no_nl]"
     );
     capture.push(
         OutputStream::Stderr,
@@ -216,10 +215,7 @@ fn line_segments_reuse_endings_across_batches_and_pipes() {
         start + Duration::from_secs(17),
     );
     capture.poll(start + Duration::from_secs(32));
-    assert_eq!(
-        receive(&rx).text,
-        "\nerr warning\nout  continued\nout(no_nl) last"
-    );
+    assert_eq!(receive(&rx).text, "\nwarning\n continued\nlast [no_nl]");
     assert_eq!(capture.finish(), "");
 }
 
@@ -232,7 +228,7 @@ fn split_crlf_and_final_cr_preserve_pipe_endings() {
     capture.push(OutputStream::Stdout, b"first\r", start);
     capture.push(OutputStream::Stderr, b"warning\r", start);
     capture.poll(start + Duration::from_secs(15));
-    assert_eq!(receive(&rx).text, "\nout(no_nl) first\nerr(no_nl) warning");
+    assert_eq!(receive(&rx).text, "\nfirst [no_nl]\nwarning [no_nl]");
     capture.push(
         OutputStream::Stdout,
         b"\nsecond\r",
@@ -247,15 +243,15 @@ fn split_crlf_and_final_cr_preserve_pipe_endings() {
     capture.poll(start + Duration::from_secs(33));
     assert_eq!(
         receive(&rx).text,
-        "\nout(crlf) \nout(no_nl) second\nerr(crlf) \nout(cr) \nout(no_nl) third"
+        "\n[crlf]\nsecond [no_nl]\n[crlf]\n[cr]\nthird [no_nl]"
     );
-    assert_eq!(capture.finish(), "out(cr) ");
+    assert_eq!(capture.finish(), "[cr]");
 }
 
 /// A long unterminated line stays bounded and does not suppress later complete
 /// lines; omission counts cover exactly the normalized rendered bytes dropped.
 #[test]
-fn long_line_and_multiline_omissions_retain_labeled_recent_tail() {
+fn long_line_and_multiline_omissions_retain_recent_tail() {
     let mut pending = PendingOutput::default();
     let long = "x".repeat(2 * tau_proto::MAX_TOOL_OUTPUT_CHUNK_BYTES);
     pending.push(false, &long);
@@ -263,23 +259,19 @@ fn long_line_and_multiline_omissions_retain_labeled_recent_tail() {
     assert_eq!(text.len(), tau_proto::MAX_TOOL_OUTPUT_CHUNK_BYTES);
     assert_eq!(
         text.len() as u64 + omitted,
-        (long.len() + "\nout(no_nl) ".len()) as u64
+        (long.len() + "\n [no_nl]".len()) as u64
     );
     pending.push(false, &"line\n".repeat(4000));
     let (text, omitted) = pending.take(tau_proto::MAX_TOOL_OUTPUT_CHUNK_BYTES);
-    assert!(text.starts_with("\nout "));
+    assert!(text.starts_with("\n"));
     assert!(!text.contains("no_nl"));
-    assert_eq!(
-        text.len() as u64 + omitted,
-        ("\nout line".len() * 4000) as u64
-    );
+    assert_eq!(text.len() as u64 + omitted, ("\nline".len() * 4000) as u64);
 }
 
 /// Progress redraws after a burst must publish only deltas, without
 /// repeatedly spooling the growing saved rendering (even on idle polls).
 #[test]
 fn live_shell_io_budget_after_large_prefix() {
-    use super::super::CapturedOutput;
     use crate::shell_output_spool::take_spool_io;
 
     let (stream, rx) = capture();
@@ -302,7 +294,7 @@ fn live_shell_io_budget_after_large_prefix() {
         let report = receive(&rx);
         assert_eq!(report.sequence, batch);
         if 0 < batch {
-            assert_eq!(report.text, "\nout tick");
+            assert_eq!(report.text, "\ntick");
         }
         stream.poll(deadline + Duration::from_secs(60));
         assert!(rx.try_recv().is_err());
@@ -310,6 +302,18 @@ fn live_shell_io_budget_after_large_prefix() {
     output.finish();
     assert!(output.stream.as_mut().expect("capture").finish().is_empty());
     assert!(output.saved_output.len() >= burst.len());
-    assert!(output.saved_output.ends_with(&"\nout tick".repeat(16)));
+    assert!(output.saved_output.ends_with(&"\ntick".repeat(16)));
     assert_eq!(take_spool_io(), (0, 0));
+}
+
+#[test]
+fn lone_blank_record_survives_tail_and_aggregate() {
+    let (mut live, _rx) = capture();
+    live.push(OutputStream::Stderr, b"\n", Instant::now());
+    assert_eq!(live.finish(), "\n");
+    let mut output = CapturedOutput::default();
+    output.push_bytes(OutputStream::Stdout, b"\n");
+    output.finish();
+    assert_eq!(output.truncate().content, "\n");
+    assert_eq!(output.saved_output, "\n");
 }

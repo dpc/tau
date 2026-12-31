@@ -177,7 +177,7 @@ fn model_and_user_shells_share_protected_pager_environment() {
     };
     assert_eq!(
         cbor_map_text(&model_output.result, "output"),
-        Some("out(no_nl) cat|cat|cat|cat|cat|cat|tau-test-term|-R|cat|cat")
+        Some("cat|cat|cat|cat|cat|cat|tau-test-term|-R|cat|cat [no_nl]")
     );
 
     let (tx, rx) = path_std_sync::mpsc::channel();
@@ -292,7 +292,7 @@ fn shell_tool_replaces_invalid_utf8_stderr_and_marks_output_invalid() {
     let output = *output;
     assert_eq!(
         cbor_map_text(&output.result, "output"),
-        Some("err(invalid-utf8,no_nl) �stderr")
+        Some("�stderr [invalid-utf8,no_nl]")
     );
     assert_eq!(cbor_bool_field(&output.result, "valid_utf8"), Some(false));
 }
@@ -320,7 +320,7 @@ fn shell_tool_replaces_invalid_utf8_both_streams_in_combined_output() {
     let output = *output;
     assert_eq!(
         cbor_map_text(&output.result, "output"),
-        Some("out(invalid-utf8,no_nl) �stdout\nerr(invalid-utf8,no_nl) �stderr")
+        Some("�stdout [invalid-utf8,no_nl]\n�stderr [invalid-utf8,no_nl]")
     );
     assert_eq!(cbor_bool_field(&output.result, "valid_utf8"), Some(false));
 }
@@ -382,7 +382,7 @@ fn shell_tool_enforced_read_only_mode_bind_mounts_cwd_read_only() {
     );
     let combined = cbor_map_text(&output.result, "output").expect("output");
     assert!(
-        combined.contains(" ok"),
+        combined.lines().any(|line| line == "ok [no_nl]"),
         "read should still work: {combined}"
     );
     assert!(
@@ -402,12 +402,12 @@ fn command_details_value_round_trips_explicit_normal_exit() {
         termination_reason: tau_proto::ShellTerminationReason::Exit,
         total_lines: None,
         total_bytes: None,
-        output: "out hi\nerr oops".to_owned(),
+        output: "hi\noops".to_owned(),
         truncated: false,
         valid_utf8: true,
         saved_output: None,
     });
-    assert_eq!(cbor_map_text(&details, "output"), Some("out hi\nerr oops"));
+    assert_eq!(cbor_map_text(&details, "output"), Some("hi\noops"));
     assert!(cbor_map_field(&details, "total_lines").is_none());
     assert!(cbor_map_field(&details, "total_bytes").is_none());
     assert!(cbor_map_field(&details, "valid_utf8").is_none());
@@ -474,10 +474,7 @@ fn shell_tool_closed_stdin_provides_poll_visible_readiness() {
     };
 
     assert_eq!(cbor_int_field(&output.result, "exit_code"), Some(0));
-    assert_eq!(
-        cbor_map_text(&output.result, "output"),
-        Some("out after poll")
-    );
+    assert_eq!(cbor_map_text(&output.result, "output"), Some("after poll"));
     assert!(cbor_bool_field(&output.result, "timed_out").is_none());
 }
 
@@ -727,7 +724,7 @@ fn protected_pager_overlay_prevents_stall_and_opt_out_forfeits_guarantee() {
     assert_eq!(cbor_int_field(&output.result, "exit_code"), Some(0));
     assert_eq!(
         cbor_map_text(&output.result, "output"),
-        Some("out pager payload")
+        Some("pager payload")
     );
     assert!(cbor_bool_field(&output.result, "timed_out").is_none());
 
@@ -801,7 +798,7 @@ fn shell_tool_reports_progress_and_success() {
     assert_eq!(result.display.as_ref().expect("display").mode, "");
     assert_eq!(
         optional_argument_text(&result.result, "output"),
-        Ok(Some("out(no_nl) hello".to_owned()))
+        Ok(Some("hello [no_nl]".to_owned()))
     );
 
     writer
@@ -849,7 +846,7 @@ fn gpt_shell_tool_reports_progress_and_success() {
     assert_eq!(result.display.as_ref().expect("display").mode, "");
     assert_eq!(
         optional_argument_text(&result.result, "output"),
-        Ok(Some("out(no_nl) hello".to_owned()))
+        Ok(Some("hello [no_nl]".to_owned()))
     );
 
     writer
@@ -1102,15 +1099,15 @@ fn model_and_user_shells_share_stdout_terminal_behavior() {
     let model_output = cbor_map_text(&output.result, "output").expect("captured output");
     let stdout = model_output
         .lines()
-        .filter_map(|line| line.strip_prefix("out "))
+        .filter(|line| *line != "stderr")
         .collect::<Vec<_>>();
     assert!(stdout.into_iter().eq(stdout_expected.lines()));
     assert_eq!(
         model_output
             .lines()
-            .filter(|line| !line.starts_with("out "))
+            .filter(|line| *line == "stderr")
             .collect::<Vec<_>>(),
-        ["err stderr"]
+        ["stderr"]
     );
 
     for include_in_context in [false, true] {
@@ -1237,7 +1234,7 @@ fn shell_tool_marks_invalid_utf8_stdout_line_and_marks_output_invalid() {
     let output = *output;
     assert_eq!(
         cbor_map_text(&output.result, "output"),
-        Some("out(invalid-utf8,no_nl) �stdout")
+        Some("�stdout [invalid-utf8,no_nl]")
     );
     assert_eq!(cbor_bool_field(&output.result, "valid_utf8"), Some(false));
 }
@@ -1264,7 +1261,7 @@ fn shell_tool_marks_crlf_and_cr_line_endings() {
     let output = *output;
     assert_eq!(
         cbor_map_text(&output.result, "output"),
-        Some("out(crlf) a\nout(cr) b\nout c")
+        Some("a [crlf]\nb [cr]\nc")
     );
 }
 
@@ -1288,7 +1285,7 @@ fn shell_tool_omits_truncation_marker_without_truncation() {
         panic!("expected finished shell outcome");
     };
     let output = *output;
-    assert_eq!(cbor_map_text(&output.result, "output"), Some("out ok"));
+    assert_eq!(cbor_map_text(&output.result, "output"), Some("ok"));
     let field = "truncated";
     assert!(
         cbor_map_field(&output.result, field).is_none(),
@@ -1305,8 +1302,8 @@ fn shell_tool_accepts_exact_model_output_byte_cap() {
         EXPECTED_MODEL_SHELL_OUTPUT_BYTES
     );
     let emoji = "🙂";
-    let emoji_count = (EXPECTED_MODEL_SHELL_OUTPUT_BYTES - "out ".len()) / emoji.len();
-    let expected = format!("out {}", emoji.repeat(emoji_count));
+    let emoji_count = EXPECTED_MODEL_SHELL_OUTPUT_BYTES / emoji.len();
+    let expected = emoji.repeat(emoji_count);
     let args = CborValue::Map(vec![(
         CborValue::Text("command".to_owned()),
         CborValue::Text(format!(
@@ -1360,7 +1357,7 @@ fn shell_tool_final_capture_overflow_keeps_visible_file_header() {
     .expect("run") else {
         panic!("finished command");
     };
-    let expected = format!("out {}", "🙂".repeat(2200));
+    let expected = "🙂".repeat(2200);
     assert_eq!(
         cbor_map_text(&output.result, "output"),
         Some(expected.as_str())
@@ -1392,14 +1389,11 @@ fn shell_tool_multibyte_output_over_model_cap_keeps_exact_blob() {
     let emoji = "🙂";
     const SECOND_LINE_EMOJI_COUNT: usize = 3;
     const ONE_BYTE_OVER_CAP: usize = 1;
-    let output_prefix = "out ";
-    let second_line = format!("{output_prefix}{}", emoji.repeat(SECOND_LINE_EMOJI_COUNT));
-    let first_line_emoji_count = (EXPECTED_MODEL_SHELL_OUTPUT_BYTES + ONE_BYTE_OVER_CAP
-        - "\n".len()
-        - second_line.len()
-        - output_prefix.len())
-        / emoji.len();
-    let first_line = format!("{output_prefix}{}", emoji.repeat(first_line_emoji_count));
+    let second_line = emoji.repeat(SECOND_LINE_EMOJI_COUNT);
+    let first_line_emoji_count =
+        (EXPECTED_MODEL_SHELL_OUTPUT_BYTES + ONE_BYTE_OVER_CAP - "\n".len() - second_line.len())
+            / emoji.len();
+    let first_line = emoji.repeat(first_line_emoji_count);
     let expected = format!("{first_line}\n{second_line}");
     assert_eq!(
         expected.len(),
@@ -1425,8 +1419,8 @@ fn shell_tool_multibyte_output_over_model_cap_keeps_exact_blob() {
     };
     let output = *output;
     let combined = cbor_map_text(&output.result, "output").expect("output");
-    assert_eq!(combined, format!("{first_line}\nout(truncated)"));
-    assert_eq!(combined.len(), EXPECTED_MODEL_SHELL_OUTPUT_BYTES - 1);
+    assert_eq!(combined, format!("{first_line}\n[truncated]"));
+    assert_eq!(combined.len(), EXPECTED_MODEL_SHELL_OUTPUT_BYTES);
     assert!(!combined.contains('\u{FFFD}'));
     assert_eq!(cbor_bool_field(&output.result, "truncated"), Some(true));
     assert_eq!(
@@ -1472,9 +1466,9 @@ fn shell_tool_reports_truncation_marker_and_original_totals() {
     };
     let output = *output;
     let combined = cbor_map_text(&output.result, "output").expect("output");
-    assert!(combined.starts_with("out x") || combined.starts_with("err e"));
+    assert!(combined.starts_with("x") || combined.starts_with("e"));
     assert!(combined.contains("\n...\n"));
-    assert!(combined.contains("\nout x") || combined.contains("\nerr e"));
+    assert!(combined.contains("\nx") || combined.contains("\ne"));
     assert_eq!(
         cbor_int_field(&output.result, "total_lines"),
         Some((line_count * 2) as i128)
@@ -1488,7 +1482,7 @@ fn shell_tool_reports_truncation_marker_and_original_totals() {
     let saved =
         std::fs::read_to_string(&path).expect("saved output remains readable by exact path");
     assert!(saved.len() > combined.len());
-    assert!(saved.starts_with("out x") || saved.starts_with("err e"));
+    assert!(saved.starts_with("x") || saved.starts_with("e"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1562,7 +1556,7 @@ fn shell_tool_runs_in_requested_cwd() {
     };
     let output = *output;
     let cwd = tempdir.path().canonicalize().expect("canonical cwd");
-    let expected_stdout = format!("out {}", cwd.display());
+    let expected_stdout = cwd.display().to_string();
     assert_eq!(
         cbor_map_text(&output.result, "output"),
         Some(expected_stdout.as_str())
@@ -1672,7 +1666,7 @@ fn shell_tool_returns_after_foreground_exit_even_if_background_holds_output_endp
         "background output holder delayed shell result for {elapsed:?}"
     );
     let output = cbor_map_text(&output.result, "output").expect("output");
-    assert_eq!(output, "out(no_nl) early");
+    assert_eq!(output, "early [no_nl]");
     assert!(!output.contains("late"));
 }
 
@@ -1855,7 +1849,7 @@ fn model_shell_settles_while_stdout_producer_is_active() {
             assert!(
                 cbor_map_text(&output.result, "output")
                     .expect("output")
-                    .contains("out x\nout x")
+                    .contains("x\nx")
             );
         }
     }
@@ -1892,7 +1886,7 @@ fn shell_tool_bounded_huge_output_reports_original_totals() {
 
     // A terminal save is the only spool traffic, even across many pipe reads.
     assert!(cbor_map_text(&output.result, "full_output_path").is_some());
-    let expected_bytes = "out x\n".len() * (byte_count / 2) + "out(no_nl) x".len();
+    let expected_bytes = "x\n".len() * (byte_count / 2) + "x [no_nl]".len();
     assert_eq!(
         crate::shell_output_spool::take_spool_io(),
         (1, expected_bytes)

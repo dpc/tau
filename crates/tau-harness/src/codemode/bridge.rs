@@ -291,11 +291,17 @@ impl Runtime {
             });
             return Ok(None);
         }
+        let command = (output == super::OutputMode::Shell).then(|| {
+            ["cmd", "command"]
+                .into_iter()
+                .find_map(|key| tau_proto::cbor_field(&intent.request.arguments, key)?.as_text())
+                .unwrap_or_default()
+        });
         let admission = vm.events.allocate(
             session_full,
             cancel,
             (intent.key.1 == super::Interpreter::Python)
-                .then_some((intent.visible.as_str(), output == super::OutputMode::Shell)),
+                .then_some((intent.visible.as_str(), command)),
         )?;
         let Admission::Live(handle) = admission else {
             return Ok(Some(admission));

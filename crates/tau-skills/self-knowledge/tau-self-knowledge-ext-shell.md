@@ -127,7 +127,8 @@ In Python `exec`, start the shell call and save its future as `f`. To read
 progress before awaiting the result, use `async for event in updates(f):`
 and read `event["update"]`. Then await `f` for the bounded capture. Check
 `stdout` and `stderr` in the final result, since updates can omit the tail.
-For a labeled preview of stdout and stderr, read `body`. For termination
+For stdout and stderr in observed order without stream labels,
+read `body`. For termination
 facts, read `shell_process_facts`. A nonzero exit is a command result.
 
 Model shell output is an ordered source stream, separate from completion
@@ -145,10 +146,13 @@ replace a harness-owned cancellation delay, measured from harness acceptance.
 The default is zero, which requests immediate cancellation. Once effective, the
 request cannot be retracted; the shell still reports its actual terminal.
 Backgrounding and `wait` do not extend or reset that schedule.
-An ordinary process exit reports `termination_reason: exit` and `exit_code`,
-not `status`.
-Streamed `out`/`err` source-line segments reuse the ordinary `crlf`, `cr`, and
-`no_nl` markers. `no_nl` marks the absence of a source newline at the segment boundary, not
+An ordinary exit displays `exit: N`, including `exit: 0`. The structured
+result keeps `shell_process_facts.exit_code`. Both shell tools display records
+in observed order without stream labels. Python groups stderr before stdout if the ordered body is incomplete or edited.
+Ordinary lines are bare. Exceptions use
+trailing flags such as `[crlf]`, `[cr]`, and `[invalid-utf8,no_nl]`. Literal text
+can look like a flag; use structured fields for programmatic checks.
+`no_nl` indicates that the segment ends without a source newline, not
 process EOF. Later output from the same pipe can continue the segment across
 updates or intervening output from the other pipe. A CR held across a batch
 boundary may complete a previous segment with an empty `crlf` or `cr` segment.
@@ -186,7 +190,7 @@ In `exec`, `stdout` and `stderr` preserve decoded text and line endings
 without labels. Together, the two fields retain up to the first 1 MiB of text
 in decoder emission order. `truncated` reports whether output exceeded that limit, and
 `valid_utf8` covers both streams, including omitted bytes. `body` remains the
-smaller ordered preview. The shell requests a temporary file for the ordered
+bounded ordered rendering. The shell requests a temporary file for the ordered
 rendering only when the split streams exceed the shared limit.
 
 Native truncation includes totals. Completed direct commands also expose saved
