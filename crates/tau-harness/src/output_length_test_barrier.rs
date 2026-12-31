@@ -66,7 +66,15 @@ static BARRIER: OnceLock<Mutex<Option<Barrier>>> = OnceLock::new();
 ///
 /// Returns an error if another barrier is already installed.
 pub fn install(cut: OutputLengthCommitCut, reached_path: PathBuf) -> Result<(), &'static str> {
-    let mut barrier = BARRIER
+    install_in(&BARRIER, cut, reached_path)
+}
+
+fn install_in(
+    slot: &OnceLock<Mutex<Option<Barrier>>>,
+    cut: OutputLengthCommitCut,
+    reached_path: PathBuf,
+) -> Result<(), &'static str> {
+    let mut barrier = slot
         .get_or_init(|| Mutex::new(None))
         .lock()
         .map_err(|_| "output-length test barrier lock poisoned")?;
@@ -114,7 +122,7 @@ pub(crate) fn wait_and_reach(
     wait: impl FnOnce(Duration) -> tau_core::DurabilityBarrierOutcome,
     failure_message: &str,
 ) {
-    let Some((producer, outcome)) = wait_and_report(cut, wait) else {
+    let Some((producer, outcome)) = wait_and_report_in(&BARRIER, cut, wait) else {
         return;
     };
     assert_durable(outcome, failure_message);
@@ -123,14 +131,15 @@ pub(crate) fn wait_and_reach(
 
 /// Runs the typed durability wait and sends its outcome before assertion or
 /// event-loop blocking.
-fn wait_and_report(
+fn wait_and_report_in(
+    slot: &OnceLock<Mutex<Option<Barrier>>>,
     cut: OutputLengthCommitCut,
     wait: impl FnOnce(Duration) -> tau_core::DurabilityBarrierOutcome,
 ) -> Option<(
     PersistenceBarrierProducer,
     tau_core::DurabilityBarrierOutcome,
 )> {
-    let mut producer = begin(cut)?;
+    let mut producer = begin_in(slot, cut)?;
     let started = Instant::now();
     let outcome = wait(PERSISTENCE_BARRIER_DURABILITY_TIMEOUT);
     producer
@@ -149,8 +158,11 @@ fn assert_durable(outcome: tau_core::DurabilityBarrierOutcome, failure_message: 
 
 /// Connects the matching one-shot barrier and reports that its hook was
 /// reached.
-fn begin(cut: OutputLengthCommitCut) -> Option<PersistenceBarrierProducer> {
-    let mut installed = BARRIER
+fn begin_in(
+    slot: &OnceLock<Mutex<Option<Barrier>>>,
+    cut: OutputLengthCommitCut,
+) -> Option<PersistenceBarrierProducer> {
+    let mut installed = slot
         .get_or_init(|| Mutex::new(None))
         .lock()
         .expect("output-length test barrier lock");

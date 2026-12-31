@@ -160,21 +160,58 @@ fn oversized_standalone_outcomes_preserve_one_rejected_accounting_fact() {
     for length in [false, true] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("start");
-        let (_, prompt) = start_preparation_compaction(&mut h);
+        let (cid, prompt) = start_preparation_compaction(&mut h);
+        let before_index = h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .next_prompt_index;
+        let oversized = "x".repeat(tau_proto::MAX_SEMANTIC_MESSAGE_BYTES as usize);
         let mut raw = standalone_compaction_success_response(
             &prompt,
-            &"x".repeat(tau_proto::MAX_SEMANTIC_MESSAGE_BYTES as usize),
+            if length {
+                "partial summary"
+            } else {
+                &oversized
+            },
         );
         raw.usage = Some(tau_proto::ProviderTokenUsage {
             response_received_tokens: 13,
             ..Default::default()
         });
         if length {
+            // Keep the narrative eligible; only the failure sidecar is
+            // oversized.
             raw.stop_reason = tau_proto::ProviderStopReason::Length;
             raw.backend = reasoning_only_length_response(&prompt, 13).backend;
+            raw.provider_response_id = Some(oversized);
+            let ProviderTerminalPlan::StandaloneCompaction(plan) =
+                h.classify_standalone_compaction_terminal(&cid, &raw)
+            else {
+                panic!("standalone classification");
+            };
+            let PreparedStandaloneTerminal::Rejected {
+                failure: Some(failure),
+                ..
+            } = h.prepare_standalone_terminal(&cid, &raw, plan)
+            else {
+                panic!("expected length failure");
+            };
+            assert!(failure.failed.output_length_continuation.is_some());
         }
         h.handle_provider_response_finished(raw).expect("terminal");
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .next_prompt_index,
+            before_index
+        );
         let events = event_log_events(&h);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::AgentStandaloneCompactionStarted(_)))
+                .count(),
+            1
+        );
         assert!(!events.iter().any(|e| matches!(e, Event::AgentCompacted(_))));
         assert_eq!(events.iter().filter(|e| matches!(e, Event::ProviderStandaloneExecutionAccounted(f) if f.output == tau_proto::StandaloneExecutionOutput::Rejected && matches!(&f.usage, tau_proto::StandaloneExecutionUsage::Known(usage) if usage.response_received_tokens == 13))).count(), 1);
         assert_eq!(events.iter().filter(|e| matches!(e, Event::AgentStandaloneCompactionFailed(f) if f.output_length_continuation.is_none() && f.incomplete_response.is_none())).count(), 1);

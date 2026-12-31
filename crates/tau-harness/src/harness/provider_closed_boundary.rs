@@ -8,7 +8,10 @@ use super::*;
 enum ManualBoundaryPlan {
     NoRequest,
     Blocked(BoundaryBlocker),
-    Reject(tau_proto::AgentManualCompactionRequestFailed),
+    Reject {
+        failed: tau_proto::AgentManualCompactionRequestFailed,
+        ui: bool,
+    },
     Start {
         started: Box<tau_proto::AgentStandaloneCompactionStarted>,
         parent: tau_proto::AgentHead,
@@ -234,12 +237,13 @@ impl Harness {
         else {
             return ManualBoundaryPlan::NoRequest;
         };
-        let reject = |reason| {
-            ManualBoundaryPlan::Reject(tau_proto::AgentManualCompactionRequestFailed {
+        let reject = |reason| ManualBoundaryPlan::Reject {
+            ui: accepted.request.is_ui_request(),
+            failed: tau_proto::AgentManualCompactionRequestFailed {
                 request_id: request_id.clone(),
                 target_agent_id: accepted.request.target_agent_id.clone(),
                 reason,
-            })
+            },
         };
         if accepted.awaiting_restore_discovery {
             // Keep the intent ahead of ordinary activation until model
@@ -427,12 +431,20 @@ impl Harness {
         match plan {
             ManualBoundaryPlan::NoRequest => BoundaryOutcome::NoRequest,
             ManualBoundaryPlan::Blocked(reason) => BoundaryOutcome::Blocked(reason),
-            ManualBoundaryPlan::Reject(failed) => {
+            ManualBoundaryPlan::Reject { failed, ui } => {
                 let key = ManualCompactionRequestKey::new(
                     failed.target_agent_id.clone(),
                     failed.request_id.clone(),
                 );
-                self.publish_for_agent(cid, Event::AgentManualCompactionRequestFailed(failed));
+                let event = Event::AgentManualCompactionRequestFailed(failed);
+                if ui {
+                    self.publish_for_agent(cid, event);
+                } else {
+                    let parent = self
+                        .selected_head_for_agent(cid)
+                        .unwrap_or(tau_proto::AgentHead::Root);
+                    self.publish_owed_compaction_fact(cid, parent, event);
+                }
                 if self
                     .prompt_coordination
                     .compaction_runtime

@@ -397,6 +397,7 @@ impl Harness {
                     request: request.clone(),
                     visible_tool_name: ToolName::new("compact"),
                     awaiting_restore_discovery: false,
+                    closed_round_waiting: false,
                 }),
             );
         self.prompt_coordination
@@ -1633,6 +1634,7 @@ impl Harness {
                                 request: request.clone(),
                                 visible_tool_name: tool_name,
                                 awaiting_restore_discovery: true,
+                                closed_round_waiting: false,
                             },
                         );
                     if request.is_ui_request() {

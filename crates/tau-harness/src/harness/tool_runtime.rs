@@ -1599,47 +1599,62 @@ impl Harness {
             if let Some(request_id) = deferred_request
                 && self.start_accepted_manual_compaction(cid, &request_id)
             {
-                return;
-            }
-            self.resolve_materialized_message_wakes(cid);
-            if off_branch {
-                // Settle the abandoned turn before independent input can
-                // start a fresh one on the selected branch.
-                self.set_agent_turn_state(cid, AgentTurnState::Idle);
-                self.drain_publish_idle_dispatches();
-                return;
-            }
-            let has_ready_message_wake = self.has_ready_message_wake_on_selected_branch(cid);
-            if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid)
-                && conv.execution.loop_guard.stop_automatic_continuation()
-            {
-                conv.dispatch
-                    .pending_prompts
-                    .retain(|prompt| !prompt.is_loop_guard());
-                let kind = self.notification_deadline_kind_for(cid);
-                let now = Instant::now();
-                if !has_ready_message_wake
-                    && !self.agent_runtime.agent_registry.agents[cid]
-                        .dispatch
-                        .pending_prompts
-                        .iter()
-                        .any(|prompt| prompt.is_runnable_at(kind, now))
+                // A synchronous rejection falls through. If publication
+                // parked, transfer the rest of this round to its reducer.
+                if let Some(accepted) = self
+                    .prompt_coordination
+                    .compaction_runtime
+                    .accepted_manual_tools
+                    .get_mut(&request_id)
                 {
-                    // The temporary Idle above only closes the tool batch.
-                    // With no continuation left, publish outer-turn settlement.
-                    self.set_agent_turn_state(cid, AgentTurnState::Idle);
-                    return;
+                    accepted.closed_round_waiting = true;
                 }
+                return;
             }
-            self.fold_tool_continuation_input(cid);
-            // If folding the steered prompts parked any of them in
-            // interception (e.g. an extension intercepting
-            // `agent.prompt_steered`), defer the agent dispatch
-            // until the whole publish chain drains. Waiting for only
-            // one user-message commit is not enough when several
-            // steered prompts are queued behind one interceptor.
-            self.dispatch_after_tool_boundary(cid);
+            self.continue_closed_tool_round(cid, off_branch);
         }
+    }
+
+    /// Resume after manual boundary arbitration, including a delayed rejection.
+    pub(super) fn continue_closed_tool_round(&mut self, cid: &AgentId, off_branch: bool) {
+        self.resolve_materialized_message_wakes(cid);
+        if off_branch {
+            // Settle the abandoned turn before independent input can
+            // start a fresh one on the selected branch.
+            self.set_agent_turn_state(cid, AgentTurnState::Idle);
+            self.drain_publish_idle_dispatches();
+            return;
+        }
+        let has_ready_message_wake = self.has_ready_message_wake_on_selected_branch(cid);
+        if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+            && conv.execution.loop_guard.stop_automatic_continuation()
+        {
+            conv.dispatch
+                .pending_prompts
+                .retain(|prompt| !prompt.is_loop_guard());
+            let kind = self.notification_deadline_kind_for(cid);
+            let now = Instant::now();
+            if !has_ready_message_wake
+                && !self.agent_runtime.agent_registry.agents[cid]
+                    .dispatch
+                    .pending_prompts
+                    .iter()
+                    .any(|prompt| prompt.is_runnable_at(kind, now))
+            {
+                // The temporary Idle above only closes the tool batch.
+                // With no continuation left, publish outer-turn settlement.
+                self.set_agent_turn_state(cid, AgentTurnState::Idle);
+                return;
+            }
+        }
+        self.fold_tool_continuation_input(cid);
+        // If folding the steered prompts parked any of them in
+        // interception (e.g. an extension intercepting
+        // `agent.prompt_steered`), defer the agent dispatch
+        // until the whole publish chain drains. Waiting for only
+        // one user-message commit is not enough when several
+        // steered prompts are queued behind one interceptor.
+        self.dispatch_after_tool_boundary(cid);
     }
 
     /// Repair a stale runtime tool projection after the durable branch and all

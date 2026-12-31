@@ -12,7 +12,19 @@ fn progress_reset_preserves_in_flight_tool_signatures() {
     );
     guard.push_tool_call_signature("call-a".into(), "read:{path:a}".to_owned());
 
+    let pivot = guard.remember_cycle_pending("repeat".to_owned(), 8);
+    guard.mark_breaker_dispatched(&pivot);
+    assert_eq!(
+        guard.cycle_state("repeat"),
+        Some(LoopCycleState::BreakerDispatched)
+    );
+    guard.mark_cycle_blocked("repeat");
+    assert_eq!(guard.cycle_state("repeat"), Some(LoopCycleState::Blocked));
+    assert!(guard.stop_automatic_continuation());
+
     guard.reset_for_progress();
+
+    assert!(!guard.stop_automatic_continuation());
 
     assert_eq!(
         guard.take_tool_call_signature(&ToolCallId::from("call-a")),

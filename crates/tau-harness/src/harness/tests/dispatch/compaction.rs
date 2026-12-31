@@ -1479,11 +1479,7 @@ fn compact_starts_fresh_cold_transaction_after_branch_change() {
     resumed.shutdown().expect("shutdown");
 }
 
-/// A self-compaction request must remain accepted-but-unstarted while any
-/// foreground sibling is unresolved, then start from the one complete
-/// ToolResults node after the final sibling folds.
-#[test]
-fn manual_self_compaction_waits_for_complete_sibling_round() {
+fn start_self_compaction_with_sibling() -> (TempDir, Harness, AgentId, AgentToolCall) {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("harness");
     h.provider_runtime
@@ -1551,6 +1547,10 @@ fn manual_self_compaction_waits_for_complete_sibling_round() {
         Event::AgentStandaloneCompactionStarted(_)
     )));
 
+    (td, h, cid, compact_call)
+}
+
+fn finish_compaction_sibling(h: &mut Harness) {
     h.finish_prebuilt_internal_tool_result(ToolResult {
         captured_output: None,
         presentation: Default::default(),
@@ -1563,7 +1563,91 @@ fn manual_self_compaction_waits_for_complete_sibling_round() {
         display: None,
         originator: tau_proto::PromptOriginator::User,
     });
+}
 
+/// Losing support at the closed round must still deliver the self terminal
+/// when the rejected publication can finally commit.
+#[test]
+fn manual_self_compaction_retries_pre_start_rejection_after_sibling() {
+    let (_td, mut h, cid, call) = start_self_compaction_with_sibling();
+    h.provider_runtime
+        .model_info
+        .get_mut(&"echo/model".into())
+        .expect("model")
+        .supports_standalone_compaction = false;
+    h.session_runtime
+        .persistence_owner
+        .as_ref()
+        .expect("owner")
+        .reject_admissions_after_for_test(1, 1);
+    finish_compaction_sibling(&mut h);
+    assert!(
+        h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .contains_key(&cid)
+    );
+    h.handle_publication_capacity_ready();
+    h.handle_publication_capacity_ready();
+    assert_eq!(
+        event_log_count(&h, |e| matches!(
+            e,
+            Event::AgentManualCompactionRequestFailed(_)
+        )),
+        1
+    );
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::ToolBackgroundError(err) if err.call_id == call.id)
+        ),
+        1
+    );
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentPromptSteered(s) if matches!(
+                &s.self_compaction_terminal,
+                Some(tau_proto::SelfCompactionTerminal {
+                    tool_call_id,
+                    transaction_id: None,
+                    outcome: tau_proto::SelfCompactionTerminalOutcome::RequestFailed {
+                        reason: tau_proto::ManualCompactionRequestFailureReason::Unsupported,
+                    },
+                    ..
+                }) if *tool_call_id == call.id
+            ))
+        ),
+        1
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(
+            e,
+            Event::AgentStandaloneCompactionStarted(_)
+        )),
+        0
+    );
+    assert!(
+        !h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .contains_key(&cid)
+    );
+    assert!(!h.wait_completion_is_retained_for_test(&cid, &call.id));
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentInferenceDispatchStarted(_))),
+        1
+    );
+    h.shutdown().expect("shutdown");
+}
+
+/// A self-compaction request must remain accepted-but-unstarted while any
+/// foreground sibling is unresolved, then start from the one complete
+/// ToolResults node after the final sibling folds.
+#[test]
+fn manual_self_compaction_waits_for_complete_sibling_round() {
+    let (_td, mut h, cid, compact_call) = start_self_compaction_with_sibling();
+    finish_compaction_sibling(&mut h);
     let started = event_log_events(&h)
         .into_iter()
         .find_map(|event| match event {
@@ -9033,6 +9117,95 @@ fn restored_waiting_request_survives_placeholder_pressure() {
             assert!(h.wait_tool_terminal_observation(&caller, &id).is_some());
         }
     }
+}
+
+/// A restored cross-agent request loses model support before start.
+/// Capacity recovery must settle the accepted call, not replan it.
+#[test]
+fn manual_cross_compaction_retries_exact_pre_start_rejection() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    enable_remote_compaction_for_test_model(&mut h);
+    let model = tau_proto::ModelId::from("test/model");
+    let set_support = |h: &mut Harness, supported| {
+        h.provider_runtime
+            .model_info
+            .get_mut(&model)
+            .expect("model")
+            .supports_standalone_compaction = supported;
+    };
+    set_support(&mut h, true);
+    let caller = ensure_test_user_agent(&mut h);
+    let (target, target_id) = install_manual_compaction_target(&mut h, "other-agent");
+    seed_reactive_compaction_prefix(&mut h, &target);
+    let id = ToolCallId::from("lost-support");
+    seed_assistant_tool_round(&mut h, &caller, &[(id.as_str(), "agent_compact")]);
+    publish_waiting_compaction(&mut h, &caller, &target, &id);
+    let recovery = agent_tree_for_conversation(&h, &target)
+        .manual_compaction_recoveries()
+        .pop()
+        .expect("accepted");
+    h.restore_manual_compaction_tools(vec![(target.clone(), recovery)]);
+    let session = h.session_runtime.current_session_id.clone();
+    h.repair_restored_session_tool_state(&session);
+
+    set_support(&mut h, false);
+    reject_next_semantic_admission(&h);
+    h.resume_restored_manual_compactions();
+    let failures = |h: &Harness| {
+        event_log_events(h)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::AgentManualCompactionRequestFailed(f) if f.target_agent_id == target_id => {
+                    Some(f.reason)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(failures(&h).is_empty());
+    assert!(
+        h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .contains_key(&target)
+    );
+
+    set_support(&mut h, true);
+    h.handle_publication_capacity_ready();
+    h.handle_publication_capacity_ready();
+    assert_eq!(
+        failures(&h),
+        [tau_proto::ManualCompactionRequestFailureReason::Unsupported]
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(
+            e,
+            Event::AgentStandaloneCompactionStarted(_)
+        )),
+        0
+    );
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::ToolBackgroundError(error) if error.call_id == id)
+        ),
+        1
+    );
+    assert!(h.wait_tool_terminal_observation(&caller, &id).is_some());
+    assert!(
+        h.prompt_coordination
+            .compaction_runtime
+            .accepted_manual_tools
+            .is_empty()
+    );
+    assert!(
+        !h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .contains_key(&target)
+    );
+    h.shutdown().expect("shutdown");
 }
 
 fn publish_waiting_compaction(

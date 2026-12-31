@@ -4086,6 +4086,7 @@ impl Harness {
                                 request: requested.clone(),
                                 visible_tool_name: staged.visible_tool_name,
                                 awaiting_restore_discovery: false,
+                                closed_round_waiting: false,
                             },
                         );
                     if self
@@ -4573,6 +4574,10 @@ impl Harness {
                     self.consume_wait_background_completion(&cid, &call_id);
                     if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                         agent.dispatch.pending_prompts.push_back(prompt);
+                    }
+                    if pending.closed_round_waiting && !self.agent_shutdown_requested() {
+                        let off_branch = self.tool_round_is_off_branch(&cid, &call_id);
+                        self.continue_closed_tool_round(&cid, off_branch);
                     }
                 }
             } else {

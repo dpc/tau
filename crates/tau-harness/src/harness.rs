@@ -1098,6 +1098,8 @@ struct AcceptedManualCompactionTool {
     /// A restored manual request cannot resolve its model before startup
     /// discovery.
     awaiting_restore_discovery: bool,
+    /// A live self request suspended its closed tool round before publication.
+    closed_round_waiting: bool,
 }
 
 #[derive(Clone)]

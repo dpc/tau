@@ -46,10 +46,12 @@ fn persistence_barrier_producer_reports_every_typed_outcome_before_assertion() {
         let tempdir = tempfile::TempDir::new().expect("tempdir");
         let path = tempdir.path().join("barrier.sock");
         let listener = UnixListener::bind(&path).expect("bind observer");
-        install(OutputLengthCommitCut::AfterPlannedResponse, path).expect("install barrier");
+        let slot = OnceLock::new();
+        let cut = OutputLengthCommitCut::AfterPlannedResponse;
+        install_in(&slot, cut, path).expect("install barrier");
         let (producer, reported) =
-            wait_and_report(OutputLengthCommitCut::AfterPlannedResponse, |_| outcome)
-                .expect("installed barrier");
+            wait_and_report_in(&slot, cut, |_| outcome).expect("installed barrier");
+        assert!(begin_in(&slot, cut).is_none());
         let (stream, _) = listener.accept().expect("accept producer");
         let mut lines = BufReader::new(stream).lines();
         let hook = lines.next().expect("hook line").expect("read hook");
@@ -78,7 +80,8 @@ fn persistence_barrier_producer_reports_every_typed_outcome_before_assertion() {
 #[test]
 fn missing_persistence_barrier_skips_durability_wait() {
     let mut waited = false;
-    let report = wait_and_report(OutputLengthCommitCut::AfterContinuationSteer, |_| {
+    let slot = OnceLock::new();
+    let report = wait_and_report_in(&slot, OutputLengthCommitCut::AfterContinuationSteer, |_| {
         waited = true;
         DurabilityBarrierOutcome::UnavailableOrFailed
     });
