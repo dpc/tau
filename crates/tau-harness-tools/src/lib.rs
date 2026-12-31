@@ -259,7 +259,7 @@ impl InternalToolHandler for BuiltinTools {
                 "agent.attention",
                 tau_proto::PromptPriority::new(0),
                 "### Requesting user attention\n\n\
-                 When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.{{#if capabilities.tools.exec_attention}} Prefer the trailer when replying; use `request_attention` in `exec` if you need to notify the user from a running snippet.{{/if}}",
+                 When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.{{#if capabilities.tools.exec_attention}} Prefer the trailer; use `request_attention` in `exec` if you need to notify the user from a running snippet.{{/if}}",
             ));
         }
         (internal_tool_name.as_str() == STATUS_TOOL_NAME).then(|| tau_proto::PromptFragment::new(
@@ -269,7 +269,7 @@ impl InternalToolHandler for BuiltinTools {
              Start substantive work with one `working` trailer; skip it for very short tasks. \
              The trailer can be the only commentary alongside a tool call, without a separate status call.\n\n\
              `tau-status: <state> - <description>`\n\n\
-             Prefer a trailer when replying rather than a separate status call. \
+             Prefer a trailer over a separate status call. \
              Keep descriptions short, with no trailing whitespace. Don't narrate routine plans, steps, or expected test failures. \
              Speak up for blockers, decisions, surprises, or updates the user asks for. End silently if no reply or status change is needed. \
              Before yielding from `working`, report `waiting` for an event or `blocked` for help; report `working` again on resuming. \

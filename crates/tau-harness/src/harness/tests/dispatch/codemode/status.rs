@@ -62,9 +62,9 @@ fn exec_attention_uses_its_own_grant_and_emits_one_live_request() {
             let prompt = start_exec_prompt(&mut h, true);
             assert_eq!(prompt.system_prompt.contains(signature), enabled);
             assert_eq!(
-                prompt.system_prompt.contains(
-                    "Prefer the trailer when replying; use `request_attention` in `exec`"
-                ),
+                prompt
+                    .system_prompt
+                    .contains("Prefer the trailer; use `request_attention` in `exec`"),
                 enabled
             );
             assert!(
@@ -149,7 +149,7 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
             for guidance in [
                 "### Reporting work status",
                 "The trailer can be the only commentary alongside a tool call",
-                "Prefer a trailer when replying rather than a separate status call.",
+                "Prefer a trailer over a separate status call.",
                 "Don't narrate routine plans, steps, or expected test failures.",
                 "End silently if no reply or status change is needed.",
                 "Before yielding from `working`, report `waiting`",
