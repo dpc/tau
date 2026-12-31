@@ -860,6 +860,14 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
         }
         let instructions = &prompt.system_prompt;
         assert_eq!(
+            instructions
+                .lines()
+                .filter(|line| *line == "Be concise in your responses.")
+                .count(),
+            1,
+            "{mode:?}: brevity instruction"
+        );
+        assert_eq!(
             instructions.contains("notify(text)"),
             mode != Codemode::Disabled
         );
