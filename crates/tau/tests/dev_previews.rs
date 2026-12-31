@@ -651,9 +651,9 @@ agents:
     engineer:
       roles:
         engineer:
-          enable_tools: [timer]
+          enable_tools: [timer, request_attention]
         engineer-junior:
-          disable_tools: [status, agent_start, web_fetch]
+          disable_tools: [status, request_attention, agent_start, web_fetch]
           disable_tool_tags: ["shell:workdir"]
 "#,
     )
@@ -673,6 +673,7 @@ agents:
     let status_trailer = "`tau-status: <state> - <description>`";
     let capability_sections = [
         status_trailer,
+        "append `tau-request-attention:",
         "### `timer` instructions",
         "## Web tools",
         "## Available agent roles for `agent_start`",
@@ -702,6 +703,7 @@ agents:
     }
     assert!(!prompt.contains("# Agent identity"));
     assert!(!prompt.contains("### `status` instructions"));
+    assert!(!prompt.contains("use `request_attention` in `exec`"));
     let restricted = render("engineer-junior");
     for section in capability_sections {
         assert_eq!(prompt.matches(section).count(), 1);
