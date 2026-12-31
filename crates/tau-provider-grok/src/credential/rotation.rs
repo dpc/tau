@@ -114,15 +114,15 @@ impl std::error::Error for Error {}
 /// may be canceled then. A returned error must suppress another automatic
 /// refresh of the same observed generation; no retry loop exists here.
 ///
-/// `now_ms` is the caller's current wall-clock time. Omitted refresh token
-/// and expiry preserve the previous values. OAuth refresh is account-bound;
-/// only initial login performs authenticated userinfo validation.
+/// Sample the caller's wall clock for admission and again at successful token
+/// receipt. Omitted refresh token and expiry preserve the previous values.
+/// OAuth refresh is account-bound; only initial login validates userinfo.
 pub async fn resolve(
     store: &impl Storage,
     exchange: &impl RefreshExchange,
     observed: &Credential,
     reason: RefreshReason,
-    now_ms: u64,
+    now_ms: impl Fn() -> u64,
     canceled: impl Fn() -> bool,
 ) -> Result<Credential, Error> {
     if canceled() {
@@ -135,7 +135,7 @@ pub async fn resolve(
         return Err(Error::Canceled);
     }
     let rejected = reason == RefreshReason::Unauthorized && &current == observed;
-    if !rejected && !current.is_expired(now_ms) {
+    if !rejected && !current.is_expired(now_ms()) {
         return Ok(current);
     }
     // From this point cancellation must not abandon a rotated credential.
@@ -143,7 +143,7 @@ pub async fn resolve(
         .exchange(current.refresh_token())
         .await
         .map_err(Error::Refresh)?;
-    let replacement = current.refreshed(tokens, now_ms)?;
+    let replacement = current.refreshed(tokens, now_ms())?;
     let replacement_bytes = replacement.encode();
     let publication = store.compare_and_swap(&original, &replacement_bytes).await;
     // Even an acknowledged CAS is not permission to adopt a cached value:

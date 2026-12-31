@@ -1,7 +1,7 @@
 //! Offline credential schema, publication, and competing-generation oracles.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 use tokio::sync::Barrier;
@@ -227,14 +227,71 @@ async fn refresh_reloads_and_commits_before_adoption() {
     for publication in [Publish::Apply] {
         let store = MemoryStore::new(&old, publication);
         let exchange = Exchange::new();
-        let adopted = resolve(&store, &exchange, &old, RefreshReason::Expired, 2, || false)
-            .await
-            .expect("durably adopted");
+        let adopted = resolve(
+            &store,
+            &exchange,
+            &old,
+            RefreshReason::Expired,
+            || 2,
+            || false,
+        )
+        .await
+        .expect("durably adopted");
         assert_eq!(adopted.access_token(), "renewed");
         assert_eq!(adopted.refresh_token(), "rotated");
         assert_eq!(adopted.expires_at_ms(), Some(100002));
         assert_eq!(store.writes.load(Ordering::SeqCst), 1);
         assert!(store.read().await.expect("read").expect("record") == adopted.encode());
+    }
+}
+
+/// The exchange can take longer than the lifetime of the newly issued token.
+#[tokio::test]
+async fn refresh_uses_receipt_time_after_slow_exchange() {
+    struct SlowExchange {
+        /// Wall time advances while the exchange is pending.
+        clock: AtomicU64,
+        /// Provider-advertised lifetime, if any.
+        expires_in: Option<u64>,
+    }
+
+    impl RefreshExchange for SlowExchange {
+        async fn exchange(&self, refresh_token: &str) -> Result<TokenResponse, oauth::Error> {
+            assert_eq!(refresh_token, "single-use");
+            tokio::task::yield_now().await;
+            self.clock.store(8_000, Ordering::SeqCst);
+            Ok(TokenResponse {
+                access_token: "renewed".into(),
+                refresh_token: Some("rotated".into()),
+                expires_in: self.expires_in,
+            })
+        }
+    }
+
+    let old = credential("old", Some(1_000));
+    for (expires_in, expected) in [(Some(5), 13_000), (None, 1_000)] {
+        let store = MemoryStore::new(&old, Publish::Apply);
+        let exchange = SlowExchange {
+            clock: AtomicU64::new(2_000),
+            expires_in,
+        };
+        let adopted = resolve(
+            &store,
+            &exchange,
+            &old,
+            RefreshReason::Expired,
+            || exchange.clock.load(Ordering::SeqCst),
+            || false,
+        )
+        .await
+        .expect("durably adopted");
+        assert_eq!(adopted.access_token(), "renewed");
+        assert_eq!(adopted.expires_at_ms(), Some(expected));
+        assert_eq!(
+            adopted.is_expired(exchange.clock.load(Ordering::SeqCst)),
+            expires_in.is_none()
+        );
+        assert_eq!(store.read().await.expect("read"), Some(adopted.encode()));
     }
 }
 
@@ -245,9 +302,16 @@ async fn lost_publication_reply_does_not_claim_durable_adoption() {
     let store = MemoryStore::new(&old, Publish::LostReply);
     let exchange = Exchange::new();
     assert_eq!(
-        resolve(&store, &exchange, &old, RefreshReason::Expired, 2, || false)
-            .await
-            .err(),
+        resolve(
+            &store,
+            &exchange,
+            &old,
+            RefreshReason::Expired,
+            || 2,
+            || false
+        )
+        .await
+        .err(),
         Some(Error::PublicationUnknown)
     );
     let stored =
@@ -269,7 +333,7 @@ async fn authoritative_generation_avoids_reusing_rejected_refresh_token() {
         &exchange,
         &old,
         RefreshReason::Unauthorized,
-        2,
+        || 2,
         || false,
     )
     .await
@@ -285,7 +349,7 @@ async fn authoritative_generation_avoids_reusing_rejected_refresh_token() {
         &exchange,
         &unknown_record,
         RefreshReason::Expired,
-        u64::MAX,
+        || u64::MAX,
         || false,
     )
     .await
@@ -314,7 +378,15 @@ async fn late_logout_account_switch_and_unknown_publication_stop_adoption() {
     ] {
         let store = MemoryStore::new(&old, publication);
         let exchange = Exchange::new();
-        let result = resolve(&store, &exchange, &old, RefreshReason::Expired, 2, || false).await;
+        let result = resolve(
+            &store,
+            &exchange,
+            &old,
+            RefreshReason::Expired,
+            || 2,
+            || false,
+        )
+        .await;
         assert_eq!(result.err(), Some(expected));
         assert_eq!(exchange.calls.load(Ordering::SeqCst), 1);
         assert_eq!(store.writes.load(Ordering::SeqCst), 1);
@@ -329,17 +401,29 @@ async fn cancellation_does_not_discard_already_rotated_credentials() {
     let store = MemoryStore::new(&old, Publish::Apply);
     let mut exchange = Exchange::new();
     assert_eq!(
-        resolve(&store, &exchange, &old, RefreshReason::Expired, 2, || true)
-            .await
-            .err(),
+        resolve(
+            &store,
+            &exchange,
+            &old,
+            RefreshReason::Expired,
+            || 2,
+            || true
+        )
+        .await
+        .err(),
         Some(Error::Canceled)
     );
     assert_eq!(exchange.calls.load(Ordering::SeqCst), 0);
     assert_eq!(store.writes.load(Ordering::SeqCst), 0);
     exchange.cancel_on_exchange = true;
-    let adopted = resolve(&store, &exchange, &old, RefreshReason::Expired, 2, || {
-        exchange.canceled.load(Ordering::SeqCst)
-    })
+    let adopted = resolve(
+        &store,
+        &exchange,
+        &old,
+        RefreshReason::Expired,
+        || 2,
+        || exchange.canceled.load(Ordering::SeqCst),
+    )
     .await
     .expect("publication completes despite canceled waiter");
     assert_eq!(adopted.refresh_token(), "rotated");
@@ -355,9 +439,16 @@ async fn lost_exchange_response_is_not_retried() {
     let mut exchange = Exchange::new();
     exchange.failure = Some(oauth::Error::Transport);
     assert_eq!(
-        resolve(&store, &exchange, &old, RefreshReason::Expired, 2, || false)
-            .await
-            .err(),
+        resolve(
+            &store,
+            &exchange,
+            &old,
+            RefreshReason::Expired,
+            || 2,
+            || false
+        )
+        .await
+        .err(),
         Some(Error::Refresh(oauth::Error::Transport))
     );
     assert_eq!(exchange.calls.load(Ordering::SeqCst), 1);
@@ -376,7 +467,7 @@ async fn unauthorized_unknown_expiry_refreshes_only_the_rejected_generation() {
         &exchange,
         &old,
         RefreshReason::Unauthorized,
-        2,
+        || 2,
         || false,
     )
     .await
@@ -392,17 +483,29 @@ async fn same_account_replacement_is_adopted_but_missing_record_is_not_created()
     let winner = credential("new-login", None);
     let store = MemoryStore::new(&old, Publish::Replace(winner.clone()));
     let exchange = Exchange::new();
-    let adopted = resolve(&store, &exchange, &old, RefreshReason::Expired, 2, || false)
-        .await
-        .expect("same-account winner");
+    let adopted = resolve(
+        &store,
+        &exchange,
+        &old,
+        RefreshReason::Expired,
+        || 2,
+        || false,
+    )
+    .await
+    .expect("same-account winner");
     assert!(adopted == winner);
     let missing = MemoryStore::new(&old, Publish::Apply);
     *missing.bytes.lock().expect("store") = None;
     let exchange = Exchange::new();
     assert_eq!(
-        resolve(&missing, &exchange, &old, RefreshReason::Expired, 2, || {
-            false
-        })
+        resolve(
+            &missing,
+            &exchange,
+            &old,
+            RefreshReason::Expired,
+            || 2,
+            || { false }
+        )
         .await
         .err(),
         Some(Error::Missing)
@@ -445,8 +548,22 @@ async fn concurrent_exchanges_adopt_cas_winner_without_exactly_once_claim() {
         calls: AtomicUsize::new(0),
     };
     let (first, second) = tokio::join!(
-        resolve(&store, &exchange, &old, RefreshReason::Expired, 2, || false),
-        resolve(&store, &exchange, &old, RefreshReason::Expired, 2, || false)
+        resolve(
+            &store,
+            &exchange,
+            &old,
+            RefreshReason::Expired,
+            || 2,
+            || false
+        ),
+        resolve(
+            &store,
+            &exchange,
+            &old,
+            RefreshReason::Expired,
+            || 2,
+            || false
+        )
     );
     let first = first.expect("first adoption");
     let second = second.expect("second adoption");

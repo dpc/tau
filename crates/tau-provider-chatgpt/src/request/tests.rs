@@ -58,7 +58,7 @@ fn restricted_request_uses_additional_tools_and_preserves_raw_history() {
                 responses_raw_json: None,
             })],
         }));
-    let raw = r#"{"type":"reasoning","id":"rs_fixture","encrypted_content":"sealed","summary":[],"extra":1.2300}"#;
+    let raw = r#"{"type":"reasoning","id":"rs_fixture","encrypted_content":"sealed","summary":[],"role":"system","extra":1.2300}"#;
     prompt
         .context
         .blocks
@@ -86,6 +86,7 @@ fn restricted_request_uses_additional_tools_and_preserves_raw_history() {
     assert_eq!(value["input"][0]["role"], "developer");
     assert_eq!(value["input"][0]["tools"][0]["name"], "read_file");
     assert_eq!(value["input"][1]["role"], "developer");
+    assert_eq!(value["input"][2]["role"], "system");
     assert_eq!(value["input"].as_array().expect("input").len(), 3);
     for field in [
         "tools",

@@ -11,12 +11,15 @@ use tau_proto::{
 };
 use tau_provider_grok::catalog::{Catalog, LanguageModel};
 use tau_provider_grok::credential::Credential;
-use tau_provider_grok::oauth::Client;
+use tau_provider_grok::oauth::{self, Client, TokenResponse};
 use tokio::runtime::Builder;
 
 use crate::ReasoningEffortMapping;
 use crate::responses::{ResponsesModel, ResponsesProvider};
 use crate::setup_store::SetupStore;
+
+#[cfg(test)]
+mod tests;
 
 /// Immutable account/registration pin, deliberately independent of bearer
 /// rotation and excluded from diagnostics.
@@ -115,9 +118,22 @@ pub(crate) fn login(
             device.verification_uri, device.user_code
         );
         let tokens = client.finish_device(device, std::future::pending()).await?;
-        let subject = client.subject(&tokens.access_token).await?;
-        Ok(Credential::from_login(tokens, subject, crate::now_ms())?)
+        complete_login(tokens, crate::now_ms, async |access_token| {
+            client.subject(access_token).await
+        })
+        .await
     })
+}
+
+/// Anchor expiry to the successful exchange, not the later identity lookup.
+async fn complete_login(
+    tokens: TokenResponse,
+    now_ms: impl FnOnce() -> u64,
+    subject: impl AsyncFnOnce(&str) -> Result<String, oauth::Error>,
+) -> Result<Credential, Box<dyn std::error::Error>> {
+    let received_at_ms = now_ms();
+    let subject = subject(&tokens.access_token).await?;
+    Ok(Credential::from_login(tokens, subject, received_at_ms)?)
 }
 
 /// Setup-only discovery persists an explicit snapshot, never a runtime service.

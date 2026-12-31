@@ -38,12 +38,12 @@ pub fn lower(
     let mut input: Vec<Box<RawValue>> =
         serde_json::from_str(fields["input"].get()).map_err(|_| PrepareSseRequestError)?;
     // System instructions remain trusted instructions, not a new user payload.
-    // Only synthesized non-assistant messages are rewritten; admitted opaque
-    // provider output keeps its exact lexical JSON representation.
+    // Synthesized system messages have no top-level type. Typed provider
+    // output can carry extra fields and must keep its exact raw JSON.
     for item in &mut input {
         let value: serde_json::Value =
             serde_json::from_str(item.get()).map_err(|_| PrepareSseRequestError)?;
-        if value["role"] == "system" {
+        if value.get("type").is_none() && value["role"] == "system" {
             let mut message: BTreeMap<String, Box<RawValue>> =
                 serde_json::from_str(item.get()).map_err(|_| PrepareSseRequestError)?;
             message.insert("role".into(), raw(&"developer")?);

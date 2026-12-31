@@ -54,11 +54,12 @@ enum Kind {
 
 impl Credential {
     /// Construct a renewable login record from authenticated userinfo and a
-    /// successful device grant. The caller must validate the subject remotely.
+    /// successful device grant. The caller validates the subject remotely and
+    /// supplies the token-receipt time, not the subject-validation time.
     pub fn from_login(
         tokens: TokenResponse,
         validated_subject: String,
-        now_ms: u64,
+        received_at_ms: u64,
     ) -> Result<Self, Error> {
         if tokens.expires_in == Some(0) {
             return Err(Error::InvalidRecord);
@@ -68,7 +69,7 @@ impl Credential {
             kind: Kind::GrokOAuth,
             access_token: tokens.access_token,
             refresh_token: tokens.refresh_token.ok_or(Error::InvalidRecord)?,
-            expires_at_ms: expiry(tokens.expires_in, now_ms),
+            expires_at_ms: expiry(tokens.expires_in, received_at_ms),
             subject: validated_subject,
         };
         record.validate()?;
@@ -145,7 +146,11 @@ impl Credential {
     }
 
     /// Merge a successful exchange without inventing omitted token metadata.
-    pub(super) fn refreshed(&self, tokens: TokenResponse, now_ms: u64) -> Result<Self, Error> {
+    pub(super) fn refreshed(
+        &self,
+        tokens: TokenResponse,
+        received_at_ms: u64,
+    ) -> Result<Self, Error> {
         if tokens.expires_in == Some(0) {
             return Err(Error::InvalidRecord);
         }
@@ -156,7 +161,7 @@ impl Credential {
             refresh_token: tokens
                 .refresh_token
                 .unwrap_or_else(|| self.refresh_token.clone()),
-            expires_at_ms: expiry(tokens.expires_in, now_ms).or(self.expires_at_ms),
+            expires_at_ms: expiry(tokens.expires_in, received_at_ms).or(self.expires_at_ms),
             subject: self.subject.clone(),
         };
         record.validate()?;

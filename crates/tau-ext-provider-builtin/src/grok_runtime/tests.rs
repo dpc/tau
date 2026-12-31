@@ -74,7 +74,7 @@ fn worker(
             &Exchange { fail },
             &observed,
             RefreshReason::Expired,
-            now_ms(),
+            now_ms,
             || false,
         ));
         store.completion(&observed, result)

@@ -410,7 +410,7 @@ where
                     } else {
                         RefreshReason::Expired
                     },
-                    now_ms(),
+                    now_ms,
                     || canceled.load(Ordering::Acquire),
                 ))
             })();
