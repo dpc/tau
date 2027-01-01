@@ -105,7 +105,7 @@ fn forwarded_provider_serves_nested_exec_with_the_generated_profile() {
                         let args = json!({"command":RUN_CLIENT});
                         answer(
                             stream,
-                            json!({"tool_calls":[{"index":0,"id":"call_client","type":"function","function":{"name":"shell","arguments":args.to_string()}}]}),
+                            json!({"tool_calls":[{"index":0,"id":"call_client","type":"function","function":{"name":"bash","arguments":args.to_string()}}]}),
                             "tool_calls",
                         );
                     }

@@ -651,7 +651,7 @@ agents:
     engineer:
       roles:
         engineer:
-          enable_tools: [timer, request_attention]
+          enable_tools: [timer, request_attention, workdir]
         engineer-junior:
           disable_tools: [status, request_attention, agent_start, web_fetch]
           disable_tool_tags: ["shell:workdir"]
@@ -724,7 +724,7 @@ fn print_prompt_omits_conditionally_empty_extension_fragment() {
     std::fs::create_dir_all(&config_dir).expect("create config directory");
     std::fs::write(
         config_dir.join("harness.yaml"),
-        "extensions:\n  core-shell:\n    enable: false\n",
+        "extensions:\n  core-shell:\n    enable: false\nagents:\n  enable_tools: [workdir]\n",
     )
     .expect("write harness config");
 
@@ -787,7 +787,7 @@ fn print_prompt_supplies_workdir_context_to_strict_role_template() {
     .expect("write strict workdir template");
     std::fs::write(
         config_dir.join("harness.yaml"),
-        "agents:\n  role_groups:\n    engineer:\n      roles:\n        engineer:\n          prompt_override: workdir\n",
+        "agents:\n  role_groups:\n    engineer:\n      roles:\n        engineer:\n          prompt_override: workdir\n          enable_tools: [workdir]\n",
     )
     .expect("write harness config");
 
@@ -1453,20 +1453,31 @@ fn print_tools_requires_usable_exact_route_metadata() {
             })
             .collect::<Vec<_>>()
     };
-    let codex_default = names("codex-default");
-    assert!(!codex_default.contains(&"apply_patch".to_owned()));
-    assert!(!codex_default.contains(&"exec_command".to_owned()));
-    assert!(codex_default.contains(&"edit".to_owned()));
-    assert!(codex_default.contains(&"read".to_owned()));
+    for role in ["codex-default", "ordinary-default"] {
+        let tools = names(role);
+        assert!(tools.iter().any(|name| name == "bash"), "{role}: {tools:?}");
+        for hidden in [
+            "shell",
+            "exec_command",
+            "apply_patch",
+            "edit",
+            "replace",
+            "read",
+            "write",
+            "grep",
+            "ls",
+            "find",
+            "workdir",
+            "blob_import",
+            "blob_export",
+        ] {
+            assert!(
+                !tools.iter().any(|name| name == hidden),
+                "{role}: {tools:?}"
+            );
+        }
+    }
     assert_eq!(names("codex-explicit"), ["grep", "ls", "read"]);
-
-    let ordinary_default = names("ordinary-default");
-    assert!(ordinary_default.contains(&"edit".to_owned()));
-    assert!(ordinary_default.contains(&"read".to_owned()));
-    assert!(ordinary_default.contains(&"grep".to_owned()));
-    assert!(ordinary_default.contains(&"ls".to_owned()));
-    assert!(!ordinary_default.contains(&"apply_patch".to_owned()));
-    assert!(!ordinary_default.contains(&"exec_command".to_owned()));
 }
 
 /// Returns whether one successful tool preview exposes the test-dummy tool.
