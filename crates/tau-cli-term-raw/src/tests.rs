@@ -1,3 +1,4 @@
+mod osc508_tests;
 use std::{cell as path_std_cell, io as path_std_io, sync as path_std_sync, time as path_std_time};
 
 use super::*;
@@ -874,6 +875,7 @@ fn full_render_resize_to_larger_bottom_aligns_without_rubber() {
         cursor_col: 8,
     };
     let mut model = TerminalModel {
+        accessibility: Default::default(),
         cursor_shape: None,
         viewport_start: 6,
         rubber_height: 0,

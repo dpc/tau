@@ -5,6 +5,8 @@ use crate::{CursorShape, OutputFailure};
 
 /// Terminal dimensions, redraw coordination, and lifecycle flags.
 pub(super) struct TerminalRuntimeState {
+    /// Experimental OSC 508 negotiation, absent by default.
+    pub(super) accessibility: Option<Box<crate::osc508::Session>>,
     /// One attachment-local clipboard reservation, including download and ACK.
     pub(super) clipboard_export: Option<crate::clipboard_export::ClipboardExport>,
     /// Latest tracked export status, independent of agent output snapshots.
@@ -111,6 +113,7 @@ impl TerminalRuntimeState {
             pending_raw: Vec::new(),
             program_status: Default::default(),
             clipboard_control: Vec::new(),
+            accessibility: None,
             redraw_suppression: 0,
             redraw_dirty_while_suppressed: false,
             redraw_history_size: usize::MAX,

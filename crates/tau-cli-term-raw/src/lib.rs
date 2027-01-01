@@ -14,7 +14,9 @@
 //!   replays the capped log/history suffix plus fixed tail without rubber
 
 mod block_layout_state;
+mod osc508;
 mod output_block;
+pub use osc508::CompletionOption;
 pub use output_block::OutputBlock;
 mod clipboard_export;
 mod clipboard_export_handle;
@@ -2118,7 +2120,28 @@ impl TermHandle {
     /// Updates the content of an existing block (or inserts it at the given
     /// id).
     pub fn set_block(&self, id: BlockId, block: impl Into<StyledBlock>) {
-        self.set_block_inner(id, block, false);
+        self.set_block_inner(id, block, false, None);
+    }
+
+    /// Current width, height, and whether to capture fitted completion labels.
+    pub fn completion_layout(&self) -> (usize, usize, bool) {
+        let st = self.lock();
+        (
+            st.terminal.width,
+            st.terminal.height,
+            st.terminal.accessibility.is_some(),
+        )
+    }
+
+    /// Publish the rendered block and its fitted option labels atomically.
+    pub fn set_completion_block(
+        &self,
+        id: BlockId,
+        block: StyledBlock,
+        width: usize,
+        rows: Option<Vec<CompletionOption>>,
+    ) {
+        self.set_block_inner(id, block, false, rows.map(|rows| (width, rows)));
     }
 
     /// Updates a block and reports whether an already-rendered reference
@@ -2128,7 +2151,7 @@ impl TermHandle {
         id: BlockId,
         block: impl Into<StyledBlock>,
     ) -> bool {
-        self.set_block_inner(id, block, true)
+        self.set_block_inner(id, block, true, None)
     }
 
     /// Applies one block update with optional presentation comparison.
@@ -2137,11 +2160,19 @@ impl TermHandle {
         id: BlockId,
         block: impl Into<StyledBlock>,
         observe_delta: bool,
+        menu: Option<(usize, Vec<CompletionOption>)>,
     ) -> bool {
         let _transaction = self.output_transaction_barrier();
         let block = OutputBlock::from(block);
         let content_empty = block.is_empty();
         let mut st = self.lock();
+        if let Some(session) = st.terminal.accessibility.as_mut() {
+            if let Some((width, rows)) = menu {
+                session.set_menu(id, width, rows);
+            } else {
+                session.remove(id);
+            }
+        }
         let history_refs = st.layout.history_refs.get(&id).copied();
         if (observe_delta || history_refs.is_some()) && st.layout.blocks.get(&id) == Some(&block) {
             drop(st);
@@ -2191,6 +2222,9 @@ impl TermHandle {
     fn remove_block_inner(&self, id: BlockId, observe_delta: bool) -> bool {
         let _transaction = self.output_transaction_barrier();
         let mut st = self.lock();
+        if let Some(session) = st.terminal.accessibility.as_mut() {
+            session.remove(id);
+        }
         let (presentation_changed, retired_block) = st.remove_block(id, observe_delta);
         drop(st);
         if let Some(retired_block) = retired_block {
@@ -2711,6 +2745,12 @@ fn validate_osc1337_name(name: &str) -> Result<(), &'static str> {
 
 /// Raw terminal events from crossterm or a virtual test input channel.
 pub enum RawEvent {
+    /// DA1 response, including OSC 508 negotiation and drain fences.
+    PrimaryDeviceAttributes,
+    /// Whether mode 2508 is supported.
+    AccessibilityMode(bool),
+    /// Private CSI 508 parameters, excluding the introducer.
+    Accessibility(Vec<u16>),
     /// Save a stale or busy recall without replacing the editor.
     PreserveRecalledPrompt(String),
     /// Payload-free export outcome from the bounded writer transaction.
@@ -2915,6 +2955,12 @@ impl Term {
         let mut state = SharedState::new(width, height, left_prompt.into());
         state.editor.modal.set_enabled(terminal_options.helix_dpc);
         state.terminal.program_status.enabled = io::stdout().is_terminal();
+        if cfg!(unix)
+            && state.terminal.program_status.enabled
+            && std::env::var("TAU_OSC508").as_deref() == Ok("1")
+        {
+            state.terminal.accessibility = Some(Box::default());
+        }
         state.terminal.configured_cursor_shape = terminal_options.cursor_shape;
         let cursor_shape = state.prompt_cursor_shape();
         let state = Arc::new(Mutex::new(state));
@@ -3192,6 +3238,20 @@ impl Term {
                         return Ok(event);
                     }
                 }
+                event @ (RawEvent::PrimaryDeviceAttributes
+                | RawEvent::AccessibilityMode(_)
+                | RawEvent::Accessibility(_)) => {
+                    let wake = self
+                        .handle
+                        .lock()
+                        .terminal
+                        .accessibility
+                        .as_mut()
+                        .is_some_and(|session| session.receive(&event));
+                    if wake {
+                        self.handle.notify_redraw();
+                    }
+                }
                 RawEvent::ClipboardModeReport(supported) => {
                     let effects = self
                         .handle
@@ -3439,12 +3499,24 @@ impl Term {
     fn next_raw(&self) -> io::Result<Option<RawEvent>> {
         loop {
             {
-                let st = self.handle.lock();
+                let mut st = self.handle.lock();
                 if let Some(error) = &st.terminal.output_failure {
                     return Err(error.io_error());
                 }
                 if st.terminal.input_shutdown {
                     return Ok(None);
+                }
+                // Real input already polls in bounded slices. If a failed
+                // handoff left DA1 pending, resume after its reply or timeout.
+                if !st.terminal.external_paused
+                    && st
+                        .terminal
+                        .accessibility
+                        .as_mut()
+                        .is_some_and(|session| session.recover())
+                {
+                    drop(st);
+                    self.handle.notify_redraw();
                 }
             }
             if let Some(raw) = self.staged_input.borrow_mut().pop_front() {
@@ -4012,8 +4084,18 @@ impl Term {
                 .load(path_std_sync_atomic::Ordering::Acquire),
         );
         self.drain_reader_until(deadline, None)?;
+        let reset = self.accessibility_reset();
+        if !reset.is_empty() || fence.is_some() {
+            let mut request = reset.to_vec();
+            if let Some(fence) = &fence {
+                request.extend_from_slice(&fence.request());
+            }
+            write(&request)?;
+            if !reset.is_empty() {
+                self.record_accessibility_reset();
+            }
+        }
         if let Some(mut fence) = fence {
-            write(&fence.request())?;
             loop {
                 if path_std_time::Instant::now() >= deadline {
                     return Err(io::Error::new(
@@ -4028,7 +4110,43 @@ impl Term {
                 }
             }
         }
+        self.drain_accessibility(deadline)?;
         self.handle.lock().editor.clipboard.finish_handoff();
+        Ok(())
+    }
+
+    fn accessibility_reset(&self) -> &'static [u8] {
+        self.handle
+            .lock()
+            .terminal
+            .accessibility
+            .as_mut()
+            .map_or(&[][..], |session| session.reset_request())
+    }
+
+    // Only retire the session after successful output. If a handoff
+    // write fails, the next attempt must send the reset again.
+    fn record_accessibility_reset(&self) {
+        if let Some(session) = self.handle.lock().terminal.accessibility.as_mut() {
+            session.stopped();
+        }
+    }
+
+    /// OSC 508 §6.6 allows a one-second timeout. Preserve ordinary keys
+    /// and retain the stricter helper termination and clipboard boundaries.
+    fn drain_accessibility(&self, deadline: path_std_time::Instant) -> io::Result<()> {
+        while self
+            .handle
+            .lock()
+            .terminal
+            .accessibility
+            .as_ref()
+            .is_some_and(|session| session.draining())
+        {
+            self.start_real_reader();
+            self.real_reader_handoff.set(true);
+            self.drain_reader_until(deadline, None)?;
+        }
         Ok(())
     }
 
@@ -4109,7 +4227,16 @@ impl Term {
             RawEvent::Osc(body) => fence
                 .map_or(Ok(false), |fence| fence.receive(&body))
                 .map_err(io::Error::other),
-            RawEvent::ClipboardModeReport(_) | RawEvent::ClipboardDeadline => Ok(false),
+            RawEvent::PrimaryDeviceAttributes => {
+                if let Some(session) = self.handle.lock().terminal.accessibility.as_mut() {
+                    session.receive(&raw);
+                }
+                Ok(false)
+            }
+            RawEvent::AccessibilityMode(_)
+            | RawEvent::Accessibility(_)
+            | RawEvent::ClipboardModeReport(_)
+            | RawEvent::ClipboardDeadline => Ok(false),
             raw => {
                 let mut staged = self.staged_input.borrow_mut();
                 staged.push_back(raw);
@@ -4171,6 +4298,9 @@ impl Term {
             st.ensure_input_cursor_visible();
             st.terminal.external_paused = false;
             st.terminal.exit_prepared = false;
+            if let Some(session) = st.terminal.accessibility.as_mut() {
+                session.resume();
+            }
             st.editor.clipboard.probe(path_std_time::Instant::now());
             st.terminal.invalidate_screen = true;
         }
@@ -4949,6 +5079,14 @@ fn read_real_raw_event(
         );
         match raw {
             CtEvent::Osc(body) => return Ok(RawEvent::Osc(body)),
+            CtEvent::PrimaryDeviceAttributes => return Ok(RawEvent::PrimaryDeviceAttributes),
+            CtEvent::Osc508(params) => return Ok(RawEvent::Accessibility(params)),
+            CtEvent::ModeReport(report) if report.mode == 2508 => {
+                return Ok(RawEvent::AccessibilityMode(matches!(
+                    report.status,
+                    crossterm::event::ModeStatus::Set | crossterm::event::ModeStatus::Reset
+                )));
+            }
             CtEvent::ModeReport(report) if report.mode == 5522 => {
                 return Ok(RawEvent::ClipboardModeReport(matches!(
                     report.status,
@@ -5054,6 +5192,18 @@ impl Drop for Term {
     fn drop(&mut self) {
         self.shutdown();
         if self.should_write_drop_terminal_cleanup() {
+            // Abnormal shutdown can bypass prepare_interactive_exit. With
+            // the redraw writer joined we own the output stream again.
+            let reset = self.accessibility_reset();
+            if !reset.is_empty() {
+                let _ = io::stdout().write_all(reset);
+                let _ = io::stdout().flush();
+                self.record_accessibility_reset();
+            }
+            // As on normal exit, admit slices for at most one second
+            // but allow the final reader the remaining budget to retire.
+            let deadline = path_std_time::Instant::now() + HANDOFF_DECISION_BUDGET;
+            let _ = self.drain_accessibility(deadline);
             // Pair the terminal modes we set in `new`: disable paste/focus,
             // pop the keyboard-protocol push, and return cursor shape to the
             // user's configured default so shells and other programs don't
@@ -5407,6 +5557,8 @@ struct LayoutAll {
 }
 
 struct ViewPlan {
+    /// Full repaint semantics follow cursor positioning inside DEC 2026.
+    accessibility: Vec<u8>,
     /// Top row of the physical terminal viewport within `render_lines`.
     viewport_start: usize,
     rubber_height: usize,
@@ -5447,6 +5599,8 @@ struct PlanMetrics {
 /// back from scrollback.
 #[derive(Default)]
 struct TerminalModel {
+    /// Deduplicates updates at the final physical cursor anchor.
+    accessibility: osc508::Publisher,
     /// Cursor shape last emitted by the redraw writer.
     cursor_shape: Option<CursorShape>,
     /// First absolute row currently represented by the physical viewport.
@@ -5519,6 +5673,7 @@ impl TerminalModel {
         };
 
         ViewPlan {
+            accessibility: Vec::new(),
             viewport_start,
             rubber_height,
             render_lines,
@@ -5991,6 +6146,9 @@ enum RenderFrame {
 }
 
 struct RedrawPass {
+    /// OSC 508 controls and optional matched menu projection.
+    accessibility_control: &'static [u8],
+    accessibility: Option<Arc<osc508::Frame>>,
     width: usize,
     height: usize,
     size_changed: bool,
@@ -6348,6 +6506,13 @@ fn prepare_redraw_pass(
     let rebased = history_cache.prepare(&mut st, size_changed || force_full);
     let force_full = force_full || (rebased && !size_changed);
     let tail = layout_tail(&st, history_cache.lines.len());
+    let mut accessibility_control: &[u8] = &[];
+    let accessibility = st.terminal.accessibility.as_mut().and_then(|session| {
+        accessibility_control = session.control();
+        session
+            .capture(&tail, history_cache.lines.len(), width)
+            .map(Arc::new)
+    });
     let log_height = history_cache.lines.len() + tail.active_height;
     let fixed_height = tail.fixed_height();
     let metrics = terminal_model.plan_metrics(log_height, fixed_height, tail.cursor_row, height);
@@ -6366,6 +6531,8 @@ fn prepare_redraw_pass(
         }
     };
     let pass = RedrawPass {
+        accessibility_control,
+        accessibility,
         width,
         height,
         size_changed,
@@ -6477,6 +6644,7 @@ fn render_redraw_pass(
         writer.write_all(status.sequence())?;
     }
     writer.write_all(&pass.clipboard_control)?;
+    writer.write_all(pass.accessibility_control)?;
     if pass.force_full || terminal_model.cursor_shape != Some(pass.cursor_shape) {
         crossterm::queue!(writer, pass.cursor_shape.crossterm_style())?;
         terminal_model.cursor_shape = Some(pass.cursor_shape);
@@ -6537,6 +6705,12 @@ fn render_fast_frame(
         let cursor_in_visible = metrics.cursor_row.saturating_sub(metrics.viewport_start);
         screen.update(writer, &visible, (cursor_in_visible, tail.cursor_col))?;
     }
+    writer.write_all(&terminal_model.accessibility.update(
+        pass.accessibility.as_ref(),
+        metrics.cursor_row.saturating_sub(metrics.viewport_start),
+        pass.height,
+        false,
+    ))?;
     terminal_model.apply_fast_plan(history_cache, tail, metrics);
     Ok(())
 }
@@ -6622,7 +6796,15 @@ fn render_marked_full_frame(
     layout: &LayoutAll,
     mark_input: FullRenderMarkInput,
 ) -> io::Result<()> {
-    let plan = TerminalModel::full_redraw_plan(layout, pass.height);
+    let mut plan = TerminalModel::full_redraw_plan(layout, pass.height);
+    let viewport =
+        full_render_effective_viewport_start(layout, &plan, pass.height, pass.redraw_history_size);
+    plan.accessibility = terminal_model.accessibility.update(
+        pass.accessibility.as_ref(),
+        plan.cursor_row.saturating_sub(viewport),
+        pass.height,
+        true,
+    );
     let mark = FullRenderMark {
         reason: mark_input.reason,
         prev_visible_start: terminal_model.viewport_start,
@@ -6722,6 +6904,12 @@ fn render_scrolling_frame(
         pass.height,
         (plan.cursor_row, layout.cursor_col),
     )?;
+    writer.write_all(&terminal_model.accessibility.update(
+        pass.accessibility.as_ref(),
+        plan.cursor_in_visible(pass.height),
+        pass.height,
+        false,
+    ))?;
     terminal_model.reset_to_layout(layout, plan.viewport_start, plan.rubber_height);
     Ok(())
 }
@@ -6740,6 +6928,12 @@ fn render_diff_frame(
     let visible = plan.visible_lines(pass.height);
     let cursor_in_visible = plan.cursor_in_visible(pass.height);
     screen.update(writer, visible, (cursor_in_visible, layout.cursor_col))?;
+    writer.write_all(&terminal_model.accessibility.update(
+        pass.accessibility.as_ref(),
+        plan.cursor_in_visible(pass.height),
+        pass.height,
+        false,
+    ))?;
     terminal_model.reset_to_layout(layout, plan.viewport_start, plan.rubber_height);
     Ok(())
 }
@@ -6974,6 +7168,7 @@ fn full_render(
             stdout.queue(MoveUp(up as u16))?;
         }
         stdout.queue(MoveToColumn(layout.cursor_col as u16))?;
+        stdout.write_all(&plan.accessibility)?;
         Ok(())
     })?;
 

@@ -1342,6 +1342,7 @@ dependencies = [
  "dpc-tau-crossterm",
  "dpc-tau-term-screen",
  "nix 0.29.0",
+ "serde_json",
  "tracing",
  "unicode-general-category",
  "unicode-segmentation",
@@ -1419,9 +1420,9 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-crossterm"
-version = "0.28.2"
+version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f1f88eb9b0e33c6c48dc2b108e01e72afdecbee01ed84303b52497bb4b4f9f3"
+checksum = "6396444b23b8392f88deb200ce8d3f29b95d642903aa07d5ee6cf644e878bd9d"
 dependencies = [
  "bitflags",
  "mio",

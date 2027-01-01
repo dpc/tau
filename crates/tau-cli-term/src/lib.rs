@@ -994,8 +994,10 @@ impl HighTerm {
     fn sync_menu_block(&mut self) -> bool {
         match self.term.completion_state() {
             Some(view) => {
-                let (width, height) = self.handle.size();
-                let block = completion::render_menu_block(&view, &self.theme, width, height);
+                let (width, height, capture) = self.handle.completion_layout();
+                let mut semantics = capture.then(Vec::new);
+                let block =
+                    completion::render_menu(&view, &self.theme, width, height, semantics.as_mut());
                 let id = match self.menu_block_id {
                     Some(id) => id,
                     None => {
@@ -1006,7 +1008,8 @@ impl HighTerm {
                         id
                     }
                 };
-                self.handle.set_block(id, block);
+                self.handle
+                    .set_completion_block(id, block, width, semantics);
                 true
             }
             None => {

@@ -990,12 +990,7 @@ pub fn render_menu_block(
     terminal_width: usize,
     terminal_height: usize,
 ) -> StyledBlock {
-    render_menu_block_with_max_rows(
-        view,
-        theme,
-        terminal_width,
-        completion_menu_max_rows(terminal_height),
-    )
+    render_menu(view, theme, terminal_width, terminal_height, None)
 }
 
 fn completion_menu_max_rows(terminal_height: usize) -> usize {
@@ -1110,12 +1105,14 @@ fn menu_label_budget(candidates: &[MenuCandidateText<'_>], inner_width: usize) -
     max_label.min(inner_width - description_space)
 }
 
-fn render_menu_block_with_max_rows(
+pub(crate) fn render_menu(
     view: &CompletionView,
     theme: &Theme,
     terminal_width: usize,
-    max_rows: usize,
+    terminal_height: usize,
+    mut semantics: Option<&mut Vec<tau_cli_term_raw::CompletionOption>>,
 ) -> StyledBlock {
+    let max_rows = completion_menu_max_rows(terminal_height);
     let selected_style = resolve::resolve(theme, tau_themes::names::COMPLETION_SELECTED);
     let label_style = resolve::resolve(theme, tau_themes::names::COMPLETION_LABEL);
     let desc_style = resolve::resolve(theme, tau_themes::names::COMPLETION_DESC);
@@ -1136,6 +1133,16 @@ fn render_menu_block_with_max_rows(
 
         let is_selected = view.selected == Some(i);
         let parts = menu_line_parts(candidate, label_budget, inner_width);
+
+        if let Some(rows) = &mut semantics {
+            rows.push(tau_cli_term_raw::CompletionOption {
+                index: i,
+                label: parts.label.clone(),
+                column: if terminal_width < 4 { 0 } else { 2 },
+                width: display_width(&parts.label),
+                selected: is_selected,
+            });
+        }
 
         let line_text = if terminal_width < 4 {
             parts.label.clone()

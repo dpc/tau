@@ -12,6 +12,14 @@ This crate owns prompt features that need application-shaped data but should not
 - `$EDITOR` / `$VISUAL` resolution and terminal pause/resume around external programs,
 - conversion from raw terminal events into the smaller high-level `Event` API consumed by `tau-cli`.
 
+## Experimental completion accessibility
+
+Set `TAU_OSC508=1` on Unix to try read-only [OSC 508](https://osc508.github.io/specification/0.3.19/).
+A supporting terminal can request visible completion labels, selection and cell
+bounds. This supplements the terminal text; it does not describe the transcript
+or enable actions. Tau sends no probe or tree by default. See
+[`examples/osc508.ts`](examples/osc508.ts) for the optional Bombadil check.
+
 ## Boundaries
 
 `tau-cli-term-raw` owns terminal state and editing mechanics: raw mode, crossterm events, key dispatch, multiline buffer editing, completion menu lifecycle, prompt history navigation, undo/redo, redraw scheduling, and screen rendering.

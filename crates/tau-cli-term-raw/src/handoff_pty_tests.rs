@@ -42,6 +42,10 @@ impl PtyPeer {
                 "--nocapture",
             ])
             .env("TAU_CLIPBOARD_HANDOFF_PTY_CHILD", case)
+            .env(
+                "TAU_OSC508",
+                if case.starts_with("osc508") { "1" } else { "0" },
+            )
             .stdin(Stdio::from(slave.try_clone().expect("clone slave")))
             .stdout(if case == "program-status-pipe" {
                 Stdio::piped()
@@ -169,6 +173,68 @@ impl Drop for PtyPeer {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Demultiplex both control protocols and preserve ordinary keys
+/// through simultaneous clipboard and accessibility fences.
+#[test]
+fn osc508_real_pty_demand_handoff_and_resume() {
+    let mut peer = PtyPeer::new("osc508");
+    peer.wait_for(b"CHILD_READY");
+    peer.wait_for(b"\x1b[?2508$p\x1b[c");
+    peer.send(b"\x1b[?2508;2$y\x1b[?62;22c");
+    peer.wait_for(b"\x1b[?2508h");
+    peer.send(b"\x1b[?508;1;1;4;256;2000;4y\x1b[?508;2y");
+    peer.wait_for(b"\x1b]508;t=update:f=1;");
+    peer.output.clear();
+    peer.send(b"\x0f");
+    peer.wait_for(b"\x1b[?2508l\x1b[c");
+    let id = peer.fence_id();
+    peer.send(b"x\x1b[?508;3yy\x1b[?62;22c");
+    peer.complete_fence(&id);
+    peer.wait_for(b"CHILD_RESUMED");
+    peer.wait_for(b"\x1b[?2508$p\x1b[c");
+    peer.output.clear();
+    // DA1 first: a stale positive response cannot enable a new session.
+    peer.send(b"\x1b[?62;22c\x1b[?2508;2$yz");
+    peer.wait_for(b"\x1b[c");
+    assert!(!String::from_utf8_lossy(&peer.output).contains("\x1b[?2508h"));
+    peer.send(b"\x1b[?62;22c");
+    peer.finish();
+}
+
+/// A rejected clipboard fence must not silently disable accessibility.
+/// A delayed DA1 belongs to the cancelled handoff, not the new probe.
+#[test]
+fn osc508_failed_handoff_recovers_after_da1() {
+    let mut peer = PtyPeer::new("osc508-retry");
+    peer.wait_for(b"CHILD_READY");
+    peer.wait_for(b"\x1b[?2508$p\x1b[c");
+    peer.send(b"\x1b[?2508;2$y\x1b[?62;22c");
+    peer.wait_for(b"\x1b[?2508h");
+    peer.output.clear();
+    peer.send(b"\x0fxy");
+    let id = peer.fence_id();
+    peer.send(format!("\x1b]5522;type=read:id={id}:status=EPERM;\x1b\\").as_bytes());
+    peer.wait_for(b"CHILD_FAILED");
+    peer.output.clear();
+    peer.send(b"\x1b[?62;22c");
+    peer.wait_for(b"\x1b[?2508$p\x1b[c");
+    peer.send(b"\x1b[?2508;2$y\x1b[?62;22c");
+    peer.wait_for(b"\x1b[?2508h");
+    peer.output.clear();
+    peer.send(b"\x0f");
+    peer.wait_for(b"\x1b[?2508l\x1b[c");
+    let id = peer.fence_id();
+    peer.send(b"\x1b[?62;22c");
+    peer.complete_fence(&id);
+    peer.wait_for(b"CHILD_RESUMED");
+    peer.wait_for(b"\x1b[?2508$p\x1b[c");
+    peer.output.clear();
+    peer.send(b"\x1b[?62;22cz");
+    peer.wait_for(b"\x1b[c");
+    peer.send(b"\x1b[?62;22c");
+    peer.finish();
 }
 
 /// A handoff and shutdown clear the pane before relinquishing terminal output.
@@ -605,7 +671,7 @@ fn clipboard_handoff_pty_child() {
         io::stdout().flush().expect("publish failure marker");
         return;
     }
-    if case == "retry" {
+    if matches!(case.as_str(), "retry" | "osc508-retry") {
         assert!(term.pause_for_external().is_err());
         assert!(!handle.lock().terminal.external_paused);
         assert_eq!(handle.get_buffer(), "draft");
