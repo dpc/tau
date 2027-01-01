@@ -31,16 +31,20 @@ view(results)
 Prefer shallow nesting. Assign long arguments to variables and use triple quotes for multiline strings.
 Start independent calls together.{{#if capabilities.tools.exec_shell}} Prefer separate shell calls for independent commands so they can overlap and report individual exit statuses.{{/if}}
 
-Final expressions aren’t shown. `view(x)` displays formatted output and returns `x` unchanged. Pass a tool result or list of results; shell output is sanitized.
-Filter bulk output to relevant fields (16 KiB display including errors; 1 MiB per tool).
-If `view` or `print` output truncates, inspect reported overflow in `_tau_last_print` on the same VM. It can be a prefix (up to 1 MiB); the next overflow save replaces it.
+{{!-- Explicit display avoids relying on a REPL echo. Give the size limit where agents
+     choose what to show; the truncation notice itself identifies overflow recovery. --}}
+Final expressions aren't shown. `view(x)` displays formatted output and returns `x` unchanged. Use `print` for selected data.
+Filter bulk output to fit the 16 KiB display limit.
 `print_user(text)` sends intermediate Markdown without receipt or echo; `print` is for your own output.
 For a complete computed reply, verify nested results (including shell exit and truncation), then put `finish(text)` last in its own foreground round. It replies literally. Reply normally if status or attention is due.
 Use one delivery helper once per foreground snippet, no media, nonblank text ≤16 KiB. Both return None and publish only on success. Save answers in globals for follow-up; restart before delivery preserves only receipt and ordinary output. Persist irreplaceable evidence; never repeat side effects for recovery.
 
-Snippets on one named VM run in order and share globals. Save futures to await or re-await there; tools can outlive interrupted or finished snippets, but tasks belong to their snippet. `pending_calls()` recovers futures for live calls and unread completions. Results have retention limits; idle VMs can reset under pressure.
-
-IDs in `call-trace:` identify calls. `recall(id)` returns a recent result or ToolError in this VM without awaiting. Check before repeating side effects.
+{{!-- A snippet ending does not establish that its nested calls stopped.
+     Distinguish tool calls from snippet-local tasks and point to recovery before retrying. --}}
+Snippets on the same VM run in order and share globals.
+Tool calls can outlive a snippet; Python tasks cannot.
+Check `pending_calls()` for live or unread calls, or `recall(id)` for recent results, before repeating side effects.
+VM state can expire.
 
 For progress, launch without awaiting (`f = tools.NAME(...)`), then read `event["update"]` in `async for event in updates(f):`. Updates are best effort (`{"omitted": True}` for gaps); UI-only reports stay out of Python. Use `r = await f` for the final result.{{#if capabilities.tools.exec_shell}} Shell updates can miss the tail: check final `r["stdout"]`. In update `text`, records start with a newline rather than ending with one; trailing `[no_nl]` marks fragments.{{/if}}
 
