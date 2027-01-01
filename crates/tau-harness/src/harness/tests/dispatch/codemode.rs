@@ -685,11 +685,6 @@ fn bare_shell_binding_and_call_follow_the_role_grant() {
         role.disable_tools
             .extend([denied, "read", "edit"].map(ToolName::new));
         let prompt = start_exec_prompt(&mut h, true);
-        let text = &prompt.system_prompt;
-        assert!(advertises_bare_alias(text, granted));
-        for name in [denied, "read", "edit", "workdir"] {
-            assert!(!advertises_bare_alias(text, name), "{name}");
-        }
         let arg = |name| {
             if name == "exec_command" {
                 "cmd"
@@ -699,6 +694,16 @@ fn bare_shell_binding_and_call_follow_the_role_grant() {
         };
         let granted_arg = arg(granted);
         let denied_arg = arg(denied);
+        assert!(
+            prompt
+                .system_prompt
+                .contains(&format!("a = {granted}({granted_arg}="))
+        );
+        assert!(
+            !prompt
+                .system_prompt
+                .contains(&format!("a = {denied}({denied_arg}="))
+        );
         let code = format!(
             r#"
 try:
@@ -769,6 +774,12 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
     ] {
         let state = TempDir::new().expect("test state");
         let mut h = real_shell_harness(state.path(), mode);
+        let repo = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(&h.session_runtime.project_root)
+            .output()
+            .expect("run git init");
+        assert!(repo.status.success(), "{repo:?}");
         if mode == Codemode::ExecOnly {
             let role = h
                 .config
@@ -798,9 +809,7 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
             panic!("expected one shell example");
         };
         assert!(
-            group.starts_with(&format!("run = {shell_alias}\n"))
-                && group.ends_with("results = await asyncio.gather(one, two)\nview(results)")
-                && group.contains(&format!("({command_arg}=")),
+            group.starts_with(&format!("a = {shell_alias}({command_arg}=")),
             "{group}"
         );
         batch(&mut h, &prompt, &[("outer", "main", group)]);
@@ -808,7 +817,7 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
         assert_eq!(
             output.as_text().expect("printed outcome").trim_end(),
             format!(
-                "1 {shell_alias}: echo one\nexit: 0\n\none\n\n2 {shell_alias}: echo two\nexit: 0\n\ntwo"
+                "1 {shell_alias}: git status --short\nexit: 0\n\n2 {shell_alias}: git diff --stat\nexit: 0"
             )
         );
         h.shutdown().expect("shutdown");

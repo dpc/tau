@@ -491,6 +491,7 @@
               # its target directory would recompress about 3 GiB after every run.
               doInstallCargoArtifacts = false;
               nativeBuildInputs = [
+                pkgs.git
                 pkgs.ripgrep
                 pkgs.util-linux
               ];
