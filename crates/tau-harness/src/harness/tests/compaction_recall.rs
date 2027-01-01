@@ -8,6 +8,16 @@ use crate::event::HarnessCommand;
 
 /// Starts reactive compaction through its normal provider terminal path.
 pub(super) fn compact(h: &mut Harness) -> (AgentId, AgentPromptCreated) {
+    enable_recall_fixture(h);
+    h.submit_user_prompt(
+        "s1".parse().expect("session"),
+        "lost recall detail".to_owned(),
+    )
+    .expect("initial inference");
+    compact_after_overflow(h)
+}
+
+fn enable_recall_fixture(h: &mut Harness) {
     h.prompt_coordination
         .prompt_runtime
         .recall_eager_test_delivery = false;
@@ -17,11 +27,9 @@ pub(super) fn compact(h: &mut Harness) -> (AgentId, AgentPromptCreated) {
         .get_mut(&"test/model".into())
         .expect("test model")
         .supports_standalone_compaction = true;
-    h.submit_user_prompt(
-        "s1".parse().expect("session"),
-        "lost recall detail".to_owned(),
-    )
-    .expect("initial inference");
+}
+
+fn compact_after_overflow(h: &mut Harness) -> (AgentId, AgentPromptCreated) {
     let original = read_nth_prompt_created(h, 0);
     let cid = h
         .runtime_agent_id_for_target_agent(Some(original.agent_id.as_str()))
@@ -619,21 +627,121 @@ fn recall_late_completion_after_owner_retirement_cannot_dispatch() {
     );
 }
 
-/// Ephemeral sessions never start a persistent archive worker, while an honest
-/// disabled notice leaves the accepted summary and normal inference intact.
+/// Session-owned storage is off, but the durable agent still publishes and
+/// receives the transcript locator for its standalone compaction.
 #[test]
-fn recall_ephemeral_session_does_not_persist_transcript() {
+fn recall_ephemeral_session_archives_durable_agent_transcript() {
     let td = TempDir::new().expect("state");
     let mut h = quiet_provider_harness_ephemeral(td.path()).expect("ephemeral harness");
-    let (_, _) = compact(&mut h);
+    compact(&mut h);
+    let done = completion(&mut h);
+    let key = done.result.as_ref().expect("archive").key.clone();
+    h.handle_harness_command(HarnessCommand::RecallCompleted(done))
+        .expect("recall completion");
     let resumed = read_nth_prompt_created(&h, 2);
     assert!(resumed.context.flatten().iter().any(|item| matches!(item,
         ContextItem::Message(message) if message.content.iter().any(|part| matches!(part,
-            ContentPart::Text { text } if text.contains("recall is disabled")
+            ContentPart::Text { text } if text.starts_with("<pre_compaction_transcript ")
+                && text.contains(&tau_proto::blob_reference(&key))
         ))
     )));
+    assert!(event_log_events(&h).iter().any(|event| matches!(
+        event, Event::AgentCompactionArchiveReady(ready) if ready.blob.key == key
+    )));
+}
+
+fn assert_recall_omitted(h: &Harness, td: &TempDir) {
+    let resumed = read_nth_prompt_created(h, 2);
+    assert!(resumed.context.flatten().iter().any(|item| matches!(item,
+        ContextItem::Message(message) if message.content.iter().any(|part| matches!(part,
+            ContentPart::Text { text } | ContentPart::SyntheticCompactionSummary { text }
+                if text == "accepted summary"
+        ))
+    )));
+    assert!(!resumed.context.flatten().iter().any(|item| matches!(item,
+        ContextItem::Message(message) if message.content.iter().any(|part| matches!(part,
+            ContentPart::Text { text } if text.contains("<pre_compaction_transcript")
+        ))
+    )));
+    let events = event_log_events(h);
+    assert!(events.iter().any(|event| matches!(
+        event, Event::AgentPromptStarted(started)
+            if started.agent_prompt_id == resumed.agent_prompt_id
+                && started.compaction_recall_blob.is_none()
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::AgentCompactionArchiveReady(_)))
+    );
+    assert!(h.prompt_coordination.prompt_runtime.recall.is_empty());
     assert!(h.runtime_io.blobs.is_none());
     assert!(!td.path().join("blobs").exists());
+}
+
+/// Memory-only harnesses resume with the accepted replacement and no recall.
+#[test]
+fn recall_memory_only_harness_omits_transcript_notice() {
+    let td = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness_with_start_reason_and_storage_mode(
+        td.path(),
+        tau_proto::SessionStartReason::Initial,
+        crate::HarnessStorageMode::MemoryOnly,
+    )
+    .expect("memory-only harness");
+    compact(&mut h);
+    assert_recall_omitted(&h, &td);
+}
+
+/// Creating an ephemeral agent explicitly or inheriting the policy from a
+/// parent must not write an archive in an otherwise durable harness.
+#[test]
+fn recall_ephemeral_agents_and_children_omit_transcript_notice() {
+    for inherited in [false, true] {
+        let td = TempDir::new().expect("state");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        enable_recall_fixture(&mut h);
+        let mut create = |request_id: &str, ephemeral, parent_agent, prompt: Option<&str>| {
+            h.handle_ui_create_agent_from(
+                &crate::test_connection_id("ui-create-test"),
+                tau_proto::UiCreateAgent {
+                    response_schema: None,
+                    request_id: request_id.to_owned(),
+                    literal: false,
+                    session_id: "s1".parse().expect("session"),
+                    role: "engineer".to_owned(),
+                    model_override: None,
+                    effort_override: None,
+                    metadata: Vec::new(),
+                    initial_prompt: prompt.map(str::to_owned),
+                    message_class: tau_proto::PromptMessageClass::User,
+                    originator: tau_proto::PromptOriginator::User,
+                    ctx_id: prompt.map(|_| request_id.to_owned()),
+                    parent_agent,
+                    ephemeral,
+                },
+            )
+            .expect("create agent");
+            event_log_events(&h)
+                .into_iter()
+                .rev()
+                .find_map(|event| match event {
+                    Event::AgentStarted(started) => Some(started.agent_id),
+                    _ => None,
+                })
+                .expect("created agent")
+        };
+        let detail = "lost recall detail";
+        let parent = create("parent", true, None, (!inherited).then_some(detail));
+        let owner = if inherited {
+            create("child", false, Some(parent), Some(detail))
+        } else {
+            parent
+        };
+        assert_eq!(read_nth_prompt_created(&h, 0).agent_id, owner);
+        compact_after_overflow(&mut h);
+        assert_recall_omitted(&h, &td);
+    }
 }
 
 /// A crash-equivalent cut after successful compaction/CAS publication but

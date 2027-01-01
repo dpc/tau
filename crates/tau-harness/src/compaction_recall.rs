@@ -27,8 +27,6 @@ const MAX_ANCESTORS: usize = 32;
 /// Fixed, content-free reasons presented without exposing private I/O errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RecallFailure {
-    /// Persistent transcript storage was not authorized for this owner.
-    Disabled,
     /// Rebuilding the source tree would exceed the independent history budget.
     ReplayLimit,
     /// Storage, admission, deadline, cancellation or directory bounds failed.

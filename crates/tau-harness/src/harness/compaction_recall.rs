@@ -285,6 +285,15 @@ impl Harness {
         timing: Option<super::prompt_materialization_timing::PromptMaterializationTiming>,
     ) -> bool {
         let agent = &self.agent_runtime.agent_registry.agents[cid];
+        // Recall derives from the agent journal, not session-owned storage.
+        // Skip it entirely when that journal is intentionally memory-only.
+        if self.session_runtime.storage_mode.is_memory_only()
+            || agent.identity.persistence.is_ephemeral()
+            || self.session_runtime.shutdown_published
+            || agent.identity.session_id != self.session_runtime.current_session_id
+        {
+            return true;
+        }
         let agent_id = agent.identity.agent_id.as_ref().expect("loaded agent");
         let tree = self
             .session_runtime
@@ -312,21 +321,15 @@ impl Harness {
             }
             return state.ready();
         }
-        let enabled = self.session_runtime.storage_mode.is_durable()
-            && !self.session_runtime.shutdown_published
-            && !agent.identity.persistence.is_ephemeral()
-            && agent.identity.session_id == self.session_runtime.current_session_id;
-        let lease = enabled
-            .then(|| {
-                self.session_runtime
-                    .agent_store
-                    .managed_persistence_lease(agent_id)
-            })
-            .flatten();
-        let phase = if enabled && lease.is_some() {
+        let lease = self
+            .session_runtime
+            .agent_store
+            .managed_persistence_lease(agent_id);
+        let has_lease = lease.is_some();
+        let phase = if has_lease {
             RecallPhase::AwaitingWritten(tree.next_event_seq())
         } else {
-            RecallPhase::Ready(Err(RecallFailure::Disabled))
+            RecallPhase::Ready(Err(RecallFailure::Unavailable))
         };
         self.prompt_coordination.prompt_runtime.recall.insert(
             slot.clone(),
@@ -345,7 +348,7 @@ impl Harness {
         );
         // Register the waiter before sampling the frontier. The existing
         // coalesced wake also covers a write that raced waiter installation.
-        if enabled && let Some(owner) = &self.session_runtime.persistence_owner {
+        if has_lease && let Some(owner) = &self.session_runtime.persistence_owner {
             owner.enable_agent_history_wakes();
         }
         self.advance_compaction_recall(&slot)
@@ -629,9 +632,6 @@ impl Harness {
                 "For earlier details, import {}. Search transcript.toon for hints if present; i is the line in events.jsonl (full evidence). Filter before reading; bound output. Help: tau-self-knowledge-pre-compaction-record. Reasoning, opaque payloads and media bytes omitted. manifest.json links the prior archive or marks a gap. Ordinary blob retention applies.",
                 tau_proto::blob_reference(&descriptor.key),
             )),
-            Err(RecallFailure::Disabled) => Some(
-                "Compacted-prefix recall is disabled for nonpersistent sessions or agents.".to_owned()
-            ),
             Err(RecallFailure::ReplayLimit) => Some(
                 "Compacted-prefix recall is unavailable: journal replay exceeds 64 MiB.".to_owned()
             ),

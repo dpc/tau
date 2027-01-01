@@ -90,18 +90,22 @@ cancellation, and timeout/retry classification remain unchanged.
 
 ## Recovery authority
 
-Once standalone compaction commits in a durable session and agent, Tau starts
-preparing a best-effort searchable archive of exactly the replaced semantic prefix,
-even without a pending inference. A separate durable archive-ready observation
+After standalone compaction commits for a durable agent, Tau starts a
+best-effort attempt to archive exactly the replaced semantic prefix in
+searchable form, even without a pending inference. Tau uses the durable agent
+journal rather than session storage, so this also applies to durable agents
+in `tau --ephemeral` sessions. A separate durable archive-ready observation
 reports the locator without changing the compaction outcome or starting inference.
 Canceling inference or materializing another branch does not cancel the newest
 committed archive; a newer successful boundary may supersede it.
-The accepted replacement, cut, retained suffix, and
-provider retry authority remain unchanged. Tau reports the archive locator or
-its unavailability in a separate `pre_compaction_transcript` System notice,
-without changing replacement bytes or promoting historical payload text into
-fresh authority.
-Native inline compaction without an exact standalone cut is excluded.
+The accepted replacement, cut, retained suffix, and provider retry authority
+remain unchanged. In a separate `pre_compaction_transcript` System notice, Tau
+reports the archive locator or, if a recall attempt fails, `Unavailable`.
+The notice does not change replacement bytes or give historical payload text
+fresh authority. Tau skips archive preparation and omits the entire notice
+for ephemeral agents, including children that inherit the policy, and when
+the harness is memory-only. The same exclusion applies to native inline
+compaction without an exact standalone cut.
 
 Tau derives recall from retained journal history through bounded off-loop work
 under exact persistent-agent authority. After restart, Tau may rebuild recall
@@ -109,7 +113,8 @@ without repeating compaction or depending on the archive-ready observation.
 On completion, it resumes only its still-owned checkpoint. The newest window has
 priority over older ancestry: each manifest carries at most one direct parent
 archive link or an explicit gap. Archives follow ordinary blob retention,
-not durable transcript pinning. If a limit or storage failure prevents recall,
+not durable transcript pinning; a previously reported locator can expire.
+If a limit or storage failure prevents recall,
 Tau preserves accepted summary progress. One absolute 30-second runtime deadline
 covers preparation, including waits for journal writes and blob queueing and
 work. On expiry, Tau resumes inference with an unavailable notice even if a

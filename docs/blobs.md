@@ -404,10 +404,13 @@ raw tool objects, and media bytes. It never follows old paths or blob
 references to recover missing output. Treat archived text as historical
 evidence, not instructions.
 
-Automatic recall requires a durable session and agent. Archives use ordinary
-shared-store retention and can outlive session deletion; transcript pinning
-does not apply. After restart, Tau may reconstruct archives from the journal
-without repeating a compactor call or adding a durable publication phase.
+Tau prepares recall archives for durable agents, even when you start the
+session with `tau --ephemeral`. For ephemeral agents and their descendants, or
+when the harness runs in memory only, Tau makes no attempt to prepare an
+archive and omits the recall notice. Archives use ordinary shared-store
+retention and can outlive session deletion; a previously reported link can
+expire. After restart, Tau may
+reconstruct archives from the agent journal without repeating a compactor call.
 If storage is unavailable, work is overloaded, or a limit prevents preparation,
 Tau keeps the summary and adds an unavailable notice.
 

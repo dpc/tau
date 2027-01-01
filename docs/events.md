@@ -498,6 +498,9 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   one successful standalone transaction's searchable transcript. It updates the
   compact row even while idle and on replay; it does not pin the blob or
   start, resume, or repeat inference. This observation is not interceptable.
+  Tau can produce this event for a durable agent even in a `tau --ephemeral`
+  session. Tau skips archive preparation for ephemeral agents, including
+  children that inherit the policy, and when the harness is memory-only.
 - **`agent.compacted`** — Durable standalone compaction boundary. Its validated
   ordered replacement window replaces history through its recorded cut while
   the model-visible suffix through `suffix_end` and later branch nodes survive
