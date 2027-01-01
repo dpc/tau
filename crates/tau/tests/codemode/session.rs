@@ -104,15 +104,19 @@ fn persistent_vm_recovers_after_budget_and_os_denial() {
 }
 
 #[test]
-fn view_returns_the_single_argument_and_print_returns_none() {
+fn ordinary_print_returns_none_and_view_is_not_a_builtin() {
     let replies = run(&[r#"assert print('', end='') is None
-item = ['value']
-assert view(item, end='!') is item
-assert view() is None
-assert view('a', 'b', sep=':', end='?') is None
-empty = []
-assert view(empty, end='') is empty
-view(42)"#]);
+assert print(['value'], end='!') is None
+assert print() is None
+assert print('a', 'b', sep=':', end='?') is None
+assert print([], end='') is None
+print(42)
+try:
+    view(42)
+except NameError:
+    pass
+else:
+    assert False, 'view should not be a built-in'"#]);
     assert_eq!(
         replies[0],
         json!({"printed":"['value']!\na:b?[]42\n","result":{"Ok":""}})

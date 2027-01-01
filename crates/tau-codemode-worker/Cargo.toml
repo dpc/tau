@@ -18,11 +18,11 @@ workspace = true
 ciborium.workspace = true
 ciborium-ll.workspace = true
 # Keep allocator, interruption and persistent futures on the same fork revision.
-monty = { package = "dpc-monty", version = "=1.8.0-beta.3" }
-monty-alloc = { package = "dpc-monty-alloc", version = "=1.8.0-beta.3", features = [
+monty = { package = "dpc-monty", version = "=1.8.0-beta.4" }
+monty-alloc = { package = "dpc-monty-alloc", version = "=1.8.0-beta.4", features = [
   "exit-code",
 ] }
-monty-types = { package = "dpc-monty-types", version = "=1.8.0-beta.3" }
+monty-types = { package = "dpc-monty-types", version = "=1.8.0-beta.4" }
 serde.workspace = true
 serde_json.workspace = true
 tau-proto.workspace = true

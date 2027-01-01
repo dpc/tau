@@ -619,9 +619,10 @@ fn formatted_shell_output_uses_handles_not_list_positions() {
     let prompt = start_exec_prompt(&mut h, true);
     let code = r#"a = exec_command(cmd="echo 'ready [cr]'")
 b = exec_command(cmd="printf west >&2; exit 3")
-results = view(await asyncio.gather(b, a))
+results = await asyncio.gather(b, a)
+print(results)
 assert results[0].stderr == 'west' and results[1].stdout == 'ready [cr]\n'
-view(recall(a.handle))"#;
+print(recall(a.handle))"#;
     batch(&mut h, &prompt, &[("outer", "main", code)]);
     let output = snippet_with_log(&mut h, "outer");
     let east = "1 exec_command: echo 'ready [cr]'\nexit: 0\n\nready [cr]";
@@ -952,7 +953,7 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
             mode != Codemode::Disabled
         );
         assert_eq!(instructions.contains("Prefer `exec`"), hybrid);
-        assert!(!instructions.contains("Shell: use `view`"));
+        assert!(!instructions.contains("`view("));
         assert!(!instructions.contains("Nonzero exit isn't a `ToolError`"));
         assert!(!instructions.contains("```python"));
         h.shutdown().expect("shutdown");

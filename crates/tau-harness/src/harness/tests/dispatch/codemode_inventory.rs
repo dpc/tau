@@ -554,7 +554,14 @@ fn function_prompt_matches_mode_and_grants() {
         );
         assert!(!text.contains("when only the final outcome matters"));
         assert_eq!(nested("status"), python && status && native, "{case}");
-        for legacy in ["wait(tools.", "wait(h)", "select([", "results = wait("] {
+        for legacy in [
+            "wait(tools.",
+            "wait(h)",
+            "select([",
+            "results = wait(",
+            "\nview(",
+            "`view(",
+        ] {
             assert!(!text.contains(legacy), "{case}: legacy guidance {legacy}");
         }
         assert_eq!(
@@ -566,6 +573,10 @@ fn function_prompt_matches_mode_and_grants() {
             ("`exec`", python),
             ("### Python functions inside `exec`", python),
             ("`tools.NAME(keyword=value)` starts a call", python),
+            (
+                "`print` formats shell results, including in lists of tool results.",
+                python,
+            ),
             ("Bare aliases: ", false),
             ("Prefer `exec`", python && native),
             ("Call catalog functions as Python", python && !native),
@@ -626,7 +637,7 @@ fn function_prompt_matches_mode_and_grants() {
                 python && denied.contains(&"shell") && !denied.contains(&"exec_command"),
             ),
             (
-                "results = await asyncio.gather(a, b)\nview(results)",
+                "results = await asyncio.gather(a, b)\nprint(results)",
                 python && (!denied.contains(&"shell") || !denied.contains(&"exec_command")),
             ),
             ("print_image", false),

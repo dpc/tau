@@ -173,11 +173,13 @@ Python results retain separate stdout and stderr. If the ordered body omits
 output or Python edits the captured text, show the current streams and mark
 the grouping when both streams contain data.
 
-In Python, `view` formats a shell result with its VM-local call ID, public tool name
-and command before the status headers. Shorten commands over 32 characters
-in the middle. Use the same format for single results and list entries,
-with a blank line between entries. The `call-trace:` footer follows any
-printed output after a blank line and uses the same IDs as `recall(id)`.
+In Python, `print` formats a tagged shell result written to the host output
+streams with its VM-local call ID, public tool name and command before the
+status headers. Shorten commands over 32 characters in the middle. A nonempty
+list of tagged result dictionaries uses the same format for each entry, in
+list order, with a blank line between entries. Mixed and ordinary lists keep
+their Python representation. `print` returns `None`. The `call-trace:` footer
+follows printed output after a blank line and uses the same IDs as `recall(id)`.
 
 ### Errors
 

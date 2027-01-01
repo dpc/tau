@@ -325,14 +325,14 @@ fn formatter_handles_tagged_shell_dicts_across_await_and_recall() {
     let first = host
         .feed(
             r#"f = tools.alt()
-r = view(await f)
+r = await f
 assert r is await f
 assert print(r) is None
 assert r.__tau_tool_name == 'alt' and r.__tau_tool_fmt_kind == 'shell'
 assert r.stdout.endswith('raw') and '__tau_tool' not in json.dumps(r)
 other = await tools.echo()
 assert other == r and other.__tau_tool_fmt_kind == 'default'
-assert view(other) is other
+print(other)
 r['stdout'] = 'changed'
 r
 "#,
@@ -375,7 +375,7 @@ r
     ev.idle();
     ev.handoff();
     let second = host
-        .feed("view(r, recall(f.handle), sep=' / ')", |req, _| {
+        .feed("print(r, recall(f.handle), sep=' / ')", |req, _| {
             let Request::Recall { handle } = req else {
                 panic!()
             };
@@ -403,11 +403,14 @@ fn formatter_displays_gather_in_input_order_and_keeps_the_same_objects() {
     ev.handoff();
     let code = r#"a, b = tools.first(), tools.second()
 rows = await asyncio.gather(a, b)
-assert view(rows) is rows
+assert print(rows) is None
 assert rows[0] is await a and rows[1] is await b
 assert rows[0].__tau_tool_name == 'first' and rows[1].__tau_tool_fmt_kind == 'shell'
 assert rows[1].stdout == 'head\nmiddle\ntail\n'
-view([rows[0], 42])
+import io
+buffer = io.StringIO()
+assert print(rows, file=buffer, end='!') is None
+assert buffer.getvalue() == str(rows) + '!'
 "#;
     let outcome = host.feed(code, |req, _| match req {
         Request::AsyncCall { name, .. } => {
@@ -439,12 +442,25 @@ view([rows[0], 42])
     assert_eq!(
         outcome.printed,
         format!(
-            "{first}\n\n2 second: run\nexit: 7\nordered_body_incomplete: true\noutput: grouped stderr then stdout; stdout starts at payload line 2\n\nerror\\x1b\nhead\nmiddle\ntail\n{first}\n\n42\n"
+            "{first}\n\n2 second: run\nexit: 7\nordered_body_incomplete: true\noutput: grouped stderr then stdout; stdout starts at payload line 2\n\nerror\\x1b\nhead\nmiddle\ntail\n"
         )
     );
+    let mixed = host
+        .feed(
+            "mixed = [rows[0], 42]\nprint(mixed)\nprint(str(mixed))",
+            |_, _| panic!(),
+        )
+        .expect("worker");
+    assert_eq!(mixed.result.expect("mixed list"), "");
+    let (display, raw) = mixed
+        .printed
+        .trim_end()
+        .split_once('\n')
+        .expect("two lists");
+    assert_eq!(display, raw);
     let large = host
         .feed(
-            "rows[0]['stdout'] = 'a' * 100000 + 'END'\nview(rows[0])",
+            "rows[0]['stdout'] = 'a' * 100000 + 'END'\nprint(rows[0])",
             |_, _| panic!(),
         )
         .expect("worker");
@@ -454,9 +470,9 @@ view([rows[0], 42])
     let blank = host
         .feed(
             r#"rows[0]['stdout'] = '\n'
-view(rows[0])
+print(rows[0])
 rows[0]['stderr'] = ''
-view(rows[0])"#,
+print(rows[0])"#,
             |_, _| panic!(),
         )
         .expect("worker");

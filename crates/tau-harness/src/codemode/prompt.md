@@ -21,7 +21,7 @@ run = import_tool("functions", "{{capabilities.tools.exec_shell}}")
 a = {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}run{{/if}}({{capabilities.tools.exec_shell_command_arg}}="git status --short")
 b = {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}run{{/if}}({{capabilities.tools.exec_shell_command_arg}}="git diff --stat")
 results = await asyncio.gather(a, b)
-view(results)
+print(results)
 ```
 {{/if}}
 
@@ -32,8 +32,10 @@ Prefer shallow nesting. Assign long arguments to variables and use triple quotes
 Start independent calls together.{{#if capabilities.tools.exec_shell}} Prefer separate shell calls for independent commands so they can overlap and report individual exit statuses.{{/if}}
 
 {{!-- Explicit display avoids relying on a REPL echo. Give the size limit where agents
-     choose what to show; the truncation notice itself identifies overflow recovery. --}}
-Final expressions aren't shown. `view(x)` displays formatted output and returns `x` unchanged. Use `print` for selected data.
+     choose what to show; the truncation notice itself identifies overflow recovery.
+     The live Neon eval kept print's None return and omitted the separate
+     pass-through helper from the prompt. --}}
+Final expressions aren't shown. `print` formats shell results, including in lists of tool results. Print selected fields for less output.
 Filter bulk output to fit the 16 KiB display limit.
 
 {{!-- A snippet ending does not establish that its nested calls stopped.

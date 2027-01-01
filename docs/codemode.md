@@ -170,9 +170,9 @@ start multiple tools in parallel.
 `exec` runs a snippet in a named Python VM scoped to one loaded agent in one
 live session. Within a VM, snippets share Python globals and run in submission
 order. Different VMs can run concurrently. Python has no filesystem, network
-or process authority. The outer tool result includes captured `print` and `view` output
+or process authority. The outer tool result includes captured `print` output
 and any exception. Python evaluates the last expression without displaying
-its value. Use `print` or `view` to see the value.
+its value. Use `print` to see the value.
 
 If the next decision depends on a slow snippet, use `exec(code=..., wait_seconds=120)`. In a quiet round, Tau waits up to two minutes before asking the model what to do next. The fallback defaults to 15 seconds and accepts integers from 1 to 1440; `1` is an alias for `2`. Tau measures the wait from dispatch, including time in the VM queue. Ready input can interrupt the wait after two seconds. A sibling call's earlier fallback deadline can move the round into the background once all calls are eligible. The snippet keeps running in the background. If it finishes early, Tau skips its fallback wait, though sibling calls can still delay delivery of the result. Inside the snippet, await the tool futures whose results you need.
 
@@ -180,22 +180,22 @@ Globals, futures, and queued snippets exist only in live runtime state.
 Replay reconstructs neither VMs nor side effects. If a worker fails hard, Tau
 retires its VM and fails its queued snippets. A later call can create a fresh VM.
 
-Use `view(x)` to display formatted output and keep working with the same
-value. The call returns `x` unchanged:
+When you print a tagged tool result to a host stream, Tau uses its tool-result
+formatter. Keep the result in a variable if you need to read its fields:
 
 ```python
 one = tools.exec_command(cmd="echo one")
 two = tools.exec_command(cmd="echo two")
 results = await asyncio.gather(one, two)
-view(results)
+print(results)
 assert results[0].stdout == "one\n"
 ```
 
-If you pass a list containing a tool result dictionary, Tau displays each
-entry as it would on its own, in input order. A blank line separates entries.
-Empty lists, other lists, and tuples use ordinary Python formatting.
-With zero or multiple arguments, `view` returns `None`. `print` keeps its
-normal Python behavior and always returns `None`.
+On a host stream, Tau formats a nonempty list of tagged tool results one
+result at a time, in list order, with a blank line between results. Lists
+that mix tagged results with other values, empty lists, and tuples keep
+ordinary Python formatting. Output to an in-memory file such as `io.StringIO`
+also keeps ordinary Python formatting. `print` always returns `None`.
 
 For shell results, Tau shows the call ID, tool name, and command before the
 status headers. An ordinary exit displays `exit: N`, including `exit: 0`.
@@ -541,7 +541,7 @@ limit, 250 ms of interpreter execution time per feed, and a three-second
 watchdog covering active feed work outside checkpoints. A host wait does not
 consume this compute budget.
 
-The `exec` worker limits each display to 16 KiB of UTF-8, including captured output from `print` and `view`, any exception, and any omission notices. When space runs out, the worker gives priority to the print omission notice, then the exception, then the printed text. It marks a shortened exception. The harness applies a separate 8 KiB capture limit to background completions. Clipping at that limit does not trigger a save in the VM.
+The `exec` worker limits each display to 16 KiB of UTF-8, including captured output from `print`, any exception, and any omission notices. When space runs out, the worker gives priority to the print omission notice, then the exception, then the printed text. It marks a shortened exception. The harness applies a separate 8 KiB capture limit to background completions. Clipping at that limit does not trigger a save in the VM.
 
 When the worker shortens captured output, it reports the save status in a notice, even if the snippet raises an exception. On a successful save, the notice says whether the worker saved the full output or a prefix capped at 1 MiB and rounded down to a UTF-8 boundary. Inspect slices of the `_tau_last_print` Python global from later snippets in the same VM. The next successful save replaces the value, and retiring the VM clears the global.
 

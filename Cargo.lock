@@ -1138,9 +1138,9 @@ dependencies = [
 
 [[package]]
 name = "dpc-monty"
-version = "1.8.0-beta.3"
+version = "1.8.0-beta.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3de8a03f95dbdd45d2358a9cc3f6412b7c2dfaa7d6f1ff13fa24ea439b453a04"
+checksum = "fb978e7ecaa9b4d552c30ae6c59150fc2df397011142bb1518ce40db02e1df2c"
 dependencies = [
  "ahash",
  "bytecount",
@@ -1181,18 +1181,18 @@ dependencies = [
 
 [[package]]
 name = "dpc-monty-alloc"
-version = "1.8.0-beta.3"
+version = "1.8.0-beta.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c314d1e725773fb349f55d12891a28420c7ae947dc5821e8c19fcf5f29b505c"
+checksum = "54bc68da925c2342878d010b06c01741d01cfff689f231689defddb7df79b496"
 dependencies = [
  "dpc-monty-types",
 ]
 
 [[package]]
 name = "dpc-monty-types"
-version = "1.8.0-beta.3"
+version = "1.8.0-beta.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7366451d0a0cd3a66bfb3aa5ef8e883b06d3cbceb06ceeb0da39712680384582"
+checksum = "d6b52297fe0e55d8dc50461840eb185f51b06fdab5ffb9ba576efa17dd861cb0"
 dependencies = [
  "jiff 1.1.0",
  "monty-macros",

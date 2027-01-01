@@ -180,7 +180,7 @@ fn render(value: &dyn fmt::Display) -> Result<String, String> {
 }
 
 impl PrintWriterCallback for print_capture::PrintCapture {
-    fn use_view(&self) -> bool {
+    fn formatted_print(&self) -> bool {
         true
     }
 
