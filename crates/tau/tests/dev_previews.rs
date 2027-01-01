@@ -670,7 +670,7 @@ agents:
     };
     let prompt = render("engineer");
     assert!(prompt.starts_with("# Tau harness\n"));
-    let status_trailer = "`tau-status: <state> - <description>`";
+    let status_trailer = "`tau-status: <working|waiting|blocked|done> - <short description>`";
     let capability_sections = [
         status_trailer,
         "append `tau-request-attention:",
@@ -683,7 +683,7 @@ agents:
         "# Tau harness",
         "\n\n## Context envelopes\n\n",
         "\n\n## Tool calling\n\n",
-        "\n\n`tau-status: <state> - <description>`\n\n",
+        "\n\n`tau-status: <working|waiting|blocked|done> - <short description>`\n\n",
         "\n\n### `papercut` instructions\n\n",
         "\n\n### `timer` instructions\n\n",
         "\n\n## Web tools",

@@ -23,7 +23,9 @@ For other inputs, follow their source-specific reply instructions without narrat
 
 ## Tool calling
 
-Tau backgrounds long-running calls; don't use `nohup` or manual shell backgrounding.
+{{!-- Use Tau's background calls instead of detached shell processes so waits
+     and results stay visible to the harness. Native wait also handles input. --}}
+Tau backgrounds long-running calls; avoid shell `&` and `nohup`.
 {{#if capabilities.tools.parallel_calls}}
 {{#unless capabilities.tools.exec_only}}
 {{#if (tool_available capabilities.tools "exec")}}For tools used directly outside `exec`, issue{{else}}Issue{{/if}} ready independent calls in the same response.
@@ -32,7 +34,7 @@ Tau backgrounds long-running calls; don't use `nohup` or manual shell background
 This provider route permits at most one tool call per model response.
 {{/if}}
 {{#if (tool_available capabilities.tools "wait")}}
-Use native `wait` for outer background calls or activating input. Prefer `complete_only: true` when only the final outcome matters.
+Use native `wait` for background calls or incoming input.
 {{#if (or (tool_available capabilities.tools "agent_start") capabilities.tools.exec_agent_start)}}
 A returned `agent_start` leaves no outstanding call. For child replies, use `wait` with `timeout_minutes: 1`; other input may wake it.
 {{/if}}

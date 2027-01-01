@@ -165,12 +165,12 @@ fn exec_status_is_advertised_and_reports_only_when_granted() {
                 "{mode:?}: sandbox signature"
             );
             for guidance in [
-                "### Reporting work status",
-                "The trailer can be the only commentary alongside a tool call",
-                "Don't narrate routine plans, steps, or expected test failures.",
-                "End silently if no reply or status change is needed.",
-                "Stay `working` across tool calls, including `wait`. Before ending your turn, report `waiting`, `blocked`, or `done`.",
-                "put a `done` trailer on its own line",
+                "### Work status",
+                "A trailer can be your only text alongside a tool call",
+                "Reserve commentary for blockers, decisions, surprises or requested updates.",
+                "End silently when no reply or status change is needed.",
+                "Stay `working` across tool calls, including `wait`.",
+                "Resume with `working`; finish with `done`.",
             ] {
                 assert_eq!(
                     prompt.system_prompt.contains(guidance),

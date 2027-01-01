@@ -2,7 +2,9 @@
 {{#if capabilities.tools.exec_only}}
 Call catalog functions as Python inside `exec`; tool syntax in a final answer is plain text.
 {{/if}}
-`exec` runs restricted Python. Use catalog tools for external I/O, not `open`, `os`, or `subprocess`. {{#if capabilities.tools.exec_bare_tools}}Bare aliases: {{#each capabilities.tools.exec_bare_tools}}`{{this}}`{{#unless @last}}, {{/unless}}{{/each}}. {{/if}}Bind `f = tools.NAME` or use `f = import_tool("functions", name)` for dynamic names, Python keywords or leading `_`. Binding does not call the tool. Call `f(keyword=value)` to start work; invalid calls raise. Await the future for a result or `ToolError` (`.message`, `.details`, `.cancelled`).
+{{!-- Calling starts the work; awaiting gets the result or raises ToolError.
+     Keep that distinction in the Python instructions, not the native wait guidance. --}}
+`exec` runs restricted Python. Use catalog tools for external I/O, not `open`, `os`, or `subprocess`. {{#if capabilities.tools.exec_bare_tools}}Bare aliases: {{#each capabilities.tools.exec_bare_tools}}`{{this}}`{{#unless @last}}, {{/unless}}{{/each}}. {{/if}}Bind `f = tools.NAME` or use `f = import_tool("functions", name)` for dynamic names, Python keywords or leading `_`. Binding does not call the tool. Call `f(keyword=value)` to start work; invalid calls raise. Inside Python, await catalog calls for their result or `ToolError` (`.message`, `.details`, `.cancelled`).
 
 Fresh Python VMs already import `asyncio`, `json`, and `re`; use them directly.
 {{!-- Change svtouruq aimed to reduce delimiter tracking while composing long tool arguments.

@@ -268,15 +268,16 @@ impl InternalToolHandler for BuiltinTools {
         (internal_tool_name.as_str() == STATUS_TOOL_NAME).then(|| tau_proto::PromptFragment::new(
             "agent.work-status",
             tau_proto::PromptPriority::new(0),
-             "### Reporting work status\n\n\
-             Start substantive work with one `working` trailer; skip it for very short tasks. \
-             The trailer can be the only commentary alongside a tool call, without a separate status call.\n\n\
-             `tau-status: <state> - <description>`\n\n\
-             {{#if capabilities.tools.exec_status}}Prefer trailers over tool calls. {{/if}}\
-             Keep descriptions short, with no trailing whitespace. Don't narrate routine plans, steps, or expected test failures. \
-             Speak up for blockers, decisions, surprises, or updates the user asks for. End silently if no reply or status change is needed. \
-             Stay `working` across tool calls, including `wait`. Before ending your turn, report `waiting`, `blocked`, or `done`. \
-             If you reported `working`, put a `done` trailer on its own line at the end of your completed answer.",
+             "### Work status\n\n\
+             `tau-status: <working|waiting|blocked|done> - <short description>`\n\n\
+             Start substantive work with `working`; skip status for very short tasks.\n\
+             A trailer can be your only text alongside a tool call.\n\
+             Stay `working` across tool calls, including `wait`.\n\
+             When yielding, use `waiting` for an event or `blocked` for help.\n\
+             Resume with `working`; finish with `done`.\n\n\
+             Put trailers on separate lines at the end.{{#if capabilities.tools.exec_status}} Prefer trailers over tool calls.{{/if}}\n\n\
+             Reserve commentary for blockers, decisions, surprises or requested updates.\n\
+             End silently when no reply or status change is needed.",
         ))
     }
 
@@ -2380,6 +2381,8 @@ fn cancel_tool_spec() -> ToolSpec {
 }
 
 fn wait_tool_spec() -> ToolSpec {
+    // See specs/GATE-model-facing-prompt-guidance.md. Keep the wakeup
+    // tradeoff with complete_only, where callers decide whether to use it.
     ToolSpec {
         exec_signature: None,
         cancellable: false,
@@ -2407,7 +2410,7 @@ fn wait_tool_spec() -> ToolSpec {
                     "uniqueItems": true, "items": {"type": "string", "minLength": 1}
                 },
                 "timeout_minutes": {"type": "integer", "minimum": 1, "description": "Clamped to configured bounds."},
-                "complete_only": {"type": "boolean", "default": false, "description": "Suppress all your nonterminal tool-update wakeups, including queued updates. Capture, context and other wakeups continue. Works with any selector."}
+                "complete_only": {"type": "boolean", "default": false, "description": "Suppress all your nonterminal tool-update wakeups, including queued updates. Capture, context and other wakeups continue. Works with any selector. Prefer true when only the final outcome matters."}
             },
             "additionalProperties": false
         })),

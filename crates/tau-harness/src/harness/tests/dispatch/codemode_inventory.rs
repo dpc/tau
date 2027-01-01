@@ -353,7 +353,7 @@ fn scheme_prompt_uses_granted_shell_alias_and_status() {
         );
         assert!(text.contains(&format!("(run '{argument} ")));
         assert!(!text.contains("status: ("));
-        assert!(text.contains("The trailer can be the only commentary alongside a tool call"));
+        assert!(text.contains("A trailer can be your only text alongside a tool call"));
         assert!(!text.contains(r#"(import-tool "functions" "status")"#));
         assert!(!text.contains("request_attention: ("));
         assert!(text.contains("dir_lock: ("));
@@ -490,7 +490,15 @@ fn function_prompt_matches_mode_and_grants() {
         for name in ["replace", "gpt_shell", "wait", "exec"] {
             assert!(!nested(name), "{case}: nested {name}");
         }
-        assert!(direct("wait").is_some());
+        let wait = direct("wait").expect("native wait");
+        let wait_properties = &wait.parameters.as_ref().expect("wait schema")["properties"];
+        assert!(
+            wait_properties["complete_only"]["description"]
+                .as_str()
+                .expect("complete_only guidance")
+                .contains("Prefer true when only the final outcome matters.")
+        );
+        assert!(!text.contains("when only the final outcome matters"));
         assert_eq!(nested("status"), python && status && native, "{case}");
         for legacy in ["wait(tools.", "wait(h)", "select([", "results = wait("] {
             assert!(!text.contains(legacy), "{case}: legacy guidance {legacy}");
@@ -503,6 +511,7 @@ fn function_prompt_matches_mode_and_grants() {
         for (needle, expected) in [
             ("`exec`", python),
             ("### Python functions inside `exec`", python),
+            ("Inside Python, await catalog calls", python),
             ("Prefer `exec`", python && native),
             ("Call catalog functions as Python", python && !native),
             (
@@ -516,7 +525,7 @@ fn function_prompt_matches_mode_and_grants() {
             ("### Shell workdirs", native && !denied.contains(&"workdir")),
             ("`tau-status:", status),
             (
-                "The trailer can be the only commentary alongside a tool call",
+                "A trailer can be your only text alongside a tool call",
                 status,
             ),
             ("await tools.status(", false),
