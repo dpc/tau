@@ -61,12 +61,13 @@ nonempty bounded final assistant text is accepted, assembled from provisional
 fragments under the local-summary continuation contract below. Provider reasoning may be
 separately bounded and discarded; attempted tool calls, reasoning, and opaque
 replay items do not become semantic history. The accepted text becomes exactly
-one synthetic ToolData replacement message, with no wrapper, escaping,
-deterministic supplement, or second rewrite. Its typed
-`SyntheticCompactionSummary` origin is durable prompt-assembly provenance and
-does not promote its narrative to instructions. Providers without a standalone
-data role use a user carrier without changing the narrative bytes. Prompt assembly
-never infers that provenance from narrative text. A narrative rejects as an
+one synthetic ToolData replacement message with a typed
+`SyntheticCompactionSummary` origin. Tau stores the accepted narrative bytes
+without a deterministic supplement. At prompt projection, Tau frames the
+narrative as `compaction_recap` and escapes its exact closing sentinel. The recap
+and locator use the accepted boundary clock. For providers without a standalone
+data role, Tau sends the same framed bytes in a user carrier. Neither the
+carrier nor the text establishes authority. Tau rejects a narrative as an
 invalid compaction window only when its complete value is one canonical
 reserved Tau provenance envelope; substrings and lexical near-matches remain
 accepted unchanged. The private local narrative envelope carries that validated
@@ -97,8 +98,9 @@ Canceling inference or materializing another branch does not cancel the newest
 committed archive; a newer successful boundary may supersede it.
 The accepted replacement, cut, retained suffix, and
 provider retry authority remain unchanged. Tau reports the archive locator or
-its unavailability in a separate harness-framed notice, without changing
-replacement bytes or promoting historical payload text into fresh authority.
+its unavailability in a separate `pre_compaction_transcript` System notice,
+without changing replacement bytes or promoting historical payload text into
+fresh authority.
 Native inline compaction without an exact standalone cut is excluded.
 
 Tau derives recall from retained journal history through bounded off-loop work
@@ -677,7 +679,9 @@ nothing.
 Outside the Tau-owned cache-aligned summary exception, a standalone provider
 request is logically self-contained and its
 ordered provider output remains the canonical replacement window without
-pruning or reinterpretation. The default Tau-owned local compactor transforms one bounded assistant final text into exactly one synthetic user-role checkpoint message with no wrapper or supplement.
+pruning or reinterpretation. The default Tau-owned local compactor turns
+one bounded assistant final text into exactly one synthetic ToolData checkpoint
+message. Tau adds the frame at prompt projection.
 
 Cold agent rehydration restores the latest ordinary durable assistant
 observation on the selected branch and never crosses a later compaction

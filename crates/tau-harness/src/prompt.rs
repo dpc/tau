@@ -1437,6 +1437,8 @@ fn is_payload_envelope_provenance_projection(text: &str) -> bool {
         .filter(|family| {
             family.name != tau_proto::TAU_INTERNAL_PAYLOAD_ENVELOPE.name
                 && family.name != tau_proto::TAU_BACKGROUND_RESULT_PAYLOAD_ENVELOPE.name
+                // Recaps always retain their typed origin, even after framing.
+                && family.name != tau_proto::COMPACTION_RECAP_PAYLOAD_ENVELOPE.name
         })
         .any(|family| family.matches_whole(text))
         // Historical materialized compaction/native-replay bytes remain
@@ -1805,11 +1807,16 @@ fn assemble_prompt_context_window(
         }
     }
     if let Some(replacement_window) = active_window.replacement {
+        let time = active_window
+            .replacement_boundary
+            .and_then(|id| tree.node(id))
+            .map(|node| node.recorded_at)
+            .unwrap_or_default();
         contains_payload_envelope_provenance_projection =
             context_items_contain_payload_envelope_provenance_projection(replacement_window);
         blocks.push(tau_proto::ContextBlock::UserInput(
             tau_proto::UserInputBlock {
-                items: project_compaction_replacement_items(replacement_window),
+                items: project_compaction_replacement_items(replacement_window, time),
             },
         ));
         if let Some(projection) = projection.as_deref_mut() {
@@ -1855,7 +1862,7 @@ fn assemble_prompt_context_window(
                     );
                 blocks.push(tau_proto::ContextBlock::UserInput(
                     tau_proto::UserInputBlock {
-                        items: project_compaction_replacement_items(replacement_window),
+                        items: project_compaction_replacement_items(replacement_window, time),
                     },
                 ));
             }
@@ -2483,9 +2490,13 @@ fn project_user_prompt_items(
     projected
 }
 
-pub(crate) fn project_compaction_replacement_items(items: &[ContextItem]) -> Vec<ContextItem> {
+pub(crate) fn project_compaction_replacement_items(
+    items: &[ContextItem],
+    time: tau_proto::UnixMicros,
+) -> Vec<ContextItem> {
     let mut projected = items.to_vec();
     for item in &mut projected {
+        tau_proto::project_compaction_recap(item, time);
         if let ContextItem::Message(message) = item {
             for part in &mut message.content {
                 if let tau_proto::ContentPart::Text { text } = part {

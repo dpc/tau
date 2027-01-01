@@ -228,7 +228,7 @@ pub enum ScenarioActionV2 {
     CompactedText {
         /// Exact latest user text.
         user_text: String,
-        /// Exact synthetic user checkpoint that must survive replacement.
+        /// Exact stored ToolData narrative expected inside the projected recap.
         checkpoint: String,
         /// Earlier user text that the replacement must remove from context.
         removed_user_text: String,

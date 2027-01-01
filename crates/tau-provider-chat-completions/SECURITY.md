@@ -54,15 +54,17 @@ limits; an explicit `local_summary_compaction` profile may override those
 native-domain limits. The adapter lowers the immutable cut exactly like ordinary
 inference, retaining the ordinary system prompt, tools, typed history, images,
 raw tool arguments, route/model fields, and cache controls, then appends the
-fixed harness-authored `<tau_internal>` user instruction last. This is deliberate
-cache alignment, not an isolated authority or privacy boundary.
+fixed harness-authored `<summary_request>` instruction in the `System` role
+after the prefix. This aligns the request for caching without creating a separate authority or
+privacy boundary.
 
 Any returned tool call rejects the attempt and executes nothing. The extension
 accepts one nonempty bounded assembled assistant narrative, excludes reasoning
 from the accepted summary, and rejects unsupported semantic items. The adapter rejects a
 delta before appending it when that semantic channel would cross its selected
-limit, then rechecks the completed projection. The harness stores the exact text
-once as one synthetic user-role checkpoint without a wrapper or supplement.
+limit, then rechecks the completed projection. The harness stores the raw
+summary text once as a `ToolData` checkpoint and adds the `compaction_recap`
+frame only when sending the recap to the model.
 Validated output-limit terminals are provisional: the harness journals each
 attempt's bounded narrative and full replayable reasoning in a standalone failure
 fact. Successors replay those distinct response groups with harness-framed steers;

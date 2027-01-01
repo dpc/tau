@@ -204,10 +204,10 @@ pub const SEMANTIC_PAYLOAD_ENVELOPES: [RegisteredPayloadEnvelope; 16] = [
         "&lt;/output_continuation&gt;",
     ),
     semantic_family(
-        "compaction_recall",
-        "<compaction_recall>",
-        "</compaction_recall>",
-        "&lt;/compaction_recall&gt;",
+        "pre_compaction_transcript",
+        "<pre_compaction_transcript>",
+        "</pre_compaction_transcript>",
+        "&lt;/pre_compaction_transcript&gt;",
     ),
     semantic_family(
         "summary_request",
@@ -222,6 +222,15 @@ pub const SEMANTIC_PAYLOAD_ENVELOPES: [RegisteredPayloadEnvelope; 16] = [
         "&lt;/summary_continuation&gt;",
     ),
 ];
+
+/// Model-facing frame for typed fallback summaries, not an internal
+/// instruction.
+pub const COMPACTION_RECAP_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = semantic_family(
+    "compaction_recap",
+    "<compaction_recap>",
+    "</compaction_recap>",
+    "&lt;/compaction_recap&gt;",
+);
 
 /// Construct registry metadata without duplicating the carrier contract.
 const fn semantic_family(
@@ -846,6 +855,7 @@ pub const fn registered_payload_envelopes() -> &'static [RegisteredPayloadEnvelo
         SEMANTIC_PAYLOAD_ENVELOPES[13],
         SEMANTIC_PAYLOAD_ENVELOPES[14],
         SEMANTIC_PAYLOAD_ENVELOPES[15],
+        COMPACTION_RECAP_PAYLOAD_ENVELOPE,
         USER_PAYLOAD_ENVELOPE,
         TAU_EXTENSION_OUTPUT_PAYLOAD_ENVELOPE,
         TAU_INTERNAL_PAYLOAD_ENVELOPE,

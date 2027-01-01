@@ -661,16 +661,18 @@ framed I/O changes.
 The opted-in generic local compactor reuses the ordinary provider request
 prefix for the immutable cut, including its system prompt, tools, messages,
 images, raw tool-call arguments, and cache controls, then appends a
-harness-authored `<tau_internal>` user message that forbids tool use and requests
-only a summary. This deliberately does not create a separate compactor authority
-or privacy-reduced transcript. The configured provider has already received the
+harness-authored `<summary_request>` message in the `System` role. That message
+forbids tool use and requests only a summary. This design creates neither a
+separate compactor authority nor a privacy-reduced transcript. The configured
+provider has already received the
 same ordinary context; cache alignment avoids a second cold prefill when the
 provider cache retains that prefix.
 
 The extension rejects any tool call or other semantic output without execution,
 accepts one nonempty bounded assembled assistant narrative, and excludes reasoning
-and opaque replay items from the accepted summary. The harness persists that text exactly once as one
-synthetic user-role checkpoint, with no deterministic supplement or wrapper.
+and opaque replay items from the accepted summary. The harness stores the raw
+summary text once as a synthetic `ToolData` checkpoint and adds the
+`compaction_recap` frame only when assembling the prompt for the model.
 Before that terminal validation, standalone local-summary attempts publish only
 the existing bounded content-free response byte/timing statistics and
 status/activity signals at their existing cadence. Assistant text, reasoning, tool, and opaque output do

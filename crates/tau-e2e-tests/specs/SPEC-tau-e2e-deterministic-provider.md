@@ -427,10 +427,11 @@ terminal provider error, or exact cancellation hold. The opaque action's one fol
 ordinary action runs only after a clean daemon restart and requires exactly one
 `ContextItem::Compaction` with the fixed raw provider JSON while the discarded
 user text is absent. The local narrative action emits the same dedicated
-private typed output as the production extension, requires the exact model final
-text as one synthetic user checkpoint, stops Boot A, then validates
-byte-identical durable replay, removed source context, and
-ordinary continuation in Boot B. This proves harness transaction, typed-local
+private typed output as the production extension and requires a single
+`ToolData` checkpoint containing the exact final model text. After stopping
+Boot A, the test checks byte-identical durable replay, the `compaction_recap`
+frame on model delivery, the absence of the source context, and ordinary
+continuation in Boot B. This proves harness transaction, typed-local
 conversion, durable replacement, opaque and local-summary cold replay, and
 continuation semantics through the provider extension seam; it does not expand
 the grammar into a compaction outcome matrix. Shared `tau-provider` tests own

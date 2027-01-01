@@ -55,13 +55,14 @@ fn chat_completions_compaction_persists_same_snapshot_context_estimates() {
     let prefix = estimate.prefix_before.expect("prefix").get();
     let before = estimate.total_before.expect("total before").get();
     let after = estimate.total_after.expect("total after").get();
-    // The installed user replacement uses UTF-8 bytes / 4 plus role framing.
+    // The timestamped ToolData recap uses ceil(107 UTF-8 bytes / 4) plus role
+    // framing.
     assert_eq!(
         estimate.replacement_after,
-        Some(tau_proto::TokenCount::new(14))
+        Some(tau_proto::TokenCount::new(31))
     );
     assert!((360..9_999).contains(&prefix));
-    assert_eq!(before - prefix, after - 14);
+    assert_eq!(before - prefix, after - 31);
     assert!(
         before - prefix > 240,
         "retained suffix and recipe contribute"

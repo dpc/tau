@@ -3289,9 +3289,14 @@ finish('"' + result + '"')"#;
                 removed_user_text,
                 response: _,
             } => {
-                if !context_has_text(prompt, ContextRole::ToolData, checkpoint)
-                    || context_has_text(prompt, ContextRole::User, removed_user_text)
-                {
+                let family = tau_proto::COMPACTION_RECAP_PAYLOAD_ENVELOPE;
+                let expected = family.render(checkpoint);
+                let has_recap = prompt.context.flatten_iter().any(|item| matches!(item,
+                    ContextItem::Message(message) if message.role == ContextRole::ToolData
+                        && matches!(message.content.as_slice(), [ContentPart::SyntheticCompactionSummary { text }]
+                            if text.starts_with("<compaction_recap time=") && family.without_time(text) == expected)
+                ));
+                if !has_recap || context_has_text(prompt, ContextRole::User, removed_user_text) {
                     return Err(self.mismatch(
                         cursor,
                         "exact synthetic data checkpoint did not replace prior transcript",

@@ -1917,7 +1917,12 @@ fn assert_compaction_bytes_match_ordinary_inputs(
                     .iter()
                     .map(|item| match item {
                         tau_proto::ContextItem::LocalCompactionNarrative(narrative) => {
-                            narrative.replacement_item()
+                            let mut item = narrative.replacement_item();
+                            tau_proto::project_compaction_recap(
+                                &mut item,
+                                tau_proto::UnixMicros::new(1_704_067_200_000_000),
+                            );
+                            item
                         }
                         item => item.clone(),
                     })

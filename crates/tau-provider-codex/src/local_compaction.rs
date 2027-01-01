@@ -150,7 +150,11 @@ impl CodexRuntime {
                     };
                     match validate_narrative(state) {
                         Ok(narrative) => {
-                            let replacement = [narrative.replacement_item()];
+                            let mut replacement = [narrative.replacement_item()];
+                            tau_proto::project_compaction_recap(
+                                &mut replacement[0],
+                                tau_proto::compaction_recap_sizing_time(),
+                            );
                             let output_items =
                                 vec![tau_proto::ContextItem::LocalCompactionNarrative(narrative)];
                             match crate::responses::compaction_input_bytes(

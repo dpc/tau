@@ -46,7 +46,8 @@ model-facing payload families:
 | `agent_update` | Generic user-role text | Typed agent and status/task attributes; observed prompt/response or long-wait events retain a distinct `event` attribute |
 | `agent_message`, `peer_message`, `cli_message` | Generic user-role text | Source-specific identity and reply-policy attributes; exact-close-framed body |
 | `agent_context`, `tool_completion`, `compaction_result` | Generic user-role text | Fieldless; bootstrap or typed lifecycle notice, never a second tool payload |
-| `context_size_alert`, `loop_guard`, `status_reminder`, `session_notice`, `tool_availability`, `output_continuation`, `compaction_recall` | Generic user-role text | Fieldless; meaning-specific harness instructions and notices |
+| `context_size_alert`, `loop_guard`, `status_reminder`, `session_notice`, `tool_availability`, `output_continuation`, `pre_compaction_transcript` | Generic user-role text | Fieldless; meaning-specific harness instructions and notices |
+| `compaction_recap` | Typed ToolData summary | Fieldless; local fallback narrative only |
 | `summary_request`, `summary_continuation` | Generic user-role text | Fieldless; provisional local-summary dialogue |
 | `message` | Canonical user- or assistant-role text, selected by event direction | Canonical ordered message-fact attributes, including operation-only `message_ref_publisher`, optional `sender_trust`, and optional descriptive JSON `mentions` before `content_trust` |
 | `notice` | Generic user-role text | Canonical `publisher` followed by `authority="advisory"`; local incoming guidance separate from the remote body |

@@ -27,10 +27,10 @@ classification, not a new permission system.
 | `skills`, `agents_md` | User for actual user scope, ToolData for other file scopes; actual embedded self-knowledge skills are System |
 | Explicitly user-loaded skill body in `skills` | Same source classification; user arguments remain separate User content |
 | Ordinary skill tool result | ToolData in its native result carrier, including built-in skill loads |
-| `tool_completion`, `context_size_alert`, `loop_guard`, `status_reminder`, `session_notice`, `tool_availability`, `output_continuation`, `compaction_recall` | System operational instructions/notices |
+| `tool_completion`, `context_size_alert`, `loop_guard`, `status_reminder`, `session_notice`, `tool_availability`, `output_continuation`, `pre_compaction_transcript` | System operational instructions/notices |
 | `summary_request`, `summary_continuation` | System; never a promotion of the generated summary |
 | `compaction_result` | ToolData describing the result |
-| Generated local summary | ToolData, retaining exact accepted narrative bytes and typed summary provenance |
+| `compaction_recap` | ToolData; Tau stores the exact narrative bytes with typed local-summary provenance and adds the frame for model input |
 | `extension_output` | ToolData for passive extension output or explicit Data requests; System for explicit Notice requests |
 | `user_command_output`, `directory_lock_lost` | ToolData for user-run command results and lost directory update locks |
 | `timer_fired` | System for a typed timer Notice; ToolData for timer Data |
@@ -116,6 +116,7 @@ there is no text-based migration or compatibility inference.
 Focused tests cover loader scope and built-in identity, scope-only delivery
 changes, mixed bootstrap and peer replay, native versus deferred tool data,
 provider role lowering without invented calls, single-system fallback ordering,
-and exact generated-summary bytes. Existing standalone-compaction rejection,
-live/cold replay and restart oracles remain required, as do exact Codex compact
-wire fixtures and the deterministic end-to-end suite.
+and preservation of exact summary bytes in storage with framing for model input.
+Existing standalone-compaction rejection, live/cold replay and restart oracles
+remain required, as do exact Codex compact wire fixtures and the deterministic
+end-to-end suite.

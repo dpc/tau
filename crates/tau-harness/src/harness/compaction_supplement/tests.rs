@@ -10,8 +10,9 @@ fn narrative(text: &str) -> Vec<ContextItem> {
     )]
 }
 
-/// The accepted model final text must become exactly one typed synthetic user
-/// checkpoint without wrappers, escaping, or deterministic supplements.
+/// The accepted model final text must become exactly one typed synthetic
+/// ToolData checkpoint without wrappers, escaping, or deterministic
+/// supplements.
 #[test]
 fn final_text_becomes_exact_typed_user_checkpoint() {
     let text = "exact <model> text & tool status stays model-owned";
@@ -57,6 +58,7 @@ fn reserved_whole_envelope_fails() {
         .expect("registered routed message");
     for text in [
         &SemanticEnvelope::CompactionRecall.render_at(time, "body"),
+        "<compaction_recap>\nbody\n</compaction_recap>",
         &SemanticEnvelope::AgentUpdate.render_fields_at(time, &fields, "body"),
         &SemanticEnvelope::AgentUpdate.render_fields_at(time, &fields, ""),
         &SemanticEnvelope::AgentUpdate.render_fields_at(UnixMicros::new(0), &fields, ""),

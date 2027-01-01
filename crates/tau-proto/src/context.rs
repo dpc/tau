@@ -78,10 +78,10 @@ pub enum ContentPart {
     /// Exact local-compactor narrative retained with its harness-authenticated
     /// synthetic-summary provenance.
     ///
-    /// Provider projection treats this as ordinary text. The discriminator is
+    /// Prompt assembly frames this as a compaction recap. The discriminator is
     /// durable prompt-assembly authority and is never inferred from `text`.
     SyntheticCompactionSummary {
-        /// Raw accepted local-compactor narrative.
+        /// Raw in storage; framed once in materialized prompts.
         text: String,
     },
     /// Harness-authenticated internal text. Provider projection alone frames
@@ -2189,6 +2189,25 @@ impl LocalCompactionNarrativeItem {
             responses_raw_json: None,
         })
     }
+}
+
+/// Frame only typed local summaries on a transient copy of a replacement.
+/// Native replay and ordinary text have no summary provenance.
+pub fn project_compaction_recap(item: &mut ContextItem, time: crate::UnixMicros) {
+    if let ContextItem::Message(message) = item {
+        for part in &mut message.content {
+            if let ContentPart::SyntheticCompactionSummary { text } = part {
+                let family = crate::COMPACTION_RECAP_PAYLOAD_ENVELOPE;
+                *text = family.with_time(family.render(text), time);
+            }
+        }
+    }
+}
+
+/// Sizing precedes commit. Count a fixed-width UTC attribute without predicting
+/// the replacement boundary's actual journal clock. Never use for delivery.
+pub fn compaction_recap_sizing_time() -> crate::UnixMicros {
+    crate::UnixMicros::new(1)
 }
 
 /// Maximum raw UTF-8 bytes accepted from one local compaction narrative.

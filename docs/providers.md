@@ -1722,10 +1722,10 @@ the defaults. Provider settings changes still require a Tau restart.
 
 Tau lowers the selected immutable cut exactly like ordinary inference: the
 same system prompt, tools, ordered history, images, raw tool-call arguments,
-route/model fields, and cache controls. It appends one harness-authored
-`<tau_internal>` user message last. This preserves eligibility for provider
-prefix-cache reuse; actual cache hits remain provider-controlled. ChatGPT/Codex
-models prefer provider-native compaction where available and otherwise use
+route/model fields, and cache controls. Tau appends one harness-authored
+`<summary_request>` message in the `System` role after the prefix. The request remains eligible
+for prefix-cache reuse, but the provider determines whether it hits the cache.
+ChatGPT/Codex models prefer provider-native compaction where available and otherwise use
 ordinary-prefix local summary. All built-in Codex models support standalone
 compaction. Their private wire has no supported remote output-token cap or
 `local_summary_compaction` override object; the 256 KiB narrative/reasoning
@@ -1735,8 +1735,9 @@ generation cap.
 Any returned tool call rejects compaction and executes nothing. Tau accepts
 exactly one nonempty bounded assistant final text, discards separately bounded
 reasoning and opaque replay items, and rejects every other semantic item. The
-harness stores the exact final text once as one synthetic user-role checkpoint,
-without a wrapper or deterministic supplement. Events after the immutable cut
+harness stores the exact final text once as a `ToolData` checkpoint, without
+a wrapper or supplement. It adds the `compaction_recap` frame only when sending
+the recap to the model. Events after the immutable cut
 remain suffix history, and live/cold replay reuse the committed checkpoint
 without another model call. Ordinary default-on durable provider debug capture applies.
 Tau does not infer token fit from byte limits. The object controls only its

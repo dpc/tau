@@ -229,8 +229,9 @@ standalone-compaction opt-in: all other scenarios continue publishing that
 capability as false. They accept a nonempty harness-owned compact transcript,
 bounded terminal error or cancellation hold, one dedicated private typed local
 narrative output, or one fixed canonical opaque item. The local action requires
-the exact model final text as one synthetic user checkpoint, removed source
-context, byte-identical clean-restart replay, and resumed continuation.
+a single `ToolData` checkpoint containing the exact final model text and a
+framed recap on model delivery. It also requires removal of the source context,
+byte-identical replay after a clean restart, and resumed continuation.
 One closed reactive sequence additionally
 accepts a canonical no-output context-window failure, one correlated compact
 request for the complete eligible context, and one replacement continuation

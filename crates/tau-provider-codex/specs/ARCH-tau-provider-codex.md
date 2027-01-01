@@ -179,7 +179,8 @@ Typed local size rejection and peer 1009 can authorize harness-owned smaller
 prefixes only without semantic progress; neither authorizes retrying identical
 work. Accepted compaction results report a before/after ordinary-input-array byte
 comparison, excluding the trigger and fixed controls. Local narratives use the
-same synthetic user replacement as the harness. The harness persists this
+same framed ToolData recap as the harness. The byte comparison counts the
+fixed-width boundary timestamp before commit. The harness persists this
 comparison and stops automatic recurrence only on strict growth plus renewed
 compaction need.
 

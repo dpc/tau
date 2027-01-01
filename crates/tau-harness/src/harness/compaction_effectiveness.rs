@@ -99,7 +99,10 @@ impl Harness {
         // observation rather than inventing a subtraction across different
         // shapes.
         let suffix = before.strip_prefix(prefix.as_slice())?;
-        let replacement = crate::prompt::project_compaction_replacement_items(replacement);
+        let replacement = crate::prompt::project_compaction_replacement_items(
+            replacement,
+            tau_proto::compaction_recap_sizing_time(),
+        );
         Some(measure(
             estimator,
             owner.context_recipe_tokens,

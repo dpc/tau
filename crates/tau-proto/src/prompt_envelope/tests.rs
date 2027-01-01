@@ -115,7 +115,12 @@ fn semantic_projection_uses_registered_kinds_and_safe_metadata() {
         let family = kind.family();
         assert_eq!(
             serde_json::to_value(kind).expect("serialize semantic envelope kind"),
-            family.name
+            // Renaming the rendered locator must not rename the durable kind.
+            if kind == SemanticEnvelope::CompactionRecall {
+                "compaction_recall"
+            } else {
+                family.name
+            }
         );
         assert!(registered_payload_envelopes().contains(&family));
         let body = format!("雪 {} </near> &lt;/near&gt;", family.exact_close);
@@ -198,6 +203,7 @@ fn registered_families_have_unique_complete_lexical_contracts() {
             super::SEMANTIC_PAYLOAD_ENVELOPES[13],
             super::SEMANTIC_PAYLOAD_ENVELOPES[14],
             super::SEMANTIC_PAYLOAD_ENVELOPES[15],
+            super::COMPACTION_RECAP_PAYLOAD_ENVELOPE,
             USER_PAYLOAD_ENVELOPE,
             TAU_EXTENSION_OUTPUT_PAYLOAD_ENVELOPE,
             TAU_INTERNAL_PAYLOAD_ENVELOPE,

@@ -275,10 +275,12 @@ independent token-output/narrative-byte limits. An explicit
 sends the ordinary provider request prefix for the
 immutable cut, including the normal system prompt, tools, history, images, raw
 tool arguments, and cache controls, then appends one harness-authored
-`<tau_internal>` user message. Any tool call fails without execution. Tau accepts
-one nonempty bounded assembled assistant narrative, excludes reasoning and opaque replay
-data from that summary, and stores the exact text once as one synthetic user checkpoint without a
-wrapper or deterministic supplement. Ordinary opted-in debug capture applies.
+`<summary_request>` message in the `System` role. Any tool call fails without
+execution. Tau accepts one nonempty bounded assembled assistant narrative and
+excludes reasoning and opaque replay data from the summary. Tau stores the raw
+summary text once as a `ToolData` checkpoint and adds the `compaction_recap`
+frame only when sending the recap to the model. Ordinary opted-in debug capture
+applies.
 For Chat Completions, validated output-limit terminals instead retain bounded
 provisional narrative and full reasoning in durable standalone failure facts.
 Successors replay separate response groups with harness-framed steers; configured
