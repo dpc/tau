@@ -424,19 +424,28 @@ fn agent_switching_without_active_agents_stays_on_overview() {
 #[test]
 fn first_agent_event_does_not_force_full_redraw() {
     // Regression: starting from the initial start-new-agent screen only changes
-    // the input target. The already-visible empty transcript becomes the new
-    // agent transcript in-place instead of replacing the whole output snapshot.
-    let (_term, handle, _vt) = setup(80, 24);
+    // the input target. Preserve the startup banner in every visible frame.
+    let (_term, handle, vt) = setup(80, 24);
     let mut renderer = EventRenderer::new(
         handle.clone(),
         tau_cli_term::CompletionData::new(),
         cli_test_theme(),
     );
+    let banner = "startup banner";
+    handle.print_output("startup-banner", banner);
+    sync(&handle);
+    let banner_row = vt
+        .screen_text(80)
+        .iter()
+        .position(|row| row.contains(banner))
+        .expect("visible startup banner");
+    let generation = vt.frame_generation();
+    let initial_render_count = handle.full_render_count();
+
     renderer.handle(&Event::SessionStarted(tau_proto::SessionStarted {
         session_id: test_session_id("s1"),
         reason: tau_proto::SessionStartReason::Initial,
     }));
-    let initial_render_count = handle.full_render_count();
     renderer.handle(&Event::AgentStarted(tau_proto::AgentStarted {
         creator: Some(tau_proto::AgentCreator::default()),
 
@@ -452,8 +461,14 @@ fn first_agent_event_does_not_force_full_redraw() {
         agent_id: agent_id("engineer_abc12345"),
         ..agent_prompt_created("sp1", "s1")
     }));
-    sync(&handle);
+    let first_agent_frame = vt.wait_for_frame_containing_after(generation, "@engineer_abc12345");
     assert_eq!(handle.full_render_count(), initial_render_count);
+    for frame in &vt.frames.0.lock().expect("frames")[generation..first_agent_frame] {
+        assert!(
+            frame[banner_row].contains(banner),
+            "startup banner disappeared from a flushed frame: {frame:?}"
+        );
+    }
 }
 #[test]
 fn selecting_same_agent_does_not_force_full_redraw() {
@@ -2285,8 +2300,8 @@ fn role_state_overrides_are_compared_to_role_baseline() {
     assert!(vt.screen_contains(80, "+engineer ^0.25→low ~high !off"));
 }
 
-/// A pending agent response must remain above watched-agent status rows whether
-/// the response or watch snapshot arrives first.
+/// The inline layout stays in order regardless of response and watch arrival
+/// order.
 #[test]
 fn pending_agent_response_stays_above_watched_agent_rows() {
     for response_arrives_first in [true, false] {
@@ -2297,6 +2312,10 @@ fn pending_agent_response_stays_above_watched_agent_rows() {
             cli_test_theme(),
         );
         renderer.switch_agent(agent_id("main"));
+        sync(&handle);
+        let full_renders_before = handle.full_render_count();
+        let draft = "distinct editor draft";
+        handle.set_buffer(draft.to_owned(), draft.len());
 
         let render_response = |renderer: &mut EventRenderer| {
             renderer.handle(&Event::AgentPromptCreated(agent_prompt_created(
@@ -2347,6 +2366,19 @@ fn pending_agent_response_stays_above_watched_agent_rows() {
             response < watched,
             "pending response should stay above watched rows: {screen:?}"
         );
+        let status = screen
+            .iter()
+            .rposition(|line| !line.trim().is_empty())
+            .expect("occupied status row");
+        assert_eq!(status, watched + 2, "unexpected layout: {screen:?}");
+        assert!(screen[watched + 1].contains(draft), "{screen:?}");
+        assert!(
+            screen[status]
+                .split_whitespace()
+                .any(|word| word == "@main"),
+            "missing status at the end of the inline layout: {screen:?}"
+        );
+        assert_eq!(handle.full_render_count(), full_renders_before);
     }
 }
 

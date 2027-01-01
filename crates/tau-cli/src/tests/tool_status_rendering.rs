@@ -6085,60 +6085,70 @@ fn finished_tool_result_preserves_message_and_tool_item_order() {
         cli_test_theme(),
     );
 
-    renderer.handle(&Event::ProviderResponseFinished(finished_response(
-        "sp-0",
-        vec![
-            assistant_message_item("before tool"),
-            ContextItem::ToolCall(ToolCallItem {
-                call_id: "call-1".into(),
-                name: tau_proto::ToolName::new("read"),
-                tool_type: tau_proto::ToolType::Function,
-                arguments: CborValue::Map(vec![(
-                    CborValue::Text("path".into()),
-                    CborValue::Text("src/main.rs".into()),
-                )]),
-                raw_arguments_json: None,
-                responses_envelope: None,
-            }),
-            assistant_message_item("after tool"),
-        ],
-    )));
-    renderer.handle(&Event::ToolResult(ToolResult {
-        captured_output: None,
-        presentation: Default::default(),
-        call_id: "call-1".into(),
-        tool_name: tau_proto::ToolName::new("read"),
-        tool_type: tau_proto::ToolType::Function,
-        result: CborValue::Null,
-        provider_content: Vec::new(),
-        kind: tau_proto::ToolResultKind::Final,
-        display: Some(tau_proto::ToolUseState {
-            args: "src/main.rs".into(),
-            status: tau_proto::ToolUseStatus::Success,
-            status_text: "ok".into(),
-            ..Default::default()
-        }),
-        originator: tau_proto::PromptOriginator::User,
+    let calls = [
+        ("call-a", "src/a.rs"),
+        ("call-b", "src/b.rs"),
+        ("call-c", "src/c.rs"),
+    ];
+    let mut items = vec![assistant_message_item("before tools")];
+    items.extend(calls.map(|(call_id, path)| {
+        ContextItem::ToolCall(ToolCallItem {
+            call_id: call_id.into(),
+            name: tau_proto::ToolName::new("read"),
+            tool_type: tau_proto::ToolType::Function,
+            arguments: CborValue::Map(vec![(
+                CborValue::Text("path".into()),
+                CborValue::Text(path.into()),
+            )]),
+            raw_arguments_json: None,
+            responses_envelope: None,
+        })
     }));
+    items.push(assistant_message_item("after tools"));
+    renderer.handle(&Event::ProviderResponseFinished(finished_response(
+        "sp-0", items,
+    )));
     sync(&handle);
+    let full_renders_before = handle.full_render_count();
 
-    let lines = vt.screen_text(100);
-    let before = lines
-        .iter()
-        .position(|line| line.contains("before tool"))
-        .unwrap_or_else(|| panic!("missing first message: {lines:?}"));
-    let tool = lines
-        .iter()
-        .position(|line| line.contains("read src/main.rs"))
-        .unwrap_or_else(|| panic!("missing tool call: {lines:?}"));
-    let after = lines
-        .iter()
-        .position(|line| line.contains("after tool"))
-        .unwrap_or_else(|| panic!("missing second message: {lines:?}"));
-    assert!(
-        before < tool && tool < after,
-        "output_items order should be preserved; lines: {lines:?}",
-    );
+    for (i, (call_id, path)) in calls.into_iter().enumerate().rev() {
+        renderer.handle(&Event::ToolResult(ToolResult {
+            captured_output: None,
+            presentation: Default::default(),
+            call_id: call_id.into(),
+            tool_name: tau_proto::ToolName::new("read"),
+            tool_type: tau_proto::ToolType::Function,
+            result: CborValue::Null,
+            provider_content: Vec::new(),
+            kind: tau_proto::ToolResultKind::Final,
+            display: Some(tau_proto::ToolUseState {
+                args: path.into(),
+                status: tau_proto::ToolUseStatus::Success,
+                status_text: "ok".into(),
+                ..Default::default()
+            }),
+            originator: tau_proto::PromptOriginator::User,
+        }));
+        sync(&handle);
+
+        let lines = vt.screen_text(100);
+        let completed = calls.map(|(_, path)| format!("read {path} ok"));
+        let relevant: Vec<_> = lines
+            .iter()
+            .filter_map(|line| {
+                std::iter::once("before tools")
+                    .chain(completed.iter().map(String::as_str))
+                    .chain(std::iter::once("after tools"))
+                    .find(|text| line.contains(text))
+            })
+            .collect();
+        let expected: Vec<_> = std::iter::once("before tools")
+            .chain(completed[i..].iter().map(String::as_str))
+            .chain(std::iter::once("after tools"))
+            .collect();
+        assert_eq!(relevant, expected, "after settling {call_id}: {lines:?}");
+        assert_eq!(handle.full_render_count(), full_renders_before);
+    }
 }
 
 #[test]
