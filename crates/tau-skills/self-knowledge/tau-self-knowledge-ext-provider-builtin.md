@@ -125,16 +125,15 @@ text/usage and errors.
 Use exact published capabilities, not model-name guesses:
 
 - `chatgpt/gpt-6.1-sol` and `chatgpt/gpt-6.1-terra` are selectable without changing
-  the `gpt-6-sol` default. They use local-summary compaction. Public coding routes
+  the `gpt-6-sol` default. Public coding routes
   need `responses`, not Chat Completions tool traffic; tested entries live at
   `crates/tau-ext-provider-builtin/fixtures/provider-models/gpt-6.1-sol.json` and
   `crates/tau-ext-provider-builtin/fixtures/provider-models/gpt-6.1-terra.json`.
 - `:model chatgpt/gpt-6.2-astra` and `:model chatgpt/gpt-6.2-sol` select released
   entries without changing defaults. Both have a 1,050,000-token total context,
   922,000-token input cap, 128,000-token output cap, and low through max effort
-  (no none/minimal). They support images and local-summary compaction; phase
-  and native compaction remain unaudited. Public coding routes require `responses`; tested
-  entries live beside the GPT-6.1 fixtures. Prefix edits may discard retained
+  (no none/minimal). They support images; phase remains unaudited. Public coding
+  routes require `responses`; tested entries live beside the GPT-6.1 fixtures. Prefix edits may discard retained
   reasoning; append instructions where possible.
 - Image tool results require exact-route support and role permission.
   `ARCH-tau-provider-codex` records pinned evidence, not live visual-fidelity tests.
@@ -403,6 +402,12 @@ not replay with the rejected bearer if recovery fails. A failed preemptive refre
 can use only the authoritative still-valid access token.
 
 `compact`/`agent_compact` require advertised standalone capability.
+In Standard and Lite, Tau tries native standalone compaction first for every
+private Codex model. Set `"native_compaction": false` in a `chatgpt` or
+`forwarded_chatgpt` profile to skip the native attempt and use local summary.
+This setting also disables inline context management during ordinary inference
+and removes the provider-default threshold (90% of the raw window, capped at
+the input limit).
 Known native absence uses local summary; a definitive native rejection before
 semantic output permits one local request in the same transaction.
 Cancellation/post-content failure never falls back. Configured thresholds remain

@@ -199,7 +199,10 @@ publication, prompt handling, prewarm, retry, and quota resolution all use that
 surface. Credential reload and OAuth refresh preserve the selection.
 
 All built-in ChatGPT models support standalone compaction. The Codex adapter
-privately selects native compaction where supported, otherwise local summary.
+tries native compaction first for every model. In a direct or forwarded profile,
+set `native_compaction: false` to skip the native attempt and use local summary.
+This setting also disables inline context management and omits the native
+provider-default threshold.
 Generation-scoped negative native evidence clears only the native
 provider-default threshold, not common standalone support. Definitive native
 absence before semantic output permits one local request in the same

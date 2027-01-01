@@ -219,6 +219,8 @@ pub type CodexMode = responses::ResponsesMode;
 /// `Debug` implementation.
 #[derive(Clone)]
 pub struct ResolvedConfig {
+    /// Profile policy, independent of model identity and inline support.
+    native_compaction: bool,
     /// Private wire configuration shared by inference and control-plane calls.
     inner: responses::ResponsesConfig,
 }
@@ -271,6 +273,22 @@ impl InferenceProfileIdentity {
 }
 
 impl ResolvedConfig {
+    /// Apply the startup profile's native standalone and inline compaction
+    /// policy.
+    #[must_use]
+    pub fn with_native_compaction(mut self, enabled: bool) -> Self {
+        self.native_compaction = enabled;
+        self.inner.supports_compaction =
+            enabled && supports_inline_compaction(&self.inner.model_id);
+        self
+    }
+
+    /// Whether this profile prefers native standalone compaction.
+    #[must_use]
+    pub fn native_compaction(&self) -> bool {
+        self.native_compaction
+    }
+
     /// Returns the same audited native-image capability used by model
     /// publication and request lowering, including unknown-model omission.
     #[must_use]
@@ -1407,7 +1425,7 @@ impl CodexRuntime {
     }
 
     /// Run one numbered standalone-compaction attempt, preferring native
-    /// compaction only for models with that wire contract.
+    /// compaction unless the profile explicitly opts out.
     pub fn compact_numbered(
         &self,
         agent_prompt_id: &str,
@@ -1444,7 +1462,7 @@ impl CodexRuntime {
             request,
             summary_time,
         } = prompt;
-        if !supports_native_standalone_compaction(&config.wire().model_id) {
+        if !config.native_compaction() {
             return self.local_compact_numbered(
                 agent_prompt_id,
                 logical_attempt,
@@ -1601,10 +1619,17 @@ impl CodexRuntime {
             };
         }
         let mut backend_reached = false;
+        // The harness can also supply ordinary inference's inline policy.
+        // Standalone lowering must keep the trigger, not replace it with
+        // `context_management` on inline-capable Standard routes.
+        let standalone = Prompt {
+            compaction: None,
+            ..*request
+        };
         let compact_result = self.stream(
             agent_prompt_id,
             config.wire(),
-            request,
+            &standalone,
             ResponseMode::Compact,
             attempt.correlation(),
             abort,
@@ -1846,18 +1871,26 @@ pub fn models_for_provider_mode(
     provider: &ProviderName,
     mode: CodexMode,
 ) -> Vec<ProviderModelInfo> {
-    models_for_provider_modes(provider, |_| mode)
+    models_for_provider_modes(provider, true, |_| mode)
 }
 
 /// Publish a catalog with independently negotiated per-model surfaces.
 #[must_use]
 pub fn models_for_provider_modes(
     provider: &ProviderName,
+    native_compaction: bool,
     mode: impl Fn(&str) -> CodexMode,
 ) -> Vec<ProviderModelInfo> {
     CHATGPT_MODELS
         .iter()
-        .map(|model| model_info(provider, model, effective_mode(model, mode(model))))
+        .map(|model| {
+            let mut info = model_info(provider, model, effective_mode(model, mode(model)));
+            if !native_compaction {
+                info.supports_compaction = false;
+                info.standalone_compaction_threshold = None;
+            }
+            info
+        })
         .collect()
 }
 
@@ -1922,6 +1955,7 @@ pub fn resolved_config_for_provider_model(
     let model_id = model.as_str();
     let mode = effective_mode(model_id, requested_mode);
     ResolvedConfig {
+        native_compaction: true,
         inner: responses::ResponsesConfig {
             application_idle_timeout: responses::DEFAULT_PROVIDER_STREAM_IDLE_TIMEOUT,
             profile_namespace: provider.clone(),
@@ -2034,13 +2068,14 @@ fn model_info(
         supports_compaction: supports_inline_compaction(model),
         supports_standalone_compaction: true,
         standalone_compaction_generation_negative: false,
-        standalone_compaction_threshold: supports_native_standalone_compaction(model).then(|| {
+        standalone_compaction_threshold: Some(
             tau_proto::TokenCount::new(
                 raw_context_window_for_model(model).get()
                     * STANDALONE_COMPACTION_CONTEXT_WINDOW_PERCENT
                     / 100,
             )
-        }),
+            .min(effective_context_window_for_model(model)),
+        ),
         cache_policy: Some(private_response_chain_cache_policy()),
         est_uncached_input_cost_1m_usd: Some(prices.uncached_input),
         est_cached_input_cost_1m_usd: publishes_explicit_cache_prices
@@ -2226,13 +2261,8 @@ fn is_gpt_6(model: &str) -> bool {
     matches!(model, "gpt-6-astra" | GPT_6_3_ASTRA) || is_gpt_6_workhorse(model) || is_gpt_6_2(model)
 }
 
-/// Exact audited models using the native Responses `compaction_trigger`
-/// contract. Keep this separate from image and Lite compatibility
-/// capabilities.
-fn supports_native_standalone_compaction(model: &str) -> bool {
-    is_gpt_5_6(model) || model == "gpt-6-astra"
-}
-
+/// Ordinary inference `context_management` only. Never gate standalone
+/// `compaction_trigger` requests on this legacy capability.
 fn supports_inline_compaction(model: &str) -> bool {
     !is_gpt_5_6(model) && !is_gpt_6(model)
 }

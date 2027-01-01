@@ -9,6 +9,12 @@ use tau_provider_codex::{CodexMode, ResolvedConfig};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForwardedChatGpt {
+    /// Use native compaction unless the profile explicitly opts out.
+    #[serde(
+        default = "crate::chatgpt_profile::enabled",
+        skip_serializing_if = "crate::chatgpt_profile::is_true"
+    )]
+    pub native_compaction: bool,
     /// Local HTTP upgrade origin, with optional scoped prefix.
     base_url: String,
     /// Exclusive transport, including on connection failure.
@@ -63,14 +69,16 @@ impl ForwardedChatGpt {
     }
 
     pub(super) fn catalog(&self, provider: &ProviderName) -> Vec<ProviderModelInfo> {
-        tau_provider_codex::models_for_provider_modes(provider, |model| self.mode(provider, model))
-            .into_iter()
-            .filter(|info| self.models.contains(&info.id.model))
-            .map(|mut info| {
-                info.hosted_tool_capabilities.clear();
-                info
-            })
-            .collect()
+        tau_provider_codex::models_for_provider_modes(provider, self.native_compaction, |model| {
+            self.mode(provider, model)
+        })
+        .into_iter()
+        .filter(|info| self.models.contains(&info.id.model))
+        .map(|mut info| {
+            info.hosted_tool_capabilities.clear();
+            info
+        })
+        .collect()
     }
 
     pub(super) fn config(&self, model: &ModelId) -> Option<ResolvedConfig> {
@@ -81,6 +89,7 @@ impl ForwardedChatGpt {
                 self.unix_socket.clone(),
                 self.mode(&model.provider, model.model.as_str()),
             )
+            .with_native_compaction(self.native_compaction)
         })
     }
 }

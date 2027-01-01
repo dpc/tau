@@ -31,6 +31,46 @@ fn oauth_test_credential_reference() -> ProviderCredentialReference {
     .expect("valid OAuth credential reference")
 }
 
+/// Both profile types apply one policy to startup publication and dispatch.
+#[test]
+fn native_compaction_requires_explicit_opt_out() {
+    let provider = ProviderName::new("alias");
+    for enabled in [true, false] {
+        let mut direct = serde_json::json!({});
+        let mut forwarded = serde_json::json!({
+            "base_url":"http://localhost/v1", "unix_socket":"/tmp/tau.sock",
+            "models":["gpt-5.3-codex", "gpt-6.3-astra"]
+        });
+        if !enabled {
+            direct["native_compaction"] = false.into();
+            forwarded["native_compaction"] = false.into();
+        }
+        let direct: ChatGptProfile = serde_json::from_value(direct).expect("direct profile");
+        let forwarded: forwarded_chatgpt::ForwardedChatGpt =
+            serde_json::from_value(forwarded).expect("forwarded profile");
+        for (models, relay) in [
+            (direct.catalog(&provider), false),
+            (forwarded.catalog(&provider), true),
+        ] {
+            assert!(!models.is_empty());
+            for model in models {
+                let config = if relay {
+                    forwarded.config(&model.id).expect("catalog model")
+                } else {
+                    chatgpt_config(&model.id, &direct)
+                };
+                assert!(model.supports_standalone_compaction);
+                assert_eq!(model.standalone_compaction_threshold.is_some(), enabled);
+                assert_eq!(config.native_compaction(), enabled);
+                assert_eq!(config.supports_compaction(), model.supports_compaction);
+                if !enabled {
+                    assert!(!model.supports_compaction);
+                }
+            }
+        }
+    }
+}
+
 /// Native absence clears only that generation's provider-default boundary:
 /// every Codex model still supports the common operation through local summary.
 #[test]

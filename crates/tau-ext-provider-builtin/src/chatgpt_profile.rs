@@ -27,6 +27,12 @@ pub(super) fn requested_mode(
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatGptProfile {
+    /// Use native compaction unless the profile explicitly opts out.
+    #[serde(
+        default = "crate::chatgpt_profile::enabled",
+        skip_serializing_if = "crate::chatgpt_profile::is_true"
+    )]
+    pub native_compaction: bool,
     /// Ordinary inference application-message idle limit, in positive seconds.
     /// Captured with the immutable startup settings; control frames do not
     /// renew it.
@@ -46,7 +52,7 @@ pub struct ChatGptProfile {
     pub(crate) codemode: CodemodePolicy,
     /// Enables the provider-owned, prompt-only image tool for this account.
     /// Startup declaration alone never dispatches a generation request.
-    #[serde(default = "default_image_generation", skip_serializing_if = "is_true")]
+    #[serde(default = "enabled", skip_serializing_if = "is_true")]
     pub image_generation: bool,
 }
 
@@ -57,7 +63,8 @@ impl Default for ChatGptProfile {
             cache_diagnostics: CacheDiagnostics::default(),
             auth: OpenAiAuth::default(),
             codemode: Default::default(),
-            image_generation: default_image_generation(),
+            image_generation: enabled(),
+            native_compaction: enabled(),
         }
     }
 }
@@ -81,9 +88,10 @@ impl ChatGptProfile {
     /// Publish the same per-route negotiation used by prompt and compact
     /// workers.
     pub(crate) fn catalog(&self, provider: &ProviderName) -> Vec<ProviderModelInfo> {
-        let mut models = tau_provider_codex::models_for_provider_modes(provider, |id| {
-            requested_mode(&self.codemode, provider, id)
-        });
+        let mut models =
+            tau_provider_codex::models_for_provider_modes(provider, self.native_compaction, |id| {
+                requested_mode(&self.codemode, provider, id)
+            });
         for model in &mut models {
             if tau_provider_codex::supports_lite(model.id.model.as_str())
                 && self.responses_mode(&model.id).is_lite_compatibility()
@@ -103,11 +111,11 @@ impl ChatGptProfile {
     }
 }
 
-const fn default_image_generation() -> bool {
+pub(super) const fn enabled() -> bool {
     true
 }
 
-fn is_true(value: &bool) -> bool {
+pub(super) fn is_true(value: &bool) -> bool {
     *value
 }
 

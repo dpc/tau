@@ -126,20 +126,18 @@ establish image input; the generic modality-gated `view_image` handler at
 [Codex revision c08843a5bd](https://github.com/openai/codex/blob/c08843a5bd16de5524129b2f4270490447991984/codex-rs/core/src/tools/handlers/view_image.rs)
 establishes native image function output. That checkout has no exact GPT-6.2 catalog rows, so this evidence does not
 establish private Lite or native compaction support. The later catalog evidence
-under [Responses modes](#responses-modes) governs Lite. These models use
-local-summary compaction.
+under [Responses modes](#responses-modes) governs Lite.
 
 For GPT-6.3 Astra, its exact row in the [Codex 0.177.2 catalog](https://github.com/openai/codex/blob/50f488a05be806686c5a512dd32044d8ded0b3ac/codex-rs/models-manager/models.json)
 establishes text and image input, and [its image tool handler](https://github.com/openai/codex/blob/50f488a05be806686c5a512dd32044d8ded0b3ac/codex-rs/core/src/tools/handlers/view_image.rs)
-establishes native, typed image function output. Tau keeps local-summary
-compaction and sets Astra’s context budget to the pinned Codex catalog’s
-configurable maximum of 872,000 tokens. The upstream Codex client defaults to
+establishes native, typed image function output. Tau sets Astra’s context budget
+to the pinned Codex catalog’s configurable maximum of 872,000 tokens. The upstream Codex client defaults to
 272,000 tokens; the public API limit does not set Tau’s budget. The source comparison leaves
 Standard tool rounds on individual subscription accounts unverified.
 
 The Terra 6.1 audit uses the same modality and native function-output evidence from
 [Codex revision 19d730175](https://github.com/openai/codex/tree/19d730175f68d56aba23eae6c765b4e133299069)
-(October 27, 2026). Tau does not advertise native compaction, phase, or
+(October 27, 2026). Tau does not advertise phase or
 `ultra` delegation for Terra.
 
 Normal inference, WebSocket, replay, and standalone compaction share this item
@@ -371,10 +369,10 @@ suffix for added or changed declarations only. Removal uses the harness notice;
 re-adding a removed name declares it again.
 
 Both modes suppress provider-inline `context_management` for this set of models.
-GPT-5.6 and GPT-6 Astra use native standalone compaction in either mode, with a
-945,000-token default threshold (90 percent of the shared raw-window default).
-The other Lite-eligible models use local-summary standalone compaction.
-Compaction eligibility, image support, and Lite compatibility are separate capabilities.
+Tau tries native standalone compaction first for every Codex model, regardless
+of Lite or image support. Catalog entries need no opt-in. An explicit profile
+opt-out also disables inline context management and removes the native default
+threshold.
 V2 success requires `response.completed` and exactly one
 opaque provider compaction item. Tau installs exactly that validated item as
 the replacement window and copies no input item from the compacted prefix. The
@@ -409,9 +407,9 @@ Known GPT-5.6 Sol/Terra/Luna, GPT-6 Astra/Sol/Luna, and GPT-6.1 Sol/Terra share 
 For GPT-6.3 Astra, Tau publishes a total window of 872,000 tokens and an
 effective input ceiling of 828,400 tokens (95 percent of the total).
 These are local budgeting defaults, not verified private-backend capacities.
-Native standalone compaction thresholds derive from 90 percent of the raw window,
-while runtime usage, local context limits, and reserve scheduling use the
-effective input maximum.
+Tau derives native standalone compaction thresholds from 90 percent of the raw
+window and caps them at the effective input maximum. Runtime usage, local
+context limits, and reserve scheduling use the effective input maximum.
 
 The same model metadata publishes fixed-point equivalent API prices from
 OpenAI's basic public pricing table. This estimate deliberately excludes tiers,

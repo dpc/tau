@@ -280,6 +280,7 @@
       ],
       "max_input_tokens": 997500,
       "max_output_tokens": 128000,
+      "standalone_compaction_threshold": 945000,
       "supported_tool_types": [
         "function",
         "custom"
@@ -353,6 +354,7 @@
       "input_modalities": ["text", "image"],
       "max_input_tokens": 997500,
       "max_output_tokens": 128000,
+      "standalone_compaction_threshold": 945000,
       "supported_tool_types": ["function", "custom"],
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
@@ -406,6 +408,7 @@
       "input_modalities": ["text", "image"],
       "max_input_tokens": 997500,
       "max_output_tokens": 128000,
+      "standalone_compaction_threshold": 945000,
       "supported_tool_types": ["function", "custom"],
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
@@ -481,6 +484,7 @@
       ],
       "max_input_tokens": 997500,
       "max_output_tokens": 128000,
+      "standalone_compaction_threshold": 945000,
       "supported_tool_types": [
         "function",
         "custom"
@@ -943,6 +947,7 @@
       ],
       "max_input_tokens": 922000,
       "max_output_tokens": 128000,
+      "standalone_compaction_threshold": 922000,
       "supported_tool_types": [
         "function",
         "custom"
@@ -1008,6 +1013,7 @@
       "input_modalities": ["text", "image"],
       "max_input_tokens": 922000,
       "max_output_tokens": 128000,
+      "standalone_compaction_threshold": 922000,
       "supported_tool_types": ["function", "custom"],
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
@@ -1059,6 +1065,7 @@
       "id": "chatgpt/gpt-6.3-astra",
       "input_modalities": ["text", "image"],
       "max_input_tokens": 828400,
+      "standalone_compaction_threshold": 784800,
       "supported_tool_types": ["function", "custom"],
       "supports_compaction": false,
       "supports_parallel_tool_calls": false,
@@ -1142,6 +1149,7 @@
         "image"
       ],
       "max_input_tokens": 258400,
+      "standalone_compaction_threshold": 244800,
       "supported_tool_types": [
         "function",
         "custom"

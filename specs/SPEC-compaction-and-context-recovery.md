@@ -371,8 +371,11 @@ discards the uncommitted output and terminalizes without automatic retry;
 recovery requires a distinct explicit request. Deterministic failures,
 other than the shared capacity-retreat and clean-unusable-summary cases, are terminal immediately. Ordinary
 inference deliberately retains its unbounded transient-retry policy.
-The Codex adapter selects native compaction privately when the model supports
-its wire contract, otherwise local summary. It serializes the first native probe
+The Codex adapter tries native standalone compaction first for every model,
+without a model allowlist. An explicit profile opt-out selects local summary
+without a native attempt, disables inline context management, and removes the
+native default threshold.
+With native compaction enabled, the adapter serializes the first native probe
 for a route/account generation. A definitive compaction-specific rejection
 before accepted semantic output marks only the native route unavailable and
 immediately permits one local-summary request in the same transaction. This

@@ -346,6 +346,7 @@ fn compact_canceled_probe_owner_preserves_native_waiter() {
 
     let server = spawn_loopback_server(LoopbackResponseMode::CompactExactSuccess);
     let config = ResolvedConfig {
+        native_compaction: true,
         inner: native_compact_test_config(server.base_url()),
     };
     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -1411,6 +1412,7 @@ fn websocket_context_rejection_bypasses_unlimited_retry_budget() {
     assert!(matches!(
         runtime.prewarm(
             &ResolvedConfig {
+                native_compaction: true,
                 inner: config.clone(),
             },
             session_id.as_str(),
@@ -1582,6 +1584,7 @@ fn compact_mixed_prefix_context() -> tau_proto::PromptContext {
 fn compact_pre_progress_failure_remains_retryable() {
     let server = spawn_ws_disconnect_server();
     let config = ResolvedConfig {
+        native_compaction: true,
         inner: native_compact_test_config(server.base_url()),
     };
     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -1618,6 +1621,7 @@ fn compact_pre_progress_failure_remains_retryable() {
 fn compact_same_event_error_first_remains_retryable() {
     let server = spawn_loopback_server(LoopbackResponseMode::CompactErrorWithEmbeddedItem);
     let config = ResolvedConfig {
+        native_compaction: true,
         inner: native_compact_test_config(server.base_url()),
     };
     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -1649,6 +1653,7 @@ fn compact_same_event_error_first_remains_retryable() {
 fn compact_post_progress_failure_is_terminal() {
     let server = spawn_loopback_server(LoopbackResponseMode::CompactItemThenClose);
     let config = ResolvedConfig {
+        native_compaction: true,
         inner: native_compact_test_config(server.base_url()),
     };
     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -1694,6 +1699,7 @@ fn compact_post_progress_capacity_error_revokes_recovery_authority() {
         let server =
             spawn_loopback_server(LoopbackResponseMode::CompactOutputThenCapacity { local });
         let mut config = ResolvedConfig {
+            native_compaction: true,
             inner: native_compact_test_config(server.base_url()),
         };
         if local {
@@ -1701,7 +1707,8 @@ fn compact_post_progress_capacity_error_revokes_recovery_authority() {
                 &ModelName::new("gpt-5.3-codex"),
                 ResolvedCredentials::new("token".to_owned(), None),
                 CodexMode::Standard,
-            );
+            )
+            .with_native_compaction(false);
             config.inner.base_url = server.base_url();
         }
         let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -1757,6 +1764,7 @@ fn native_unavailable_respects_semantic_progress_and_event_ordering() {
     ) {
         let server = spawn_loopback_server(mode);
         let config = ResolvedConfig {
+            native_compaction: true,
             inner: native_compact_test_config(server.base_url()),
         };
         let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -1782,10 +1790,10 @@ fn native_unavailable_respects_semantic_progress_and_event_ordering() {
     }
 }
 
-/// Models without native capability lower the same immutable prefix through
-/// ordinary WS, retaining tools/cache identity while replacing only the trigger
-/// and disabling tool choice. The validated narrative and real usage return
-/// once.
+/// Profiles opting out of native compaction lower the same immutable prefix
+/// through ordinary WS, retaining tools/cache identity while replacing only the
+/// trigger and disabling tool choice. The validated narrative and real usage
+/// return once.
 #[test]
 fn codex_local_summary_preserves_ordinary_prefix_and_usage() {
     for (model, mode) in [
@@ -1802,7 +1810,8 @@ fn codex_local_summary_preserves_ordinary_prefix_and_usage() {
             &ModelName::new(model),
             ResolvedCredentials::new("token".to_owned(), None),
             mode,
-        );
+        )
+        .with_native_compaction(false);
         config.inner.base_url = server.base_url();
         let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
         let session = tau_proto::SessionId::parse("local-summary-session").expect("session");
@@ -1858,6 +1867,7 @@ fn codex_local_summary_preserves_ordinary_prefix_and_usage() {
 fn codex_local_summary_unusable_completion_preserves_accounting() {
     let server = spawn_loopback_server(LoopbackResponseMode::LocalSummaryUnusable);
     let config = ResolvedConfig {
+        native_compaction: false,
         inner: test_config(server.base_url()),
     };
     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -2000,7 +2010,8 @@ fn codex_local_summary_rejects_reasoning_refusal_before_projection() {
                         &ModelName::new("gpt-5.3-codex"),
                         ResolvedCredentials::new("token".to_owned(), None),
                         CodexMode::Standard,
-                    );
+                    )
+                    .with_native_compaction(false);
                     config.inner.base_url = server.base_url();
                     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
                     let session =
@@ -2081,6 +2092,7 @@ fn codex_local_summary_failure_never_repairs() {
     ] {
         let server = spawn_loopback_server(mode);
         let config = ResolvedConfig {
+            native_compaction: false,
             inner: test_config(server.base_url()),
         };
         let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -2113,6 +2125,7 @@ fn codex_local_summary_failure_never_repairs() {
 fn codex_local_summary_request_transport_failure_is_retryable() {
     let server = spawn_ws_disconnect_server();
     let config = ResolvedConfig {
+        native_compaction: false,
         inner: test_config(server.base_url()),
     };
     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -2170,6 +2183,7 @@ fn active_cancellation_is_not_a_transport_warning() {
             LoopbackResponseMode::LocalSummarySuccess
         });
         let config = ResolvedConfig {
+            native_compaction: true,
             inner: native_compact_test_config(server.base_url()),
         };
         let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -2237,6 +2251,7 @@ fn active_cancellation_is_not_a_transport_warning() {
 fn compact_exact_success_returns_one_item() {
     let server = spawn_loopback_server(LoopbackResponseMode::CompactExactSuccess);
     let config = ResolvedConfig {
+        native_compaction: true,
         inner: native_compact_test_config(server.base_url()),
     };
     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -2298,6 +2313,7 @@ fn native_compact_rejects_malformed_triggers_before_dispatch() {
     for mode in [ResponsesMode::Standard, ResponsesMode::LiteCompatibility] {
         let server = spawn_loopback_server(LoopbackResponseMode::CompactExactSuccess);
         let mut config = ResolvedConfig {
+            native_compaction: true,
             inner: native_compact_test_config(server.base_url()),
         };
         config.inner.mode = mode;
@@ -2370,50 +2386,77 @@ fn native_compact_rejects_malformed_triggers_before_dispatch() {
     }
 }
 
-/// The catalog-enabled Astra route executes the existing native WebSocket
+/// Every Codex route defaults to the existing native WebSocket
 /// compactor and accepts exactly one opaque replacement without copied history.
 #[test]
-fn astra_native_compaction_returns_one_opaque_item() {
+fn catalog_and_future_models_default_to_native_compaction() {
     for mode in [CodexMode::Standard, CodexMode::LiteCompatibility] {
-        let server = spawn_loopback_server(LoopbackResponseMode::CompactExactSuccess);
-        let mut config = resolved_config_for_model(
-            &ModelName::new("gpt-6-astra"),
-            ResolvedCredentials::new("token".to_owned(), None),
-            mode,
-        );
-        config.inner.base_url = server.base_url();
-        let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
-        let session_id = tau_proto::SessionId::parse("session-astra-compact").expect("session");
-        let agent_id = tau_proto::AgentId::parse("agent-astra-compact").expect("agent");
-        let context = compact_mixed_prefix_context();
-        let request = test_prompt_payload(&session_id, &agent_id, &context);
-        let CompactOutcome::Finished {
-            output_items,
-            usage,
-            ..
-        } = runtime.compact("ap-astra-compact", &config, &request, &mut NeverAbort)
-        else {
-            panic!("Astra native compact response must finish");
-        };
-        assert!(matches!(
-            output_items.as_slice(),
-            [tau_proto::ContextItem::Compaction(_)]
-        ));
-        assert!(usage.is_some());
-        assert_eq!(
-            server
-                .counts()
-                .ws_upgrade_requests
-                .load(std::sync::atomic::Ordering::SeqCst),
-            1
-        );
-        let requests = server.counts.requests.lock().expect("requests");
-        assert_eq!(requests.len(), 1);
-        assert_eq!(
-            requests[0]["client_metadata"]["ws_request_header_x_openai_internal_codex_responses_lite"]
-                .as_str(),
-            mode.is_lite_compatibility().then_some("true")
-        );
+        let provider = ProviderName::new("work-chatgpt");
+        let mut catalog = models_for_provider_mode(&provider, mode);
+        catalog.push(model_info(&provider, "future-model", mode));
+        for info in catalog {
+            let model = &info.id.model;
+            let threshold = info
+                .standalone_compaction_threshold
+                .expect("native default");
+            assert!(info.supports_standalone_compaction);
+            assert!(
+                threshold.get() > 0 && threshold <= info.max_input_tokens.expect("input ceiling"),
+                "{model}"
+            );
+            let server = spawn_loopback_server(LoopbackResponseMode::CompactExactSuccess);
+            let mut config = resolved_config_for_provider_model(
+                &provider,
+                model,
+                ResolvedCredentials::new("token".to_owned(), None),
+                mode,
+            );
+            config.inner.base_url = server.base_url();
+            let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
+            let session_id = tau_proto::SessionId::parse("session-astra-compact").expect("session");
+            let agent_id = tau_proto::AgentId::parse("agent-astra-compact").expect("agent");
+            let context = compact_mixed_prefix_context();
+            let mut request = test_prompt_payload(&session_id, &agent_id, &context);
+            request.compaction = Some(tau_proto::PromptCompactionContext {
+                compact_threshold: Some(threshold),
+            });
+            let CompactOutcome::Finished {
+                output_items,
+                usage,
+                ..
+            } = runtime.compact("ap-astra-compact", &config, &request, &mut NeverAbort)
+            else {
+                panic!("{model} native compact response must finish");
+            };
+            assert!(matches!(
+                output_items.as_slice(),
+                [tau_proto::ContextItem::Compaction(_)]
+            ));
+            assert!(usage.is_some());
+            assert_eq!(
+                server
+                    .counts()
+                    .ws_upgrade_requests
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                1
+            );
+            let requests = server.counts.requests.lock().expect("requests");
+            assert_eq!(requests.len(), 1);
+            assert!(requests[0].get("context_management").is_none(), "{model}");
+            let input = requests[0]["input"].as_array().expect("input");
+            assert_eq!(
+                input.last().expect("trigger")["type"],
+                "compaction_trigger",
+                "{model}"
+            );
+            let metadata = &requests[0]["client_metadata"];
+            assert_eq!(
+                metadata["ws_request_header_x_openai_internal_codex_responses_lite"].as_str(),
+                effective_mode(model.as_str(), mode)
+                    .is_lite_compatibility()
+                    .then_some("true")
+            );
+        }
     }
 }
 
@@ -2424,6 +2467,7 @@ fn astra_native_compaction_returns_one_opaque_item() {
 fn compact_explicit_new_request_dispatches_after_post_progress_failure() {
     let server = spawn_loopback_server(LoopbackResponseMode::CompactItemThenCloseThenSuccess);
     let config = ResolvedConfig {
+        native_compaction: true,
         inner: native_compact_test_config(server.base_url()),
     };
     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -2488,7 +2532,10 @@ fn compact_large_fixed_material_reaches_canonical_context_rejection_once() {
         backend_reached,
     } = runtime.compact(
         "ap-compact-provider-limit",
-        &ResolvedConfig { inner: config },
+        &ResolvedConfig {
+            native_compaction: true,
+            inner: config,
+        },
         &request,
         &mut abort,
     )
@@ -2516,7 +2563,7 @@ fn compact_large_fixed_material_reaches_canonical_context_rejection_once() {
     );
 }
 
-/// Select a model with the native standalone wire contract for native oracles.
+/// Use the model pinned in native compaction fixtures.
 fn native_compact_test_config(base_url: String) -> responses::ResponsesConfig {
     let mut config = test_config(base_url);
     config.model_id = "gpt-5.6-sol".to_owned();
@@ -2590,6 +2637,7 @@ fn cache_diagnostics_ordinary_success_and_repair_preserve_transport_work() {
     ] {
         let server = spawn_loopback_server(mode);
         let mut config = ResolvedConfig {
+            native_compaction: true,
             inner: test_config(server.base_url()),
         };
         config.inner.api_key = "CACHE_CAPTURE_CREDENTIAL_CANARY".to_owned();
@@ -2738,6 +2786,7 @@ fn cache_diagnostics_warm_operation_has_no_prompt_or_exact_capture() {
         for explicit in [false, true] {
             let server = spawn_loopback_server(mode);
             let mut config = ResolvedConfig {
+                native_compaction: true,
                 inner: test_config(server.base_url()),
             };
             config.inner.api_key = "PRIVATE_WARM_TOKEN".to_owned();
@@ -2852,6 +2901,7 @@ fn cache_diagnostics_warm_policy_and_cancellation() {
     ] {
         let server = spawn_loopback_server(LoopbackResponseMode::OrdinarySuccess);
         let config = ResolvedConfig {
+            native_compaction: true,
             inner: test_config(server.base_url()),
         };
         let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -2954,6 +3004,7 @@ fn cache_diagnostics_compact_outcomes_preserve_dispatch_and_progress() {
     ] {
         let server = spawn_loopback_server(mode);
         let mut config = ResolvedConfig {
+            native_compaction: true,
             inner: native_compact_test_config(server.base_url()),
         };
         config.inner.api_key = "PRIVATE_COMPACT_ACCESS_TOKEN".to_owned();
@@ -3082,6 +3133,7 @@ fn cache_diagnostics_compact_policy_and_local_exits() {
     ] {
         let server = spawn_loopback_server(LoopbackResponseMode::CompactExactSuccess);
         let config = ResolvedConfig {
+            native_compaction: true,
             inner: native_compact_test_config(server.base_url()),
         };
         let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -3141,6 +3193,7 @@ fn cache_diagnostic_policy_is_frozen_and_respects_durability() {
     for (durable, enabled) in [(true, false), (false, true)] {
         let server = spawn_loopback_server(LoopbackResponseMode::OrdinarySuccess);
         let config = ResolvedConfig {
+            native_compaction: true,
             inner: test_config(server.base_url()),
         };
         let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -3188,6 +3241,7 @@ fn cache_diagnostic_policy_is_frozen_and_respects_durability() {
 #[test]
 fn cache_diagnostics_pre_dispatch_cancel_is_zero() {
     let config = ResolvedConfig {
+        native_compaction: true,
         inner: test_config("http://unused.invalid".to_owned()),
     };
     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -3224,8 +3278,8 @@ fn cache_diagnostics_pre_dispatch_cancel_is_zero() {
     assert!(rows[0]["successful_dispatch_index"].is_null());
 }
 
-/// Sol/Terra 6.1 must retain coding tools and local-summary compaction without
-/// claiming unverified private-route native compaction or phase.
+/// Sol/Terra 6.1 must retain coding tools without claiming unverified phase
+/// support.
 #[test]
 fn gpt_6_1_models_publish_conservative_private_capabilities() {
     for model_id in ["gpt-6.1-sol", "gpt-6.1-terra"] {
@@ -3261,8 +3315,7 @@ fn gpt_6_1_models_publish_conservative_private_capabilities() {
         assert!(model.supports_parallel_tool_calls);
         assert!(model.supports_standalone_compaction);
         assert!(!model.supports_compaction);
-        assert!(model.standalone_compaction_threshold.is_none());
-        assert!(!supports_native_standalone_compaction(model_id));
+        assert!(model.standalone_compaction_threshold.is_some());
         assert_eq!(
             model.input_modalities,
             vec![
@@ -3366,7 +3419,7 @@ fn released_gpt_6_2_and_6_3_catalog_preserves_defaults_and_private_boundaries() 
                 );
                 assert!(!model.supports_compaction);
                 assert!(model.supports_standalone_compaction);
-                assert!(model.standalone_compaction_threshold.is_none());
+                assert!(model.standalone_compaction_threshold.is_some());
                 let rates = model.estimated_api_cost_rates();
                 assert_eq!(rates.uncached_input.as_micro_usd(), prices.0);
                 assert_eq!(rates.cached_input.as_micro_usd(), prices.1);
@@ -3510,7 +3563,7 @@ fn publishes_chatgpt_model_metadata() {
         assert!(!model.efforts.contains(NativeReasoningEffort::Minimal));
         assert!(!model.supports_compaction);
         assert!(model.supports_standalone_compaction);
-        assert!(model.standalone_compaction_threshold.is_none());
+        assert!(model.standalone_compaction_threshold.is_some());
     }
     assert!(
         models
@@ -3739,29 +3792,29 @@ fn unaudited_gpt_5_6_suffix_does_not_gain_audited_route_capabilities() {
 fn context_defaults_align_metadata_and_request_configuration() {
     for provider in ["chatgpt", "work-chatgpt"] {
         for mode in [CodexMode::Standard, CodexMode::LiteCompatibility] {
-            for (model, raw, effective, threshold) in [
-                ("gpt-5.6-sol", 1_050_000, 997_500, Some(945_000)),
-                ("gpt-5.6-terra", 1_050_000, 997_500, Some(945_000)),
-                ("gpt-5.6-luna", 1_050_000, 997_500, Some(945_000)),
-                ("gpt-6-astra", 1_050_000, 997_500, Some(945_000)),
-                ("gpt-6.2-astra", 1_050_000, 922_000, None),
-                ("gpt-6.2-sol", 1_050_000, 922_000, None),
-                ("gpt-6.3-astra", 872_000, 828_400, None),
-                ("gpt-6-sol", 1_050_000, 997_500, None),
-                ("gpt-6-luna", 1_050_000, 997_500, None),
-                ("gpt-6.1-sol", 1_050_000, 997_500, None),
-                ("gpt-6.1-terra", 1_050_000, 997_500, None),
-                ("gpt-5.5", 272_000, 258_400, None),
-                ("gpt-5.4", 272_000, 258_400, None),
-                ("gpt-5.4-mini", 272_000, 258_400, None),
-                ("gpt-5.3-codex", 272_000, 258_400, None),
-                ("gpt-5.6-experimental", 272_000, 258_400, None),
-                ("gpt-6-astra-experimental", 272_000, 258_400, None),
-                ("gpt-6.1-sol-experimental", 272_000, 258_400, None),
-                ("gpt-6.1-terra-experimental", 272_000, 258_400, None),
-                ("gpt-6.3-astra-experimental", 272_000, 258_400, None),
-                ("gpt-6", 272_000, 258_400, None),
-                ("unknown", 272_000, 258_400, None),
+            for (model, raw, effective) in [
+                ("gpt-5.6-sol", 1_050_000, 997_500),
+                ("gpt-5.6-terra", 1_050_000, 997_500),
+                ("gpt-5.6-luna", 1_050_000, 997_500),
+                ("gpt-6-astra", 1_050_000, 997_500),
+                ("gpt-6.2-astra", 1_050_000, 922_000),
+                ("gpt-6.2-sol", 1_050_000, 922_000),
+                ("gpt-6.3-astra", 872_000, 828_400),
+                ("gpt-6-sol", 1_050_000, 997_500),
+                ("gpt-6-luna", 1_050_000, 997_500),
+                ("gpt-6.1-sol", 1_050_000, 997_500),
+                ("gpt-6.1-terra", 1_050_000, 997_500),
+                ("gpt-5.5", 272_000, 258_400),
+                ("gpt-5.4", 272_000, 258_400),
+                ("gpt-5.4-mini", 272_000, 258_400),
+                ("gpt-5.3-codex", 272_000, 258_400),
+                ("gpt-5.6-experimental", 272_000, 258_400),
+                ("gpt-6-astra-experimental", 272_000, 258_400),
+                ("gpt-6.1-sol-experimental", 272_000, 258_400),
+                ("gpt-6.1-terra-experimental", 272_000, 258_400),
+                ("gpt-6.3-astra-experimental", 272_000, 258_400),
+                ("gpt-6", 272_000, 258_400),
+                ("unknown", 272_000, 258_400),
             ] {
                 let provider = ProviderName::new(provider);
                 let info = model_info(&provider, model, mode);
@@ -3780,7 +3833,7 @@ fn context_defaults_align_metadata_and_request_configuration() {
                 assert_eq!(
                     info.standalone_compaction_threshold
                         .map(|tokens| tokens.get()),
-                    threshold,
+                    Some((raw * 90 / 100).min(effective)),
                     "{provider}/{model}"
                 );
                 assert_eq!(config.raw_context_window().get(), raw, "{provider}/{model}");
@@ -3856,9 +3909,6 @@ fn astra_aliases_publish_native_standalone_compaction_without_surface_changes() 
             assert_eq!(config.inner.model_id, "gpt-6-astra");
         }
     }
-    for model in ["gpt-6-astra-experimental", "gpt-6", "gpt-5.6-experimental"] {
-        assert!(!supports_native_standalone_compaction(model));
-    }
 }
 
 /// The advertised serial-call catalog and resolved wire mode agree on the
@@ -3932,6 +3982,7 @@ fn websocket_message_size_close_never_redispatches_or_retries() {
                     native: operation == 1,
                 });
                 let config = ResolvedConfig {
+                    native_compaction: operation != 2,
                     inner: if operation == 1 {
                         native_compact_test_config(server.base_url())
                     } else {
@@ -4029,6 +4080,7 @@ fn local_preflight_rejection_has_no_dispatch_or_usage() {
     for operation in 0..3 {
         let server = spawn_loopback_server(LoopbackResponseMode::CompactExactSuccess);
         let config = ResolvedConfig {
+            native_compaction: operation != 2,
             inner: if operation == 1 {
                 native_compact_test_config(server.base_url())
             } else {
@@ -4092,6 +4144,7 @@ fn websocket_request_error_terminalizes_after_one_dispatch() {
     ] {
         let server = spawn_loopback_server(LoopbackResponseMode::DirectProviderError(code));
         let config = ResolvedConfig {
+            native_compaction: true,
             inner: test_config(server.base_url()),
         };
         let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -4155,6 +4208,7 @@ fn websocket_retry_advice_reaches_scheduler_after_one_dispatch() {
     ] {
         let server = spawn_loopback_server(LoopbackResponseMode::DirectProviderError(code));
         let config = ResolvedConfig {
+            native_compaction: true,
             inner: test_config(server.base_url()),
         };
         let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -4219,6 +4273,7 @@ fn codex_generic_rejection_display_keeps_backend_detail_private() {
 fn websocket_capability_error_does_not_fallback_to_http_sse() {
     let server = spawn_ws_426_server();
     let config = ResolvedConfig {
+        native_compaction: true,
         inner: test_config(server.base_url()),
     };
     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
@@ -4280,7 +4335,10 @@ fn retryable_websocket_exhaustion_does_not_fallback_to_http_sse() {
     let mut dispatched = 0;
     let outcome = runtime.run_attempt(
         "ap-ws-retry",
-        &ResolvedConfig { inner: config },
+        &ResolvedConfig {
+            native_compaction: true,
+            inner: config,
+        },
         &request,
         &mut abort,
         &mut |update| {
@@ -4328,6 +4386,7 @@ fn retryable_websocket_exhaustion_does_not_fallback_to_http_sse() {
 fn run_attempt_does_not_replay_after_semantic_progress() {
     let server = spawn_ws_semantic_close_server();
     let config = ResolvedConfig {
+        native_compaction: true,
         inner: test_config(server.base_url()),
     };
     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));

@@ -113,7 +113,8 @@ fn exercise_chain(mode: CodexMode, local: bool, case: Case) {
         }),
         ResolvedCredentials::new("token".to_owned(), None),
         mode,
-    );
+    )
+    .with_native_compaction(!local);
     config.inner.base_url = server.base_url();
     let runtime = CodexRuntime::new(Arc::new(crate::test_network_policy()));
     let session = tau_proto::SessionId::parse("chain-session").expect("session");

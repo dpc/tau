@@ -78,7 +78,7 @@ fn local_compaction_request_transport_retries_then_finishes_once() {
             .with_test_base_url(format!("http://{address}/backend-api"));
         production_prompt_executor()(execution);
     });
-    let profiles = profiles_with_chatgpt_auth(chatgpt_auth());
+    let profiles = profiles_with_compaction_policy(chatgpt_auth(), false);
     let mut runtime = finite_attempt::FiniteProvider::start(profiles, 1, executor);
     runtime.execute_first(compact.clone());
     let Event::ProviderAttemptFailedReported(failed) =

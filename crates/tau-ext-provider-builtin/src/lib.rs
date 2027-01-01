@@ -2703,12 +2703,21 @@ where
 
 #[cfg(test)]
 fn profiles_with_chatgpt_auth(auth: OpenAiAuth) -> BuiltinProviderProfiles {
+    profiles_with_compaction_policy(auth, true)
+}
+
+#[cfg(test)]
+fn profiles_with_compaction_policy(
+    auth: OpenAiAuth,
+    native_compaction: bool,
+) -> BuiltinProviderProfiles {
     let provider = ProviderName::new(CHATGPT_PROVIDER_NAME);
     let mut providers = BTreeMap::new();
     providers.insert(
         provider.clone(),
         BuiltinProviderProfile::Chatgpt(ChatGptProfile {
             image_generation: false,
+            native_compaction,
             auth,
             codemode: Default::default(),
             cache_diagnostics: Default::default(),
@@ -5651,7 +5660,9 @@ fn chatgpt_config(model: &ModelId, profile: &ChatGptProfile) -> ResolvedConfig {
         ),
         profile.responses_mode(model),
     );
-    config.with_application_idle_timeout_secs(profile.application_idle_timeout_secs)
+    config
+        .with_native_compaction(profile.native_compaction)
+        .with_application_idle_timeout_secs(profile.application_idle_timeout_secs)
 }
 
 /// One prompt held at the credential boundary before it is eligible for

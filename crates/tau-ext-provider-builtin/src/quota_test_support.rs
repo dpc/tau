@@ -119,6 +119,7 @@ pub fn run_quota_recovery_fixture(reader: UnixStream, writer: UnixStream) -> Res
         BuiltinProviderProfile::Chatgpt(ChatGptProfile {
             application_idle_timeout_secs: NonZeroU32::new(300).expect("positive"),
             image_generation: false,
+            native_compaction: true,
             auth: OpenAiAuth {
                 access_token: "fixture-access".to_owned(),
                 refresh_token: String::new(),

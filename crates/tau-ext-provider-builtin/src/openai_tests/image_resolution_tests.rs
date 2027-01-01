@@ -383,7 +383,7 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
             execution.config = execution.config.with_test_base_url(warm_endpoint.clone());
             production_prewarm_executor()(execution)
         });
-        let profiles = profiles_with_chatgpt_auth(chatgpt_auth());
+        let profiles = profiles_with_compaction_policy(chatgpt_auth(), route != "local-summary");
         let prompt_profiles = profiles.clone();
         let output = SharedWriter::default();
         let runtime_output = output.clone();

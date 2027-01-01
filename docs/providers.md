@@ -1725,9 +1725,13 @@ same system prompt, tools, ordered history, images, raw tool-call arguments,
 route/model fields, and cache controls. Tau appends one harness-authored
 `<summary_request>` message in the `System` role after the prefix. The request remains eligible
 for prefix-cache reuse, but the provider determines whether it hits the cache.
-ChatGPT/Codex models prefer provider-native compaction where available and otherwise use
-ordinary-prefix local summary. All built-in Codex models support standalone
-compaction. Their private wire has no supported remote output-token cap or
+Tau tries native standalone compaction first for all ChatGPT/Codex models and
+uses its ordinary-prefix local summary as a fallback. To skip native
+compaction, set `"native_compaction": false` in a `chatgpt` or
+`forwarded_chatgpt` profile. This setting also disables inline context management
+and removes the provider-default threshold. To keep automatic compaction,
+configure a threshold or reserve. The private wire has no supported remote
+output-token cap or
 `local_summary_compaction` override object; the 256 KiB narrative/reasoning
 acceptance bounds and existing WebSocket resource limits are not a remote
 generation cap.
@@ -1780,11 +1784,11 @@ hosted/custom tools, image/file inputs, and public compaction. Existing
 ### GPT-6.1 Terra
 
 Select `chatgpt/gpt-6.1-terra` (or your ChatGPT namespace) for Function/Custom
-tools, native image tool results, and local-summary standalone compaction.
+tools, native image tool results, and standalone compaction.
 Standard allows parallel direct calls; exclusive code mode uses Lite.
 Tau keeps `gpt-6-sol` as the default and preserves existing role choices.
 Private effort choices are `low`, `medium`, `high`, `xhigh`, and `max`.
-Tau does not advertise native compaction or `ultra` delegation for this model.
+Tau does not advertise `ultra` delegation for this model.
 
 Tau applies its shared local budget to Terra: 1,050,000 total tokens,
 997,500 effective input tokens, and 128,000 maximum output tokens.
@@ -1820,13 +1824,12 @@ input/cached-input/cache-write/output estimates per million tokens are
 These are API-equivalent estimates, not subscription billing.
 
 The private route supports WebSocket inference, Function/Custom tools, image
-input and image tool results, and local-summary standalone compaction. Standard
+input and image tool results, and standalone compaction. Standard
 supports parallel direct calls and hosted search; exclusive code mode uses Lite. The November 17, 2026 audit of
 [Codex main `c08843a5bd`](https://github.com/openai/codex/tree/c08843a5bd16de5524129b2f4270490447991984)
 found no exact GPT-6.2 entries. Image support combines the official exact-model
 image-input documentation with Codex's generic modality-gated `view_image`
 function-output contract. This is source evidence, not live entitlement testing.
-Tau does not infer native or inline compaction support.
 
 For public API coding, configure a `responses` profile and use the tested
 [Astra entry](../crates/tau-ext-provider-builtin/fixtures/provider-models/gpt-6.2-astra.json)
@@ -1847,12 +1850,12 @@ change does not redesign Tau's prompt materialization or compaction.
 
 Select `chatgpt/gpt-6.1-sol` (or your ChatGPT namespace) for Tau's existing
 private coding-agent workflow: Function/Custom tools, parallel calls, and
-standalone local-summary compaction. Adding Sol 6.1 does **not** change the
+standalone compaction. Adding Sol 6.1 does **not** change the
 default `gpt-6-sol` selection. Its advertised window is 1,050,000 tokens
 (997,500 effective input ceiling), maximum output 128,000, and effort choices
 are `low`, `medium`, `high`, `xhigh`, `max`—not `none` or `minimal`.
 The private route uses Lite in exclusive code mode and Standard otherwise. Tau does not
-advertise native or inline compaction, phase, or verbosity controls for this
+advertise inline compaction, phase, or verbosity controls for this
 exact model pending private-route evidence.
 The built-in provider can resolve typed prepared-image references through the
 existing Blob channel for inference, compaction and cache prewarm. Its bounded
@@ -2239,18 +2242,17 @@ For GPT-6.3 Astra, the upstream Codex client defaults to 272,000 tokens. Tau
 uses the pinned Codex catalog’s configurable maximum of 872,000 tokens and
 sets the effective input ceiling at 95 percent of that window (828,400 tokens).
 This is Tau’s model budget, not a measure of live capacity across accounts.
-Tau keeps local-summary compaction for Astra.
 GPT-5.6 models include `max` among their reasoning choices.
 GPT-6 Sol and Luna publish a 128,000-token output capability and the documented
 `none` through `max` reasoning choices except `minimal`.
-They omit unaudited provider-inline context management and use local-summary
-standalone compaction.
 Standard mode publishes and requests parallel direct tool calls; Lite
-compatibility publishes its one-call limit. Neither mode emits provider-inline
-context management. GPT-5.6 and GPT-6 Astra use native standalone compaction,
-with a 945,000-token default threshold derived from 90 percent of the shared raw
-window. Named policies such as `100k` at `outer_turn_finished` may compact earlier.
-Manual and threshold-driven compaction use a fresh ordinary
+compatibility publishes its one-call limit. On eligible older Standard models,
+`context_management` asks the server to compact during ordinary inference,
+outside Tau's standalone requests. Tau tries native standalone compaction by
+default for every Codex model in either mode. The default
+threshold is 90 percent of the raw window, capped at the input limit
+(922,000 for GPT-6.2). Named policies such as `100k` at `outer_turn_finished` may compact earlier.
+Native manual and threshold-driven compaction use a fresh ordinary
 Responses WebSocket request with the full window and a final
 `compaction_trigger`. A successful response installs only the one validated
 opaque provider compaction item; Tau does not copy items from the compacted
@@ -2261,7 +2263,7 @@ summary attempt in the same transaction and clears only that generation's
 native default threshold. Configured numeric thresholds and reserves still
 trigger; no numeric provider default means no default boundary. Known native
 absence goes directly local, and identity rotation permits one fresh serialized
-native probe. Local attempts do not repair or retry, and neither cancellation
+native probe. Local attempts do not repair transparently, and neither cancellation
 nor failure after native content permits fallback. Arbitrary external provider
 extensions still own their standalone lowering: the harness cannot synthesize
 an implementation for an extension that rejects the operation.

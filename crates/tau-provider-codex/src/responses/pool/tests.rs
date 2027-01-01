@@ -864,6 +864,7 @@ fn invalidated_prewarm_reports_failed_dispatch() {
         let gate = Arc::new(ResponseGate::new());
         server.lock_state().response_gate = Some(Arc::clone(&gate));
         let config = crate::ResolvedConfig {
+            native_compaction: true,
             inner: make_config(&format!("http://{addr}/backend-api"), Some("acc")),
         };
         let runtime = crate::CodexRuntime::new(Arc::new(crate::test_network_policy()));
