@@ -1086,19 +1086,12 @@ fn built_in_skills_have_expected_name_order_and_set() {
     );
 }
 
-/// Ensures only the overview is advertised while every focused built-in remains
-/// available for user invocation and model-side loading.
+/// Bundled help stays available on demand without duplicating the stock
+/// prompt's pointer to the index in discovery.
 #[test]
 fn built_in_skills_keep_expected_visibility() {
     let skills = built_in_skills();
-    assert_eq!(
-        skills
-            .iter()
-            .filter(|skill| skill.add_to_prompt)
-            .map(|skill| skill.name.as_str())
-            .collect::<Vec<_>>(),
-        ["tau-self-knowledge"]
-    );
+    assert!(skills.iter().all(|skill| !skill.add_to_prompt));
     assert!(
         skills
             .iter()
@@ -1106,7 +1099,7 @@ fn built_in_skills_keep_expected_visibility() {
     );
 }
 
-/// Ensures the advertised overview indexes every and only focused built-in by
+/// Ensures the overview indexes every and only focused built-in by
 /// exact name, preventing stale references and orphaned bundled sources.
 #[test]
 fn built_in_skill_root_indexes_exactly_the_focused_built_ins() {

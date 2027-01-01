@@ -1809,7 +1809,7 @@ fn built_in_prompt_separates_final_tool_instruction_from_skills() {
     );
 
     assert!(
-        prompt.contains("Do not use timers to poll tools.\n\n## Skills and skill system"),
+        prompt.contains("Do not use timers to poll tools.\n\n## Skills"),
         "{prompt:?}"
     );
 }
@@ -2048,7 +2048,7 @@ fn stock_sections_order_sources_and_split_before_epilogue() {
         "TOOLS-22",
         "TOOLS-24",
         "ROLE-0",
-        "## Skills and skill system",
+        "## Skills",
         "SKILL-255",
     ];
     assert!(

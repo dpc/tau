@@ -381,7 +381,7 @@ fn function_prompt_matches_mode_and_grants() {
         (ExecOnly, &["exec"]),
         (Hybrid, &["status"]),
         (Hybrid, &["dir_lock", "shell", "exec_command"]),
-        (ExecOnly, &["dir_lock", "cancel"]),
+        (ExecOnly, &["dir_lock", "cancel", "skill"]),
         (ExecOnly, &["shell", "edit"]),
         (ExecOnly, &["status", "shell", "exec_command"]),
     ] {
@@ -505,7 +505,14 @@ fn function_prompt_matches_mode_and_grants() {
             ("### Python functions inside `exec`", python),
             ("Prefer `exec`", python && native),
             ("Call catalog functions as Python", python && !native),
-            ("Use the `skill` tool", native),
+            (
+                "For information about Tau load `tau-self-knowledge`.",
+                (native || python) && !denied.contains(&"skill"),
+            ),
+            (
+                "s = await tools.skill(query=",
+                python && !denied.contains(&"skill"),
+            ),
             ("### Shell workdirs", native && !denied.contains(&"workdir")),
             ("`tau-status:", status),
             (

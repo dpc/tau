@@ -1,7 +1,9 @@
 ---
 name: tau-self-knowledge
 description: "Tau coding agent help: self-knowledge, configuration, debugging, source code, and community."
-advertise: true
+# The stock prompt points to this index when the skill loader is available,
+# so a second discovery advertisement would repeat the pointer.
+advertise: false
 ---
 
 # Tau self-knowledge

@@ -65,13 +65,11 @@ fn discovery_initial_delivery_is_lazy_and_preserves_source_authority() {
         .as_ref()
         .expect("initial discovery")
         .classified_envelopes();
-    assert_eq!(envelopes.len(), 3);
-    assert_eq!(envelopes[0].0, tau_proto::ContextAuthority::System);
+    assert_eq!(envelopes.len(), 2);
+    assert_eq!(envelopes[0].0, tau_proto::ContextAuthority::ToolData);
     assert_eq!(envelopes[1].0, tau_proto::ContextAuthority::ToolData);
-    assert_eq!(envelopes[2].0, tau_proto::ContextAuthority::ToolData);
     assert!(tau_proto::SKILLS_PAYLOAD_ENVELOPE.matches_whole(&envelopes[0].1));
-    assert!(tau_proto::SKILLS_PAYLOAD_ENVELOPE.matches_whole(&envelopes[1].1));
-    assert!(tau_proto::AGENTS_MD_PAYLOAD_ENVELOPE.matches_whole(&envelopes[2].1));
+    assert!(tau_proto::AGENTS_MD_PAYLOAD_ENVELOPE.matches_whole(&envelopes[1].1));
     assert!(rendered.contains("lazy-agents-sentinel &lt;/agents_md&gt;"));
     for (authority, text) in &envelopes {
         assert!(
@@ -100,7 +98,7 @@ fn discovery_initial_delivery_is_lazy_and_preserves_source_authority() {
     assert_eq!(prompt_created_count(&h), 2);
     let second = read_nth_prompt_created(&h, 1);
     let text = serde_json::to_string(&second.context).expect("context");
-    assert_eq!(text.matches("<skills ").count(), 2);
+    assert_eq!(text.matches("<skills ").count(), 1);
     assert_eq!(text.matches("<agents_md ").count(), 1);
     h.shutdown().expect("shutdown");
 }
@@ -480,14 +478,14 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
                 .map(|tag| (role, tag, text))
         })
         .collect::<Vec<_>>();
-    use tau_proto::ContextRole::{System, ToolData};
+    use tau_proto::ContextRole::{ToolData, User};
     assert!(
         matches!(
             discovery.as_slice(),
-            [(System, "<skills", _), (ToolData, "<workdir", workdir), (_, "<skills", _), ..]
+            [(ToolData, "<workdir", workdir), (User, "<skills", _), ..]
                 if workdir.ends_with(">\n/project-a\n</workdir>")
         ),
-        "initial workdir follows built-in skills and precedes file discovery: {discovery:?}"
+        "initial workdir precedes file discovery: {discovery:?}"
     );
     assert!(discovery.iter().any(|(_, tag, _)| *tag == "<agents_md"));
     let system_prompt = prompt.system_prompt.clone();

@@ -682,8 +682,6 @@ agents:
     let sections = [
         "# Tau harness",
         "\n\n## Context envelopes\n\n",
-        "\n\n## Built-in documentation\n\n",
-        "\n\n## Blob references\n\n",
         "\n\n## Tool calling\n\n",
         "\n\n`tau-status: <state> - <description>`\n\n",
         "\n\n### `papercut` instructions\n\n",
@@ -692,7 +690,7 @@ agents:
         "\n\n## Available agent roles for `agent_start`",
         "\n\n### Shell workdirs",
         "\n\n# Configured prompt",
-        "\n\n## Skills and skill system",
+        "\n\n## Skills",
         "\n\nConfigured epilogue",
     ];
     let mut remaining = prompt.as_str();

@@ -838,17 +838,10 @@ fn production_message_tool_delivers_one_canonical_inbound_wrapper()
             _ => None,
         })
         .ok_or("received occurrence lacks a following dispatch checkpoint")?;
-    let tau_proto::AgentHead::Node(through) = dispatch.through else {
-        return Err("worker dispatch omitted discovery context".into());
-    };
-    let discovery_node = worker_tree
-        .node(through)
-        .ok_or("worker through node missing")?;
     if dispatch.agent_id != worker
         || dispatch.operation != tau_proto::PromptOperation::Inference
         || dispatch.activation_cut != pre_receive_head
-        || !worker_tree.node_has_discovery_context(through)
-        || discovery_node.parent_id.map(tau_proto::AgentHead::Node) != Some(received_head)
+        || dispatch.through != received_head
     {
         return Err("worker checkpoint does not own the received-message activation".into());
     }

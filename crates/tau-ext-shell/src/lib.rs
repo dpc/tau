@@ -663,16 +663,22 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
             subcommand: None,
         }],
     };
+    // See specs/GATE-model-facing-prompt-guidance.md. Explain the Markdown
+    // autolink at export and the tool-argument spelling at import. Keep both
+    // spellings visible in the nested catalog as well as direct tool mode.
+    const BLOB_MARKDOWN_GUIDANCE: &str = "Use `<tau-blob:KEY>` in Markdown.";
+    const BLOB_KEY_GUIDANCE: &str = "Pass the bare 24-digit lowercase hex key to tools.";
     let export_tool = ToolSpec {
-        exec_signature: Some("(*, path: str, mime_type: str = ...) -> {kind: 'file' | 'directory', blob: str}".into()),
+        exec_signature: Some(format!(
+            "(*, path: str, mime_type: str = ...) -> {{kind: 'file' | 'directory', blob: str}}; {BLOB_MARKDOWN_GUIDANCE}"
+        )),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(EXPORT_TOOL_NAME),
         model_visible_name: None,
-        description: Some(
-            "Share a local file or directory as a blob; returns its key."
-                .to_owned(),
-        ),
+        description: Some(format!(
+            "Share a local file or directory as a blob; returns its key. {BLOB_MARKDOWN_GUIDANCE}"
+        )),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
@@ -698,15 +704,16 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let import_tool = ToolSpec {
-        exec_signature: Some(
-            "(*, key: str) -> {kind: 'file' | 'directory', path: str, size: int, mime_type?: str}"
-                .into(),
-        ),
+        exec_signature: Some(format!(
+            "(*, key: str) -> {{kind: 'file' | 'directory', path: str, size: int, mime_type?: str}}; {BLOB_KEY_GUIDANCE}"
+        )),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(IMPORT_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Import a blob key as a local path.".to_owned()),
+        description: Some(format!(
+            "Import a blob key as a local path. {BLOB_KEY_GUIDANCE}"
+        )),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",

@@ -1312,7 +1312,7 @@ fn cold_history_tree_commands_bypass_pending_subscription() {
     assert_eq!(notices[2], format!("navigated to node {first}"));
     assert!(
         notices[3].contains("first prompt")
-            && notices[3].contains("2   before prompt")
+            && notices[3].contains("2 * before prompt")
             && notices[3].contains("second prompt"),
         "{notices:?}"
     );

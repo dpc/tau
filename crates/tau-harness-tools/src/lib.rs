@@ -2218,10 +2218,12 @@ fn parse_cancel_args(arguments: &CborValue) -> Result<ToolCallId, String> {
 }
 
 fn skill_tool_spec() -> ToolSpec {
+    // See specs/GATE-model-facing-prompt-guidance.md. Keep loading guidance
+    // on the reachable tool surface, not in the shared prompt.
     ToolSpec {
         exec_signature: Some(concat!(
             "(*, query: str, search_content: bool = ...) -> dict | str; ",
-            "a loaded skill has top-level {name, description, content, truncated, total_bytes}; ",
+            "Load by exact name or search by keywords. A loaded skill has top-level {name, description, content, truncated, total_bytes}; ",
             "if present, reference_path is the skill file; resolve relative links from its parent on the owning filesystem. ",
             "multiple matches also return {queries, search_content, matches, total_matches}, ",
             "with guidance instead of skill fields if there is no winner; ",

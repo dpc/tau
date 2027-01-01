@@ -386,6 +386,9 @@ impl Harness {
             Interpreter::Python => format!("{visible}{suffix}"),
             Interpreter::Scheme => format!("{visible}: {suffix}"),
         };
+        // Nested Python calls return data without displaying it. Keep the
+        // example at the signature so exec-only agents can see how to load
+        // and read a skill even without a direct tool schema.
         if interpreter == Interpreter::Python
             && spec.name.as_str() == SKILL_TOOL_NAME
             && visible.as_str() == SKILL_TOOL_NAME

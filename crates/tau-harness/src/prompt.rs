@@ -313,6 +313,8 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) exec_attention: bool,
     /// Whether exec grants the built-in nested cancellation tool.
     pub(crate) exec_cancel: bool,
+    /// Whether the built-in skill loader is in the exec catalog.
+    pub(crate) exec_skill: bool,
     /// Whether exec can start a child agent.
     pub(crate) exec_agent_start: bool,
     /// Whether exec can acquire directory locks.
@@ -343,6 +345,7 @@ impl Default for PromptToolCapabilities {
             exec_status: false,
             exec_attention: false,
             exec_cancel: false,
+            exec_skill: false,
             exec_agent_start: false,
             exec_dir_lock: false,
             print_image: false,

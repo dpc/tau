@@ -3200,7 +3200,7 @@ fn preview_only_provider_request_carries_stock_provenance_rule() {
         request.system_prompt
     );
     let flattened = request.context.flatten();
-    assert_eq!(flattened.len(), 2, "preview plus lazy discovery");
+    assert_eq!(flattened.len(), 1, "only the preview in this fixture");
     let ContextItem::Message(message) = &flattened[0] else {
         panic!("preview must remain a generic user-role message");
     };

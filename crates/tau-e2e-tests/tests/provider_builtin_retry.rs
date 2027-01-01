@@ -3,8 +3,6 @@
 
 #[path = "provider_builtin_retry/daemon_guard.rs"]
 mod daemon_guard;
-#[path = "provider_builtin_retry/discovery.rs"]
-mod discovery;
 #[path = "provider_builtin_retry/images.rs"]
 mod images;
 #[path = "provider_builtin_retry/lifecycle.rs"]
@@ -99,7 +97,7 @@ fn provider_builtin_manual_retry_releases_parked_cooldown() -> Result<(), Box<dy
         request1.body["response_format"]["json_schema"]["schema"]["type"],
         "string"
     );
-    assert_one_user_turn(&request1, P1, "system")?;
+    assert_one_user_turn(&request1, P1)?;
     fixture.require_no_ready_request()?;
     lifecycle.require_parked(&p1.agent_prompt_id)?;
     require_no_terminal_ready(&mut peer, &mut lifecycle)?;
@@ -121,7 +119,7 @@ fn provider_builtin_manual_retry_releases_parked_cooldown() -> Result<(), Box<dy
     assert_chat_request(&request2)?;
     assert_eq!(request1.body["model"], request2.body["model"]);
     assert_eq!(request1.body["messages"], request2.body["messages"]);
-    assert_one_user_turn(&request2, P1, "system")?;
+    assert_one_user_turn(&request2, P1)?;
     fixture.require_no_ready_request()?;
 
     let successor = wait_for_retry_created(&mut peer, &mut lifecycle, &p1)?;
@@ -200,7 +198,7 @@ fn provider_builtin_qwen_text_tool_continuation_is_exact() -> Result<(), Box<dyn
     let prompt = wait_for_created(&mut peer, &mut lifecycle, "qwen")?;
     let request1 = fixture.recv_request()?;
     assert_qwen_common_request(&request1)?;
-    assert_one_user_turn(&request1, "exercise qwen tools", "user")?;
+    assert_one_user_turn(&request1, "exercise qwen tools")?;
 
     let request2 = fixture.recv_request()?;
     assert_qwen_common_request(&request2)?;
@@ -592,11 +590,10 @@ fn assert_qwen_round_two(
     let initial_messages = initial.body["messages"]
         .as_array()
         .ok_or("initial Qwen messages are not an array")?;
-    assert_eq!(initial_messages.len(), 3);
+    assert_eq!(initial_messages.len(), 2);
     let expected = serde_json::json!([
         initial_messages[0].clone(),
         {"role": "user", "content": "<user source=\"ui\">\nexercise qwen tools\n</user>"},
-        {"role": "user", "content": discovery::expected_message()},
         {
             "role": "assistant",
             "content": "calling one\n",
@@ -629,11 +626,10 @@ fn assert_qwen_round_three(
     let initial_messages = initial.body["messages"]
         .as_array()
         .ok_or("initial Qwen messages are not an array")?;
-    assert_eq!(initial_messages.len(), 3);
+    assert_eq!(initial_messages.len(), 2);
     let expected = serde_json::json!([
         initial_messages[0].clone(),
         {"role": "user", "content": "<user source=\"ui\">\nexercise qwen tools\n</user>"},
-        {"role": "user", "content": discovery::expected_message()},
         {
             "role": "assistant",
             "content": "calling one\n",
@@ -1249,24 +1245,20 @@ fn untimed_request_messages(request: &CapturedChatRequest) -> serde_json::Value 
     messages
 }
 
-/// Requires exactly the task followed by built-in discovery at the adapter's
-/// expected wire role (System normally, User for Qwen's scoped fallback).
+/// Requires exactly the system prompt and the task in the isolated fixture.
 fn assert_one_user_turn(
     request: &CapturedChatRequest,
     expected_prompt: &str,
-    discovery_wire_role: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let untimed = untimed_request_messages(request);
     let messages = untimed
         .as_array()
         .ok_or("Chat Completions request omitted messages")?;
     let expected_content = format!("<user source=\"ui\">\n{expected_prompt}\n</user>");
-    if messages.len() != 3
+    if messages.len() != 2
         || messages[0]["role"] != "system"
         || messages[1]["role"] != "user"
         || messages[1]["content"] != expected_content
-        || messages[2]["role"] != discovery_wire_role
-        || messages[2]["content"] != discovery::expected_message()
     {
         return Err(format!("unexpected upstream messages: {messages:?}").into());
     }
@@ -1287,10 +1279,8 @@ fn assert_completed_p1_context(
         .map(|message| Some((message["role"].as_str()?, message["content"].as_str()?)))
         .collect::<Option<Vec<_>>>()
         .ok_or("Chat Completions conversational message was not text")?;
-    let discovery = discovery::expected_message();
     let expected = [
         ("user", "<user source=\"ui\">\nfirst retry prompt\n</user>"),
-        ("system", discovery.as_str()),
         ("assistant", "P1 complete"),
         ("user", "<user source=\"ui\">\nlater prompt\n</user>"),
     ];

@@ -839,12 +839,23 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
             "direct-controls",
             tau_proto::ClientKind::Tool,
         );
-        for tool in ["cancel", "skill"] {
-            h.tool_routing.registry.register(
-                &crate::test_connection_id("direct-controls"),
-                shared_test_tool_spec(tool),
-            );
-        }
+        h.tool_routing.registry.register(
+            &crate::test_connection_id("direct-controls"),
+            shared_test_tool_spec("cancel"),
+        );
+        let skill = tau_harness_tools::builtin_handlers()
+            .iter()
+            .flat_map(|handler| handler.tool_specs())
+            .find(|spec| spec.name.as_str() == "skill")
+            .expect("built-in skill");
+        h.tool_routing.registry.register_internal_with_metadata(
+            crate::harness::harness_connection_id(),
+            tau_core::ToolRegistration {
+                tool_group: None,
+                prompt_fragment: None,
+                tool: skill,
+            },
+        );
         // This tag changes direct output classification, not the nested shell
         // result shape.
         let mut background = shared_test_tool_spec("background");
@@ -900,7 +911,11 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
                 "{mode:?}: {tool} grant"
             );
         }
-        assert_eq!(instructions.contains("Use the `skill` tool"), direct);
+        assert!(instructions.contains("For information about Tau load `tau-self-knowledge`."));
+        assert_eq!(
+            instructions.contains("s = await tools.skill(query="),
+            !matches!(mode, Codemode::Disabled)
+        );
         assert!(!instructions.contains("For child replies"));
         assert_eq!(
             instructions.contains("### Python functions inside `exec`"),
