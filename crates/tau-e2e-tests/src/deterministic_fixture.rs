@@ -725,6 +725,16 @@ impl DeterministicFixture {
         };
         let tools = if core_shell_enabled {
             let tau_bin = exact_tau_binary()?;
+            // We launch the daemon without PATH. Resolve Bash here
+            // rather than relying on the host libc's default search path.
+            let shell = match mode {
+                FixtureMode::CoreShellStream
+                | FixtureMode::CoreShellParallel
+                | FixtureMode::WaitAllMixed => {
+                    serde_json::json!({"command": exact_path_command("bash")?})
+                }
+                _ => serde_json::json!({}),
+            };
             // Embedded turns bypass the daemon's component alias cleanup.
             extensions.insert(
                 "core-shell".to_owned(),
@@ -744,6 +754,7 @@ impl DeterministicFixture {
                     "cwd": shell_base,
                     "config": {
                         "working_directory": shell_base,
+                        "shell": shell,
                         "dir_lock": { "enable": false }
                     }
                 }),
