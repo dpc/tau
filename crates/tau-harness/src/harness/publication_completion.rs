@@ -845,7 +845,6 @@ impl Harness {
                 }
                 AgentPublishCompletion::UncertainSupersession { .. }
                 | AgentPublishCompletion::ProviderAttemptFailed { .. }
-                | AgentPublishCompletion::ExecFinal { .. }
                 | AgentPublishCompletion::ToolTerminal { .. }
                 | AgentPublishCompletion::SubmittedPrompt { .. }
                 | AgentPublishCompletion::InitialPromptSubmission { .. }
@@ -1533,9 +1532,7 @@ impl Harness {
         if let AgentPublishCompletion::RollingCompactionStart = completion {
             return;
         }
-        if let AgentPublishCompletion::ToolTerminal { .. }
-        | AgentPublishCompletion::ExecFinal { .. } = completion
-        {
+        if let AgentPublishCompletion::ToolTerminal { .. } = completion {
             return;
         }
         if let AgentPublishCompletion::OrdinarySteer {
@@ -3239,7 +3236,6 @@ impl Harness {
         source: Option<&tau_proto::ConnectionId>,
         event: &Event,
         append_outcome: Option<&tau_core::AgentAppendOutcome>,
-        completion: Option<&AgentPublishCompletion>,
     ) {
         let call_id = match event {
             Event::ProviderToolResult(result) => &result.call_id,
@@ -3729,31 +3725,6 @@ impl Harness {
             {
                 self.finish_harness_owned_tool_tracking(call_id);
             } else {
-                if let Event::ProviderToolResult(_) = event
-                    && let Some(AgentPublishCompletion::ToolTerminal {
-                        call_id: owner,
-                        finish: Some(request),
-                        ..
-                    }) = completion
-                    && owner == call_id
-                    && let Some(answer) = self.prepare_exec_final(&cid, call_id, request)
-                {
-                    self.finish_tool_call_runtime_state(call_id.as_str());
-                    self.clear_tool_call_tracking(call_id.as_str());
-                    self.drain_pending_tool_invocations_or_report();
-                    self.publish_event_for_agent_with_completion(
-                        &cid,
-                        None,
-                        Event::AgentExecFinal(answer),
-                        Some(AgentPublishCompletion::ExecFinal {
-                            vm: request.vm.clone(),
-                            threshold: request.threshold,
-                            status_available: request.status_available,
-                        }),
-                        false,
-                    );
-                    return;
-                }
                 self.on_tool_call_complete(call_id.as_str());
                 self.clear_tool_call_tracking(call_id.as_str());
                 if self.repair_closed_foreground_tool_turn(&cid, call_id) {
@@ -4042,14 +4013,7 @@ impl Harness {
                 tau_proto::ActivationKind::Other,
             );
         }
-        self.react_to_committed_tool_terminal(source, event, append_outcome, completion);
-        if let Event::AgentExecFinal(answer) = event
-            && let Some(AgentPublishCompletion::ExecFinal {
-                status_available, ..
-            }) = completion
-        {
-            self.complete_exec_final(answer, *status_available);
-        }
+        self.react_to_committed_tool_terminal(source, event, append_outcome);
         if let Event::ToolOutputUpdated(update) = event {
             if let Some(outcome) = append_outcome {
                 self.activate_tool_output(update, outcome);

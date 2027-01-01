@@ -23,8 +23,6 @@ const HOST: &[&str] = &[
     "newline",
     "print-image",
     "audio",
-    "finish",
-    "print-user",
 ];
 
 /// Serve one restricted Scheme VM in a dedicated worker process.
@@ -46,7 +44,6 @@ pub fn run_scheme() -> io::Result<()> {
             output: &mut output,
             budget: &mut budget,
             capture: PrintCapture::default(),
-            delivery: Delivery::Open,
             auto_wait: *mode == 1,
             implicit_wait: false,
         };
@@ -66,19 +63,12 @@ pub fn run_scheme() -> io::Result<()> {
             vm.bind(name, Value::string(s));
             true
         });
-        let (finish, print_user) = match host.delivery {
-            Delivery::Final(text) if result.is_ok() => (Some(text), None),
-            Delivery::Conversation(text) if result.is_ok() => (None, Some(text)),
-            _ => (None, None),
-        };
         let mut frame = Vec::new();
         ciborium::into_writer(
             &Outcome {
                 implicit_wait: host.implicit_wait,
                 printed,
                 result,
-                finish,
-                print_user,
             },
             &mut frame,
         )
@@ -89,20 +79,11 @@ pub fn run_scheme() -> io::Result<()> {
     Ok(())
 }
 
-enum Delivery {
-    Open,
-    Images,
-    Final(String),
-    Conversation(String),
-    Invalid,
-}
-
 struct Bridge<'a, 'b> {
     input: &'a mut dyn Read,
     output: &'a mut dyn Write,
     budget: &'a mut FeedBudget<'b>,
     capture: PrintCapture,
-    delivery: Delivery,
     /// Policy selected by the prompt for this feed.
     auto_wait: bool,
     /// Whether a read actually requested a terminal.
@@ -247,36 +228,7 @@ impl Bridge<'_, '_> {
             _ => protocol_error(),
         }
     }
-    fn stage(&mut self, name: &str, args: &[Value]) -> Eval<Value> {
-        if !matches!(
-            std::mem::replace(&mut self.delivery, Delivery::Invalid),
-            Delivery::Open
-        ) {
-            return Err("use finish or print-user once, without media".into());
-        }
-        let [text] = args else {
-            return Err("expected one text string".into());
-        };
-        let text = text.text()?;
-        if text.trim().is_empty() || text.len() > MAX_OUTPUT {
-            return Err("expected nonblank text up to 16 KiB".into());
-        }
-        self.delivery = if name == "finish" {
-            Delivery::Final(text.into())
-        } else {
-            Delivery::Conversation(text.into())
-        };
-        Ok(Value::void())
-    }
     fn media(&mut self, name: &str, args: &[Value]) -> Eval<Value> {
-        if matches!(
-            self.delivery,
-            Delivery::Final(_) | Delivery::Conversation(_)
-        ) {
-            self.delivery = Delivery::Invalid;
-            return Err("cannot combine media with finish or print-user".into());
-        }
-        self.delivery = Delivery::Images;
         let Some((key, options)) = args.split_first() else {
             return Err("expected blob key".into());
         };
@@ -387,7 +339,6 @@ impl Host for Bridge<'_, '_> {
                 }
                 Ok(Value::void())
             }
-            ("finish" | "print-user", _) => self.stage(name, args),
             ("print-image" | "audio", _) => self.media(name, args),
             _ => Err(format!("wrong arguments for {name}")),
         }

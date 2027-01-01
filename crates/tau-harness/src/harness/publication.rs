@@ -422,7 +422,7 @@ impl Harness {
         source: Option<&tau_proto::ConnectionId>,
         result: ToolResult,
     ) {
-        self.publish_terminal_tool_result_inner(cid, source, result, false, None);
+        self.publish_terminal_tool_result_inner(cid, source, result, false);
     }
 
     /// Publish one harness-owned result while retaining its exact durable
@@ -433,16 +433,15 @@ impl Harness {
         source: Option<&tau_proto::ConnectionId>,
         result: ToolResult,
     ) {
-        self.publish_terminal_tool_result_inner(cid, source, result, true, None);
+        self.publish_terminal_tool_result_inner(cid, source, result, true);
     }
 
-    pub(super) fn publish_terminal_tool_result_inner(
+    fn publish_terminal_tool_result_inner(
         &mut self,
         cid: Option<&AgentId>,
         source: Option<&tau_proto::ConnectionId>,
         result: ToolResult,
         retain_rejected: bool,
-        finish: Option<exec_final::StagedFinish>,
     ) {
         if result.kind == ToolResultKind::Final
             && self
@@ -476,7 +475,7 @@ impl Harness {
                         cid,
                         source,
                         Event::ProviderToolResult(result),
-                        Some(AgentPublishCompletion::ToolTerminal { finish, call_id }),
+                        Some(AgentPublishCompletion::ToolTerminal { call_id }),
                         false,
                     );
                 } else {
@@ -589,10 +588,7 @@ impl Harness {
                         cid,
                         source,
                         Event::ProviderToolError(error),
-                        Some(AgentPublishCompletion::ToolTerminal {
-                            finish: None,
-                            call_id,
-                        }),
+                        Some(AgentPublishCompletion::ToolTerminal { call_id }),
                         false,
                     );
                 } else {
@@ -2663,9 +2659,9 @@ impl Harness {
             return;
         }
         let mut event = event;
-        if let Event::AgentExecFinal(answer) = &event
-            && !self.admit_exec_final(answer, sync_head_for.as_ref())
-        {
+        // Existing journals may contain exec answers, but no live producer is
+        // authorized.
+        if matches!(event, Event::AgentExecFinal(_)) {
             return;
         }
         self.stamp_delayed_user_prompt(&mut event, sync_head_for.as_ref());

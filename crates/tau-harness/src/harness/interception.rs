@@ -23,7 +23,6 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use tau_proto::{
@@ -823,19 +822,8 @@ pub(crate) enum AgentPublishCompletion {
     /// Retain one canonical foreground tool terminal until its durable append
     /// commits.
     ToolTerminal {
-        /// Private worker request, never reconstructed from the receipt.
-        finish: Option<super::exec_final::StagedFinish>,
         /// Exact call whose terminal already won runtime arbitration.
         call_id: tau_proto::ToolCallId,
-    },
-    /// Resolve the foreground round without a successor only on commit.
-    ExecFinal {
-        /// Original VM, for revalidation across interception and retries.
-        vm: Arc<AtomicBool>,
-        /// Lowest frozen terminal policy threshold.
-        threshold: Option<tau_proto::TokenCount>,
-        /// Frozen status capability of the originating prompt.
-        status_available: bool,
     },
     /// Install correlation and continue a mixed FIFO cohort after submission.
     SubmittedPrompt {
@@ -1034,7 +1022,6 @@ impl AgentPublishCompletion {
             Self::ProviderAttemptFailed { .. }
             | Self::LocalDispatchFailure { .. }
             | Self::UncertainSupersession { .. }
-            | Self::ExecFinal { .. }
             | Self::ToolTerminal { .. }
             | Self::OutputLengthDormantRepair { .. }
             | Self::ReactiveContextRecovery { .. }
@@ -1146,7 +1133,6 @@ impl RetainedAgentPublish {
             AgentPublishCompletion::GatedFinal { .. } => self.approved_response(),
             AgentPublishCompletion::ProviderAttemptFailed { .. }
             | AgentPublishCompletion::LocalDispatchFailure { .. }
-            | AgentPublishCompletion::ExecFinal { .. }
             | AgentPublishCompletion::ToolTerminal { .. }
             | AgentPublishCompletion::UncertainSupersession { .. }
             | AgentPublishCompletion::SubmittedPrompt { .. }
@@ -2599,7 +2585,6 @@ impl Harness {
             }
             AgentPublishCompletion::ProviderAttemptFailed { .. }
             | AgentPublishCompletion::LocalDispatchFailure { .. }
-            | AgentPublishCompletion::ExecFinal { .. }
             | AgentPublishCompletion::ToolTerminal { .. }
             | AgentPublishCompletion::UncertainSupersession { .. }
             | AgentPublishCompletion::GatedFinal { .. }

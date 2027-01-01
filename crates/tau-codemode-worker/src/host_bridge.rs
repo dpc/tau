@@ -92,7 +92,7 @@ pub(super) fn lookup(
         (
             None,
             "notify" | "recall" | "pending_calls" | "next_update" | "import_tool" | "print_image"
-            | "image" | "audio" | "finish" | "print_user",
+            | "image" | "audio",
         ) => MontyObject::function(name, None).into(),
         (None, "ToolError") => terminal::tool_error_type().into(),
         (object_id, name)
@@ -109,49 +109,6 @@ pub(super) fn lookup(
         }
         _ => NameLookupResult::Undefined,
     })
-}
-
-/// Per-feed state; a caught validation error must not leave an answer armed.
-pub(super) enum Delivery {
-    Open,
-    Images,
-    Final(String),
-    Conversation(String),
-    Invalid,
-}
-
-impl Delivery {
-    fn stage(&mut self, name: &str, args: &CallArgs) -> Result<MontyObject, MontyException> {
-        // Mirror tau_proto::EXEC_FINAL_MAX_BYTES in the standalone worker.
-        const MAX_BYTES: usize = 16 * 1024;
-        match std::mem::replace(self, Self::Invalid) {
-            Self::Open => {}
-            Self::Images => {
-                return Err(value_error(
-                    "cannot combine finish or print_user with media helpers",
-                ));
-            }
-            Self::Final(_) | Self::Conversation(_) | Self::Invalid => {
-                return Err(value_error(
-                    "use either finish or print_user once per snippet",
-                ));
-            }
-        }
-        let Some(text) = parameters(args, ["text"]).and_then(|[value]| value.as_str()) else {
-            return Err(type_error(format!("{name} expects one text string")));
-        };
-        if text.len() > MAX_BYTES || text.trim().is_empty() {
-            return Err(value_error(&format!(
-                "{name} expects nonblank text up to 16 KiB"
-            )));
-        }
-        *self = if name == "finish" {
-            Self::Final(text.to_owned())
-        } else {
-            Self::Conversation(text.to_owned())
-        };
-        Ok(MontyObject::none())
-    }
 }
 
 fn value_error(message: &str) -> MontyException {
@@ -178,7 +135,6 @@ pub(super) fn dispatch(
     output: &mut impl Write,
     budget: &mut FeedBudget<'_>,
     capture: &mut crate::print_capture::PrintCapture,
-    delivery: &mut Delivery,
 ) -> io::Result<Answer> {
     if call.is_async {
         return Ok(ExtFunctionResult::NotFound(call.function_name.clone()).into());
@@ -202,20 +158,7 @@ pub(super) fn dispatch(
             }
             Ok(Request::Notify { text })
         }
-        (None, name @ ("finish" | "print_user")) => {
-            return Ok(match delivery.stage(name, &call.args) {
-                Ok(value) => value.into(),
-                Err(error) => error.into(),
-            });
-        }
         (None, name @ ("print_image" | "image" | "audio")) => {
-            if matches!(delivery, Delivery::Final(_) | Delivery::Conversation(_)) {
-                *delivery = Delivery::Invalid;
-                return Ok(
-                    value_error("cannot combine finish or print_user with media helpers").into(),
-                );
-            }
-            *delivery = Delivery::Images;
             if name == "audio" {
                 let Some([key]) =
                     parameters(&call.args, ["key"]).and_then(|[key]| Some([key.as_str()?]))

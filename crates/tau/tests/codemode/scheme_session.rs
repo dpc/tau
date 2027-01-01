@@ -155,11 +155,10 @@ fn wait_pauses_watchdog_interrupts_and_recovers_from_dense_events() {
 }
 
 #[test]
-fn delivery_is_staged_and_prints_are_recoverable() {
+fn prints_are_recoverable() {
     let mut w = Session::start();
-    let big = format!("(print \"{}\") (finish \"answer\")", "x".repeat(20000));
+    let big = format!("(print \"{}\")", "x".repeat(20000));
     let outcome = feed(&mut w, &big);
-    assert_eq!(outcome["finish"], "answer");
     assert!(
         outcome["printed"]
             .as_str()
@@ -170,15 +169,6 @@ fn delivery_is_staged_and_prints_are_recoverable() {
         feed(&mut w, "(length _tau_last_print)")["result"]["Ok"],
         "20001"
     );
-    for source in [
-        r#"(finish "a") (try (print-user "b") (lambda (e) e))"#,
-        r#"(finish "a") missing"#,
-        r#"(finish "a") (try (audio "key") (lambda (e) e))"#,
-    ] {
-        let result = feed(&mut w, source);
-        assert!(result.get("finish").is_none() && result.get("print_user").is_none());
-    }
-    assert_eq!(feed(&mut w, r#"(print-user "note")"#)["print_user"], "note");
     w.explicit(r#"(print-image "abc" 'mode "high") (audio "def")"#);
     w.exchange(
         json!({"op":"print_image","arguments":{"key":"abc","mode":"high"}}),

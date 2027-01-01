@@ -35,9 +35,6 @@ Start independent calls together.{{#if capabilities.tools.exec_shell}} Prefer se
      choose what to show; the truncation notice itself identifies overflow recovery. --}}
 Final expressions aren't shown. `view(x)` displays formatted output and returns `x` unchanged. Use `print` for selected data.
 Filter bulk output to fit the 16 KiB display limit.
-`print_user(text)` sends intermediate Markdown without receipt or echo; `print` is for your own output.
-For a complete computed reply, verify nested results (including shell exit and truncation), then put `finish(text)` last in its own foreground round. It replies literally. Reply normally if status or attention is due.
-Use one delivery helper once per foreground snippet, no media, nonblank text ≤16 KiB. Both return None and publish only on success. Save answers in globals for follow-up; restart before delivery preserves only receipt and ordinary output. Persist irreplaceable evidence; never repeat side effects for recovery.
 
 {{!-- A snippet ending does not establish that its nested calls stopped.
      Distinguish tool calls from snippet-local tasks and point to recovery before retrying. --}}
@@ -50,7 +47,7 @@ For progress, launch without awaiting (`f = tools.NAME(...)`), then read `event[
 
 For live alerts, set `monitor: true`, with `vm_id` and `wait_seconds` alongside `code` in JSON, or first line `# tau: {"monitor":true,"vm_id":"watch","wait_seconds":120}` in raw Python. Filter updates and call `notify(text)` without awaiting; `print` waits for completion. Use another VM to react concurrently. Monitoring a saved future on its VM does not replay missed updates.
 
-`notify` returns None on admission, not delivery. Alerts may batch (~10s plus buffering) or arrive with completion. Nonblank text: 8 KiB each, 64 alerts and 64 KiB per monitor. Monitors capture 8 KiB final text; no media, `finish` or `print_user`.
+`notify` returns None on admission, not delivery. Alerts may batch (~10s plus buffering) or arrive with completion. Nonblank text: 8 KiB each, 64 alerts and 64 KiB per monitor. Monitors capture 8 KiB final text; no media.
 {{#if capabilities.tools.exec_cancel}}
 
 To request cancellation of a nested call, `await tools.cancel(handle=f.handle)`, then `await f` for its final outcome.

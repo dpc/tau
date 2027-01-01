@@ -31,9 +31,6 @@ only the headers of ordinary running calls. The view hides completed calls and
 tool summaries. You see exclusive `exec` only in the verbose view with
 `show-tools=full`.
 
-Text from `print_user` and final answers from `finish` appear as conversation
-output regardless of either tool visibility setting.
-
 
 ## Helix-style editing
 

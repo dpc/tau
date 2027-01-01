@@ -262,7 +262,7 @@ fn adjacent_feeds_on_one_vm_do_not_share_monitor_policy() {
     let mut response = request(
         &prompt,
         "first",
-        "notify('before failure')\nprint('child id=123')\nfinish('not an answer')",
+        "notify('before failure')\nprint('child id=123')\nimage('0123456789abcdef01234567')",
     );
     let ordinary = provider_tool_response(
         &prompt,
@@ -275,18 +275,14 @@ fn adjacent_feeds_on_one_vm_do_not_share_monitor_policy() {
     response.output_items.extend(ordinary.output_items);
     response
         .output_items
-        .extend(request(&prompt, "silent", "print_user('not a message')").output_items);
-    response
-        .output_items
         .extend(request(&prompt, "media", "image('0123456789abcdef01234567')").output_items);
     h.handle_provider_response_finished(response)
         .expect("dispatch");
-    drive(&mut h, 4);
+    drive(&mut h, 3);
     let events = event_log_events(&h);
     for (id, reason) in [
         ("first", "text-only"),
         ("ordinary", "monitor=true"),
-        ("silent", "text-only"),
         ("media", "text-only"),
     ] {
         assert!(
@@ -297,13 +293,12 @@ fn adjacent_feeds_on_one_vm_do_not_share_monitor_policy() {
             "{id}"
         );
     }
-    assert!(!events.iter().any(|e| matches!(e, Event::AgentExecFinal(_))));
     assert!(
         events
             .iter()
             .any(|e| matches!(e, Event::ProviderToolError(r)
         if r.call_id.as_str() == "first" && r.captured_output.as_ref().is_some_and(|o|
-            o.text.contains("child id=123") && !o.text.contains("not an answer"))))
+            o.text.contains("child id=123"))))
     );
     assert_eq!(
         events

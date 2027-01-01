@@ -26,12 +26,6 @@ pub(crate) struct Outcome {
     pub(crate) printed: String,
     /// Final expression or exception text.
     pub(crate) result: Result<String, String>,
-    /// Optional final answer request, independent of the display budget.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) finish: Option<String>,
-    /// Optional nonterminal transcript output, mutually exclusive with finish.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) print_user: Option<String>,
 }
 
 pub(crate) fn read_frame(

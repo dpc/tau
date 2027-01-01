@@ -113,69 +113,12 @@ On Custom models, send raw Scheme with an optional first line such as
 `; tau: {"vm_id":"build","wait_seconds":120}`. This is a source envelope,
 not a constraint on Scheme syntax. See the
 [Scheme prompt](../crates/tau-harness/src/codemode/scheme.md) for the
-subset and delivery helpers. The following examples use Python.
+subset. The following examples use Python.
 
 ## Python
 
 In a fresh Python VM, you can use `asyncio`, `json`, and `re` without
 importing them. Explicit imports still work.
-
-Use `print_user(text)` to show intermediate output in the user's conversation.
-This example shows the user the computed rows and gives the model only a
-short signal:
-
-```python
-print_user("\n".join(rows))
-print("k")
-```
-
-Pass one nonblank Markdown string up to 16 KiB. The call stages the text and
-returns `None`. Call it once per snippet, without `finish`, `image` or `audio`.
-
-Tau publishes the text only for a successful foreground result on a user
-turn. A background call or an older attached UI causes a delivery error, even
-if the code ran. The transcript keeps the text with the result and shows it
-even when tool display is off.
-
-The model sees `print` output. It receives neither the Markdown passed to
-`print_user` nor a delivery receipt. Save values for follow-up questions.
-The Markdown does not set status, end the turn, or supply `tau exec`'s final
-stdout.
-
-When the snippet can compute the entire answer, put `finish(text)` last.
-For example, if the user asked only for the count of matching rows:
-
-```python
-matches = [row for row in rows if row["state"] == "open"]
-answer = str(len(matches))
-finish(answer)
-```
-
-Check nested tool results first, including shell exit status and truncation.
-Use `print` instead if you still need to interpret the output. `finish` stages
-one nonblank UTF-8 string up to 16 KiB and returns `None`. Tau keeps `print`
-output separate from the answer. Use media helpers only in
-snippets without `finish`. The answer cannot issue status or attention commands.
-
-Tau can skip the next model call when a single foreground snippet succeeds
-on a user turn and no other work requires attention. A background call,
-new input, pending work in another VM, or a status challenge can require an
-ordinary follow-up instead. Only an accepted answer enters assistant history;
-future prompts still include it. `tau exec` validates it like any other answer.
-
-Save the answer in a Python variable in case Tau needs a follow-up. A
-successful tool receipt confirms execution, not delivery. If Tau loses the VM
-or restarts before it accepts the answer, only the receipt and ordinary
-diagnostics survive. Use ordinary output or a durable artifact for results you
-cannot reproduce. Never repeat side effects to recover an answer. If you still
-owe a status or attention signal, reply normally.
-
-Tau uses the ordinary model path while an older UI is connected. With turn-end
-compaction policies, Tau can skip the follow-up only if the request that called
-exec reported a nonzero input token count for the selected model and that count
-was below every active threshold. Skipping the follow-up can postpone compaction
-if it would have crossed a threshold. Tau runs the usual preflight checks on
-the next real request.
 
 If your prompt offers `image`, call it like `print`: use the bare function
 name and pass a PNG, JPEG, or WebP blob key. There's no tool handle to wait on.
@@ -443,7 +386,7 @@ A monitor accepts up to 64 nonblank notifications: 8 KiB of UTF-8 per
 notification and 64 KiB total. `notify` raises if Tau rejects an update.
 Tau orders accepted updates before the terminal result, even on error
 or cancellation. Monitors have an 8 KiB final capture limit and can't use
-media, `print_user`, or `finish`, even if they send no updates.
+media, even if they send no updates.
 
 With the `cancel` grant, `await tools.cancel(handle=f.handle)` returns
 `None` once Tau commits acceptance of the cancellation schedule for a nested

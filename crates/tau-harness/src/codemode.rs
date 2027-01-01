@@ -25,7 +25,6 @@ mod projection;
 mod python_tests;
 pub(crate) use bridge::{AdmitError, Callback, Intent};
 pub(crate) use events::Admission;
-pub(crate) use process::FinishText;
 
 /// Private, exact invocation of the process-isolated Python interpreter.
 pub const PYTHON_WORKER_ARG: &str = "__tau-codemode-python";
@@ -499,20 +498,6 @@ impl Runtime {
             .any(|((owner, ..), vm)| owner == cid && !vm.reclaimable())
     }
 
-    /// Require the original VM and a quiescent owner, including unread results.
-    pub(crate) fn ready_to_finish(&self, cid: &AgentId, source: &Arc<AtomicBool>) -> bool {
-        let mut current = false;
-        for ((owner, ..), vm) in &self.vms {
-            if owner == cid {
-                current |= Arc::ptr_eq(&vm.alive, source);
-                if !vm.reclaimable() {
-                    return false;
-                }
-            }
-        }
-        current && !self.resets.contains_key(cid)
-    }
-
     pub(crate) fn nested_call_limit(&self) -> usize {
         #[cfg(test)]
         if let Some(limit) = self.nested_limit {
@@ -978,11 +963,8 @@ impl Vm {
 /// Optional side channels from a completed worker feed.
 #[derive(Default)]
 pub(crate) struct Delivery {
-    /// Python nested-call deltas, separate from worker print and answer
-    /// budgets.
+    /// Python nested-call deltas, separate from the worker print budget.
     footer: String,
-    finish: Option<(FinishText, Arc<AtomicBool>)>,
-    print_user: Option<FinishText>,
     /// None for other languages and jobs without a worker outcome.
     scheme_implicit_wait: Option<bool>,
 }
@@ -1016,12 +998,6 @@ impl crate::Harness {
             .as_ref()
             .filter(|_| done.key.1 == Interpreter::Scheme)
             .map(|v| v.implicit_wait);
-        let print_user = done.outcome.as_ref().and_then(|v| v.print_user.clone());
-        let finish = done
-            .outcome
-            .as_ref()
-            .and_then(|v| v.finish.clone())
-            .map(|text| (text, done.incarnation));
         let result = done.outcome.map_or_else(
             || {
                 Err(format!(
@@ -1042,8 +1018,6 @@ impl crate::Harness {
                 images,
                 Delivery {
                     footer,
-                    finish,
-                    print_user,
                     scheme_implicit_wait,
                 },
             );
@@ -1067,8 +1041,6 @@ impl crate::Harness {
         images: Vec<tau_proto::ToolResultContentPart>,
         Delivery {
             footer,
-            finish,
-            print_user,
             scheme_implicit_wait,
         }: Delivery,
     ) {
@@ -1114,13 +1086,11 @@ impl crate::Harness {
             );
             return;
         }
-        if (finish.is_some() || print_user.is_some() || !images.is_empty())
-            && self.tool_call_streams_output(cid, &call.id)
-        {
+        if !images.is_empty() && self.tool_call_streams_output(cid, &call.id) {
             let (Ok(mut text) | Err(mut text)) = result;
             text.insert_str(
                 0,
-                "monitor is text-only; use print or notify instead of media, finish or print_user\n",
+                "monitor is text-only; use print or notify instead of media\n",
             );
             result = Err(text);
         }
@@ -1134,7 +1104,6 @@ impl crate::Harness {
             ""
         };
         if !images.is_empty()
-            && finish.is_none()
             && let Ok(text) = result
         {
             self.finish_exec_images(&owner, format!("{advisory}{}", with_log(text)), images);
@@ -1142,66 +1111,6 @@ impl crate::Harness {
         }
         let (Ok(text) | Err(text)) = &mut result;
         text.insert_str(0, advisory);
-        if let Some((answer, vm)) = finish
-            && let Ok(diagnostics) = &result
-        {
-            if !images.is_empty() {
-                self.finish_harness_owned_tool_with_error(
-                    cid,
-                    call.id.clone(),
-                    owner.visible_tool_name().clone(),
-                    call.tool_type,
-                    omitted(format!(
-                        "{advisory}finish cannot be combined with media helpers"
-                    )),
-                    None,
-                );
-                return;
-            }
-            let mut receipt = diagnostics.clone();
-            if !receipt.is_empty() {
-                receipt.push('\n');
-            }
-            receipt.push_str("Snippet completed; finish requested. If this turn continues, no answer was delivered. Use saved variables or durable evidence; do not repeat side effects.");
-            self.finish_exec_with_request(
-                cid,
-                tau_proto::ToolResult {
-                    captured_output: None,
-                    presentation: Default::default(),
-                    call_id: call.id.clone(),
-                    tool_name: owner.visible_tool_name().clone(),
-                    tool_type: call.tool_type,
-                    result: CborValue::Text(with_log(receipt)),
-                    provider_content: Vec::new(),
-                    kind: tau_proto::ToolResultKind::Final,
-                    display: None,
-                    originator: tau_proto::PromptOriginator::User,
-                },
-                answer,
-                vm,
-            );
-            return;
-        }
-        let (result, display) = match (result, print_user) {
-            (Ok(text), Some(message)) if self.can_print_user(cid, &call.id) => (
-                Ok(text),
-                Some(tau_proto::ToolUseState {
-                    conversation_text: Some(message.as_str().to_owned()),
-                    status: tau_proto::ToolUseStatus::Success,
-                    status_text: "ok".into(),
-                    ..Default::default()
-                }),
-            ),
-            (Ok(mut text), Some(_)) => {
-                let helper = match self.exec_selection(&call.id).map(|s| s.interpreter) {
-                    Some(Interpreter::Scheme) => "print-user",
-                    _ => "print_user",
-                };
-                text.push_str(&format!("\nSnippet completed but {helper} requires a foreground user turn and compatible UI. Reply normally; do not repeat side effects."));
-                (Err(text), None)
-            }
-            (result, _) => (result, None),
-        };
         let mut host = InternalToolHost::new(self);
         match result {
             Ok(text) => host.finish_tool_with_cbor_result(
@@ -1210,7 +1119,7 @@ impl crate::Harness {
                 owner.visible_tool_name().clone(),
                 call.tool_type,
                 CborValue::Text(with_log(text)),
-                display,
+                None,
             ),
             // Keep the CLI diagnostic intact. Provider error headers escape
             // newlines, so only the body carries the multiline footer.

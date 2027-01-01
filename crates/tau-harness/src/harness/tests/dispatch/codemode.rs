@@ -9,7 +9,6 @@ use super::*;
 mod apply_patch;
 mod cancellation;
 mod delegation;
-mod finish;
 mod images;
 mod information;
 mod messaging;
@@ -2993,7 +2992,7 @@ fn cancel_queued_and_awaiting_calls_preserves_python_cleanup_and_outstanding_too
             (
                 "active",
                 "main",
-                "print_user('cancelled output')\ntool=import_tool('functions','structured')\na=tool()\nmarker=0\ntry:\n await a\nfinally:\n assert pending_calls()[0] is a\n try:\n  tool()\n except KeyboardInterrupt:\n  cleanup_interrupted=True\n print('cleanup' * 2400)\n marker=41",
+                "tool=import_tool('functions','structured')\na=tool()\nmarker=0\ntry:\n await a\nfinally:\n assert pending_calls()[0] is a\n try:\n  tool()\n except KeyboardInterrupt:\n  cleanup_interrupted=True\n print('cleanup' * 2400)\n marker=41",
             ),
             ("queued", "main", "marker=0"),
             (
@@ -3027,10 +3026,6 @@ fn cancel_queued_and_awaiting_calls_preserves_python_cleanup_and_outstanding_too
     assert!(event_log_contains_any_source(
         &h,
         |e| matches!(e,Event::ProviderToolResult(r) if r.call_id.as_str()=="successor" && r.result==CborValue::Text("42".into()))
-    ));
-    assert!(!event_log_contains_any_source(
-        &h,
-        |e| matches!(e,Event::ToolResultDisplay(r) if r.display.as_ref().is_some_and(|d| d.conversation_text.is_some()))
     ));
     assert_eq!(h.tool_routing.tool_runtime.exec_inner_calls.len(), 1);
     let continuation = read_nth_prompt_created(&h, 1);
@@ -3987,4 +3982,163 @@ fn discovery_survives_a_window_with_a_temporary_alias_collision() {
         "fleet_lookup() -> str",
     );
     h.shutdown().expect("shutdown");
+}
+
+/// Existing journals can contain an answer instead of the next inference.
+#[test]
+fn exec_restart_distinguishes_tool_result_from_recorded_answer() {
+    for accepted in [false, true] {
+        let td = TempDir::new().expect("directory");
+        let state = td.path().join("state");
+        let (prompt, mut records) = {
+            let mut h = quiet_provider_harness(&state).expect("harness");
+            enable_worker(&mut h, Codemode::Hybrid);
+            h.config
+                .available_roles
+                .get_mut(&h.config.selected_role)
+                .expect("role")
+                .enable_tools
+                .push(ToolName::new("exec"));
+            let cid = ensure_test_user_agent(&mut h);
+            h.dispatch_prompt_for_agent(&cid, PendingPrompt::human_ui("give answer".into()))
+                .expect("dispatch");
+            let prompt = read_nth_prompt_created(&h, 0);
+            batch(
+                &mut h,
+                &prompt,
+                &[("once", "main", "print('receipt: operation 17 succeeded')")],
+            );
+            drive(&mut h, 1);
+
+            let records = h
+                .session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(prompt.agent_id.as_str())
+                .expect("history");
+            h.shutdown().expect("shutdown");
+            (prompt, records)
+        };
+        wait_for_session_unlock(&state, "s1");
+        let id = prompt.agent_id;
+        let outer_turn_id = records
+            .iter()
+            .find_map(|r| match &r.event {
+                Event::AgentOuterTurnStarted(start) => Some(start.outer_turn_id.clone()),
+                _ => None,
+            })
+            .expect("open turn");
+        let (index, through) = records
+            .iter()
+            .enumerate()
+            .find_map(|(i, r)| match &r.event {
+                Event::AgentInferenceDispatchStarted(start)
+                    if start.agent_prompt_id != prompt.agent_prompt_id =>
+                {
+                    Some((i, start.through))
+                }
+                _ => None,
+            })
+            .expect("ordinary successor");
+        // Cut just before dispatch, optionally substituting a recorded answer.
+        records[index].fold_semantics = Default::default();
+        records[index].event = Event::AgentExecFinal(tau_proto::AgentExecFinal {
+            agent_id: id.clone(),
+            agent_prompt_id: prompt.agent_prompt_id,
+            outer_turn_id: outer_turn_id.clone(),
+            call_id: "once".into(),
+            through,
+            text: "complete".into(),
+        });
+        let note = "conversation only";
+        if !accepted {
+            let result = records[..index]
+                .iter_mut()
+                .find_map(|r| match &mut r.event {
+                    Event::ProviderToolResult(result) => Some(result),
+                    _ => None,
+                })
+                .expect("recorded result");
+            result.display = Some(tau_proto::ToolUseState {
+                conversation_text: Some(note.into()),
+                status: tau_proto::ToolUseStatus::Success,
+                status_text: "ok".into(),
+                ..Default::default()
+            });
+        }
+        rewrite_agent_records(&state, &id, &records[..index + usize::from(accepted)]);
+        for _ in 0..if accepted { 2 } else { 1 } {
+            let mut h = quiet_provider_harness_with_start_reason(
+                &state,
+                tau_proto::SessionStartReason::Resume,
+            )
+            .expect("restore");
+            let events = h
+                .session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(id.as_str())
+                .expect("records");
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|r| matches!(r.event, Event::ProviderToolResult(_)))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|r| matches!(r.event, Event::AgentPromptStarted(_)))
+                    .count(),
+                if accepted { 1 } else { 2 }
+            );
+            assert_eq!(events.iter().filter(|r| matches!(&r.event, Event::AgentOuterTurnFinished(f) if f.outer_turn_id == outer_turn_id)).count(),usize::from(accepted));
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|r| matches!(r.event, Event::AgentExecFinal(_)))
+                    .count(),
+                usize::from(accepted)
+            );
+            assert_eq!(
+                event_log_count(&h, |e| matches!(e, Event::ToolStarted(_))),
+                0
+            );
+            if !accepted {
+                let prompt = read_nth_prompt_created(&h, 0);
+                let context = serde_json::to_string(&prompt.context).expect("context");
+                assert!(context.contains("receipt: operation 17 succeeded"));
+                assert!(!context.contains(note));
+                assert_replayed_conversation_text(&mut h, note);
+            }
+            h.shutdown().expect("shutdown");
+            drop(h);
+            wait_for_session_unlock(&state, "s1");
+        }
+    }
+}
+
+fn assert_replayed_conversation_text(h: &mut Harness, note: &str) {
+    let sink = connect_test_client(h, "late", tau_proto::ClientKind::Ui);
+    let client = crate::test_connection_id("late");
+    h.runtime_io
+        .bus
+        .set_protocol_version(&client, tau_proto::PROTOCOL_VERSION);
+    let selectors = vec![EventSelector::Exact(
+        tau_proto::EventName::TOOL_RESULT_DISPLAY,
+    )];
+    h.complete_subscription(&client, selectors.clone(), selectors)
+        .expect("subscribe");
+    drive_harness_until_history_complete(h);
+    let messages: Vec<_> = sink
+        .lock()
+        .expect("deliveries")
+        .iter()
+        .filter_map(|frame| {
+            let Event::ToolResultDisplay(r) = frame.frame.delivered_event()? else {
+                return None;
+            };
+            r.display.as_ref()?.conversation_text.clone()
+        })
+        .collect();
+    assert_eq!(messages, [note]);
 }

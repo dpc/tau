@@ -60,7 +60,6 @@ pub(super) fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
         let code = str::from_utf8(&code).map_err(io::Error::other)?;
         let mut budget = watchdog.feed();
         budget.resume()?;
-        let mut delivery = host_bridge::Delivery::Open;
         let mut capture = print_capture::PrintCapture::default();
         let mut progress = repl.feed_start(code, vec![], PrintWriter::Callback(&mut capture));
         let mut result = loop {
@@ -87,7 +86,6 @@ pub(super) fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                         &mut output,
                         &mut budget,
                         &mut capture,
-                        &mut delivery,
                     )?;
                     match result {
                         host_bridge::Answer::Inventory(tokens) => {
@@ -149,18 +147,11 @@ pub(super) fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
             let inputs = vec![(key.to_owned(), monty_types::MontyObject::string(prefix))];
             repl.feed_run("pass", inputs, PrintWriter::Disabled).is_ok()
         });
-        let (finish, print_user) = match delivery {
-            host_bridge::Delivery::Final(text) if result.is_ok() => (Some(text), None),
-            host_bridge::Delivery::Conversation(text) if result.is_ok() => (None, Some(text)),
-            _ => (None, None),
-        };
         let mut frame = Vec::new();
         ciborium::into_writer(
             &Outcome {
                 implicit_wait: false,
                 printed,
-                finish,
-                print_user,
                 result,
             },
             &mut frame,

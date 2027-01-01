@@ -12,9 +12,7 @@ Save handles with `(define h (f))`. `(wait h)` consumes one result. For parallel
 
 Use multiple top-level forms, `(define (f x) ...)`, `lambda`, `let*`, `begin`, `if`, `and`, `or`, `not`, `(try expr (lambda (message) ...))`, `=`, `<`, `>`, integer `+`, `-`, `*`. Only `#f` is false; use `#t` for true and `null` for JSON null. Use JSON double-quoted strings, `(object 'key value)`, `(list a b)`, `(get obj "key" default)` (default optional), `(get xs 0)`, `length`, `map`, `filter`, `(slice s start end)` and `string-append`. Each tool result can be up to 1 MiB. Filter results before printing with `(print x)` or returning a final expression: output and errors share 16 KiB.
 
-Use `(print-user text)` to show intermediate Markdown only to the user. You get no receipt. If you can compute the complete reply, check child results and put `(finish text)` last in a solo foreground round to send the text as the reply without another inference. Save the answer in a global for follow-up; only the receipt and ordinary output survive restart. Never repeat side effects to recover the answer. Reply normally if you owe a status or attention signal. Pass one nonblank string up to 16 KiB. Use one delivery helper once per successful foreground snippet, without media.
 {{#if capabilities.tools.exec_dir_lock}}
-
 Save the directory lock update handle in a global. Wait for acquisition before protected work; wait for the work to finish before unlocking. Cancellation can leave acquisition pending: wait on the saved handle later and unlock if acquired.
 {{/if}}
 {{#if capabilities.tools.exec_media}}

@@ -1761,7 +1761,6 @@ mod construction;
 mod context_discovery_state;
 mod discovery_delivery;
 mod discovery_refresh;
-mod exec_final;
 mod extension_activation;
 mod extension_lifecycle;
 mod harness_config_state;

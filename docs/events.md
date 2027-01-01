@@ -421,8 +421,8 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   historical context or the extension connection. Reattaching the UI does not
   start a new harness run. When an observer disconnects, clear its local
   permits; after reconnecting, skip output if the observer missed its live start.
-- **`agent.exec_final`** — Durable assistant answer from a successful foreground
-  Python snippet. The harness alone accepts it, after the matching tool result.
+- **`agent.exec_final`** — A recorded assistant answer from a foreground
+  snippet. Tau replays existing answers but no longer emits this event.
   Render `text` as assistant Markdown, including any trailer-like lines.
   Match `agent_id`, `agent_prompt_id`, `outer_turn_id`, `call_id`, and the
   aggregate head `through`. The provider turn still ends with a tool request;
@@ -824,8 +824,8 @@ tags. Calls without one of these tags conservatively classify as manipulator.
   same display shape from that durable fact. Codemode child terminals are
   live-only. Their harness-owned `display.parent_call_id` identifies the
   calling tool even when the UI did not see the start.
-  The harness sets the optional `display.conversation_text` field only on
-  successful foreground results. It carries assistant Markdown for the
+  Replayed results can carry assistant Markdown in the optional
+  `display.conversation_text` field. The UI shows it in the
   owning transcript, even when tool rows are hidden. The Markdown does not
   enter provider context, act as a trailer, or complete the turn.
 - **`tool.result`** *(harness)* — Protected transient full-result projection for
