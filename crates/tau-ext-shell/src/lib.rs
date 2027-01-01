@@ -1129,9 +1129,9 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(SHELL_TOOL_NAME),
-        model_visible_name: None,
+        model_visible_name: Some(tau_proto::ToolName::new("bash")),
         description: Some(format!(
-            "Run noninteractive `sh -c` without implicit timeout. {dir_lock_guidance}\
+            "Run a noninteractive command (`bash -c` by default) without implicit timeout. {dir_lock_guidance}\
              Check exit status even on tool success. Output merges stdout/stderr in observed order; `[no_nl]` marks a fragment, not EOF. \
              Preview ≤2000 lines / 15 KiB; saved output if available is rendered text (≤16 MiB), not raw bytes."
         )),

@@ -685,7 +685,12 @@ Tau retains this trusted operator text exactly and shows it in model guidance an
 denial diagnostics; it never changes authorization. Descriptions are disclosed,
 so do not put secrets in them.
 
-The same rules cover model `shell`, ChatGPT-facing `exec_command`, and user
+The model tool `bash` runs `bash -c` by default. Install Bash on the shell
+host's PATH. `exec_command` and user commands still default to `sh -c`.
+An explicit `config.shell.command` overrides all three without changing tool
+names. The wrapper in `config.shell.prefix` precedes the interpreter.
+
+The same rules cover model `bash`, ChatGPT-facing `exec_command`, and user
 `!`/`!!` before process spawn. A denial shows the configured
 typed command matcher and workdir pair, plus its optional description, so the
 agent can choose a permitted invocation. Generated denial text never includes

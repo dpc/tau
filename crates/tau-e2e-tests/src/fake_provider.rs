@@ -3539,12 +3539,7 @@ print(exact['name'], end='')
         match action {
             ScenarioActionV2::CoreShellWorkdirCall { .. }
             | ScenarioActionV2::CoreShellResumeEditCall { .. } => {
-                let mut names = prompt
-                    .tools
-                    .iter()
-                    .map(|tool| tool.name.as_str())
-                    .collect::<Vec<_>>();
-                names.sort_unstable();
+                let names = visible_tool_names(prompt);
                 if names != ["edit", "workdir"] {
                     return Err(self.mismatch(
                         cursor,
@@ -3557,13 +3552,8 @@ print(exact['name'], end='')
             }
             ScenarioActionV2::CoreShellParallelCalls { .. }
             | ScenarioActionV2::CoreShellParallelWaits { .. } => {
-                let mut names = prompt
-                    .tools
-                    .iter()
-                    .map(|tool| tool.name.as_str())
-                    .collect::<Vec<_>>();
-                names.sort_unstable();
-                if names != ["shell", "wait"] {
+                let names = visible_tool_names(prompt);
+                if names != ["bash", "wait"] {
                     return Err(self.mismatch(
                         cursor,
                         &format!("parallel core-shell tool snapshot mismatch: {names:?}"),
@@ -3648,13 +3638,8 @@ print(exact['name'], end='')
         prompt: &tau_proto::AgentPromptCreated,
         action: &ScenarioActionV2,
     ) -> ClientResult<()> {
-        let mut names = prompt
-            .tools
-            .iter()
-            .map(|tool| tool.name.as_str())
-            .collect::<Vec<_>>();
-        names.sort_unstable();
-        if names != ["shell", "wait", "workdir"] {
+        let names = visible_tool_names(prompt);
+        if names != ["bash", "wait", "workdir"] {
             return Err(self.mismatch(
                 cursor,
                 &format!("mixed wait-all tool snapshot mismatch: {names:?}"),
@@ -3949,7 +3934,7 @@ fn emit_shell_stream_step(
     let (id, tool, arguments) = match step {
         ShellStreamStep::Start => (
             "stream-child",
-            "shell",
+            "bash",
             vec![(
                 "command",
                 CborValue::Text(format!(
@@ -3982,17 +3967,28 @@ fn emit_shell_stream_step(
     )
 }
 
+/// Check the aliases the scripted provider can call, not extension routing IDs.
+fn visible_tool_names(prompt: &tau_proto::AgentPromptCreated) -> Vec<&str> {
+    let mut names = prompt
+        .tools
+        .iter()
+        .map(|tool| {
+            tool.model_visible_name
+                .as_ref()
+                .unwrap_or(&tool.name)
+                .as_str()
+        })
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names
+}
+
 fn validate_shell_stream_prompt(
     prompt: &tau_proto::AgentPromptCreated,
     step: ShellStreamStep,
 ) -> Result<(), &'static str> {
-    let mut names = prompt
-        .tools
-        .iter()
-        .map(|tool| tool.name.as_str())
-        .collect::<Vec<_>>();
-    names.sort_unstable();
-    if names != ["cancel", "shell", "wait"] {
+    let names = visible_tool_names(prompt);
+    if names != ["bash", "cancel", "wait"] {
         return Err("stream fixture tool surface mismatch");
     }
     let items = prompt.context.flatten();
@@ -4094,7 +4090,7 @@ fn emit_parallel_shell_calls(
             let command = format!("{} {}", shell_quote(probe_executable), shell_quote(&ident));
             ContextItem::ToolCall(ToolCallItem {
                 call_id,
-                name: ToolName::new("shell"),
+                name: ToolName::new("bash"),
                 tool_type: ToolType::Function,
                 arguments: cbor_map(vec![("command", CborValue::Text(command))]),
                 raw_arguments_json: None,
@@ -4155,7 +4151,7 @@ fn emit_wait_all_mixed_calls(
         .ok_or_else(|| ClientError::handler("mixed wait probe path is not UTF-8"))?;
     let success = ContextItem::ToolCall(ToolCallItem {
         call_id: success_call_id.clone(),
-        name: ToolName::new("shell"),
+        name: ToolName::new("bash"),
         tool_type: ToolType::Function,
         arguments: cbor_map(vec![(
             "command",
@@ -4621,7 +4617,7 @@ fn validate_complete_parallel_wait_round(
     let shell_calls = context
         .iter()
         .filter_map(|item| match item {
-            ContextItem::ToolCall(call) if call.name.as_str() == "shell" => Some(&call.call_id),
+            ContextItem::ToolCall(call) if call.name.as_str() == "bash" => Some(&call.call_id),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -4773,7 +4769,7 @@ fn validate_wait_all_mixed_round(
         .iter()
         .map(|call| call.name.as_str())
         .collect::<Vec<_>>()
-        != ["shell", "workdir", "wait"]
+        != ["bash", "workdir", "wait"]
     {
         return Err("mixed wait-all tool-name order mismatch");
     }

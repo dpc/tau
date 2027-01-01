@@ -114,7 +114,7 @@ fn shell_hidden_read_write_mode_is_unrestricted_by_default() {
     let args = CborValue::Map(vec![
         (
             CborValue::Text("command".to_owned()),
-            CborValue::Text("printf ok > probe".to_owned()),
+            CborValue::Text("parts=(o k); printf %s \"${parts[@]}\" > probe".to_owned()),
         ),
         (
             CborValue::Text("cwd".to_owned()),

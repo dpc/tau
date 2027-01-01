@@ -24,6 +24,8 @@ Use the revisions, routes, and [variants A and B](../README.md) from the first f
 
 > For two or more independent commands, use one `exec` call. Start a separate shell handle for each command before waiting on any of them. Use `hs = [tools.exec_command(cmd=c) for c in commands]; results = wait(hs)` if `exec_command` is available, or `hs = [tools.shell(command=c) for c in commands]; results = wait(hs)` for `shell`. Never combine independent commands into one shell string with `;` or `&&`. Keep dependent steps ordered.
 
+On current Tau, use `tools.bash(command=c)` instead of the historical `tools.shell(command=c)`.
+
 We finished the stock runs before testing the variants. The table shows passing handoffs out of all attempts, overlapping pairs out of eligible pairs summed across attempts, and median provider prompt count and invocation time in seconds across all attempts. The samples illustrate how the models grouped queries. They're too small to rank the models by speed.
 
 | Arm | Model | Pass | Incident pairs | Evidence pairs | Prompts | Seconds |

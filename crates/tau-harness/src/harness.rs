@@ -2257,7 +2257,8 @@ where
             models: vec![ProviderModelInfo {
                 id: "echo/model".into(),
                 display_name: Some("Echo".to_owned()),
-                tags: Vec::new(),
+                // This scripted provider exercises read in addition to bash.
+                tags: vec![tau_proto::ModelTag::new("shell:tool-style:replace")],
                 hosted_tool_capabilities: Vec::new(),
                 supported_tool_types: vec![tau_proto::ToolType::Function],
                 input_modalities: Vec::new(),
@@ -2411,7 +2412,7 @@ where
                 } else if let Some(cmd) = user_text.strip_prefix("shell ") {
                     ToolCallItem {
                         call_id: call_id.into(),
-                        name: ToolName::new("shell"),
+                        name: ToolName::new("bash"),
                         tool_type: tau_proto::ToolType::Function,
                         arguments: CborValue::Map(vec![(
                             CborValue::Text("command".to_owned()),

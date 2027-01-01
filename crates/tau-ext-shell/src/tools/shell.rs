@@ -358,7 +358,7 @@ fn run_command_live_for_surface_with_authorized_cwd(
     let child = spawn_retry::spawn_model_shell(control.cancel_rx.as_ref(), || {
         shell_config.spawn_isolated(
             &command,
-            ShellCommandOrigin::Agent,
+            ShellCommandOrigin::Agent(surface),
             cwd.as_deref(),
             command_mode.access() == ShellAccessMode::ReadOnly,
             enforce_ro_bind,

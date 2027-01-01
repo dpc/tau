@@ -214,7 +214,7 @@ result dictionaries. Tau uses them as display hints; they are not dictionary
 keys. To display media, call `image` or `audio`.
 
 Calling the tool starts it immediately and returns a tool future. Bare names such as
-`read`, `write`, `edit`, `shell`, and `exec_command` work the same way when granted.
+`read`, `write`, `edit`, `bash`, and `exec_command` work the same way when granted.
 To bind without calling, use `lookup = tools.lookup`; for a dynamic name, a
 Python keyword, or a name starting with `_`, use
 `lookup = import_tool("functions", name)`. Pass tool arguments by keyword.
@@ -403,7 +403,7 @@ Tau silently caps the delay at 31,536,000 seconds.
 To learn how the target call ended, await its future for a nested call or use
 `wait` for an outer call.
 
-In `exec`, use `shell(command=...)` or `exec_command(cmd=...)`, according to
+In `exec`, use `bash(command=...)` or `exec_command(cmd=...)`, according to
 your role. Both stream by default; set `stream=False` to suppress intermediate
 source updates. Process the captured streams from `stdout` and `stderr`.
 For formatted shell output in observed order without stream labels, read `body`.

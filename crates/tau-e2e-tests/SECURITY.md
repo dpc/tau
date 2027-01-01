@@ -1,7 +1,7 @@
 # tau-e2e-tests security boundaries
 
 The live-output cancellation fixture is a closed core-shell exception exposing
-only `shell`, `wait`, and `cancel`. Its preflight-resolved Cargo-built probe accepts
+only `bash`, `wait`, and `cancel`. Its preflight-resolved Cargo-built probe accepts
 one fixed `stream-until-cancel` mode, writes fixed private cwd markers, flushes a
 fixed sentinel, and sleeps before natural exit. Five enumerated fake-provider
 steps cannot choose arbitrary shell text, environment, file paths, or commands.
@@ -338,7 +338,7 @@ wrong-path absence, and an outside canary bound the scenario and detect drift;
 the Nix build sandbox remains the outer isolation boundary.
 
 The separate headless core-shell concurrency oracle is another closed
-production-extension exception. It exposes only `shell` and harness-owned
+production-extension exception. It exposes only `bash` and harness-owned
 `wait`. The fixture preflights one exact Cargo-built helper executable, then the
 fake provider emits four fixed commands that create only four dotfile barrier
 markers below the private core-shell cwd, use monotonic clocks, sleep for three
@@ -350,7 +350,7 @@ scripts accept no prompt-derived command, path, environment control, or network
 input; same-UID execution and the Nix sandbox remain the outer boundary.
 
 The mixed plural-wait oracle is a separate closed scenario. It enables the same
-exact `shell`, `workdir`, and harness-owned `wait` tools, runs the fixed helper
+exact `bash`, `workdir`, and harness-owned `wait` tools, runs the fixed helper
 version command, and requests one fresh relative missing directory. The provider
 then joins those two terminals with one bounded plural wait. It adds no
 prompt-derived path, command, environment, or network input.

@@ -26,7 +26,7 @@ Pass `"monitor": true` alongside `code` on JSON function routes, or set it in th
 
 #### Shell example
 
-This example uses `exec_command`; if you have `shell` instead, use `tools.shell(command=..., stream=True)`. The pause lets the shell flush a progress batch before the command ends.
+This example uses `exec_command`; if you have `bash` instead, use `tools.bash(command=..., stream=True)`. The pause lets the shell flush a progress batch before the command ends.
 
 ```python
 # tau: {"vm_id":"watch","monitor":true,"wait_seconds":2}

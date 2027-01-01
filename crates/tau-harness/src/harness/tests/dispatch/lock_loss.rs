@@ -38,7 +38,7 @@ pub(super) fn boot_locking_shell(state: &Path, reason: tau_proto::SessionStartRe
                 .expect("enable test locking");
             for role in h.config.available_roles.values_mut() {
                 role.enable_tools
-                    .extend([ToolName::new("dir_lock"), ToolName::new("shell")]);
+                    .extend([ToolName::new("dir_lock"), ToolName::new("bash")]);
             }
         })),
         vec![crate::harness::InProcessTool {
@@ -204,7 +204,7 @@ fn resume_shell_round(state: &Path, released: bool) -> (Harness, AgentPromptCrea
     h.handle_provider_response_finished(provider_tool_response(
         &next,
         "cut-shell",
-        "shell",
+        "bash",
         tau_proto::json_to_cbor(&serde_json::json!({"command":"true"})),
     ))
     .expect("issue bounded shell command");

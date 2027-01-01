@@ -2177,7 +2177,7 @@ fn shell_command(tool: &tau_proto::ToolName, args: &CborValue) -> Option<String>
 fn is_shell_tool(tool: &tau_proto::ToolName) -> bool {
     matches!(
         tool.as_str(),
-        "shell" | "exec_command" | "shell_command" | "gpt_shell"
+        "bash" | "shell" | "exec_command" | "shell_command" | "gpt_shell"
     )
 }
 

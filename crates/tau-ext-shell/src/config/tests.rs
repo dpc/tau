@@ -2,6 +2,34 @@ use tempfile::TempDir;
 
 use super::*;
 
+const GENERIC: ShellCommandOrigin = ShellCommandOrigin::Agent(crate::tools::ShellSurface::Generic);
+
+/// The wrapper must see the correct interpreter even when sh is itself Bash.
+#[test]
+fn shell_prefix_preserves_surface_defaults_and_explicit_command() {
+    for (origin, default) in [
+        (GENERIC, "bash"),
+        (
+            ShellCommandOrigin::Agent(crate::tools::ShellSurface::ChatGpt),
+            "sh",
+        ),
+        (ShellCommandOrigin::User, "sh"),
+    ] {
+        for explicit in [None, Some("sh"), Some("/custom shell")] {
+            let mut input = serde_json::json!({"prefix":["printf", "%s|"]});
+            if let Some(value) = explicit {
+                input["command"] = value.into();
+            }
+            let config: ShellConfig = serde_json::from_value(input).expect("config");
+            let output = config.command_for(origin, "a b").output().expect("wrapper");
+            assert_eq!(
+                String::from_utf8(output.stdout).expect("text"),
+                format!("{}|-c|a b|", explicit.unwrap_or(default))
+            );
+        }
+    }
+}
+
 /// Ensures the raw integer-second configuration field has the same default and
 /// accepted zero/value forms while shell dispatch retains a unit-safe duration.
 #[test]
@@ -645,7 +673,7 @@ fn empty_extra_env_removes_child_variable() {
     };
 
     let output = config
-        .command_for("printf \"${HOME+set}\"")
+        .command_for(GENERIC, "printf \"${HOME+set}\"")
         .env_remove("HOME")
         .output()
         .expect("spawn shell");
@@ -653,13 +681,7 @@ fn empty_extra_env_removes_child_variable() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
 
     let output = config
-        .spawn_isolated(
-            "printf \"${HOME+set}\"",
-            ShellCommandOrigin::Agent,
-            None,
-            false,
-            false,
-        )
+        .spawn_isolated("printf \"${HOME+set}\"", GENERIC, None, false, false)
         .expect("spawn isolated shell")
         .child
         .wait_with_output()
@@ -704,18 +726,14 @@ fn shell_agent_hint_subprocess() {
         .filter(|value| !value.is_empty())
         .unwrap_or("tau");
     for (origin, configured, expected) in [
-        (ShellCommandOrigin::Agent, None, agent_default),
+        (GENERIC, None, agent_default),
         (
             ShellCommandOrigin::User,
             None,
             inherited.as_deref().unwrap_or("unset"),
         ),
-        (
-            ShellCommandOrigin::Agent,
-            Some("configured-agent"),
-            "configured-agent",
-        ),
-        (ShellCommandOrigin::Agent, Some(""), "unset"),
+        (GENERIC, Some("configured-agent"), "configured-agent"),
+        (GENERIC, Some(""), "unset"),
     ] {
         let mut config = ShellConfig::default();
         config
@@ -770,7 +788,7 @@ fn non_interactive_pager_overlay_has_final_precedence_and_narrow_scope() {
             config.extra_env.remove("MANPAGER");
             config.extra_env.remove("BAT_PAGER");
         }
-        let mut command = config.command_for(
+        let mut command = config.command_for(GENERIC,
             "printf '%s\\n' \"$PAGER\" \"$GIT_PAGER\" \"$GH_PAGER\" \"$SYSTEMD_PAGER\" \
              \"$TERM\" \"$JJ_PAGER\" \"$MANPAGER\" \"$BAT_PAGER\" \"$NEXTEST_PAGER\" \"${LESS-unset}\"",
         );
@@ -780,7 +798,7 @@ fn non_interactive_pager_overlay_has_final_precedence_and_narrow_scope() {
             .env("MANPAGER", "inherited-man-pager")
             .env("BAT_PAGER", "inherited-bat-pager")
             .env("LESS", "--quit-if-one-screen --RAW-CONTROL-CHARS --no-init");
-        config.apply_environment(&mut command, ShellCommandOrigin::Agent);
+        config.apply_environment(&mut command, GENERIC);
 
         let output = command.output().expect("run environment probe");
         assert!(output.status.success());
@@ -843,12 +861,12 @@ fn shell_isolation_normalizes_inherited_terminal_preferences() {
         } else {
             ShellConfig::default()
         };
-        let mut command = config.command_for(&format!("printf '%s\\n' {test_vars}"));
+        let mut command = config.command_for(GENERIC, &format!("printf '%s\\n' {test_vars}"));
         for name in ["TERM", "NO_COLOR", "CLICOLOR"].into_iter().chain(cleared) {
             command.env(name, "inherited");
         }
         apply_command_isolation(&mut command);
-        config.apply_environment(&mut command, ShellCommandOrigin::Agent);
+        config.apply_environment(&mut command, GENERIC);
 
         let output = command.output().expect("run terminal environment probe");
         assert!(output.status.success());
@@ -871,14 +889,14 @@ fn non_interactive_pager_opt_out_preserves_configured_environment() {
         }
     }))
     .expect("parse shell config");
-    let mut command = config.command_for(
+    let mut command = config.command_for(GENERIC,
         "printf '%s\\n' \"$PAGER\" \"$GIT_PAGER\" \"$NEXTEST_PAGER\" \"$TERM\" \"${LESS-unset}\" \"$MANPAGER\" \"$BAT_PAGER\"",
     );
     command
         .env("LESS", "--quit-if-one-screen")
         .env("MANPAGER", "inherited-man-pager")
         .env("BAT_PAGER", "inherited-bat-pager");
-    config.apply_environment(&mut command, ShellCommandOrigin::Agent);
+    config.apply_environment(&mut command, GENERIC);
 
     let output = command.output().expect("run opt-out probe");
     assert!(output.status.success());

@@ -392,6 +392,7 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
     connect_ready_configured_extension(&mut h, "one", "one", tau_proto::ClientKind::Tool);
     register_discovery_test_provider(&mut h, "one");
     let mut setter = shared_test_tool_spec("workdir");
+    enable_test_role_tools(&mut h, &["workdir"]);
     setter.tags.push(tau_proto::ToolTag::new("shell:workdir"));
     h.tool_routing
         .registry

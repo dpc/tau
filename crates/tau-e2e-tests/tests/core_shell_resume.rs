@@ -489,7 +489,7 @@ fn run_core_shell_four_sibling_commands(
                         _ => None,
                     })
                     .collect::<Vec<_>>();
-                (calls.len() == 4 && calls.iter().all(|call| call.name.as_str() == "shell"))
+                (calls.len() == 4 && calls.iter().all(|call| call.name.as_str() == "bash"))
                     .then_some(calls)
             }
             _ => None,
@@ -550,7 +550,7 @@ fn run_core_shell_four_sibling_commands(
                         event,
                         Event::ToolStarted(started)
                             if &started.call_id == call_id
-                                && started.tool_name == expected.name
+                                && started.tool_name.as_str() == "shell"
                                 && started.arguments == expected.arguments
                                 && started.agent_id == agent_id
                     )

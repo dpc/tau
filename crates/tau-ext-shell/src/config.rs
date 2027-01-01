@@ -31,9 +31,10 @@ const NON_INTERACTIVE_PAGER_ENV: [(&str, &str); 6] = [
 ];
 
 /// Identifies who submitted the command, regardless of where its output goes.
+#[derive(Clone, Copy)]
 pub(crate) enum ShellCommandOrigin {
     /// An agent requested a shell tool call.
-    Agent,
+    Agent(crate::tools::ShellSurface),
     /// A person submitted a user-shell command.
     User,
 }
@@ -106,7 +107,8 @@ impl Default for DirLockConfig {
 pub(crate) struct ShellConfig {
     /// Executable used for `shell` tool invocations and `!`/`!!` UI
     /// commands. It is invoked as `<command> -c <user command>`.
-    command: String,
+    #[serde(deserialize_with = "deserialize_shell_command")]
+    command: Option<String>,
     /// argv prefix prepended before the shell command. The effective
     /// argv is `prefix ++ [command, "-c", user_command]`.
     prefix: Vec<String>,
@@ -145,10 +147,18 @@ pub(crate) struct ShellConfig {
     allowlist: Option<Vec<ShellAllowRule>>,
 }
 
+// Preserve rejection of explicit null: only omission selects a per-surface
+// default.
+fn deserialize_shell_command<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    serde::Deserialize::deserialize(d).map(Some)
+}
+
 impl Default for ShellConfig {
     fn default() -> Self {
         Self {
-            command: "sh".to_owned(),
+            command: None,
             prefix: Vec::new(),
             user_command_timeout: Duration::from_secs(60 * 60),
             extra_env: BTreeMap::new(),
@@ -246,15 +256,15 @@ impl ShellConfig {
         Err(message)
     }
 
-    fn command_for(&self, command: &str) -> Command {
+    fn command_for(&self, origin: ShellCommandOrigin, command: &str) -> Command {
         let mut argv = self.prefix.clone();
-        argv.push(self.command.clone());
-        let Some((program, args)) = argv.split_first() else {
-            // `command` default is non-empty, and serde default prevents
-            // this for missing config. An explicit empty string is still
-            // a bad config; let spawn fail with a useful OS error.
-            return Command::new("");
+        let default = match origin {
+            ShellCommandOrigin::Agent(crate::tools::ShellSurface::Generic) => "bash",
+            ShellCommandOrigin::Agent(crate::tools::ShellSurface::ChatGpt)
+            | ShellCommandOrigin::User => "sh",
         };
+        argv.push(self.command.as_deref().unwrap_or(default).to_owned());
+        let (program, args) = argv.split_first().expect("shell command appended");
         let mut child_cmd = Command::new(program);
         child_cmd.args(args).arg("-c").arg(command);
         child_cmd
@@ -263,7 +273,7 @@ impl ShellConfig {
     /// Applies agent defaults, configured overrides, and protected environment.
     fn apply_environment(&self, child_cmd: &mut Command, origin: ShellCommandOrigin) {
         const AI_AGENT: &str = "AI_AGENT";
-        if matches!(origin, ShellCommandOrigin::Agent)
+        if matches!(origin, ShellCommandOrigin::Agent(_))
             && std::env::var_os(AI_AGENT).is_none_or(|value| value.is_empty())
         {
             child_cmd.env(AI_AGENT, "tau");
@@ -310,7 +320,7 @@ impl ShellConfig {
         read_only_cwd: bool,
         enforce_ro_bind: bool,
     ) -> std::io::Result<ShellProcess> {
-        let mut child_cmd = self.command_for(command);
+        let mut child_cmd = self.command_for(origin, command);
         if let Some(cwd) = cwd {
             child_cmd.current_dir(cwd);
         }

@@ -109,9 +109,13 @@ providers publish model `ModelTag`s (such as `shell:chatgpt` and
 
 Before ordinary policy, the harness selects one shell edit implementation from
 `tool_policy.default_shell_tool_style`, one explicit `shell:tool-style:*` model
-tag, or its default. Untagged non-ChatGPT models use the exact-text `replace`
-implementation by default; `shell:chatgpt` models use the Codex `apply_patch`
-surface. The `edit`, `replace`, and `codex` selectors continue to choose the
+tag, or its default. For generic models without an explicit selector, the
+harness enables only `bash` (internal `shell`) for file and command work in
+every mode. It starts with separate read, search, list, edit, write, blob
+transfer and workdir tools disabled. Locking and unrelated tools keep their
+defaults. Explicit grants use the exact-text `replace` implementation by
+default; `shell:chatgpt` models use the Codex `apply_patch` surface.
+The `edit`, `replace`, and `codex` selectors continue to choose the
 line-coordinate, exact-text, and apply-patch implementations respectively.
 Both non-Codex implementations are provider-visible as `edit`, while extension
 routing retains their distinct internal names. For exact-text calls, the
@@ -139,9 +143,11 @@ Named role controls use the model-visible public tool name. They apply to all
 otherwise eligible backings before ordinary scoped/generic selection, so
 provider namespace, connection ownership, and fixed backing priority remain
 internal routing concerns. A name that is not any public tool name may retain
-legacy exact-internal matching, but an internal identity never takes precedence
-over a public name. Existing dedicated shell-style and web-candidate selectors
-continue to choose within their managed surfaces.
+legacy exact-internal matching. Public names take precedence, with one
+exception for denies: a role deny for `shell` or a prefixed `shell` name also
+matches the generic `bash` backing, even if another tool exposes the denied
+name. Existing dedicated shell-style and web-candidate selectors continue
+to choose within their managed surfaces.
 
 Prompt dispatch snapshots the effective `ToolSpec` list for the selected prompt
 model. Provider tool calls are validated against that prompt-owned snapshot, not

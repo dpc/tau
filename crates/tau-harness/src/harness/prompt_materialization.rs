@@ -2984,7 +2984,13 @@ impl Harness {
                 if selection.interpreter == Interpreter::Python
                     && matches!(
                         alias.as_str(),
-                        "read" | "write" | "edit" | "apply_patch" | "shell" | "exec_command"
+                        "read"
+                            | "write"
+                            | "edit"
+                            | "apply_patch"
+                            | "bash"
+                            | "shell"
+                            | "exec_command"
                     )
                 {
                     capabilities.tools.exec_bare_tools.push(alias.to_string());
@@ -4059,42 +4065,7 @@ impl Harness {
                 return false;
             }
         }
-        let mut enabled = spec.enabled_by_default;
-        match self.shell_tool_style_for_base_enablement(model_tags) {
-            Some(ShellToolStyle::Codex)
-                if spec
-                    .tags
-                    .iter()
-                    .any(|tag| tag.as_str().starts_with("shell:")) =>
-            {
-                enabled = spec.tags.iter().any(|tag| {
-                    matches!(
-                        tag.as_str(),
-                        "shell:edit:apply_patch"
-                            | "shell:exec:shell_command"
-                            | "shell:workdir"
-                            | "shell:lock"
-                    )
-                });
-            }
-            Some(style) if spec.tags.iter().any(|tag| tag.as_str() == "shell:edit") => {
-                enabled = spec.tags.iter().any(|tag| {
-                    tag.as_str()
-                        == match style {
-                            ShellToolStyle::Edit => "shell:edit:line",
-                            ShellToolStyle::Replace => "shell:edit:replace",
-                            ShellToolStyle::Codex => unreachable!("handled above"),
-                        }
-                });
-            }
-            Some(_) => {}
-            None if self.shell_tool_style(model_tags).is_none()
-                && spec.tags.iter().any(|tag| tag.as_str() == "shell:edit") =>
-            {
-                enabled = false;
-            }
-            None => {}
-        }
+        let mut enabled = self.default_tool_enabled(spec, model_tags);
         let mut rules: Vec<_> = self.config.tool_policy.rules.iter().collect();
         rules.sort_by(|(left_name, left), (right_name, right)| {
             left.priority
@@ -4174,6 +4145,18 @@ impl Harness {
         model_tags: &[tau_proto::ModelTag],
         restrict_managed_selection: bool,
     ) -> bool {
+        // A second registration can claim the former public name of
+        // bash. Never let that shadow a role's shell deny, including a
+        // prefixed deny. Grants still use ordinary public-name precedence.
+        if !restrict_managed_selection
+            && spec.name == *configured_name
+            && spec
+                .tags
+                .iter()
+                .any(|tag| tag.as_str() == "shell:exec:generic")
+        {
+            return true;
+        }
         let configured_is_public = self
             .tool_routing
             .registry
@@ -4260,19 +4243,81 @@ impl Harness {
         }
     }
 
-    /// Leaves legacy ChatGPT/Codex models to their existing configurable policy
-    /// rule, preserving the documented escape hatch that disables that bundle.
-    pub(super) fn shell_tool_style_for_base_enablement(
+    /// Apply the model's shell defaults before configurable rules and role
+    /// grants.
+    fn default_tool_enabled(
         &self,
+        spec: &tau_proto::ToolSpec,
         model_tags: &[tau_proto::ModelTag],
-    ) -> Option<ShellToolStyle> {
-        (self.config.tool_policy.default_shell_tool_style.is_some()
+    ) -> bool {
+        // Generic models use bash for file work. Preserve the selected
+        // reader/editor dialect for explicit role and policy grants. Blob
+        // transfers are not shell:*; media consumers have more specific tags.
+        if !self.has_explicit_shell_style(model_tags)
+            && !model_tags.iter().any(|tag| tag.as_str() == "shell:chatgpt")
+            && spec.tags.iter().any(|tag| {
+                matches!(
+                    tag.as_str(),
+                    "shell:read" | "shell:edit" | "shell:workdir" | "blob:read" | "blob:write"
+                )
+            })
+        {
+            return false;
+        }
+        match self.shell_tool_style_for_base_enablement(model_tags) {
+            Some(ShellToolStyle::Codex)
+                if spec
+                    .tags
+                    .iter()
+                    .any(|tag| tag.as_str().starts_with("shell:")) =>
+            {
+                spec.tags.iter().any(|tag| {
+                    matches!(
+                        tag.as_str(),
+                        "shell:edit:apply_patch"
+                            | "shell:exec:shell_command"
+                            | "shell:workdir"
+                            | "shell:lock"
+                    )
+                })
+            }
+            Some(style) if spec.tags.iter().any(|tag| tag.as_str() == "shell:edit") => {
+                spec.tags.iter().any(|tag| {
+                    tag.as_str()
+                        == match style {
+                            ShellToolStyle::Edit => "shell:edit:line",
+                            ShellToolStyle::Replace => "shell:edit:replace",
+                            ShellToolStyle::Codex => unreachable!("handled above"),
+                        }
+                })
+            }
+            None if self.shell_tool_style(model_tags).is_none()
+                && spec.tags.iter().any(|tag| tag.as_str() == "shell:edit") =>
+            {
+                false
+            }
+            _ => spec.enabled_by_default,
+        }
+    }
+
+    /// Explicit style selection restores the corresponding file tools.
+    fn has_explicit_shell_style(&self, model_tags: &[tau_proto::ModelTag]) -> bool {
+        self.config.tool_policy.default_shell_tool_style.is_some()
             || model_tags.iter().any(|tag| {
                 matches!(
                     tag.as_str(),
                     "shell:tool-style:codex" | "shell:tool-style:edit" | "shell:tool-style:replace"
                 )
             })
+    }
+
+    /// Leaves legacy ChatGPT/Codex models to their existing configurable policy
+    /// rule, preserving the documented escape hatch that disables that bundle.
+    pub(super) fn shell_tool_style_for_base_enablement(
+        &self,
+        model_tags: &[tau_proto::ModelTag],
+    ) -> Option<ShellToolStyle> {
+        (self.has_explicit_shell_style(model_tags)
             || !model_tags.iter().any(|tag| tag.as_str() == "shell:chatgpt"))
         .then(|| self.shell_tool_style(model_tags))
         .flatten()

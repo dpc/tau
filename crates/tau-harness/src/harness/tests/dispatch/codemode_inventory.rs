@@ -370,7 +370,7 @@ fn assert_exec_inventory(style: ShellToolStyle, main: bool) {
     {
         if let Some(list) = line.strip_prefix("More families: ") {
             families = Some(list);
-        } else if let Some((alias @ ("shell" | "exec_command"), _)) = line.split_once('(') {
+        } else if let Some((alias @ ("bash" | "exec_command"), _)) = line.split_once('(') {
             assert!(line.contains("output_retention: {...}"), "{line}");
             assert!(
                 !line.contains("; update:") && !line.contains("saved:"),
@@ -378,7 +378,7 @@ fn assert_exec_inventory(style: ShellToolStyle, main: bool) {
             );
             assert_eq!(
                 line.ends_with(warning),
-                alias == if main { "exec_command" } else { "shell" },
+                alias == if main { "exec_command" } else { "bash" },
                 "{line}"
             );
             let exact = h.discover(&cid, &outer, &format!("={alias}"));
@@ -449,7 +449,7 @@ fn assert_exec_inventory(style: ShellToolStyle, main: bool) {
 /// the nested aliases on a Scheme-only function route.
 #[test]
 fn scheme_prompt_uses_granted_shell_alias_and_status() {
-    for (alias, argument) in [("shell", "command"), ("exec_command", "cmd")] {
+    for (alias, argument) in [("bash", "command"), ("exec_command", "cmd")] {
         let state = TempDir::new().expect("test state");
         let mut h =
             lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
@@ -466,8 +466,8 @@ fn scheme_prompt_uses_granted_shell_alias_and_status() {
                 .available_roles
                 .get_mut(&h.config.selected_role)
                 .expect("role");
-            role.enable_tools.retain(|name| name.as_str() != "shell");
-            role.disable_tools.push(ToolName::new("shell"));
+            role.enable_tools.retain(|name| name.as_str() != "bash");
+            role.disable_tools.push(ToolName::new("bash"));
         }
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inventory".into()))
             .expect("dispatch");
@@ -500,16 +500,16 @@ fn function_prompt_matches_mode_and_grants() {
             Disabled,
             &["cancel", "read", "grep", "find", "workdir", "dir_lock"],
         ),
-        (Disabled, &["status", "dir_lock", "shell", "exec_command"]),
+        (Disabled, &["status", "dir_lock", "bash", "exec_command"]),
         (Hybrid, &[]),
         (ExecOnly, &[]),
         (Hybrid, &["exec"]),
         (ExecOnly, &["exec"]),
         (Hybrid, &["status"]),
-        (Hybrid, &["dir_lock", "shell", "exec_command"]),
+        (Hybrid, &["dir_lock", "bash", "exec_command"]),
         (ExecOnly, &["dir_lock", "cancel", "skill"]),
-        (ExecOnly, &["shell", "edit"]),
-        (ExecOnly, &["status", "shell", "exec_command"]),
+        (ExecOnly, &["bash", "edit"]),
+        (ExecOnly, &["status", "bash", "exec_command"]),
     ] {
         let state = TempDir::new().expect("test state");
         let mut h =
@@ -564,7 +564,7 @@ fn function_prompt_matches_mode_and_grants() {
             "read",
             "workdir",
             "edit",
-            "shell",
+            "bash",
             "exec_command",
             "dir_lock",
             "agent_start",
@@ -582,7 +582,7 @@ fn function_prompt_matches_mode_and_grants() {
                 "{case}: nested {name}"
             );
         }
-        for name in ["shell", "exec_command"] {
+        for name in ["bash", "exec_command"] {
             if let Some(shell) = direct(name) {
                 // Shell definitions also reach agents with no companion tools.
                 // Check the argument descriptions as well as the top-level
@@ -691,19 +691,19 @@ fn function_prompt_matches_mode_and_grants() {
             ),
             (
                 "```python",
-                python && (!denied.contains(&"shell") || !denied.contains(&"exec_command")),
+                python && (!denied.contains(&"bash") || !denied.contains(&"exec_command")),
             ),
             (
-                "a = shell(command=\"git status --short\")\nb = shell(command=\"git diff --stat\")",
-                python && !denied.contains(&"shell"),
+                "a = bash(command=\"git status --short\")\nb = bash(command=\"git diff --stat\")",
+                python && !denied.contains(&"bash"),
             ),
             (
                 "a = exec_command(cmd=\"git status --short\")\nb = exec_command(cmd=\"git diff --stat\")",
-                python && denied.contains(&"shell") && !denied.contains(&"exec_command"),
+                python && denied.contains(&"bash") && !denied.contains(&"exec_command"),
             ),
             (
                 "results = await asyncio.gather(a, b)\nprint(results)",
-                python && (!denied.contains(&"shell") || !denied.contains(&"exec_command")),
+                python && (!denied.contains(&"bash") || !denied.contains(&"exec_command")),
             ),
             ("print_image", false),
         ] {

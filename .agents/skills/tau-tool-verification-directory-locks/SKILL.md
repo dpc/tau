@@ -13,7 +13,7 @@ This skill supplies the focused verification guidance for this tool group.
 
 ### Directory locking verification plan
 
-Generic `shell.cwd` and ChatGPT-facing `exec_command.workdir` arguments are
+Generic `bash.cwd` and ChatGPT-facing `exec_command.workdir` arguments are
 invocation-local. They may select lock inference and execution scope for that
 call but must never update remembered workdir metadata.
 
@@ -73,7 +73,7 @@ When locking is enabled, verify all of these behaviors:
   A same-owner mixed-target mutation that exceeds manual coverage instead fails
   before mutation; its diagnostic names the uncovered requested canonical
   directory and the separately held manual coverage directory.
-* `shell`/`exec_command` do not infer read/write mode from the command text. Without same-owner manual-lock coverage they are inferred read-only and bypass conflicting update locks; with matching same-owner manual `dir_lock` coverage they run as covered read/write shell commands and keep that owner's lock active.
+* `bash`/`exec_command` do not infer read/write mode from the command text. Without same-owner manual-lock coverage they are inferred read-only and bypass conflicting update locks; with matching same-owner manual `dir_lock` coverage they run as covered read/write shell commands and keep that owner's lock active.
 * Lock waiters do not consume the ext-shell worker semaphore before their lock is available. A large number of blocked lock waiters should not prevent unrelated reads from running.
 * A mutating tool that waits more than 5s and then acquires its automatic lock reports `lock_wait_duration_seconds` in its final result or error details. Fast, unblocked, canceled, and abandoned lock paths omit it.
 * Waiting on an idle manual lock eventually returns an abandoned-lock error. It should return `error: dir_lock_abandoned` with details headers including `blocking_directory`, `lock_owner_id`, `idle_seconds`, and `held_seconds`, plus a clear text payload in `output`. Active same-owner mutating tools under the lock should prevent this abandoned-lock error.
@@ -93,14 +93,14 @@ noncanonical spelling remains held: that is correctly a same-owner duplicate.
 
 Call `dir_lock update` on a missing directory and on `root/a/file.txt`. Expect tool errors. Then call `dir_lock update` twice on `root/a` from the same agent. The second update should error and mention the already-held lock. Also call `dir_lock update root/a/child` and `dir_lock update root` from that same agent while `root/a` is held; both should error. Start a delegate that tries to create `root/a/child/blocked.txt` with `edit` and reports to `user` after it succeeds. The delegate should wait. Call `dir_lock unlock` once from the original agent; the delegate should complete. A second `unlock` should error. Also verify that a different agent cannot unlock Agent A's lock without `owner_agent_id`, but can force-unlock it when `owner_agent_id` is Agent A.
 
-Also verify same-owner reentry: while the original agent holds `root/a`, run a same-agent `edit` inside `root/a`. It should complete instead of deadlocking on its own manual lock. Then start a same-agent `shell` in `root/a` that sleeps briefly before exiting; while that shell is still running, run another same-agent `edit` inside `root/a`. The edit should complete before the shell exits and should not emit directory-lock waiting progress.
+Also verify same-owner reentry: while the original agent holds `root/a`, run a same-agent `edit` inside `root/a`. It should complete instead of deadlocking on its own manual lock. Then start a same-agent `bash` in `root/a` that sleeps briefly before exiting; while that shell is still running, run another same-agent `edit` inside `root/a`. The edit should complete before the shell exits and should not emit directory-lock waiting progress.
 
 #### Phase 2: reads remain unblocked
 
 Hold a manual lock on `root/a`. While it is held, run `read root/a/file.txt`,
 `grep` against `root/a`, `find` under `root/a`, and `ls root/a`. These should
 complete promptly and should not wait for unlock. From a different agent, also
-run `shell` with `cwd: root/a` and `exec_command` with `workdir: root/a`.
+run `bash` with `cwd: root/a` and `exec_command` with `workdir: root/a`.
 Have each call write a sentinel file. Current shell semantics infer this as
 read-only because the caller does
 not hold a matching manual lock, so it should not wait on Agent A's lock. If
@@ -118,9 +118,9 @@ For each automatically locked filesystem mutation tool, hold the relevant manual
 
 * `edit`: lock the target file parent. Existing final symlinks should be followed to the real edited file. Missing-parent creates like `root/a/new/dir/file.txt` should wait on the deepest existing ancestor and then create parents after unlock.
 * `apply_patch`: use a patch that touches one file under `root/a` and one under `root/b`. If `root/a` is locked, neither change should be applied before the lock is granted. After unlock, both changes should appear together from the patch invocation. Separately, verify the patch safety cases from `tau-tool-verification-file-shell`: existing-file `Add File` and move-to-existing-destination failures preserve all affected files, while successful multi-file patches produce structured UI diffs for every changed UTF-8 file.
-* `shell` and `exec_command`: verify the current manual-lock coverage rule. Without a matching same-owner manual lock, commands are inferred read-only and should bypass another agent's update lock. With a matching same-owner manual lock on the canonical call-local `cwd` (`shell`) or `workdir` (`exec_command`), or an ancestor, shell commands are covered by that owner's lock and should keep the lock active for abandonment/liveness purposes.
+* `bash` and `exec_command`: verify the current manual-lock coverage rule. Without a matching same-owner manual lock, commands are inferred read-only and should bypass another agent's update lock. With a matching same-owner manual lock on the canonical call-local `cwd` (`bash`) or `workdir` (`exec_command`), or an ancestor, shell commands are covered by that owner's lock and should keep the lock active for abandonment/liveness purposes.
 
-For `shell`, also verify the advisory limitation: a command with `cwd: other` that writes to an absolute path under `root/a` is not protected by a `root/a` manual lock unless the caller holds matching manual-lock coverage for the relevant command scope. Report this as expected advisory behavior, not a lock failure.
+For `bash`, also verify the advisory limitation: a command with `cwd: other` that writes to an absolute path under `root/a` is not protected by a `root/a` manual lock unless the caller holds matching manual-lock coverage for the relevant command scope. Report this as expected advisory behavior, not a lock failure.
 
 #### Phase 4: ancestor, child, and sibling conflict matrix
 
@@ -173,7 +173,7 @@ Also test session shutdown if practical: locks from the old session must not aff
 
 #### Phase 8: abandoned-lock liveness
 
-Run this phase only when specifically testing stale-lock behavior; it intentionally waits for the liveness timer. Hold `root/a` from Agent A, do not use it, and start Agent B mutating `root/a/child`. After the liveness interval and stale threshold, Agent B should get a tool error instead of waiting forever. It must use `error: dir_lock_abandoned`; details headers must include the blocking canonical directory, Agent A's id as `lock_owner_id`, `idle_seconds`, and `held_seconds`; the `output` payload should explain that the lock may be abandoned and can be resolved by messaging the owner or force-unlocking. Repeat with Agent A running a long same-agent `shell` under `root/a`; the abandoned-lock error should not fire while that shell is active.
+Run this phase only when specifically testing stale-lock behavior; it intentionally waits for the liveness timer. Hold `root/a` from Agent A, do not use it, and start Agent B mutating `root/a/child`. After the liveness interval and stale threshold, Agent B should get a tool error instead of waiting forever. It must use `error: dir_lock_abandoned`; details headers must include the blocking canonical directory, Agent A's id as `lock_owner_id`, `idle_seconds`, and `held_seconds`; the `output` payload should explain that the lock may be abandoned and can be resolved by messaging the owner or force-unlocking. Repeat with Agent A running a long same-agent `bash` under `root/a`; the abandoned-lock error should not fire while that shell is active.
 
 #### Reporting format for directory locking verification
 
@@ -183,7 +183,7 @@ Report concise but complete findings:
 * Exact outputs or errors for canonicalization, missing directory, non-directory, same-agent double update, double unlock, wrong-owner unlock, and `owner_agent_id` force-unlock.
 * Whether same-agent automatic writer reentry still worked while manual double updates errored, including reentry while a same-agent shell under the manual lock was still running.
 * Whether reads stayed unblocked.
-* For each automatically locked filesystem mutation tool, whether it waited on the expected directory and completed only after unlock; for `shell`/`exec_command`, whether no-coverage commands bypassed update locks and same-owner manual-lock-covered commands kept the lock active.
+* For each automatically locked filesystem mutation tool, whether it waited on the expected directory and completed only after unlock; for `bash`/`exec_command`, whether no-coverage commands bypassed update locks and same-owner manual-lock-covered commands kept the lock active.
 * Whether waiting UI/status showed the blocked directory, whether `dir_lock` failures showed the target directory, and whether auto-background plus `wait` behaved normally.
 * Whether slow acquired lock waits reported `lock_wait_duration_seconds`, and whether quick/no-wait, canceled, and abandoned paths omitted it.
 * Whether `:shell-dir-force-unlock DIRECTORY` was available, released overlapping manual locks, reported owner details, and left automatic locks alone.

@@ -13,7 +13,7 @@ This skill supplies the focused verification guidance for this tool group.
 
 ### Tool-specific guidelines
 
-When verifying generic `shell`, test an explicit call-level `cwd` followed by an
+When verifying generic `bash`, test an explicit call-level `cwd` followed by an
 omitted-`cwd` call. For model-visible `exec_command`, use `workdir` and then
 omit `workdir`; its schema must not advertise or accept legacy `cwd`. The first
 call must execute in its override, while the second must use the unchanged
@@ -27,7 +27,7 @@ rule behavior rather than testing command patterns in isolation. One rule must
 match both the canonical absolute effective cwd and raw submitted command. Each
 rule requires exactly one matcher: `command` retains the globset glob grammar,
 while `command_regex` uses a case-sensitive Rust regex with implicit absolute
-whole-string anchors. Confirm that denial through `shell`, `exec_command`, `!`,
+whole-string anchors. Confirm that denial through `bash`, `exec_command`, `!`,
 and `!!` shows the typed configured matcher (`command_glob` or `command_regex`)
 with its paired workdir and does not execute the command. If a rule has an optional
 `description`, verify the prompt and all four denial surfaces show its exact
@@ -56,7 +56,7 @@ Generic UI/debug output must expose metadata only. If the active route lacks
 explicit image input and image tool-result modalities, the tool should be
 absent.
 
-The output of `read` and `shell` is intentionally similar, and should support
+The output of `read` and `bash` is intentionally similar, and should support
 the same line-ending markers. Only line-style `read` adds line numbers. Shell output has
 no stream labels.
 
@@ -68,14 +68,14 @@ line. If the first line is too large to fit, use the shell to read a slice
 of the original file. The reader does not save output to a separate file.
 
 Line-style `read` supports either one top-level inclusive `start_line`/`end_line` range or a `ranges` array of up to 100 inclusive `{ start_line, end_line }` objects. Multi-range output uses the same line-number prefixes as normal read output, with exactly one empty line between requested chunks; overlapping ranges are allowed and return redundant chunks. Verify that mixed `ranges` plus top-level range arguments are rejected. `read` renders only actual file lines: `start_line` past the last actual line is an error, except `start_line: 1` is allowed for an empty file and returns empty content with zero totals. An `end_line` past EOF returns the available suffix rather than an error.
-`shell` tool will add `duration_seconds: {number}` header for commands that took longer
+`bash` tool will add `duration_seconds: {number}` header for commands that took longer
 than 5s to execute. Whole-second precision is acceptable; finer precision is
 not needed. Reported durations are approximate, and can include overheads and
 latencies of internal components.
 
 Mutating ext-shell tools that wait more than 5s to acquire an automatic directory update lock should add `lock_wait_duration_seconds: {number}` to the final result or error details. Use the same approximate whole-second semantics as `duration_seconds`. Omit this header for waits of 5s or less, for tools that did not wait, and for canceled or abandoned waiters that never acquired the lock.
 
-Verify that `shell` and `exec_command` report nonzero exits as structured
+Verify that `bash` and `exec_command` report nonzero exits as structured
 command results with output details. Neither tool has an implicit execution
 timeout or accepts a `timeout` argument. Test execution timeouts on user `!`
 and `!!` with `user_command_timeout_secs`. A timeout does not guarantee
@@ -99,7 +99,7 @@ Run `cargo nextest run -p dpc-tau-ext-shell shell_agent_hint_follows_command_ori
 to check the shared spawn helper's `AI_AGENT` default, inheritance, and
 `shell.extra_env` override and removal.
 For a live probe, start Tau with `AI_AGENT` unset and no `AI_AGENT` override,
-then run `printf '%s\n' "${AI_AGENT-unset}"` through `shell`, `exec_command`,
+then run `printf '%s\n' "${AI_AGENT-unset}"` through `bash`, `exec_command`,
 `!`, and `!!`. Expect `tau` in both agent tool calls and `unset` in both
 user commands.
 
@@ -124,7 +124,7 @@ Run every focused internal regression:
 cargo nextest run -p dpc-tau-ext-shell -E 'test(non_interactive_pager) or test(shell_isolation_normalizes_inherited_terminal_preferences) or test(model_and_user_shells_share) or test(protected_pager)'
 ```
 
-Use this probe through an exposed model `shell` / `exec_command`, and through
+Use this probe through an exposed model `bash` / `exec_command`, and through
 both `!instance` and `!!instance` with an agent selected. Use the configured
 shell instance name; no default executor is inferred.
 
@@ -170,14 +170,14 @@ ordinary command-not-found failure is expected.
 
 #### Shell mutation and directory-lock mode
 
-Older Tau versions exposed explicit `shell` `mode: ro` / `mode: rw` arguments.
+Older Tau versions exposed explicit legacy shell `mode: ro` / `mode: rw` arguments.
 Current ext-shell derives shell read/write behavior from manual `dir_lock`
 coverage, not from command-content mutation detection. A shell command is treated
 as read-only unless the caller already holds a matching manual directory update
 lock; under that same-owner manual lock it is covered as a read/write command.
 Do not expect a `mode` argument unless it is present in the live tool schema.
 
-When verifying ext-shell `shell`, check both sides of that rule: shell commands
+When verifying ext-shell `bash`, check both sides of that rule: shell commands
 without same-owner manual-lock coverage bypass conflicting update locks (and use
 read-only bind enforcement when available), while shell commands run by the
 owner under a matching manual `dir_lock` are covered by that lock and keep it
@@ -237,7 +237,7 @@ any partial-change fields/UI diffs from earlier successful hunks.
 
 #### Streaming segments and saved output
 
-Both `shell` and `exec_command` accept optional `stream: bool` (default true).
+Both `bash` and `exec_command` accept optional `stream: bool` (default true).
 With false, check that no intermediate output arrives after the normal update
 deadlines and that exit and cancellation retain available final
 diagnostics. Oversized completed output must still expose its saved file.

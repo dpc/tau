@@ -1564,7 +1564,7 @@ fn traced_embedded_observes_canonical_shell_progress() {
     assert!(!o.response.is_empty(), "shell response should not be empty");
     assert!(!o.progress_messages.is_empty());
     assert_eq!(o.tool_calls.len(), 1);
-    assert_eq!(o.tool_calls[0].name.as_str(), "shell");
+    assert_eq!(o.tool_calls[0].name.as_str(), "bash");
     assert_eq!(o.tool_results.len(), 1);
     assert_eq!(o.tool_results[0].call_id, o.tool_calls[0].call_id);
     assert!(o.tool_results[0].provider_content.is_empty());

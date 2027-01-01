@@ -6573,6 +6573,7 @@ fn shell_workdir_prompt_is_absent_without_a_shell_instance() {
 fn duplicate_shell_workdir_fragments_are_coalesced_once() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path()).expect("harness");
+    enable_test_role_tools(&mut h, &["workdir"]);
     h.prompt_coordination
         .context_discovery
         .prompt_fragments

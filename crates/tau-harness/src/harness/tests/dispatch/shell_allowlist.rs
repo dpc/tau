@@ -73,6 +73,14 @@ fn boot(state: &Path, pair: bool) -> Harness {
     h.config.accepted_harness_settings.startup.codemode = Codemode::Disabled.into();
     let role = h.config.selected_role.clone();
     configure_main_role(&mut h, &role);
+    if pair {
+        h.config
+            .available_roles
+            .get_mut(&role)
+            .expect("role")
+            .enable_tool_tags
+            .push(serde_json::from_str("\"shell:workdir\"").expect("workdir tag"));
+    }
     h
 }
 
@@ -180,7 +188,7 @@ fn prefixed_rules_follow_command_policy_independently_of_workdir() {
     for (case, aliases, dirs) in [
         (
             "both",
-            &["a_shell", "b_shell"][..],
+            &["a_bash", "b_bash"][..],
             &["a_workdir", "b_workdir"][..],
         ),
         (
@@ -188,8 +196,8 @@ fn prefixed_rules_follow_command_policy_independently_of_workdir() {
             &["a_exec_command", "b_exec_command"],
             &["a_workdir", "b_workdir"],
         ),
-        ("group", &["b_shell"], &["b_workdir"]),
-        ("cross", &["a_shell", "b_shell"], &["b_workdir"]),
+        ("group", &["b_bash"], &["b_workdir"]),
+        ("cross", &["a_bash", "b_bash"], &["b_workdir"]),
         ("no commands", &[], &["a_workdir", "b_workdir"]),
     ] {
         let state = TempDir::new().expect("test state");
@@ -246,9 +254,9 @@ fn prefixed_rules_follow_command_policy_independently_of_workdir() {
 fn single_instance_aliases_follow_direct_and_exec_surfaces() {
     use Codemode::{Disabled, ExecOnly, Hybrid};
     for (mode, denied, dual, aliases) in [
-        (Disabled, "workdir", false, &["shell"][..]),
-        (Hybrid, "workdir", true, &["exec_command, shell"]),
-        (ExecOnly, "", false, &["shell"]),
+        (Disabled, "workdir", false, &["bash"][..]),
+        (Hybrid, "workdir", true, &["bash, exec_command"]),
+        (ExecOnly, "", false, &["bash"]),
         (ExecOnly, "exec", false, &[]),
     ] {
         let state = TempDir::new().expect("test state");
@@ -311,7 +319,7 @@ fn disconnect_removes_rules_without_redelivering_other_workdir() {
         .expect("second dispatch");
     let next = read_nth_prompt_created(&h, 1);
     for text in [&next.system_prompt, &system, &full] {
-        check(text, &["b_shell"], &["b_workdir"]);
+        check(text, &["b_bash"], &["b_workdir"]);
     }
     assert_eq!(
         serde_json::to_string(&next.context)
@@ -344,7 +352,7 @@ fn refresh_matches_live_catalog_against_frozen_shell_owner() {
         assert!(
             prompt
                 .system_prompt
-                .contains("### Shell command allowlist (`shell`)")
+                .contains("### Shell command allowlist (`bash`)")
         );
         let mut render = h
             .prepare_prompt_surface_for_preview(

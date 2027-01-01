@@ -550,8 +550,68 @@ fn real_shell_harness(state: &std::path::Path, mode: Codemode) -> Harness {
         .get_mut(&h.config.selected_role)
         .expect("configured role")
         .enable_tools
-        .extend(["workdir", "shell", "exec_command"].map(ToolName::new));
+        .extend(["workdir", "bash", "exec_command"].map(ToolName::new));
     h
+}
+
+/// Real registrations must project the same default file tools to direct
+/// definitions and the nested catalog. Exercise both the alias and interpreter.
+#[test]
+fn generic_bash_default_across_modes() {
+    for mode in [Codemode::Disabled, Codemode::Hybrid, Codemode::ExecOnly] {
+        let state = TempDir::new().expect("test state");
+        let mut h = real_shell_harness(state.path(), mode);
+        let role = h
+            .config
+            .available_roles
+            .get_mut(&h.config.selected_role)
+            .expect("role");
+        role.enable_tools.clear();
+        role.tools = None;
+        let prompt = start_exec_prompt(&mut h, mode != Codemode::Disabled);
+        for name in [
+            "bash",
+            "shell",
+            "exec_command",
+            "read",
+            "edit",
+            "write",
+            "grep",
+            "find",
+            "ls",
+            "workdir",
+            "blob_export",
+            "blob_import",
+        ] {
+            let direct = prompt
+                .tools
+                .iter()
+                .any(|t| t.model_visible_name.as_ref().unwrap_or(&t.name).as_str() == name);
+            let nested = prompt
+                .system_prompt
+                .lines()
+                .any(|line| line.starts_with(&format!("{name}(")));
+            assert_eq!(
+                direct,
+                name == "bash" && mode != Codemode::ExecOnly,
+                "{mode:?}: direct {name}"
+            );
+            assert_eq!(
+                nested,
+                name == "bash" && mode != Codemode::Disabled,
+                "{mode:?}: nested {name}"
+            );
+        }
+        if mode != Codemode::Disabled {
+            assert_snippet(
+                &mut h,
+                &prompt,
+                r#"print((await bash(command='v=(yes); printf %s "${v[0]}"'))['stdout'], end='')"#,
+                "yes",
+            );
+        }
+        h.shutdown().expect("shutdown");
+    }
 }
 
 #[test]
@@ -643,7 +703,7 @@ fn nested_shell_aliases_return_buffered_output_and_process_status() {
     let code = r#"
 import asyncio
 first_handle = exec_command(cmd='echo hello; exit 7')
-second_handle = shell(command='echo world >&2', stream=False)
+second_handle = bash(command='echo world >&2', stream=False)
 first, second = await asyncio.gather(first_handle, second_handle)
 assert isinstance(first, dict)
 assert first.stdout == first.get('stdout') == 'hello\n'
@@ -652,7 +712,7 @@ assert first['shell_process_facts']['exit_code'] == 7
 assert first['stdout'] == 'hello\n' and not first['stderr']
 assert second['stderr'] == 'world\n' and not second['stdout']
 assert second['shell_process_facts']['exit_code'] == 0
-streaming_enabled = await tools.shell(command='echo captured', stream=True)
+streaming_enabled = await tools.bash(command='echo captured', stream=True)
 assert streaming_enabled['body'].strip() == 'captured', streaming_enabled
 assert (await tools.exec_command(cmd='echo direct')).stdout == 'direct\n'
 try:
@@ -673,7 +733,7 @@ print(first['body'].strip() + '; ' + second['body'].strip(), end='')
 
 #[test]
 fn bare_shell_binding_and_call_follow_the_role_grant() {
-    for (granted, denied) in [("shell", "exec_command"), ("exec_command", "shell")] {
+    for (granted, denied) in [("bash", "exec_command"), ("exec_command", "bash")] {
         let state = TempDir::new().expect("test state");
         let mut h = real_shell_harness(state.path(), Codemode::ExecOnly);
         let role = h
@@ -773,7 +833,7 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
     use std::process::Command;
 
     for (mode, shell_alias, command_arg) in [
-        (Codemode::Hybrid, "shell", "command"),
+        (Codemode::Hybrid, "bash", "command"),
         (Codemode::ExecOnly, "exec_command", "cmd"),
     ] {
         let state = TempDir::new().expect("test state");
@@ -790,8 +850,8 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
                 .available_roles
                 .get_mut(&h.config.selected_role)
                 .expect("configured role");
-            role.enable_tools.retain(|name| name.as_str() != "shell");
-            role.disable_tools.push(ToolName::new("shell"));
+            role.enable_tools.retain(|name| name.as_str() != "bash");
+            role.disable_tools.push(ToolName::new("bash"));
         }
         let prompt = start_exec_prompt(&mut h, true);
         let (instructions, catalog) = prompt
@@ -1055,7 +1115,7 @@ assert exact['valid_utf8'] and not exact['truncated']
 assert len(exact['body']) < len(exact['stdout'])
 assert exact['output_retention']['omission'] is not None
 assert exact['output_retention']['saved'] is None
-r = await tools.shell(command=cmd + '; echo', stream=False)
+r = await tools.bash(command=cmd + '; echo', stream=False)
 assert r['stdout'] == exact['stdout'] and not r['stderr']
 assert r['valid_utf8'] and r['truncated']
 file = r['output_retention']['saved']['available']
@@ -2888,9 +2948,9 @@ fn cached_bare_shell_rechecks_current_role_for_calls_and_new_bindings() {
         &mut h,
         &prompt,
         &[
-            ("bind", "main", "run = shell"),
+            ("bind", "main", "run = bash"),
             ("invoke", "main", "run(command='echo denied')"),
-            ("rebind", "main", "import_tool('functions', 'shell')"),
+            ("rebind", "main", "import_tool('functions', 'bash')"),
         ],
     );
     drive(&mut h, 1);
@@ -2905,8 +2965,8 @@ fn cached_bare_shell_rechecks_current_role_for_calls_and_new_bindings() {
         .available_roles
         .get_mut(&role)
         .expect("active role");
-    policy.enable_tools.retain(|tool| tool.as_str() != "shell");
-    policy.disable_tools.push(ToolName::new("shell"));
+    policy.enable_tools.retain(|tool| tool.as_str() != "bash");
+    policy.disable_tools.push(ToolName::new("bash"));
     drive(&mut h, 2);
     for id in ["invoke", "rebind"] {
         assert!(

@@ -2573,6 +2573,12 @@ fn startup_registers_echo_disabled_by_default_and_gpt_shell_visible_name() {
                 "stream must remain optional"
             );
         }
+        if register.tool.name == SHELL_TOOL_NAME {
+            assert_eq!(
+                register.tool.model_visible_name,
+                Some(tau_proto::ToolName::new("bash"))
+            );
+        }
         if register.tool.name == GPT_SHELL_TOOL_NAME {
             assert_eq!(
                 register.tool.model_visible_name,

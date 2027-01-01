@@ -99,7 +99,7 @@ context require directory search permission, not permission to list entries.
 
 Every tool invocation snapshots the committed workdir at admission. Relative
 resolution, command execution, and directory-lock setup retain that snapshot
-through queueing and lock waits. Generic call-level `shell.cwd` and
+through queueing and lock waits. Generic call-level `bash.cwd` and
 ChatGPT-facing `exec_command.workdir` remain invocation-only overrides and
 never emit metadata. The latter is distinct from the persistent top-level
 `workdir(path)` read/set transaction governed by
@@ -141,7 +141,7 @@ without the diff, mandatory output fails.
 
 ## User-shell execution and completion
 
-Model `shell` and `exec_command` opt into
+Model `bash` and `exec_command` opt into
 [SPEC-streamed-tool-output](../../../specs/SPEC-streamed-tool-output.md).
 Streaming defaults on; per-call `stream: false` suppresses intermediate source
 and its deadlines, while retaining bounded capture, final output, and spooling.
@@ -174,8 +174,10 @@ bytes or earlier live batches leave only a terminal tail.
 User-shell endpoints
 and non-model adapters retain their existing separate lifecycle.
 
-Model shell tools and user `!`/`!!` commands share spawn and output-capture
-defaults. See [SPEC-tau-ext-shell-stdio](SPEC-tau-ext-shell-stdio.md) for
+Model shell tools and user `!`/`!!` commands share isolation and output capture.
+The generic tool `bash` (internal `shell`) uses `bash -c` on PATH; `exec_command`
+and user commands use `sh -c`. Explicit `shell.command` and `shell.prefix` apply
+to every surface. See [SPEC-tau-ext-shell-stdio](SPEC-tau-ext-shell-stdio.md) for
 terminal formatting and [SPEC-tau-ext-shell-process-lifecycle](SPEC-tau-ext-shell-process-lifecycle.md)
 for foreground observation, cancellation and reaping.
 
@@ -196,7 +198,7 @@ On overflow, the string contains a prefix and saved-output metadata with the
 path or a notice that saved output is unavailable.
 
 Direct numbered `read`, `grep`, `find`, `ls`, edit-recovery, and user `!` / `!!` UI surfaces
-use a 10 KiB visible bound. Model `shell` / `exec_command` uses a 15 KiB
+use a 10 KiB visible bound. Model `bash` / `exec_command` uses a 15 KiB
 native `output` body bound. Small result metadata is deliberately outside that
 budget, which does not cap fully rendered provider text. Each preserves its
 native rendering and metadata. For `exec` command children, the shell also collects
@@ -226,7 +228,7 @@ inherited `LESS` and sets `MANPAGER` and `BAT_PAGER` to `cat` before applying
 `shell.non_interactive_pager: false` disables the pager defaults.
 
 An optional `shell.allowlist` provides a best-effort command/cwd guardrail for
-model `shell`, ChatGPT-facing `exec_command`, and user `!`/`!!`. It is not a
+model `bash`, ChatGPT-facing `exec_command`, and user `!`/`!!`. It is not a
 sandbox or security boundary. Absence preserves unrestricted execution; an
 explicit empty list denies all. Each rule conjunctively binds an absolute
 canonical-workdir glob to exactly one raw submitted shell-language command matcher:

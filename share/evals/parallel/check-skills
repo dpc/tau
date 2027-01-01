@@ -66,8 +66,10 @@ expect() {
 }
 
 generate 4
+jq -nc 'range(2) | {record_type:"call", agent_id:"main", call_id:("sh-" + tostring),
+    tool:"bash", call:{declaration:"commands"}, journal_seq:2}' >>calls.jsonl
 expect 0
-jq -e '.skill_widths == [4] and .exec_calls == 0 and .nested_skills == 0' grades.json >/dev/null
+jq -e '.shell_widths == [2] and .skill_widths == [4] and .exec_calls == 0 and .nested_skills == 0' grades.json >/dev/null
 # A rejected outer dispatch and a compacted long search earn no credit;
 # neither invalidates the successful retries.
 jq -nc '

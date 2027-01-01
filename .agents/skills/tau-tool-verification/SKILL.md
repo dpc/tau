@@ -12,7 +12,7 @@ Use when asked to verify Tau tool behavior or Tau tool-verification skills.
 Tau exposes different tool sets depending on configuration, provider/model
 capabilities, and extension setup. Common sets include:
 
-* ext-shell's `read`, `blob_export`, `blob_import`, `write`, `edit`, and `shell` tools, plus related
+* ext-shell's `read`, `blob_export`, `blob_import`, `write`, `edit`, and `bash` tools, plus related
   tools such as `dir_lock`, and std-utils' blob-backed `view_image`;
   `view_image` appears only on explicitly
   image-capable provider routes;
@@ -26,9 +26,11 @@ capabilities, and extension setup. Common sets include:
   regression is `shared_socket_shell_two_roots`.
 
 If not explicitly stated, start from the tools that are actually exposed in the
-current session. Older ext-shell sessions default to `read`, `edit`, and
-`shell`. The current default `replace` style adds `write`, subject to role
-grants. For ordinary models, `edit` uses the exact-text
+current session. On generic routes, expect only `bash` for file and command
+work by default in both traditional and code modes, plus configured locking.
+Test Bash array syntax and verify that denying internal `shell` removes
+public `bash`. Selecting `replace` keeps the broader set of tools, including
+`write`, subject to role grants. For ordinary models, `edit` uses the exact-text
 internal `replace` implementation; its provider definition, model calls, and
 canonical results remain `edit`, while ext-shell started/result lifecycle
 events use `replace`. The `shell:tool-style:edit` selector instead exposes the
@@ -376,7 +378,7 @@ unavailable). The preview rules below apply to direct calls.
 When output is truncated due to line number limit, first and last 1000 lines
 should be shown with `...` line separating them, instead of usual line prefix.
 If a single line would exceed the native byte budget for ext-shell `read`,
-search/list/edit recovery, or user shell output (10 KiB), or model `shell` /
+search/list/edit recovery, or user shell output (10 KiB), or model `bash` /
 `exec_command` native `output` body (15 KiB), show only the native prefix plus
 `(truncated)` rather than partial content. Small model-shell result metadata and
 provider rendering are outside the 15 KiB body budget.
@@ -468,7 +470,7 @@ output rules; the focused skills contain the detailed tool-specific plans.
 
 * `tau-tool-verification-file-shell` — `read`, `view_image`, both `edit` implementations
   (including the internal exact-text `replace` lifecycle name), `apply_patch`,
-  `shell`, and `exec_command`, including ranges, UTF-8, truncation, diffs,
+  `bash`, and `exec_command`, including ranges, UTF-8, truncation, diffs,
   timeouts, mutation safety, and shell lock coverage.
 * `tau-tool-verification-background-cancel` — background tool completion,
   `wait`, `cancel`, and the required background/active-wait `agent_start`
@@ -505,7 +507,7 @@ In temporary directories, check that a relative `workdir` setter returns its rep
 
 Use the fake history fixtures only: `cargo nextest run -p dpc-tau-ext-utils -p dpc-tau-harness --features codemode-integration-tests -E 'test(papercut_history) | test(nested_papercut)'` after building the Tau binary as described in [Restricted Python tool: Tests](../../../docs/codemode.md#tests). `papercut_list` returns a string starting with `generation: <digest>` and `count: <number>` on separate lines, even for an empty list. A scratch workdir does not isolate live history.
 
-Call `exec` directly with the snippet below. For `tools.shell`, replace `tools.exec_command(cmd=` with `tools.shell(command=`.
+Call `exec` directly with the snippet below. For `tools.bash`, replace `tools.exec_command(cmd=` with `tools.bash(command=`.
 
 ```python
 import asyncio
@@ -540,7 +542,7 @@ for worker and harness fixtures, including
 
 Test parallel tool calling through the actual provider and harness, rather than
 inferring support from a capability flag. In **one assistant message**, emit
-four sibling calls to the available shell tool (`shell` or `exec_command`).
+four sibling calls to the available shell tool (`bash` or `exec_command`).
 Do not use a batching/parallel-wrapper tool, and do not launch any of the four
 calls from a later assistant turn: either would bypass the provider behavior
 this probe is intended to test.

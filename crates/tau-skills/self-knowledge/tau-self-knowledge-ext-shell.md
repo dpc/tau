@@ -10,6 +10,11 @@ advertise: false
 
 ## Tools
 
+On generic models, use `bash` for file and command work in any mode.
+Use `dir_lock` when enabled. To make other file tools available, grant them
+by name or set `tool_policy.default_shell_tool_style: replace` to restore
+the broader set. On ChatGPT/Codex, use `exec_command` and `apply_patch`.
+
 - `read(path, offset?, limit?)`: read up to 2,000 lines or 15 KiB of plain
   text starting at the 1-based offset in direct and nested calls. The
   optional `limit` counts lines. Continue at `next_offset`. If the first
@@ -62,7 +67,7 @@ advertise: false
   the original context bytes, use the file's first line ending for new lines
   (LF by default), and terminate the last line. Editing tools send separate
   UI-only diffs; they may omit oversized diffs without affecting the edit.
-- `shell`: command execution with call-local `cwd`; no implicit execution timeout.
+- `bash` (internal `shell`): command execution with call-local `cwd`; no implicit execution timeout.
 - `gpt_shell`, visible as `exec_command`: runs a shell command. Pass `cmd` and,
   if needed, a call-local `workdir`.
 - `workdir`: reads the instance-local persistent cwd, or validates, canonicalizes,
@@ -194,7 +199,7 @@ On overflow, the string contains a prefix and saved-output metadata with the
 path or a notice that saved output is unavailable.
 
 Other direct inspection/edit-recovery/user-command surfaces cap visible output at 10 KiB;
-model `shell`/`exec_command` additionally cap their producer-side aggregate at
+model `bash`/`exec_command` additionally cap their producer-side aggregate at
 15 KiB and, where applicable, 2,000 lines. The harness's bounded final source
 capture is separate from that aggregate.
 
@@ -385,6 +390,8 @@ extensions: {
 
 `working_directory` sets startup cwd, never restored agent state; late changes
 are rejected. Execution uses `<command> -c <user command>` after `shell.prefix`.
+The default command is `bash` on PATH for the `bash` tool and `sh` for
+`exec_command` and user commands. An explicit `shell.command` overrides both.
 `extra_env` overrides inherited values and the terminal and pager defaults;
 empty values remove variables. With the pager policy enabled, only the six
 protected pager variables (`PAGER`, `GIT_PAGER`, `GH_PAGER`, `JJ_PAGER`,

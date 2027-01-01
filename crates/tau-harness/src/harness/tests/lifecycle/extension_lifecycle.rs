@@ -262,7 +262,7 @@ fn disconnected_tool_completes_pending_call() {
         .expect("shell")
         .to_owned();
     let call_id: ToolCallId = "call-1".into();
-    let tool_name = ToolName::new("shell");
+    let tool_name = ToolName::new("bash");
     let cid = ensure_test_user_agent(&mut h);
     let agent_id = h
         .ensure_agent_id_for_agent(&cid)
@@ -317,7 +317,7 @@ fn disconnected_tool_completes_pending_call() {
         PendingTool {
             cancellable: true,
             name: tool_name.clone(),
-            internal_name: tool_name.clone(),
+            internal_name: ToolName::new("shell"),
             tool_type: tau_proto::ToolType::Function,
             provider_media: None,
             image_storage: Default::default(),
@@ -484,7 +484,7 @@ fn disconnected_tool_is_removed_cleanly() {
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         output_items: vec![ContextItem::ToolCall(ToolCallItem {
             call_id: "c1".into(),
-            name: ToolName::new("shell"),
+            name: ToolName::new("bash"),
             tool_type: tau_proto::ToolType::Function,
             arguments: CborValue::Map(Vec::new()),
             raw_arguments_json: None,
@@ -512,7 +512,7 @@ fn disconnected_tool_is_removed_cleanly() {
     })
     .expect("removed tool should be rejected cleanly");
 
-    let expected_prefix = unavailable_tool_error_message(&ToolName::new("shell"));
+    let expected_prefix = unavailable_tool_error_message(&ToolName::new("bash"));
     assert!(default_agent_tree(&h).nodes().iter().any(|node| {
         matches!(
             &node.entry,
@@ -761,7 +761,7 @@ fn role_disabled_tool_is_reported_without_dispatch() {
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         output_items: vec![ContextItem::ToolCall(ToolCallItem {
             call_id: "c1".into(),
-            name: tau_proto::ToolName::new("shell"),
+            name: tau_proto::ToolName::new("bash"),
             tool_type: tau_proto::ToolType::Function,
             arguments: CborValue::Map(Vec::new()),
             raw_arguments_json: None,
@@ -789,7 +789,7 @@ fn role_disabled_tool_is_reported_without_dispatch() {
     })
     .expect("disabled tool call should be handled");
 
-    let expected = prompt_snapshot_tool_error_message(&ToolName::new("shell"));
+    let expected = prompt_snapshot_tool_error_message(&ToolName::new("bash"));
     assert!(default_agent_tree(&h).nodes().iter().any(|node| {
         matches!(
             &node.entry,
@@ -7957,7 +7957,7 @@ fn unavailable_tool_is_reported_without_crashing() {
         agent_id: target_agent_id.clone(),
         output_items: vec![ContextItem::ToolCall(ToolCallItem {
             call_id: "c1".into(),
-            name: ToolName::new("shell"),
+            name: ToolName::new("bash"),
             tool_type: tau_proto::ToolType::Function,
             arguments: CborValue::Map(Vec::new()),
             raw_arguments_json: None,
@@ -7985,7 +7985,7 @@ fn unavailable_tool_is_reported_without_crashing() {
     })
     .expect("unavailable tool should be rejected cleanly");
 
-    let expected_prefix = unavailable_tool_error_message(&ToolName::new("shell"));
+    let expected_prefix = unavailable_tool_error_message(&ToolName::new("bash"));
     assert!(default_agent_tree(&h).nodes().iter().any(|node| {
         matches!(
             &node.entry,
@@ -8597,7 +8597,7 @@ fn old_prompt_call_gets_tau_internal_unavailable_error() {
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         output_items: vec![ContextItem::ToolCall(ToolCallItem {
             call_id: "c1".into(),
-            name: ToolName::new("shell"),
+            name: ToolName::new("bash"),
             tool_type: tau_proto::ToolType::Function,
             arguments: CborValue::Map(Vec::new()),
             raw_arguments_json: None,
@@ -8625,7 +8625,7 @@ fn old_prompt_call_gets_tau_internal_unavailable_error() {
     })
     .expect("unavailable old tool call should be closed");
 
-    let expected_prefix = unavailable_tool_error_message(&ToolName::new("shell"));
+    let expected_prefix = unavailable_tool_error_message(&ToolName::new("bash"));
     assert!(default_agent_tree(&h).nodes().iter().any(|node| {
         matches!(
             &node.entry,
@@ -8682,7 +8682,7 @@ fn catalog_notices_follow_effective_tools_without_waking_or_changing_declaration
         2
     );
     let absent = submit(&mut h, 2);
-    let loss = "Direct tool `shell` is no longer available.";
+    let loss = "Direct tool `bash` is no longer available.";
     let notice = tau_proto::SemanticEnvelope::ToolAvailability.render(loss);
     assert!(
         absent
@@ -8695,7 +8695,7 @@ fn catalog_notices_follow_effective_tools_without_waking_or_changing_declaration
     assert_eq!(agent_prompt_text_count(&h, loss), 0);
     assert_eq!(first.tools, absent.tools);
     assert!(
-        h.resolve_enabled_tool_spec_for_prompt(&ToolName::new("shell"), &absent.agent_prompt_id)
+        h.resolve_enabled_tool_spec_for_prompt(&ToolName::new("bash"), &absent.agent_prompt_id)
             .is_none()
     );
     finish(&mut h, &absent);
@@ -8706,7 +8706,7 @@ fn catalog_notices_follow_effective_tools_without_waking_or_changing_declaration
     assert!(back.context.blocks.starts_with(&absent.context.blocks));
     assert!(prompt_context_contains(&back, "New shell description"));
     assert!(
-        h.resolve_enabled_tool_spec_for_prompt(&ToolName::new("shell"), &back.agent_prompt_id)
+        h.resolve_enabled_tool_spec_for_prompt(&ToolName::new("bash"), &back.agent_prompt_id)
             .is_some()
     );
     // The status reminder must see the new declaration immediately.

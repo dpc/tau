@@ -495,6 +495,8 @@ fn policy_harness_for_model(
         name: ToolGroupName::new("shell"),
         prompt_fragment: None,
     };
+    let mut bash = tagged_tool("shell", true, &["shell:exec:generic"]);
+    bash.model_visible_name = Some(ToolName::new("bash"));
     let mut replace = tagged_tool("replace", false, &["shell:edit", "shell:edit:replace"]);
     replace.model_visible_name = Some(ToolName::new("edit"));
     let mut image = tagged_tool(
@@ -513,7 +515,7 @@ fn policy_harness_for_model(
         tagged_tool("edit", true, &["shell:edit", "shell:edit:line"]),
         replace,
         patch,
-        tagged_tool("shell", true, &["shell:exec:generic"]),
+        bash,
         tagged_tool("gpt_shell", false, &["shell:exec:shell_command"]),
         tagged_tool("read", true, &["shell:read"]),
         image,
@@ -699,7 +701,7 @@ fn effective_tool_names(harness: &Harness) -> Vec<String> {
         .collect()
 }
 
-/// Ensures untagged models select the exact-text implementation while explicit
+/// Ensures untagged generic models omit editing while explicit
 /// tags still choose exactly one editing surface before role controls.
 #[test]
 fn shell_tool_style_selects_one_edit_surface() {
@@ -711,20 +713,20 @@ fn shell_tool_style_selects_one_edit_surface() {
 
     let ordinary = policy_harness_for_model("arbitrary-model", &[], AgentRole::default());
     let tools = effective_tool_names(&ordinary.harness);
-    assert!(tools.contains(&"replace".to_owned()));
+    assert!(!tools.contains(&"replace".to_owned()));
     assert!(!tools.contains(&"edit".to_owned()));
 }
 
 /// Ensures explicit model and global selectors retain their implementation
-/// meanings while every untagged ordinary model gets exact-text editing.
+/// meanings without relying on model names.
 #[test]
-fn shell_tool_style_selectors_override_exact_text_default() {
+fn shell_tool_style_selectors_override_bash_default() {
     for model_name in ["small-local", "large-hosted", "future-model"] {
         let policy = policy_harness_for_model(model_name, &[], AgentRole::default());
         let tools = effective_tool_names(&policy.harness);
         assert!(
-            tools.contains(&"replace".to_owned()),
-            "{model_name} must expose replace"
+            !tools.contains(&"replace".to_owned()),
+            "{model_name} must not expose replace"
         );
         assert!(
             !tools.contains(&"edit".to_owned()),
@@ -1309,18 +1311,50 @@ fn provider_supported_tool_types_filter_effective_snapshot() {
     assert!(specs.iter().any(|spec| spec.name.as_str() == "custom_text"));
 }
 
-/// Ensures untagged models use exact-text editing with generic shell defaults,
-/// without implicitly promoting ChatGPT-oriented alternatives.
+/// Ensures untagged models get only bash and locking with generic shell
+/// defaults, without implicitly promoting ChatGPT-oriented alternatives.
 #[test]
 fn generic_model_gets_generic_shell_alternatives() {
     let policy = custom_policy_harness(&[], AgentRole::default());
     let tools = effective_tool_names(&policy.harness);
 
-    assert!(tools.contains(&"replace".to_owned()));
+    assert!(!tools.contains(&"replace".to_owned()));
     assert!(tools.contains(&"shell".to_owned()));
     assert!(tools.contains(&"dir_lock".to_owned()));
     assert!(!tools.contains(&"apply_patch".to_owned()));
     assert!(!tools.contains(&"gpt_shell".to_owned()));
+}
+
+/// Another registration claiming the old public name must not lift an
+/// operator's shell deny, including for prefixed shell instances.
+#[test]
+fn shell_denies_cover_bash() {
+    for name in ["shell", "bash"] {
+        let mut policy = policy_harness(
+            &[],
+            AgentRole {
+                disable_tools: vec![ToolName::new(name), ToolName::new("prod_shell")],
+                ..Default::default()
+            },
+        );
+        let h = &mut policy.harness;
+        let mut prefixed = tagged_tool("prod_shell", true, &["shell:exec:generic"]);
+        prefixed.model_visible_name = Some(ToolName::new("prod_bash"));
+        let owner = crate::test_connection_id("tools");
+        h.tool_routing.registry.register(&owner, prefixed);
+        for alias in ["shell", "prod_shell"] {
+            let mut other = tagged_tool(&format!("other_{alias}"), false, &[]);
+            other.model_visible_name = Some(ToolName::new(alias));
+            h.tool_routing.registry.register(&owner, other);
+        }
+        let tools =
+            h.gather_effective_tool_specs_for_role_model(ROLE, h.config.selected_model.as_ref());
+        assert!(
+            !tools
+                .iter()
+                .any(|tool| matches!(tool.name.as_str(), "shell" | "prod_shell"))
+        );
+    }
 }
 
 /// Ensures a `shell:chatgpt` model gets only the declared shell exceptions

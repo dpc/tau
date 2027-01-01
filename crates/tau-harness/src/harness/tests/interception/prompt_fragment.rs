@@ -15,13 +15,15 @@ fn prompt_fragment(name: &str, template: &str) -> Event {
 /// Register the effective workdir capability required to consume the shared
 /// shell fragment from one test contributor.
 fn register_workdir_capability(h: &mut Harness, source: &str) {
+    let name = format!("{}_workdir", source.replace('-', "_"));
+    enable_test_role_tools(h, &[&name]);
     h.tool_routing.registry.register(
         &crate::test_connection_id(source),
         tau_proto::ToolSpec {
             exec_signature: None,
             cancellable: false,
             provider_scope: None,
-            name: tau_proto::ToolName::new(format!("{}_workdir", source.replace('-', "_"))),
+            name: tau_proto::ToolName::new(name),
             model_visible_name: None,
             description: None,
             tool_type: tau_proto::ToolType::Function,

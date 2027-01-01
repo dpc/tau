@@ -6,7 +6,7 @@ This contract is necessarily distributed across fixture configuration, fake-prov
 
 ## Closed sibling-shell concurrency
 
-The closed live-output fixture exposes only production `shell`, `wait`, and
+The closed live-output fixture exposes only production `bash`, `wait`, and
 `cancel`. Its five fixed steps start a Cargo-built probe, wait for a canonical
 nonterminal sentinel, cancel only after the fake model sees that sentinel,
 collect a payload-free cancelled receipt, and finish. The probe flushes its
@@ -23,7 +23,7 @@ ephemeral target also checks running-row recovery and generic debug suppression
 through the production bus. This adds no fake-provider grammar,
 network peer, ambient path access, or arbitrary model-directed shell surface.
 
-One closed V2 core-shell scenario emits exactly four sibling `shell` calls in
+One closed V2 core-shell scenario emits exactly four sibling `bash` calls in
 one canonical provider terminal. It runs in both capability modes: the positive
 case advertises parallel calls, while the violating-response control retains
 one-call guidance and still requires lossless aggregation. Each fixed command
@@ -111,7 +111,7 @@ below that process-runtime directory.
 It disables every unrelated built-in extension and normally enables only the
 no-side-effect `tau-ext-test-dummy` success mode. Gate 2 is one controlled
 exception: the exact universal `component ext-shell` uses separate closed
-surfaces: `workdir`/`edit` for cold resume and `shell`/`wait` for sibling
+surfaces: `workdir`/`edit` for cold resume and `bash`/`wait` for sibling
 concurrency. S1 is the other: its main role
 exposes only the production harness-owned `agent_start` built-in while its
 worker role exposes no tools. The isolated production-message fixture instead

@@ -2303,6 +2303,7 @@ fn data_prompt_audio_requires_a_compatible_provider_wire() {
 fn direct_pi_files_use_public_names_and_shared_rendering() {
     let state = TempDir::new().expect("test state");
     let mut h = lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+    enable_test_role_tools(&mut h, &["read", "write", "edit"]);
     let cid = h.create_durable_user_agent(
         h.session_runtime.current_session_id.clone(),
         &h.config.selected_role.clone(),

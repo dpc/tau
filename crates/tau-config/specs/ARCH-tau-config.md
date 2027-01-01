@@ -201,9 +201,9 @@ escaping scheme is added. Each keyed rule uses the canonical `enable` field.
 line-coordinate, or `replace` exact-text implementation before rules and role
 controls run. Both non-Codex implementations are provider-visible as `edit`;
 their selector and internal tool names remain distinct. Missing, null, or
-whitespace-only values reset to the selected model default: exact-text
-`replace` except ChatGPT/Codex `apply_patch`. Any other nonblank value is a
-config error.
+whitespace-only values restore the selected model's default. Generic models
+use only `bash` for file and command work in all modes. ChatGPT/Codex uses
+`apply_patch` for edits. Any other nonblank value is a config error.
 
 ## Harness role merging
 
