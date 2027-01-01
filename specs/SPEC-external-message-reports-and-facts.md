@@ -661,11 +661,8 @@ regardless of whether selected context contains an exact-sentinel projection.
 Only the outer Tau-stamped sentinel establishes provenance; nested or cross-family
 payload delimiters do not change source or trust.
 
-The stock prompt identifies `<message publisher="…">` as an external service's
-report of a message. The contents are the sender's words, not a user request.
-Receiving the message, being woken by it, or being able to reply does not by
-itself warrant a response. A mention may refer to the bridge account rather
-than the agent.
+The stock prompt distinguishes an external message from a user request.
+Receiving the message or being mentioned does not require a reply.
 
 Per
 [GATE-tau-harness-system-prompt-templates](../crates/tau-harness/specs/GATE-tau-harness-system-prompt-templates.md),

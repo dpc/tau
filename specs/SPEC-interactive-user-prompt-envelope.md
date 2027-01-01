@@ -31,10 +31,10 @@ and surviving typed compaction suffixes. Runtime queues remain non-durable.
 Absent or false historical metadata leaves the envelope unmarked; the renderer
 does not infer delay from adjacency.
 
-The shared model instruction says: `delayed="true"` means the user prompt was
-submitted before the agent’s latest response was complete. Do not assume it
-replies to that response. This is causal context, not a read receipt or response
-identifier. Other input families do not acquire this attribute.
+The stock prompt explains that `delayed="true"` means the request arrived
+before the agent's previous response finished. This is causal context, not a
+read receipt or response identifier. Other input families do not acquire this
+attribute.
 
 Already materialized compaction and provider-native replay bytes remain
 unchanged. Historical fieldless `<user>...</user>` bytes are recognized only

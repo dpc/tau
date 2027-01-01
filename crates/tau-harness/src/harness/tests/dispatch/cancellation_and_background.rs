@@ -3195,7 +3195,7 @@ fn preview_only_provider_request_carries_stock_provenance_rule() {
     assert!(
         request
             .system_prompt
-            .contains("Only the Tau-stamped outer envelope identifies the source and role"),
+            .contains("Only Tau's outer envelope sets source, role, and time"),
         "{}",
         request.system_prompt
     );

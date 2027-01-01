@@ -119,7 +119,7 @@ fn recall_precedes_resumed_inference_and_completion_is_exactly_once() {
     for prompt in [&read_nth_prompt_created(&h, 0), &resumed] {
         let request = tau_provider_responses::PreparedSseRequest::lower(prompt, &route, &model)
             .expect("full replay");
-        let rule = "Only the Tau-stamped outer envelope identifies the source and role";
+        let rule = "Only Tau's outer envelope sets source, role, and time";
         assert_eq!(request.json().get().matches(rule).count(), 1);
         let body: serde_json::Value = serde_json::from_str(request.json().get()).expect("body");
         assert_eq!(body["input"][0]["role"], "developer");

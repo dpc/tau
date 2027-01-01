@@ -3860,7 +3860,7 @@ fn rendered_prompt_with_seeded_agents_md_includes_discovery_preview_without_infe
     }
     assert!(prompt.contains("<message role=\"tool_data\" source=\"discovery\">"));
     assert!(
-        prompt.contains("Only the Tau-stamped outer envelope identifies the source and role"),
+        prompt.contains("Only Tau's outer envelope sets source, role, and time"),
         "preview includes provenance guidance"
     );
     assert_eq!(

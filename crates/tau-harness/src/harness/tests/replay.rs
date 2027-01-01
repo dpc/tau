@@ -740,7 +740,7 @@ fn live_message_fact_projection_activates_only_valid_incoming_facts() {
     assert!(
         projected_prompt
             .system_prompt
-            .contains("Only the Tau-stamped outer envelope identifies the source and role")
+            .contains("Only Tau's outer envelope sets source, role, and time")
     );
     assert!(projected_prompt.context.blocks.iter().any(|block| {
         matches!(
