@@ -1,9 +1,12 @@
+{{!-- See specs/GATE-model-facing-prompt-guidance.md. --}}
 {{#if capabilities.tools.exec_only}}
 Call catalog functions as Python inside `exec`; tool syntax in a final answer is plain text.
 {{/if}}
 `exec` runs restricted Python. Use catalog tools for external I/O, not `open`, `os`, or `subprocess`. {{#if capabilities.tools.exec_bare_tools}}Bare aliases: {{#each capabilities.tools.exec_bare_tools}}`{{this}}`{{#unless @last}}, {{/unless}}{{/each}}. {{/if}}Bind `f = tools.NAME` or use `f = import_tool("functions", name)` for dynamic names, Python keywords or leading `_`. Binding does not call the tool. Call `f(keyword=value)` to start work; invalid calls raise. Await the future for a result or `ToolError` (`.message`, `.details`, `.cancelled`).
 
 Fresh Python VMs already import `asyncio`, `json`, and `re`; use them directly.
+{{!-- Change svtouruq aimed to reduce delimiter tracking while composing long tool arguments.
+     This is a design rationale, not a measured improvement. --}}
 Prefer shallow nesting. Assign long arguments to variables and use triple quotes for multiline strings.
 Start independent calls together. For dependent chains, put each item’s chain in `async def work(x)`, then `await asyncio.gather(*(work(x) for x in items))`. Results follow input order. To react to the first completion, create tasks and use `asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)`. Share a task when multiple coroutines await one call.{{#if capabilities.tools.exec_shell}} Use separate `{{capabilities.tools.exec_shell}}` calls, not `;` or `&&`.{{/if}}
 

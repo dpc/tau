@@ -250,6 +250,7 @@ impl InternalToolHandler for BuiltinTools {
         })
     }
 
+    // See specs/GATE-model-facing-prompt-guidance.md.
     fn tool_prompt_fragment(
         &self,
         internal_tool_name: &ToolName,
@@ -262,6 +263,8 @@ impl InternalToolHandler for BuiltinTools {
                  When you need the user to act or decide, append `tau-request-attention: <short reason>`. Group trailers on separate lines at the end, in any order.{{#if capabilities.tools.exec_attention}}{{#unless capabilities.tools.exec_status}} Prefer trailers over tool calls.{{/unless}} A running snippet can call `request_attention`.{{/if}}",
             ));
         }
+        // Change smklvo records agents toggling status around routine waits.
+        // Report meaningful work-state transitions, not individual tool calls.
         (internal_tool_name.as_str() == STATUS_TOOL_NAME).then(|| tau_proto::PromptFragment::new(
             "agent.work-status",
             tau_proto::PromptPriority::new(0),

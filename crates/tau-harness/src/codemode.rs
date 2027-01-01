@@ -1226,6 +1226,8 @@ impl crate::Harness {
     }
 }
 
+// See specs/GATE-model-facing-prompt-guidance.md for the templates and the
+// inline Hybrid guidance.
 /// Select sandbox guidance for the prompt's resolved model.
 pub(crate) fn prompt_fragment(selection: CodemodeSelection) -> tau_proto::PromptFragment {
     if selection.interpreter == Interpreter::Scheme {

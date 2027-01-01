@@ -1,3 +1,5 @@
+{{!-- See specs/GATE-model-facing-prompt-guidance.md. The tool bindings and handle lifecycle
+     are specific to Tau, not standard Scheme. --}}
 {{#if capabilities.tools.exec_only}}
 Call catalog tools inside `exec`. Tool syntax in a final answer is plain text.
 {{else}}

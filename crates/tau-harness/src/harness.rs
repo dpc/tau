@@ -269,6 +269,11 @@ const SELF_KNOWLEDGE_HARNESS_CONFIG: &str =
     include_str!("../release-resources/built-in.harness.yaml");
 const SELF_KNOWLEDGE_UI_CONFIG: &str = include_str!("../release-resources/built-in.cli.yaml");
 
+// See specs/GATE-model-facing-prompt-guidance.md. The notice includes
+// external_message_mentions.md as plain text; keep source rationale for that
+// file in this comment. Mention metadata is about the bridge identity, so
+// agents must not infer that a mention addresses them or grants reply
+// authority.
 /// Build the model-visible provenance notice from the shared outer-family
 /// registry so its family list cannot drift from projection recognition.
 fn payload_envelope_provenance_notice() -> String {
