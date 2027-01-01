@@ -882,7 +882,7 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
         assert_eq!(
             instructions
                 .lines()
-                .filter(|line| *line == "Be concise in your responses.")
+                .filter(|line| *line == "Be concise.")
                 .count(),
             1,
             "{mode:?}: brevity instruction"
