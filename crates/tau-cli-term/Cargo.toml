@@ -33,7 +33,9 @@ which.workspace = true
 
 [dev-dependencies]
 crossterm.workspace = true
+rand.workspace = true
 tau-cli-term-raw = { workspace = true, features = [
   "history-retention-test-support",
   "redraw-test-counter",
 ] }
+vt100.workspace = true

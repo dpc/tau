@@ -1,3 +1,5 @@
+mod differential;
+
 use super::*;
 
 fn view(count: usize, selected: Option<usize>) -> CompletionView {

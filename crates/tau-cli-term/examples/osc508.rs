@@ -9,6 +9,7 @@ fn main() -> std::io::Result<()> {
         vec![
             CommandCompletion::new(":alpha", "First"),
             CommandCompletion::new(":beta", "Second"),
+            CommandCompletion::new(":zulu-long-command", "界"),
         ],
         Theme::builtin_dpc(),
         [],
