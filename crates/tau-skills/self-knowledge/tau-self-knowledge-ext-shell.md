@@ -127,9 +127,9 @@ In Python `exec`, start the shell call and save its future as `f`. To read
 progress before awaiting the result, use `async for event in updates(f):`
 and read `event["update"]`. Then await `f` for the bounded capture. Check
 `stdout` and `stderr` in the final result, since updates can omit the tail.
-For stdout and stderr in observed order without stream labels,
-read `body`. For termination
-facts, read `shell_process_facts`. A nonzero exit is a command result.
+For stdout and stderr in observed order without stream labels, read `body`.
+It can be shorter than the captured streams even when `truncated` is false.
+For termination facts, read `shell_process_facts`. A nonzero exit is a command result.
 
 Model shell output is an ordered source stream, separate from completion
 receipts. Pending output flushes after 15 seconds of inactivity or 30 seconds

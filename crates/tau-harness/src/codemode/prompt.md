@@ -58,10 +58,6 @@ For directory locks, save the `update` future in a VM global. Response barriers 
 {{#if capabilities.tools.exec_media}}
 {{{capabilities.tools.exec_media}}}
 {{/if}}
-{{#if capabilities.tools.exec_shell}}
-
-Shell: use `view` directly on whole results for formatted output with status and omission warnings. For programmatic use check `r["shell_process_facts"]["exit_code"]` (nonzero isn't ToolError), `truncated`, `valid_utf8`. `stdout` + `stderr` ≤1 MiB; `body` preserves order but can be shorter. `stream=False` skips updates only. Stdout may use a terminal; stdin is at EOF. Redirect stdout for machine output. Pipelines can mask upstream exit status.
-{{/if}}
 
 ### Python functions inside `exec`
 

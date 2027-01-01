@@ -2954,7 +2954,10 @@ impl Harness {
         // During discovery refresh the snapshot is frozen, but catalog
         // eligibility still consults the live registry. Record actual owners.
         let mut catalog_shell_owners = HashMap::new();
-        let mut exec_catalog = ExecCatalog::default();
+        let mut exec_catalog = ExecCatalog {
+            interpreter: selection.interpreter,
+            ..Default::default()
+        };
         capabilities.tools.exec_only = mode == Codemode::ExecOnly;
         if effective_tool_names.contains(&ToolName::new(crate::codemode::NAME)) {
             capabilities.tools.exec_scheme = selection.interpreter == Interpreter::Scheme;

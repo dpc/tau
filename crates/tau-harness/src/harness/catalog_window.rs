@@ -1,7 +1,7 @@
 //! Process-local presentation of tool changes. This is never grant authority.
 use std::collections::{BTreeMap, BTreeSet};
 
-use tau_config::settings::CodemodeSelection;
+use tau_config::settings::{CodemodeSelection, Interpreter};
 use tau_proto::{
     AgentHead, ContextBlock, ContextItem, ContextRole, MessageItem, ModelId, PromptContext,
     SemanticEnvelope, ToolDefinition, ToolName,
@@ -12,6 +12,7 @@ use tau_proto::{
 #[derive(Clone, Debug, Default)]
 pub(super) struct ExecCatalog {
     pub(super) aliases: BTreeMap<String, (String, tau_proto::ConnectionId, tau_proto::ToolSpec)>,
+    pub(super) interpreter: Interpreter,
     pub(super) discovery: Option<String>,
     pub(super) media: String,
 }
@@ -147,14 +148,22 @@ impl CatalogWindow {
                 updates.push(format!("`{name}` is no longer available in exec."));
             }
         }
+        let shell_guidance = exec.shell_guidance_alias();
         for (name, entry) in &exec.aliases {
+            let lost_details = self.exec.discovery.is_some()
+                && exec.discovery.is_none()
+                && self.exec.display_signature(&entry.0, &entry.2, false)
+                    != exec.display_signature(&entry.0, &entry.2, false);
             if self.exec.aliases.get(name) != Some(entry)
                 || old.get(name.as_str()) != new.get(name.as_str())
+                || lost_details
             {
                 if let Some(group) = new.get(name.as_str()) {
                     changed.insert(*group);
                 } else {
-                    updates.push(format!("New or updated in exec (bind again): {}", entry.0));
+                    let signature =
+                        exec.display_signature(&entry.0, &entry.2, shell_guidance == Some(name));
+                    updates.push(format!("New or updated in exec (bind again): {signature}"));
                 }
             }
         }

@@ -280,6 +280,9 @@ fn exec_inventory_matches_granted_direct_backings() {
             .split_once("### Python functions inside `exec`")
             .expect("exec catalog")
             .1;
+        assert!(!prompt.system_prompt.contains("Shell: use"));
+        let warning = "Nonzero exit isn't a `ToolError`; check `shell_process_facts.exit_code`.";
+        assert_eq!(catalog.matches(warning).count(), 1);
         let message = catalog
             .lines()
             .find(|line| line.starts_with("message("))
@@ -298,6 +301,32 @@ fn exec_inventory_matches_granted_direct_backings() {
         {
             if let Some(list) = line.strip_prefix("More families: ") {
                 families = Some(list);
+            } else if let Some((alias @ ("shell" | "exec_command"), _)) = line.split_once('(') {
+                assert!(line.contains("output_retention: {...}"), "{line}");
+                assert!(
+                    !line.contains("; update:") && !line.contains("saved:"),
+                    "{line}"
+                );
+                assert_eq!(
+                    line.ends_with(warning),
+                    alias == if main { "exec_command" } else { "shell" },
+                    "{line}"
+                );
+                let exact = h.discover(&cid, &outer, &format!("={alias}"));
+                let signature = exact
+                    .lines()
+                    .find(|line| line.starts_with(alias))
+                    .expect(&exact);
+                for field in [
+                    "rendered_bytes_omitted:",
+                    "retained_rendered_bytes:",
+                    "; update:",
+                    "omitted_bytes:",
+                    "call_id:",
+                ] {
+                    assert!(signature.contains(field), "{signature}");
+                }
+                actual.push(signature.to_owned());
             } else if !line.starts_with("tool(") && !line.starts_with("For native message") {
                 actual.push(line.to_owned());
             }

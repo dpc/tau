@@ -751,6 +751,8 @@ fn shell_alias_and_signature_are_in_the_injected_catalog() {
         .find(|line| line.starts_with("exec_command("))
         .expect("shell catalog entry");
     assert!(line.contains("shell_process_facts:") && line.contains("; update:"));
+    assert!(line.contains("retained_rendered_bytes:"));
+    assert!(line.contains("Nonzero exit isn't a `ToolError`"));
     for field in [
         "cmd: str",
         "workdir: str",
@@ -798,7 +800,6 @@ fn shell_example_in_the_rendered_fragment_runs_as_written() {
                 .lines()
                 .any(|line| line.starts_with(&format!("{shell_alias}(")))
         );
-        assert!(instructions.contains("Shell: use `view` directly on whole results"));
         let examples: Vec<_> = instructions
             .split("```python\n")
             .skip(1)
@@ -950,6 +951,7 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
         );
         assert_eq!(instructions.contains("Prefer `exec`"), hybrid);
         assert!(!instructions.contains("Shell: use `view`"));
+        assert!(!instructions.contains("Nonzero exit isn't a `ToolError`"));
         assert!(!instructions.contains("```python"));
         h.shutdown().expect("shutdown");
     }
@@ -3925,8 +3927,7 @@ print("both-routed", end='')
 #[test]
 fn discovery_survives_a_window_with_a_temporary_alias_collision() {
     let dir = TempDir::new().expect("state");
-    let mut h = quiet_provider_harness(dir.path()).expect("harness");
-    enable_worker(&mut h, Codemode::ExecOnly);
+    let mut h = real_shell_harness(dir.path(), Codemode::ExecOnly);
     connect_ready_configured_extension(
         &mut h,
         "inventory",
@@ -3941,6 +3942,12 @@ fn discovery_survives_a_window_with_a_temporary_alias_collision() {
     let cid = prompt.agent_id.clone();
     let baseline = prompt.system_prompt.clone();
     assert!(!baseline.contains("fleet_lookup("));
+    assert!(
+        baseline
+            .lines()
+            .any(|line| line.starts_with("exec_command(")
+                && line.contains("output_retention: {...}"))
+    );
     for index in 1..=2 {
         pressure::finish(&mut h, prompt);
         if index == 1 {
@@ -3964,7 +3971,10 @@ fn discovery_survives_a_window_with_a_temporary_alias_collision() {
             assert!(
                 update.contains("Discovery unavailable")
                     && update.contains("fleet_lookup()")
-                    && update.contains("tool()"),
+                    && update.contains("tool()")
+                    && update.lines().any(|line| line.contains("exec_command(")
+                        && line.contains("retained_rendered_bytes:")
+                        && line.contains("; update:")),
                 "{update}"
             );
         } else {

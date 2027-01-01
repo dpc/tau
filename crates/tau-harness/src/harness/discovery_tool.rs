@@ -1,5 +1,6 @@
 //! Nested tool discovery for exclusive exec prompts. No global registration or
 //! direct selector.
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tau_config::settings::{Codemode, CodemodeSelection, Interpreter};
@@ -58,7 +59,64 @@ fn family<'a>(name: &'a str, spec: &ToolSpec) -> Option<&'a str> {
     })
 }
 
+fn is_shell_signature(spec: &ToolSpec) -> bool {
+    spec.tags.iter().any(|tag| {
+        matches!(
+            tag.as_str(),
+            "shell:exec:generic" | "shell:exec:shell_command"
+        )
+    })
+}
+
 impl ExecCatalog {
+    pub(super) fn shell_guidance_alias(&self) -> Option<&str> {
+        if self.interpreter != Interpreter::Python {
+            return None;
+        }
+        self.aliases
+            .get_key_value("exec_command")
+            .filter(|(_, (_, _, spec))| is_shell_signature(spec))
+            .or_else(|| {
+                self.aliases
+                    .iter()
+                    .find(|(_, (_, _, spec))| is_shell_signature(spec))
+            })
+            .map(|(alias, _)| alias.as_str())
+    }
+
+    pub(super) fn display_signature<'a>(
+        &self,
+        signature: &'a str,
+        spec: &ToolSpec,
+        shell_guidance: bool,
+    ) -> Cow<'a, str> {
+        if self.interpreter != Interpreter::Python || !is_shell_signature(spec) {
+            return signature.into();
+        }
+
+        // In 35,821 shell snippets, 20.3% referred to shell_process_facts;
+        // no literal output_retention references were found. Keep the exit
+        // check at the call site because a failed process is not a failed call.
+        // Defer retention and update shapes only when exact lookup can recover
+        // the full declaration. Match the ext-shell signature tail, not
+        // aliases.
+        let mut signature = if self.discovery.is_some()
+            && let Some((result, updates)) = signature.split_once("; update: ")
+            && updates.starts_with("{text: str, ")
+            && let Some((common, _)) = result.split_once(", output_retention: {")
+        {
+            Cow::Owned(format!("{common}, output_retention: {{...}}}}"))
+        } else {
+            Cow::Borrowed(signature)
+        };
+        if shell_guidance {
+            signature.to_mut().push_str(
+                " Nonzero exit isn't a `ToolError`; check `shell_process_facts.exit_code`.",
+            );
+        }
+        signature
+    }
+
     pub(super) fn deferred(&self) -> BTreeMap<&str, &str> {
         if self.discovery.is_none() {
             return BTreeMap::new();
@@ -71,16 +129,17 @@ impl ExecCatalog {
 
     pub(super) fn baseline(&self) -> super::catalog_window::Baseline {
         let hidden = self.deferred();
+        let shell_guidance = self.shell_guidance_alias();
         let mut full = Vec::new();
         let mut lines = Vec::new();
-        for (name, (signature, _, _)) in &self.aliases {
+        for (name, (signature, _, spec)) in &self.aliases {
             full.push(signature.as_str());
             if !hidden.contains_key(name.as_str()) {
-                lines.push(signature.as_str());
+                lines.push(self.display_signature(signature, spec, shell_guidance == Some(name)));
             }
         }
         full.sort_unstable();
-        lines.extend(self.discovery.as_deref());
+        lines.extend(self.discovery.as_deref().map(Cow::Borrowed));
         lines.sort_unstable();
         let mut display = lines.join("\n");
         let mut media = self.media.clone();
