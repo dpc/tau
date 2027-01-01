@@ -2106,9 +2106,18 @@ fn dir_lock_tool_can_be_disabled_by_config() {
 
 #[test]
 fn dir_lock_blocks_conflicting_edit_until_unlock() {
+    test_conflicting_mutation(EDIT_TOOL_NAME);
+}
+
+#[test]
+fn dir_lock_blocks_conflicting_write_until_unlock() {
+    test_conflicting_mutation(WRITE_TOOL_NAME);
+}
+
+fn test_conflicting_mutation(tool: &str) {
     let tempdir = TempDir::new().expect("tempdir");
     let lock_dir = tempdir.path().to_path_buf();
-    let edit_path = lock_dir.join("file.txt");
+    let edit_path = lock_dir.join("new/file.txt");
     let (mut reader, mut writer) = spawn_extension();
     drain_startup(&mut reader);
     send_dir_lock_config(&mut writer, true);
@@ -2135,8 +2144,12 @@ fn dir_lock_blocks_conflicting_edit_until_unlock() {
     writer
         .write_event(&tool_started(
             "blocked-edit",
-            EDIT_TOOL_NAME,
-            edit_arguments(&edit_path, vec![context_half_open_edit(1, 1, "hello", "")]),
+            tool,
+            if tool == EDIT_TOOL_NAME {
+                edit_arguments(&edit_path, vec![context_half_open_edit(1, 1, "hello", "")])
+            } else {
+                tau_proto::json_to_cbor(&serde_json::json!({"path":edit_path,"content":"hello\n"}))
+            },
             "agent-b",
         ))
         .expect("edit");
@@ -2159,6 +2172,7 @@ fn dir_lock_blocks_conflicting_edit_until_unlock() {
         }
     }
 
+    assert!(!edit_path.exists());
     writer
         .write_event(&tool_started(
             "unlock-root",

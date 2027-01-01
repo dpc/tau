@@ -56,6 +56,7 @@ use crate::tool_lifecycle::ToolLifecycle;
 use crate::tool_started_identity::ownership_probe;
 use crate::tools::{
     APPLY_PATCH_TOOL_NAME, EDIT_TOOL_NAME, GPT_SHELL_TOOL_NAME, REPLACE_TOOL_NAME, SHELL_TOOL_NAME,
+    WRITE_TOOL_NAME,
 };
 
 /// Agent-facing name of the directory locking tool.
@@ -1793,7 +1794,7 @@ pub(crate) fn automatic_lock_dirs_for_tool_in_dir(
     cwd: &Path,
 ) -> Result<Vec<PathBuf>, ToolFailure> {
     match tool_name {
-        EDIT_TOOL_NAME => {
+        EDIT_TOOL_NAME | WRITE_TOOL_NAME => {
             let path = argument_text(arguments, "path").map_err(ToolFailure::from)?;
             Ok(vec![canonical_write_lock_dir(Path::new(&path))?])
         }

@@ -44,7 +44,10 @@ fn replace_is_atomic_when_a_later_target_is_missing() {
     )
     .expect_err("missing target must fail");
 
-    assert_eq!(error.explanation(), "each oldText must match exactly once");
+    assert_eq!(
+        error.explanation(),
+        "Edit 2: oldText not found in the original file"
+    );
     assert_eq!(
         std::fs::read_to_string(&path).expect("read source"),
         "one\ntwo\n"
@@ -127,7 +130,7 @@ fn replace_rejects_repeated_source_target_without_writing() {
     let error = replace_file(&request(&path, &[("a", "X")]), &mut world)
         .expect_err("repeated target must fail");
 
-    assert_eq!(error.explanation(), "each oldText must match exactly once");
+    assert!(error.explanation().contains("oldText is ambiguous"));
     assert_eq!(std::fs::read(&path).expect("read source"), b"aba");
 }
 
@@ -143,7 +146,7 @@ fn replace_rejects_overlapping_ascii_occurrences_without_writing() {
     let error = replace_file(&request(&path, &[("aa", "X")]), &mut world)
         .expect_err("overlapping target occurrences must fail");
 
-    assert_eq!(error.explanation(), "each oldText must match exactly once");
+    assert!(error.explanation().contains("oldText is ambiguous"));
     assert_eq!(std::fs::read(&path).expect("read source"), b"aaa");
 }
 
@@ -160,7 +163,7 @@ fn replace_rejects_overlapping_multibyte_occurrences_without_writing() {
     let error = replace_file(&request(&path, &[("éé", "X")]), &mut world)
         .expect_err("overlapping multibyte target occurrences must fail");
 
-    assert_eq!(error.explanation(), "each oldText must match exactly once");
+    assert!(error.explanation().contains("oldText is ambiguous"));
     assert_eq!(std::fs::read(&path).expect("read source"), source);
 }
 
@@ -177,7 +180,7 @@ fn replace_rejects_overlap_after_line_ending_normalization_without_writing() {
     let error = replace_file(&request(&path, &[("\n\n", "X")]), &mut world)
         .expect_err("normalized overlapping target occurrences must fail");
 
-    assert_eq!(error.explanation(), "each oldText must match exactly once");
+    assert!(error.explanation().contains("oldText is ambiguous"));
     assert_eq!(std::fs::read(&path).expect("read source"), source);
 }
 
@@ -193,7 +196,7 @@ fn replace_is_atomic_when_a_later_target_is_ambiguous() {
     let error = replace_file(&request(&path, &[("one", "ONE"), ("aa", "X")]), &mut world)
         .expect_err("later ambiguous target must fail");
 
-    assert_eq!(error.explanation(), "each oldText must match exactly once");
+    assert!(error.explanation().contains("oldText is ambiguous"));
     assert_eq!(std::fs::read(&path).expect("read source"), b"one aaa");
 }
 
@@ -212,36 +215,88 @@ fn replace_accepts_unique_multibyte_target() {
     assert_eq!(std::fs::read(&path).expect("read result"), b"X");
 }
 
-/// Ensures a textual no-op returns compact result metadata without writing a
-/// diff payload, avoiding a spurious durable display event.
+/// The success criterion is an actual change, for each entry and in total.
 #[test]
-fn replace_noop_has_no_diff_payload() {
+fn replace_rejects_noop_without_writing() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("source.txt");
-    std::fs::write(&path, "same\n").expect("write source");
-    let mut world = ShellWorld::real();
+    std::fs::write(&path, b"a\r\nb\n").expect("mixed endings");
+    let mixed = request(&path, &[("a\nb\n", "a\nb\n")]);
+    replace_file(&mixed, &mut ShellWorld::real()).expect_err("mixed-ending no-op");
+    assert_eq!(std::fs::read(&path).expect("original bytes"), b"a\r\nb\n");
+    for edits in [
+        vec![("ab", "ab")],
+        vec![("a", "a"), ("b", "B")],
+        vec![("a", "ab"), ("b", "")],
+    ] {
+        std::fs::write(&path, "ab\n").expect("edit fixture");
+        let error = replace_file(&request(&path, &edits), &mut ShellWorld::real())
+            .expect_err("invalid edit");
+        assert!(error.explanation().contains("would not change"));
+        assert_eq!(std::fs::read(&path).expect("edit fixture"), b"ab\n");
+    }
+}
 
-    let output =
-        replace_file(&request(&path, &[("same", "same")]), &mut world).expect("no-op replacement");
+// Behavior inspired by Pi 1.8.0 packages/coding-agent/test/tools.test.ts.
+// Tau also preserves unrelated characters on the *same* line.
+#[test]
+fn fuzzy_and_literal_edits_share_one_snapshot() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("fixture");
+    for (before, edits, after) in [
+        ("“keep” A—B ﬃ   \n", vec![("A-B", "X")], "“keep” X ﬃ   \n"),
+        ("ﬃ ｆ", vec![("f", "!")], "ﬃ !"),
+        ("a-b a—b Ｑ", vec![("a-b", "Q"), ("Q", "!")], "Q a—b !"),
+        (
+            "\u{feff}‘A’\u{a0}ﬃ  \r\ne\u{301} \rrest",
+            vec![("'A' ffi\né", "x\ny")],
+            "\u{feff}x\r\ny \rrest",
+        ),
+        ("x \ny\rz\n", vec![("x\ny", "a"), ("z", "")], "a\r\n\n"),
+        (
+            "Éé before",
+            vec![("E\u{301}", "before"), ("before", "")],
+            "beforeé ",
+        ),
+    ] {
+        std::fs::write(&path, before).expect("edit fixture");
+        let out =
+            replace_file(&request(&path, &edits), &mut ShellWorld::real()).expect("edit fixture");
+        assert_eq!(std::fs::read_to_string(&path).expect("edit fixture"), after);
+        assert!(matches!(out.display.payload, Some(ToolUsePayload::Diff(_))));
+    }
+}
 
-    assert_eq!(output.display.payload, None);
-    assert_eq!(
-        output.result,
-        CborValue::Map(vec![
-            (
-                CborValue::Text("edits".to_owned()),
-                CborValue::Integer(1.into()),
-            ),
-            (
-                CborValue::Text("changed".to_owned()),
-                CborValue::Bool(false)
-            ),
-            (
-                CborValue::Text("total_bytes".to_owned()),
-                CborValue::Integer(5.into()),
-            ),
-        ])
-    );
+#[test]
+fn unsafe_or_missing_fuzzy_match_aborts_batch() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("fixture");
+    for (before, edits, reason) in [
+        ("a—b a−b", vec![("a-b", "x")], "ambiguous"),
+        ("ﬃ", vec![("fi", "x")], "not found"),
+        ("ﬃ", vec![("f", "x")], "not found"),
+        (
+            "x a—b",
+            vec![("x", "y"), ("a-", "!"), ("—b", "?")],
+            "overlap",
+        ),
+        ("a  b", vec![("a b", "x")], "not found"),
+        ("abc", vec![("ABC", "x")], "not found"),
+        ("abc", vec![("\t", "x")], "not found"),
+    ] {
+        std::fs::write(&path, before).expect("edit fixture");
+        let error = replace_file(&request(&path, &edits), &mut ShellWorld::real())
+            .expect_err("invalid edit");
+        assert!(
+            error.explanation().contains(reason),
+            "{}",
+            error.explanation()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("edit fixture"),
+            before
+        );
+    }
 }
 
 /// Ensures strict local parsing rejects unrecognized fields rather than

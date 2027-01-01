@@ -11,6 +11,59 @@ use super::subagents_tool::CompletionNoticeClass;
 use super::*;
 use crate::agent::{DeliverySchedule, OutputLengthContinuationState};
 
+/// Lower Pi's legacy pair, singleton and JSON-text forms only after
+/// validation failed. Both routes must enforce the frozen array schema
+/// (including the batch limit) on the combined request.
+pub(super) fn pi_edit_arguments(spec: &tau_proto::ToolSpec, args: &CborValue) -> Option<CborValue> {
+    if !spec
+        .tags
+        .iter()
+        .any(|tag| tag.as_str() == "shell:edit:replace")
+        || spec
+            .parameters
+            .as_ref()?
+            .pointer("/properties/edits/type")?
+            .as_str()?
+            != "array"
+    {
+        return None;
+    }
+    let CborValue::Map(fields) = args else {
+        return None;
+    };
+    let mut request = Vec::new();
+    let mut pair = Vec::new();
+    let mut entries = None;
+    for (key, value) in fields {
+        match key.as_text()? {
+            "edits" if entries.is_none() => {
+                let decoded = match value {
+                    CborValue::Text(json) => {
+                        tau_proto::json_to_cbor(&serde_json::from_str(json).ok()?)
+                    }
+                    _ => value.clone(),
+                };
+                entries = Some(match decoded {
+                    CborValue::Map(_) => vec![decoded],
+                    CborValue::Array(items) => items,
+                    _ => return None,
+                });
+            }
+            "oldText" | "newText" => pair.push((key.clone(), value.clone())),
+            "path" => request.push((key.clone(), value.clone())),
+            _ => return None,
+        }
+    }
+    let mut edits = entries.unwrap_or_default();
+    if !pair.is_empty() {
+        edits.push(CborValue::Map(pair));
+    }
+    request.push((CborValue::Text("edits".into()), CborValue::Array(edits)));
+    let args = CborValue::Map(request);
+    validate_tool_arguments(spec, &args).ok()?;
+    Some(args)
+}
+
 /// Whether a FIFO fold had no work, published it, or retained its live owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PromptFoldDisposition {
@@ -2732,7 +2785,9 @@ impl Harness {
                 || (internal_tool_name.as_str() == "message"
                     && tau_proto::cbor_text_field(&call.arguments, "recipient_id")
                         .is_some_and(|id| Self::native_message_address(&id)));
-            if !native_egress
+            if let Some(arguments) = pi_edit_arguments(tool_spec, &call.arguments) {
+                repaired_arguments = Some(arguments);
+            } else if !native_egress
                 && let Some(repair) = repair_tool_arguments(tool_spec, &call.arguments)
                 && validate_tool_arguments(tool_spec, &repair.arguments).is_ok()
             {

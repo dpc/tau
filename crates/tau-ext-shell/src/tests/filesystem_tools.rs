@@ -2228,3 +2228,88 @@ fn exec_text_grep_counts_past_a_partial_saved_record() {
             .any(|h| h.key == "total_bytes" && h.value == total.to_string())
     );
 }
+
+/// Exercise the semantic renderer, not the old numbered-reader fixture.
+#[test]
+fn pi_read_pages_have_absolute_offsets_plain_lines_and_no_spool() {
+    let temp = TempDir::new().expect("file fixture");
+    let path = temp.path().join("data");
+    let read = |offset: usize, limit: usize| {
+        let args = tau_proto::json_to_cbor(
+            &serde_json::json!({"path":path,"offset":offset,"limit":limit}),
+        );
+        let out =
+            crate::tools::read::read_text(&args, &mut crate::tools::world::ShellWorld::real())?;
+        let output = tau_proto::ToolOutput::from_cbor(&out.result).expect("file fixture");
+        assert!(output.retention().is_none());
+        Ok::<_, crate::display::ToolFailure>(output.into_response().expect("file fixture").render())
+    };
+    fs::write(&path, b"").expect("file fixture");
+    assert_eq!(read(1, 3).expect("file fixture"), "");
+    assert!(read(2, 1).is_err());
+    assert!(read(0, 1).is_err());
+    assert!(read(1, 0).is_err());
+    fs::write(&path, b"ignore\n\n  b\r\nc\r\xff").expect("file fixture");
+    assert_eq!(
+        read(2, 2).expect("file fixture"),
+        "next_offset: 4\n\n\n  b [crlf]\n"
+    );
+    assert_eq!(
+        read(4, 9).expect("file fixture"),
+        "c [cr]\n\u{fffd} [invalid-utf8,no_nl]"
+    );
+    fs::write(&path, "a\n".repeat(2001)).expect("file fixture");
+    assert_eq!(
+        read(1, 3000).expect("file fixture"),
+        format!("next_offset: 2001\n\n{}", "a\n".repeat(2000))
+    );
+    assert_eq!(read(2, 3000).expect("file fixture"), "a\n".repeat(2000));
+    let exact = format!("{}é\n", "x".repeat(15 * 1024 - 3));
+    fs::write(&path, format!("head\n{exact}end")).expect("file fixture");
+    assert_eq!(
+        read(1, 9).expect("file fixture"),
+        "next_offset: 2\n\nhead\n"
+    );
+    assert_eq!(
+        read(2, 9).expect("file fixture"),
+        format!("next_offset: 3\n\n{exact}")
+    );
+    assert_eq!(read(3, 9).expect("file fixture"), "end [no_nl]");
+    fs::write(&path, format!("x{exact}")).expect("file fixture");
+    assert!(
+        read(1, 2)
+            .expect_err("oversized line")
+            .explanation()
+            .contains("byte slice")
+    );
+}
+
+#[test]
+fn pi_write_creates_and_overwrites_verbatim_through_symlink() {
+    let temp = TempDir::new().expect("file fixture");
+    let path = temp.path().join("link");
+    let target = temp.path().join("nested/path");
+    symlink("nested/path", &path).expect("file fixture");
+    let write = |content: &str| {
+        let args = tau_proto::json_to_cbor(&serde_json::json!({"path":path,"content":content}));
+        let Event::ToolStarted(invoke) = tool_started("write", WRITE_TOOL_NAME, args, "agent")
+        else {
+            unreachable!()
+        };
+        let events = crate::tools::execute_tool(invoke, crate::tools::world::ShellWorld::real());
+        let [Event::ToolResult(result)] = events.as_slice() else {
+            panic!("{events:?}")
+        };
+        assert!(path.is_symlink());
+        assert_eq!(fs::read(&target).expect("file fixture"), content.as_bytes());
+        assert!(matches!(
+            result.display.as_ref().expect("file fixture").payload,
+            Some(ToolUsePayload::Diff(_))
+        ));
+        tau_proto::ToolResponse::from_cbor(&result.result).render()
+    };
+    assert_eq!(write(""), "created: true\nchanged: true\ntotal_bytes: 0");
+    write("\u{feff}αβ\r\n");
+    assert_eq!(write("x"), "created: false\nchanged: true\ntotal_bytes: 1");
+    write("");
+}

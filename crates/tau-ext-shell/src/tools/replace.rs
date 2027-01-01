@@ -1,5 +1,7 @@
 //! `replace` tool: exact, snapshot-based text replacements in one UTF-8 file.
 
+mod matching;
+
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
@@ -28,44 +30,45 @@ pub(crate) fn replace_file(
     let normalized = NormalizedText::from_source(&source);
 
     let mut replacements = Vec::with_capacity(request.edits.len());
-    for edit in &request.edits {
-        let old = normalize_line_endings(&edit.old_text);
-        if old.is_empty() {
-            return Err(ToolFailure::new("oldText must not be empty"));
+    let mut matcher = matching::Matcher::new(&normalized.text);
+    for (index, edit) in request.edits.iter().enumerate() {
+        let range = matcher.locate(&normalize_line_endings(&edit.old_text), index + 1)?;
+        let start = normalized.source_offsets[range.start];
+        let end = normalized.source_offsets[range.end];
+        // Re-encoding a no-op could silently homogenize mixed endings.
+        let new_text = normalize_line_endings(&edit.new_text);
+        if new_text == normalized.text[range] {
+            return Err(ToolFailure::new(format!(
+                "Edit {} would not change the file",
+                index + 1
+            )));
         }
-        let Some(start) = normalized.text.find(&old) else {
-            return Err(ToolFailure::new("each oldText must match exactly once"));
-        };
-        if normalized.text.rfind(&old) != Some(start) {
-            return Err(ToolFailure::new("each oldText must match exactly once"));
-        }
-        let end = start + old.len();
         replacements.push(Replacement {
-            start: normalized.source_offsets[start],
-            end: normalized.source_offsets[end],
-            new_text: replacement_bytes(
-                &edit.new_text,
-                &source,
-                normalized.source_offsets[start],
-                normalized.source_offsets[end],
-            ),
+            start,
+            end,
+            new_text: replacement_bytes(&new_text, &source, start, end),
         });
     }
     validate_non_overlapping(&mut replacements)?;
 
-    let mut result = source.clone();
-    for replacement in replacements.iter().rev() {
-        result.splice(
-            replacement.start..replacement.end,
-            replacement.new_text.iter().copied(),
-        );
+    let mut result = Vec::with_capacity(source.len());
+    let mut cursor = 0;
+    for replacement in replacements {
+        append(&mut result, &source[cursor..replacement.start]);
+        append(&mut result, &replacement.new_text);
+        cursor = replacement.end;
     }
-    let changed = result != source;
-    if changed {
-        world
-            .write_file(&request.path, &result)
-            .map_err(|_| ToolFailure::new("file could not be written"))?;
+    append(&mut result, &source[cursor..]);
+    let updated = std::str::from_utf8(&result).expect("UTF-8 replacement preserves UTF-8");
+    if result == source
+        || (request.edits.len() > 1
+            && normalize_line_endings(updated) == normalize_line_endings(original))
+    {
+        return Err(ToolFailure::new("Edits would not change the file"));
     }
+    world
+        .write_file(&request.path, &result)
+        .map_err(|_| ToolFailure::new("file could not be written"))?;
 
     let mut display = ToolUseState {
         args: request.path.display().to_string(),
@@ -73,19 +76,22 @@ pub(crate) fn replace_file(
         status_text: "ok".to_owned(),
         ..Default::default()
     };
-    if changed {
-        // Source and result are UTF-8 because source and all request text are
-        // UTF-8.
-        display.payload = Some(ToolUsePayload::Diff(compute_diff(
-            original,
-            std::str::from_utf8(&result).expect("UTF-8 replacement preserves UTF-8"),
-        )));
-    }
+    // Source and result are UTF-8 because source and all request text are
+    // UTF-8.
+    display.payload = Some(ToolUsePayload::Diff(compute_diff(original, updated)));
     Ok(ToolOutput {
-        result: result_value(request.edits.len(), changed, result.len()),
+        result: result_value(request.edits.len(), result.len()),
         provider_content: Vec::new(),
         display,
     })
+}
+
+/// Retain both logical newlines when an edit joins a lone CR to an LF.
+fn append(result: &mut Vec<u8>, part: &[u8]) {
+    if result.last() == Some(&b'\r') && part.first() == Some(&b'\n') {
+        result.push(b'\n');
+    }
+    result.extend_from_slice(part);
 }
 
 /// Validates a replace request before lock planning and returns its file path.
@@ -215,8 +221,7 @@ fn replacement_bytes(new_text: &str, source: &[u8], start: usize, end: usize) ->
     let line_ending = first_line_ending(&source[start..end])
         .or_else(|| nearest_line_ending(source, start))
         .unwrap_or(b"\n");
-    let normalized = normalize_line_endings(new_text);
-    normalized
+    new_text
         .replace(
             '\n',
             std::str::from_utf8(line_ending).expect("ASCII line ending"),
@@ -273,16 +278,13 @@ fn validate_non_overlapping(replacements: &mut [Replacement]) -> Result<(), Tool
 }
 
 /// Returns the intentionally small model-visible success result.
-fn result_value(edits: usize, changed: bool, total_bytes: usize) -> CborValue {
+fn result_value(edits: usize, total_bytes: usize) -> CborValue {
     CborValue::Map(vec![
         (
             CborValue::Text("edits".to_owned()),
             CborValue::Integer((edits as i64).into()),
         ),
-        (
-            CborValue::Text("changed".to_owned()),
-            CborValue::Bool(changed),
-        ),
+        (CborValue::Text("changed".to_owned()), CborValue::Bool(true)),
         (
             CborValue::Text("total_bytes".to_owned()),
             CborValue::Integer((total_bytes as i64).into()),

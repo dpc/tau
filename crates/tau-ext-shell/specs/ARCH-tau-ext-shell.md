@@ -179,7 +179,14 @@ defaults. See [SPEC-tau-ext-shell-stdio](SPEC-tau-ext-shell-stdio.md) for
 terminal formatting and [SPEC-tau-ext-shell-process-lifecycle](SPEC-tau-ext-shell-process-lifecycle.md)
 for foreground observation, cancellation and reaping.
 
-Inside `exec`, `read`, `ls`, `find`, `grep`, and coordinate `edit` mismatch
+The default `read(path, offset?, limit?)` returns unnumbered text starting
+at the 1-based offset. Direct and nested calls use the same caps: the
+requested line count, 2,000 lines, and 15 KiB. The reader uses the same
+line flags as shell output. The `next_offset` header gives the first unseen
+line. If the first line is too large to fit, use the shell to read a slice
+of the original file. The reader does not save output to a separate file.
+
+Inside `exec`, numbered `read`, `ls`, `find`, `grep`, and coordinate `edit` mismatch
 recovery use a 1 MiB limit for rendered UTF-8 text in place of the direct-call
 preview limits. The limit includes request-limit notices and the mismatch
 diagnostic. Input, range, match, entry, and context limits still apply.
@@ -188,7 +195,7 @@ Only overflow of the selected string triggers a request for a temporary file.
 On overflow, the string contains a prefix and saved-output metadata with the
 path or a notice that saved output is unavailable.
 
-Direct `read`, `grep`, `find`, `ls`, edit-recovery, and user `!` / `!!` UI surfaces
+Direct numbered `read`, `grep`, `find`, `ls`, edit-recovery, and user `!` / `!!` UI surfaces
 use a 10 KiB visible bound. Model `shell` / `exec_command` uses a 15 KiB
 native `output` body bound. Small result metadata is deliberately outside that
 budget, which does not cap fully rendered provider text. Each preserves its
@@ -334,7 +341,14 @@ but advertises the provider-visible `edit` alias. Its routed `tool.started`
 and terminal reports therefore use `replace`, while its provider definition,
 model call, and canonical terminal use `edit`. The line-coordinate
 implementation also remains internally `edit`, so prompt construction rejects
-a policy that enables both implementations together.
+a policy that enables both implementations together. `write` shares
+the mutation and style tags of `replace`. It creates missing parent
+directories and replaces the target atomically with the supplied UTF-8
+bytes. Reads and both mutations apply a 10 MiB limit to existing files.
+Text edits search the original snapshot literally after normalizing line endings and
+excluding the initial BOM. Only a missing target triggers Unicode and
+whitespace normalization. The replacement affects only the matched span;
+unchanged, ambiguous or overlapping edits fail the batch.
 
 ## Skill and instruction discovery
 

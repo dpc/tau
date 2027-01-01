@@ -57,10 +57,17 @@ explicit image input and image tool-result modalities, the tool should be
 absent.
 
 The output of `read` and `shell` is intentionally similar, and should support
-the same line-ending markers. Only `read` adds line numbers. Shell output has
+the same line-ending markers. Only line-style `read` adds line numbers. Shell output has
 no stream labels.
 
-`read` supports either one top-level inclusive `start_line`/`end_line` range or a `ranges` array of up to 100 inclusive `{ start_line, end_line }` objects. Multi-range output uses the same line-number prefixes as normal read output, with exactly one empty line between requested chunks; overlapping ranges are allowed and return redundant chunks. Verify that mixed `ranges` plus top-level range arguments are rejected. `read` renders only actual file lines: `start_line` past the last actual line is an error, except `start_line: 1` is allowed for an empty file and returns empty content with zero totals. An `end_line` past EOF returns the available suffix rather than an error.
+The default `read(path, offset?, limit?)` returns unnumbered text starting
+at the 1-based offset. Direct and nested calls use the same caps: the
+requested line count, 2,000 lines, and 15 KiB. The reader uses the same
+line flags as shell output. The `next_offset` header gives the first unseen
+line. If the first line is too large to fit, use the shell to read a slice
+of the original file. The reader does not save output to a separate file.
+
+Line-style `read` supports either one top-level inclusive `start_line`/`end_line` range or a `ranges` array of up to 100 inclusive `{ start_line, end_line }` objects. Multi-range output uses the same line-number prefixes as normal read output, with exactly one empty line between requested chunks; overlapping ranges are allowed and return redundant chunks. Verify that mixed `ranges` plus top-level range arguments are rejected. `read` renders only actual file lines: `start_line` past the last actual line is an error, except `start_line: 1` is allowed for an empty file and returns empty content with zero totals. An `end_line` past EOF returns the available suffix rather than an error.
 `shell` tool will add `duration_seconds: {number}` header for commands that took longer
 than 5s to execute. Whole-second precision is acceptable; finer precision is
 not needed. Reported durations are approximate, and can include overheads and
@@ -178,7 +185,11 @@ active. When only provider/native `exec_command` is available, report that
 ext-shell directory-lock and historical `mode: ro` checks are not applicable to
 that tool schema.
 
-Both non-Codex editor implementations are provider-visible as `edit`, so first identify the advertised schema. Ordinary models use the exact-text internal `replace` implementation described below. An explicit `shell:tool-style:edit` tag or `tool_policy.default_shell_tool_style: edit` selects the legacy line-coordinate internal `edit` implementation, also as provider-visible `edit`.
+Check the advertised schema before testing `edit`: both non-Codex
+implementations use that provider-visible name. Ordinary models use the
+exact-text implementation, internally named `replace`. The
+`shell:tool-style:edit` tag or `tool_policy.default_shell_tool_style: edit`
+selects the legacy line-coordinate implementation, internally named `edit`.
 
 The line-coordinate schema selected by either mechanism requires each edit entry to include `start_line`, `end_line_exclusive`, `newText`, and `context_line`; it replaces the original half-open line range `start_line..end_line_exclusive` with `newText` as whole replacement lines. Empty insertion ranges use `start_line == end_line_exclusive`; non-empty replacements cover `start_line` through `end_line_exclusive - 1`. To replace read output lines A through B, use `start_line: A` and `end_line_exclusive: B + 1`. All edit ranges use the original file numbering as if applied simultaneously, so the tool must reject overlapping ranges before changing the file. Unlike `read`, `edit` must not clip ranges: both line slots must be at most `total_lines + 1`, and `end_line_exclusive` must be at least `start_line`. When non-empty `newText` lacks a trailing line ending, `edit` normalizes it into a full line using surrounding/replaced content as needed; explicit line endings in `newText` are preserved, so mixed line endings are allowed.
 That line-coordinate editor supports file creation: missing files are treated as empty, and missing parent directories are created only after the request validates. To create a file, insert with `start_line: 1`, `end_line_exclusive: 1`, and an empty `context_line`. The model-visible result should stay minimal: `edits`, `changed`, `new_max_valid_start_line`, and `total_bytes`; `new_max_valid_start_line` is after-edit state and must not be confused with original range validation.
@@ -187,13 +198,16 @@ The line-coordinate editor requires a per-entry `context_line` string matching t
 The line-coordinate editor allows at most 100 edit entries per call. Requests with more entries must error out immediately before reading, writing, or creating parent directories. Invalid ranges, overlapping ranges, missing `newText`, missing or malformed `context_line`, malformed line fields, and context-line mismatches must leave the file unchanged. Error details should not echo raw edit requests; only purpose-built recovery details such as context-line mismatch context should be included.
 
 For ordinary models, provider-visible `edit` is the internal exact-text
-`replace` implementation and accepts exactly `{path, edits:[{oldText,newText}]}`
+`replace` implementation and advertises `{path, edits:[{oldText,newText}]}`
 for one existing UTF-8 file and at most 100 entries. Verify it rejects unknown fields, empty
 `oldText`, invalid UTF-8, duplicate/nonmatching/overlapping targets, and files
 over 10 MiB without writing. It must match all targets in one original snapshot,
-after CRLF/CR-to-LF normalization and ignoring only an initial UTF-8 BOM; do not
-accept fuzzy Unicode, whitespace, punctuation, legacy aliases, or JSON-string
-preprocessing. Verify BOM and untouched mixed-ending bytes survive, inserted
+after CRLF/CR-to-LF normalization and ignoring an initial UTF-8 BOM.
+Verify literal matches win before trying NFKC, trailing whitespace,
+dash and quote normalization. Reject unchanged edits and ambiguous fuzzy
+matches without changing any bytes. Check the public tool accepts singleton
+and JSON-encoded edits and appends a top-level old/new pair. Verify that
+a BOM and untouched mixed-ending bytes survive, inserted
 newlines use local source endings with LF fallback, success exposes only
 `edits`, `changed`, and `total_bytes`, and changed UTF-8 files attach the normal
 structured diff while no-ops attach none. With directory locking enabled it must
@@ -201,6 +215,10 @@ wait on the same automatic update lock class as the line-coordinate
 implementation. Verify the provider definition/call/result names are `edit`
 while ext-shell lifecycle started/result events retain `replace`. The explicit
 `shell:tool-style:edit` selector uses the line-coordinate schema above.
+
+Test `write` on paths with missing parent directories and on existing files,
+with and without a final newline.
+
 `apply_patch` should follow safe patch semantics rather than shell `patch` clobber semantics. Verify `Add File` rejects an already-existing destination and preserves its original content. Verify move hunks reject moves whose destination already exists, preserving both the source and the existing destination; a move is distinct from an explicit update/delete and must not silently clobber another file. Context, line, hunk, add, delete, and move validation failures should not silently mutate unrelated content, and all file changes that are applied before a later partial failure must be reported clearly.
 
 In Python `exec`, use `await tools.apply_patch(patch=patch_text)` if you have

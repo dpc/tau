@@ -1444,15 +1444,17 @@ fn daemon_mode_renders_tool_definitions_for_requested_role() {
     assert!(!tools.is_empty());
     let read_tool = tools
         .iter()
-        .find(|tool| tool.name.as_str() == "read")
+        .find(|tool| tool.model_visible_name.as_deref() == Some("read"))
         .expect("read tool should be available");
     assert!(
         read_tool
             .description
             .as_deref()
-            .is_some_and(|d| d.contains("Reads a file"))
+            .is_some_and(|d| d.contains("next_offset"))
     );
-    assert!(read_tool.parameters.is_some());
+    let schema = read_tool.parameters.as_ref().expect("read schema");
+    assert_eq!(schema["properties"]["offset"]["type"], "integer");
+    assert_eq!(schema["properties"]["limit"]["type"], "integer");
 
     server.join().expect("join").expect("daemon clean exit");
 }

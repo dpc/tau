@@ -744,6 +744,8 @@ fn startup_declares_exact_shell_subscriptions_and_ready_after_publications() {
     for expected_tool in [
         ECHO_TOOL_NAME,
         READ_TOOL_NAME,
+        TEXT_READ_TOOL_NAME,
+        WRITE_TOOL_NAME,
         EXPORT_TOOL_NAME,
         IMPORT_TOOL_NAME,
         EDIT_TOOL_NAME,
@@ -2103,6 +2105,8 @@ fn startup_registers_schema_valid_tool_examples() {
     }
     for tool_name in [
         READ_TOOL_NAME,
+        TEXT_READ_TOOL_NAME,
+        WRITE_TOOL_NAME,
         EXPORT_TOOL_NAME,
         IMPORT_TOOL_NAME,
         EDIT_TOOL_NAME,
@@ -2533,6 +2537,7 @@ fn startup_registers_echo_disabled_by_default_and_gpt_shell_visible_name() {
     let mut found_read_schema = false;
     let mut found_edit_schema = false;
     let mut found_write = false;
+    let mut found_text_read = false;
     for _ in 0..crate::registered_tool_specs(false).len() {
         let event = reader
             .read_event()
@@ -2591,7 +2596,11 @@ fn startup_registers_echo_disabled_by_default_and_gpt_shell_visible_name() {
                 .collect::<Vec<_>>();
             assert_eq!(
                 tags,
-                vec!["shell:read", tau_proto::TURN_DATA_FETCH_TOOL_TAG]
+                vec![
+                    "shell:read",
+                    "shell:read:line",
+                    tau_proto::TURN_DATA_FETCH_TOOL_TAG
+                ]
             );
             let parameters = register.tool.parameters.as_ref().expect("parameters");
             let range_item = &parameters["properties"]["ranges"]["items"];
@@ -2629,7 +2638,26 @@ fn startup_registers_echo_disabled_by_default_and_gpt_shell_visible_name() {
             );
             found_edit_schema = true;
         }
-        if register.tool.name == "write" {
+        if register.tool.name == TEXT_READ_TOOL_NAME {
+            assert_eq!(register.tool.model_visible_name.as_deref(), Some("read"));
+            let schema = register.tool.parameters.as_ref().expect("read parameters");
+            assert_eq!(schema["required"], serde_json::json!(["path"]));
+            assert_eq!(
+                schema["properties"].as_object().expect("properties").len(),
+                3
+            );
+            for field in ["offset", "limit"] {
+                assert_eq!(schema["properties"][field]["type"], "integer");
+                assert_eq!(schema["properties"][field]["minimum"], 1);
+            }
+            found_text_read = true;
+        }
+        if register.tool.name == WRITE_TOOL_NAME {
+            let schema = register.tool.parameters.as_ref().expect("write parameters");
+            assert_eq!(schema["required"], serde_json::json!(["path", "content"]));
+            assert_eq!(schema["properties"]["content"]["type"], "string");
+            assert_eq!(schema["additionalProperties"], false);
+            assert!(!register.tool.enabled_by_default);
             found_write = true;
         }
     }
@@ -2640,7 +2668,10 @@ fn startup_registers_echo_disabled_by_default_and_gpt_shell_visible_name() {
     );
     assert!(found_read_schema, "expected multi-range read schema");
     assert!(found_edit_schema, "expected line-oriented edit schema");
-    assert!(!found_write, "write tool should not be registered");
+    assert!(
+        found_write && found_text_read,
+        "missing file tool registration"
+    );
 
     writer
         .write_frame(&disconnect_frame(None))
@@ -2698,7 +2729,11 @@ fn registered_shell_tools_keep_safe_identity_when_cancelled() {
         let (arguments, expected) = match name {
             ECHO_TOOL_NAME => continue,
             READ_TOOL_NAME => (one("path", "src"), "src .."),
-            EXPORT_TOOL_NAME | LS_TOOL_NAME => (one("path", "src"), "src"),
+            WRITE_TOOL_NAME => (
+                cbor_text_map(vec![("path", "src"), ("content", "secret")]),
+                "src",
+            ),
+            TEXT_READ_TOOL_NAME | EXPORT_TOOL_NAME | LS_TOOL_NAME => (one("path", "src"), "src"),
             IMPORT_TOOL_NAME => (
                 one("key", "0123456789abcdef01234567"),
                 "tau-blob:0123456789abcdef01234567",

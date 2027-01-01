@@ -1513,7 +1513,9 @@ fn exact_text_edit_alias_preserves_canonical_and_extension_lifecycle_names() {
         &mut h,
         success_prompt,
         "exact-text-success",
-        exact_text_arguments("before\n"),
+        tau_proto::json_to_cbor(&serde_json::json!({
+            "path":file, "edits":r#"{"oldText":"before\n","newText":"after\n"}"#
+        })),
     );
     let successful_report = drive_harness_until_extension_tool_report(&mut h, "exact-text-success");
     drive_harness_until_tool_turn_empty(&mut h);
@@ -2293,4 +2295,68 @@ fn data_prompt_audio_requires_a_compatible_provider_wire() {
             && m.content.iter().any(|part| matches!(part,ContentPart::Text{text} if text.contains("spoken words")))
             && m.provider_content.len()==usize::from(supported))));
     }
+}
+
+/// Verify the ordinary model's frozen catalog and provider-facing text
+/// through the locking extension, including a repaired call.
+#[test]
+fn direct_pi_files_use_public_names_and_shared_rendering() {
+    let state = TempDir::new().expect("test state");
+    let mut h = lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+    let cid = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    lock_loss::pump_until(&mut h, |h| h.agent_context_ready_for(&cid));
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("file tools".into()))
+        .expect("start");
+    let path = "new/fixture";
+    let calls = [
+        (
+            "write",
+            serde_json::json!({"path":path,"content":"one\ntwo\n"}),
+            "created: true\nchanged: true\ntotal_bytes: 8",
+        ),
+        (
+            "read",
+            serde_json::json!({"path":path,"limit":1}),
+            "next_offset: 2\n\none\n",
+        ),
+        (
+            "edit",
+            serde_json::json!({"path":path,"oldText":"two","newText":"2"}),
+            "edits: 1\nchanged: true\ntotal_bytes: 6",
+        ),
+        ("read", serde_json::json!({"path":path,"offset":2}), "2\n"),
+    ];
+    for (index, (name, args, expected)) in calls.into_iter().enumerate() {
+        let prompt = read_nth_prompt_created(&h, index);
+        let id = format!("file-{index}");
+        h.handle_provider_response_finished(provider_tool_response(
+            &prompt,
+            &id,
+            name,
+            tau_proto::json_to_cbor(&args),
+        ))
+        .expect("dispatch");
+        lock_loss::pump_until(&mut h, |h| {
+            event_log_contains_any_source(h, |event| match event {
+                Event::ProviderToolResult(r) if r.call_id.as_str() == id => {
+                    assert_eq!(r.tool_name.as_str(), name);
+                    assert_eq!(
+                        tau_proto::ToolResponse::from_cbor(&r.result).render(),
+                        expected
+                    );
+                    true
+                }
+                Event::ProviderToolError(e) if e.call_id.as_str() == id => panic!("{name}: {e:?}"),
+                _ => false,
+            })
+        });
+    }
+    assert_eq!(
+        std::fs::read(h.session_runtime.project_root.join(path)).expect("written file"),
+        b"one\n2\n"
+    );
+    h.shutdown().expect("shutdown");
 }

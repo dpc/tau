@@ -10,9 +10,19 @@ advertise: false
 
 ## Tools
 
-- `read`: numbered file reads, including invalid UTF-8 markers, ranges, truncation
-  metadata, and missing-path suggestions. Input cap: 10 MiB; overlapping ranges
-  can exceed the rendered-expansion cap.
+- `read(path, offset?, limit?)`: read up to 2,000 lines or 15 KiB of plain
+  text starting at the 1-based offset in direct and nested calls. The
+  optional `limit` counts lines. Continue at `next_offset`. If the first
+  line is too large to fit, use the shell to read it. The reader uses
+  shell-style line flags and does not save output.
+- `write(path, content)`: create missing parent directories and atomically
+  create or replace a file with the supplied UTF-8 bytes. The `replace`
+  surface includes this tool. Existing files for all three tools must fit
+  within 10 MiB.
+- Legacy line-style `read`: read numbered lines with range support,
+  invalid UTF-8 markers, truncation metadata, and missing-path suggestions.
+  The input cap is 10 MiB. Overlapping ranges can exceed the cap on rendered
+  output.
 - `blob_export`: uploads one regular file or in-process tar+zstd directory bundle and
   returns only `kind` and a bare 24-digit lowercase hex key in the `blob` header.
   Optional `mime_type` overrides file extension inference. The bounded filename
@@ -35,9 +45,11 @@ advertise: false
   Extraction permits only regular files and directories, without executable permissions.
   Results include `kind: file|directory`. Import does not renew retention or
   execute content. Pass image references directly to `view_image` for inspection.
-- `edit`: normally the exact-text `replace` implementation. All `oldText` targets
-  must match once in the original UTF-8 snapshot and cannot overlap. Matching
-  normalizes CRLF/CR and ignores an initial BOM; writes preserve untouched bytes,
+- `edit`: uses exact-text `replace` by default. Each `oldText` target must
+  match once in the original UTF-8 snapshot, and the matches must not overlap.
+  Matching normalizes CRLF/CR and ignores an initial BOM. If no literal match exists,
+  it tries NFKC, quote, dash and trailing whitespace normalization.
+  No-op edits fail. Writes preserve untouched bytes,
   BOM, and local newline style. Results contain `edits`, `changed`, `total_bytes`.
 - Legacy `edit`, selected with `shell:tool-style:edit`: replaces the 1-based
   half-open `start_line`..`end_line_exclusive` range with `newText`. Equal endpoints
@@ -172,7 +184,7 @@ ordinary shell commands and the terminal's temporary-file path header. Existing
 best-effort compaction transcript archives support historical inspection of
 accepted text; neither route recovers omitted raw bytes or expired files.
 
-Inside `exec`, `read`, `ls`, `find`, `grep`, and coordinate `edit` mismatch
+Inside `exec`, numbered `read`, `ls`, `find`, `grep`, and coordinate `edit` mismatch
 recovery use a 1 MiB limit for rendered UTF-8 text in place of the direct-call
 preview limits. Count request-limit notices and the mismatch diagnostic toward
 that limit. Input, range, match, entry, and context limits still apply.
@@ -181,7 +193,7 @@ Only overflow of the selected string triggers a request for a temporary file.
 On overflow, the string contains a prefix and saved-output metadata with the
 path or a notice that saved output is unavailable.
 
-Direct inspection/edit-recovery/user-command surfaces cap visible output at 10 KiB;
+Other direct inspection/edit-recovery/user-command surfaces cap visible output at 10 KiB;
 model `shell`/`exec_command` additionally cap their producer-side aggregate at
 15 KiB and, where applicable, 2,000 lines. The harness's bounded final source
 capture is separate from that aggregate.

@@ -20,6 +20,116 @@ const MAX_READ_FILE_BYTES: usize = MAX_SAFE_FILE_READ_BYTES;
 const MAX_READ_RANGE_RENDERED_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PATH_SUGGESTION_SIBLINGS: usize = 64;
 
+fn load(
+    path_buf: &Path,
+    display_args: &str,
+    world: &mut ShellWorld,
+) -> Result<Vec<u8>, ToolFailure> {
+    world
+        .read_file_limited(path_buf, MAX_READ_FILE_BYTES)
+        .map_err(|error| {
+            let mut message = error.to_string();
+            if error.kind() == path_std_io::ErrorKind::NotFound
+                && let Some(suggestion) = near_sibling_path_suggestion(path_buf, world)
+            {
+                message.push_str(&format!("; did you mean `{suggestion}`?"));
+            }
+            ToolFailure::from(message).with_args(display_args)
+        })
+}
+
+/// Read one page without creating a second copy in the saved-output spool.
+pub(crate) fn read_text(
+    arguments: &CborValue,
+    world: &mut ShellWorld,
+) -> Result<ToolOutput, ToolFailure> {
+    let path = argument_text(arguments, "path")?;
+    let offset = positive(arguments, "offset", 1)?;
+    let limit = positive(arguments, "limit", 2000)?.min(2000);
+    let bytes = load(Path::new(&path), &path, world)?;
+    let output = page(&bytes, offset, limit).map_err(|error| error.with_args(&path))?;
+    let mut display = ok_display(path);
+    display.stats = text_stats(output.body_text());
+    let result = output.into_cbor().expect("valid read output");
+    crate::display::describe_output_limits(&mut display, &result);
+    Ok(ToolOutput {
+        result,
+        provider_content: Vec::new(),
+        display,
+    })
+}
+
+fn positive(arguments: &CborValue, name: &str, default: i64) -> Result<usize, ToolFailure> {
+    let value = optional_argument_int_strict(arguments, name)?.unwrap_or(default);
+    usize::try_from(value)
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| ToolFailure::new(format!("{name} must be a positive line number or count")))
+}
+
+fn page(bytes: &[u8], offset: usize, limit: usize) -> Result<tau_proto::ToolOutput, ToolFailure> {
+    const MAX_BYTES: usize = 15 * 1024;
+    let mut body = String::new();
+    let mut output = tau_proto::ToolOutput::new();
+    let mut remaining = bytes;
+    let mut number = 0;
+    while !remaining.is_empty() {
+        number += 1;
+        if number >= offset && number - offset == limit {
+            output = output.custom_header("next_offset", number.to_string());
+            break;
+        }
+        let len = remaining
+            .iter()
+            .position(|b| matches!(b, b'\n' | b'\r'))
+            .unwrap_or(remaining.len());
+        let (line, rest) = remaining.split_at(len);
+        let (flag, tail) = match rest {
+            [b'\r', b'\n', tail @ ..] => (Some("crlf"), tail),
+            [b'\r', tail @ ..] => (Some("cr"), tail),
+            [b'\n', tail @ ..] => (None, tail),
+            _ => (Some("no_nl"), rest),
+        };
+        remaining = tail;
+        if number < offset {
+            continue;
+        }
+        let rendered = (line.len() <= MAX_BYTES).then(|| {
+            let text = String::from_utf8_lossy(line);
+            let flags = match text {
+                std::borrow::Cow::Owned(_) => Some(flag.map_or_else(
+                    || "invalid-utf8".to_owned(),
+                    |f| format!("invalid-utf8,{f}"),
+                )),
+                _ => flag.map(str::to_owned),
+            };
+            super::shell::format_output_line(flags.as_deref(), &text)
+        });
+        let newline = !rest.is_empty();
+        let Some(line) =
+            rendered.filter(|s| body.len() + s.len() + usize::from(newline) <= MAX_BYTES)
+        else {
+            if number == offset {
+                return Err(ToolFailure::new(format!(
+                    "Line {number} exceeds 15 KiB. Use a shell command to read a byte slice."
+                )));
+            }
+            output = output.custom_header("next_offset", number.to_string());
+            break;
+        };
+        body.push_str(&line);
+        if newline {
+            body.push('\n');
+        }
+    }
+    if offset > number.max(1) {
+        return Err(ToolFailure::new(format!(
+            "offset is past EOF ({number} lines)"
+        )));
+    }
+    Ok(output.body(body))
+}
+
 pub(crate) fn read_file(
     mode: super::TextMode,
     arguments: &CborValue,
@@ -31,17 +141,7 @@ pub(crate) fn read_file(
     let display_path = path_buf.display().to_string();
     let display_args = format!("{} {}", display_path, request.display_ranges.join(","));
 
-    let bytes = world
-        .read_file_limited(&path_buf, MAX_READ_FILE_BYTES)
-        .map_err(|error| {
-            let mut message = error.to_string();
-            if error.kind() == path_std_io::ErrorKind::NotFound
-                && let Some(suggestion) = near_sibling_path_suggestion(&path_buf, world)
-            {
-                message.push_str(&format!("; did you mean `{suggestion}`?"));
-            }
-            ToolFailure::from(message).with_args(display_args.clone())
-        })?;
+    let bytes = load(&path_buf, &display_args, world)?;
     let file_bytes = bytes.len();
     validate_range_render_budget(&bytes, &request.ranges, &display_args)?;
     let (total_lines, valid_utf8, prefix, rendered_bytes, preview) =

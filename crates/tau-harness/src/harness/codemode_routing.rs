@@ -224,6 +224,7 @@ fn exec_output(
             OutputMode::Patch
         } else if has_tag(tau_proto::WEB_SEARCH_TOOL_TAG)
             || has_tag(tau_proto::WEB_FETCH_TOOL_TAG)
+            || has_tag("shell:read:text")
             || is_snapshot_listing(provider, prefix)
         {
             OutputMode::RenderedText
@@ -955,12 +956,16 @@ impl Harness {
             }
             tau_proto::json_to_cbor(&args)
         };
-        validate_tool_arguments_redacted(&target.spec, &arguments).map_err(|error| {
-            (
-                Rejection::NestedSchema,
-                format!("invalid tool arguments: {error}").into(),
-            )
-        })?;
+        let arguments = match validate_tool_arguments_redacted(&target.spec, &arguments) {
+            Ok(()) => arguments,
+            Err(error) => super::tool_runtime::pi_edit_arguments(&target.spec, &arguments)
+                .ok_or_else(|| {
+                    (
+                        Rejection::NestedSchema,
+                        Cow::Owned(format!("invalid tool arguments: {error}")),
+                    )
+                })?,
+        };
         Ok(ToolRequest {
             call_id: format!("exec-{:032x}", rand::random::<u128>()).into(),
             tool_name: visible.clone(),

@@ -80,8 +80,8 @@ the barrier scope. The harness still dispatches `wait` last.
 When locking is enabled, mutating ext-shell tools acquire automatic locks before
 execution:
 
-- `edit` locks the edited file's resolved parent, or the deepest existing
-  ancestor for a create beneath missing parents.
+- `edit` and `write` lock the target file's resolved parent. If creation
+  needs missing parent directories, they lock the deepest existing ancestor.
 - `replace` locks its existing file's resolved parent.
 - `apply_patch` locks all source and destination directories as one request.
 - shell calls are read-write only when their effective cwd is covered by the

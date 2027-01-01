@@ -117,7 +117,11 @@ Both non-Codex implementations are provider-visible as `edit`, while extension
 routing retains their distinct internal names. For exact-text calls, the
 provider definition and canonical request/result use `edit`, while routed
 `tool.started` and ext-shell reports use internal `replace`. Conflicting explicit
-style tags fail closed.
+style tags fail closed. The `replace` surface also enables `write`.
+For the line style, the harness selects the numbered reader. For other
+styles, it routes granted `read` calls to `read_text`, which returns plain
+lines and paginates by offset. This selection also applies to explicit role or
+tag grants. Neither reader gets mutation tags.
 Tool enablement then starts from that selected surface and each extension's
 `enabled_by_default`, then matching
 harness `tool_policy.rules` run deterministically by `(priority, rule name)`,
@@ -227,6 +231,9 @@ Repair runs only after pre-dispatch validation failure, applies a small fixed se
 of mechanical conversions, revalidates before dispatch, and falls back to the
 normal rejection diagnostics when repair is unsupported or still invalid. Repair
 traces are bounded metadata for logs/UI, not prompt-surface examples.
+For text edits, direct and nested validation can convert singleton edits,
+JSON-encoded edits and a top-level old/new pair to the advertised array.
+The pair follows any supplied edits; the combined array must validate.
 
 The loop guard is runtime-only per loaded agent branch. It records compact recent
 assistant/tool-failure signatures, injects one hidden pivot prompt for obvious

@@ -2984,7 +2984,7 @@ impl Harness {
                 if selection.interpreter == Interpreter::Python
                     && matches!(
                         alias.as_str(),
-                        "read" | "edit" | "apply_patch" | "shell" | "exec_command"
+                        "read" | "write" | "edit" | "apply_patch" | "shell" | "exec_command"
                     )
                 {
                     capabilities.tools.exec_bare_tools.push(alias.to_string());
@@ -4041,6 +4041,23 @@ impl Harness {
                 })
         {
             return false;
+        }
+        // Select one reader dialect even if a role explicitly grants
+        // shell:read or the public name shared by both implementations.
+        if spec
+            .tags
+            .iter()
+            .any(|tag| matches!(tag.as_str(), "shell:read:text" | "shell:read:line"))
+        {
+            let numbered = self.shell_tool_style(model_tags) == Some(ShellToolStyle::Edit);
+            if numbered
+                != spec
+                    .tags
+                    .iter()
+                    .any(|tag| tag.as_str() == "shell:read:line")
+            {
+                return false;
+            }
         }
         let mut enabled = spec.enabled_by_default;
         match self.shell_tool_style_for_base_enablement(model_tags) {

@@ -214,7 +214,7 @@ result dictionaries. Tau uses them as display hints; they are not dictionary
 keys. To display media, call `image` or `audio`.
 
 Calling the tool starts it immediately and returns a tool future. Bare names such as
-`read`, `edit`, `shell`, and `exec_command` work the same way when granted.
+`read`, `write`, `edit`, `shell`, and `exec_command` work the same way when granted.
 To bind without calling, use `lookup = tools.lookup`; for a dynamic name, a
 Python keyword, or a name starting with `_`, use
 `lookup = import_tool("functions", name)`. Pass tool arguments by keyword.
@@ -507,7 +507,14 @@ counting UTF-8 bytes for strings and compact JSON bytes for other values.
 Tool-specific limits still apply. Error messages and semantic progress each
 have a separate 64 KiB compact JSON cap.
 
-Inside `exec`, `read`, `ls`, `find`, `grep`, and coordinate `edit` mismatch
+The default `read(path, offset?, limit?)` returns unnumbered text starting
+at the 1-based offset. Direct and nested calls use the same caps: the
+requested line count, 2,000 lines, and 15 KiB. The reader uses the same
+line flags as shell output. The `next_offset` header gives the first unseen
+line. If the first line is too large to fit, use the shell to read a slice
+of the original file. The reader does not save output to a separate file.
+
+Inside `exec`, numbered `read`, `ls`, `find`, `grep`, and coordinate `edit` mismatch
 recovery use a 1 MiB limit for rendered UTF-8 text in place of the direct-call
 display limits. Count request-limit notices and the mismatch diagnostic toward
 that limit. Input, range, match, entry, and context limits still apply.

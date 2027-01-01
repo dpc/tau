@@ -20,9 +20,12 @@ pub(crate) mod replace;
 pub(crate) mod shell;
 pub(crate) mod workdir;
 pub(crate) mod world;
+mod write;
 
 #[cfg(any(test, feature = "echo-agent"))]
 pub const ECHO_TOOL_NAME: &str = "echo";
+pub const WRITE_TOOL_NAME: &str = "write";
+pub const TEXT_READ_TOOL_NAME: &str = "read_text";
 pub const READ_TOOL_NAME: &str = "read";
 pub const EXPORT_TOOL_NAME: &str = "blob_export";
 pub const IMPORT_TOOL_NAME: &str = "blob_import";
@@ -112,6 +115,12 @@ pub(crate) fn execute_tool(invoke: tau_proto::ToolStarted, world: world::ShellWo
     }
 
     let mode = TextMode::for_call(&invoke);
+    if invoke.tool_name == TEXT_READ_TOOL_NAME {
+        return wrap_pure(invoke, world, read::read_text);
+    }
+    if invoke.tool_name == WRITE_TOOL_NAME {
+        return wrap_pure(invoke, world, write::write_file);
+    }
     if invoke.tool_name == READ_TOOL_NAME {
         return wrap_pure(invoke, world, |args, world| {
             read::read_file(mode, args, world)
@@ -268,7 +277,7 @@ pub(crate) fn request_label(name: &str, arguments: &CborValue) -> String {
                 .unwrap_or_else(|| format_requested_read_line_range(arguments));
             format!("{} {ranges}", path())
         }
-        EXPORT_TOOL_NAME | REPLACE_TOOL_NAME => path(),
+        EXPORT_TOOL_NAME | REPLACE_TOOL_NAME | WRITE_TOOL_NAME | TEXT_READ_TOOL_NAME => path(),
         WORKDIR_TOOL_NAME => text("path")
             .map(compact_label)
             .unwrap_or_else(|| "get".into()),

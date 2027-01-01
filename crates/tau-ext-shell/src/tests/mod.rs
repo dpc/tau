@@ -892,6 +892,8 @@ fn drain_startup(reader: &mut TestExtensionReader) {
     for expected in [
         EventName::TOOL_REGISTRATION_DECLARED, // echo
         EventName::TOOL_REGISTRATION_DECLARED, // read
+        EventName::TOOL_REGISTRATION_DECLARED, // read_text
+        EventName::TOOL_REGISTRATION_DECLARED, // write
         EventName::TOOL_REGISTRATION_DECLARED, // export
         EventName::TOOL_REGISTRATION_DECLARED, // import
         EventName::TOOL_REGISTRATION_DECLARED, // edit

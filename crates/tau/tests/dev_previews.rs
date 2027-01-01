@@ -1252,7 +1252,7 @@ fn print_prompt_renders_python_tool_contracts() {
             "replace",
             [
                 "Each oldText must match exactly once in the original file",
-                "omit read line numbers and flags",
+                "omit read flags",
             ],
         ),
         (
@@ -1278,7 +1278,7 @@ agents:
       roles:
         catalog:
           model: chatgpt/gpt-5.6-luna
-          tools: [exec, read, edit, blob_export, blob_import, web_search]
+          tools: [exec, read, edit, write, blob_export, blob_import, web_search]
           prompt_fragments:
             - name: preview.full
               priority: 10
@@ -1328,11 +1328,16 @@ agents:
         for (name, guidance) in [
             (
                 "read",
-                [
-                    "Use either ranges or top-level start_line/end_line",
-                    "all line bounds are 1-based and inclusive",
-                ],
+                if style == "replace" {
+                    ["offset: int = 1, limit: int", "next_offset"]
+                } else {
+                    [
+                        "Use either ranges or top-level start_line/end_line",
+                        "all line bounds are 1-based and inclusive",
+                    ]
+                },
             ),
+            ("write", ["path: str, content: str", "write verbatim"]),
             ("edit", edit_guidance),
             ("blob_export", ["path: str", "<tau-blob:KEY>"]),
             (

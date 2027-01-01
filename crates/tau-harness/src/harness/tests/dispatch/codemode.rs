@@ -961,7 +961,56 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
 }
 
 #[test]
-fn nested_read_passes_a_full_mib_to_python_before_display() {
+fn nested_pi_files_use_real_worker_and_public_names() {
+    let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
+    h.config.tool_policy.default_shell_tool_style =
+        Some(tau_config::settings::ShellToolStyle::Replace);
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("role")
+        .enable_tools
+        .extend(["read", "write", "edit"].map(ToolName::new));
+    let prompt = start_exec_prompt(&mut h, true);
+    let code = r#"
+p = "dir/sample"
+w = await write(path=p, content="one\nAB\nthree")
+assert w == {"changed": True, "created": True, "total_bytes": 12}
+assert await read(path=p, offset=2, limit=1) == "next_offset: 3\n\nAB\n"
+e = await edit(path=p, edits='{"oldText":"one","newText":"1"}',oldText="AB",newText="two")
+assert e == {"changed": True, "edits": 2, "total_bytes": 11}
+await tools.edit(path=p, edits={"oldText":"three","newText":"3"})
+await tools.edit(path=p, edits='[{"oldText":"1","newText":"I"}]')
+await tools.edit(path=p, oldText="3", newText="III")
+for bad in ["{", [], {"oldText":"I"}, {"oldText":"I","newText":"bad","extra":True}]:
+    try:
+        await edit(path=p, edits=bad)
+    except Exception as exc:
+        assert "invalid tool arguments" in str(exc), str(exc)
+    else:
+        assert False
+assert await tools.read(path=p) == "I\ntwo\nIII [no_nl]"
+print("verified",end="")
+"#;
+    batch(&mut h, &prompt, &[("outer", "main", code)]);
+    let result = snippet_with_log(&mut h, "outer");
+    assert!(
+        result
+            .as_text()
+            .expect("worker output")
+            .starts_with("verified\n\ncall-trace:"),
+        "{result:?}"
+    );
+    assert_eq!(
+        std::fs::read(h.session_runtime.project_root.join("dir/sample")).expect("worker output"),
+        b"I\ntwo\nIII"
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn nested_numbered_read_passes_a_full_mib_to_python_before_display() {
     let state = TempDir::new().expect("test state");
     let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
     h.config
@@ -970,6 +1019,8 @@ fn nested_read_passes_a_full_mib_to_python_before_display() {
         .expect("role")
         .enable_tools
         .push(ToolName::new("read"));
+    h.config.tool_policy.default_shell_tool_style =
+        Some(tau_config::settings::ShellToolStyle::Edit);
     let path = h.session_runtime.project_root.join("input");
     // Count the rendered "1 " prefix but not the final source newline.
     std::fs::write(path, format!("{}end\n", "x".repeat(1048576 - 5))).expect("write fixture");

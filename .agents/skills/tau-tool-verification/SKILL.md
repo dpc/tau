@@ -12,7 +12,7 @@ Use when asked to verify Tau tool behavior or Tau tool-verification skills.
 Tau exposes different tool sets depending on configuration, provider/model
 capabilities, and extension setup. Common sets include:
 
-* ext-shell's `read`, `blob_export`, `blob_import`, `edit`, and `shell` tools, plus related
+* ext-shell's `read`, `blob_export`, `blob_import`, `write`, `edit`, and `shell` tools, plus related
   tools such as `dir_lock`, and std-utils' blob-backed `view_image`;
   `view_image` appears only on explicitly
   image-capable provider routes;
@@ -26,8 +26,9 @@ capabilities, and extension setup. Common sets include:
   regression is `shared_socket_shell_two_roots`.
 
 If not explicitly stated, start from the tools that are actually exposed in the
-current session. For older/full ext-shell sessions, the default core set is
-`read`, `edit`, and `shell`. For ordinary models, `edit` uses the exact-text
+current session. Older ext-shell sessions default to `read`, `edit`, and
+`shell`. The current default `replace` style adds `write`, subject to role
+grants. For ordinary models, `edit` uses the exact-text
 internal `replace` implementation; its provider definition, model calls, and
 canonical results remain `edit`, while ext-shell started/result lifecycle
 events use `replace`. The `shell:tool-style:edit` selector instead exposes the
@@ -37,7 +38,7 @@ legacy line-coordinate implementation as `edit`; ChatGPT/Codex uses
 tool-specific checks that cannot be run because the corresponding tool is not
 available.
 Check example names and arguments against the registered tool schema; a shared execution grant/tag doesn’t imply a shared argument name.
-In the rendered Python catalog, verify that `read` separates inclusive
+In the rendered Python catalog, verify that line-style `read` separates inclusive
 `ranges` from the top-level slice. Check that exact-text `edit` asks for a
 unique `oldText` from the original file without read decorations, and that
 line-coordinate `edit` explains half-open ranges and undecorated `context_line`.
@@ -321,10 +322,17 @@ terminal sanitization.
 
 ### Common patterns
 
-`read` range operations use inclusive `start_line` and `end_line` fields. `edit` range operations use half-open `start_line` and `end_line_exclusive` fields.
+Check that direct and nested calls to the default `read` take the same
+offset and limit arguments and cap each page at 2,000 lines and 15 KiB.
+Check that `next_offset` identifies the first unseen line, the reader does
+not save output, and an oversized first line produces a diagnostic.
+Check that `write` preserves the supplied content byte for byte and
+creates missing parent directories.
+
+Line-style `read` range operations use inclusive `start_line` and `end_line` fields. `edit` range operations use half-open `start_line` and `end_line_exclusive` fields.
 Newlines are assumed to be `\n`, but other styles are supported
 and displayed as `crlf` (`\r\n`), `cr` (`\r`) or `no_nl` (missing trailing newline).
-Only `read` adds line numbers. Neither shell surface labels the streams.
+Only line-style `read` adds line numbers. Neither shell surface labels the streams.
 Both shell tools leave ordinary lines bare and append bracketed flags for
 exceptions, as in `text [invalid-utf8,no_nl]`. Literal suffixes are not escaped.
 Check the `exit` header for both zero and nonzero exit codes. In Python, verify
@@ -344,6 +352,7 @@ suppresses intermediate output while preserving terminal capture.
 
 Lines containing invalid UTF-8 bytes should show Unicode replacement characters and an `invalid-utf8` flag,
 so useful surrounding content remains visible while the agent knows the bytes were not exact.
+For the following truncation checks, `read` means the legacy numbered reader.
 Lines which are too long show a `truncated` flag and have content skipped.
 
 Total outputs that are too long are truncated; `truncated: true`,

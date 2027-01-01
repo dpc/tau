@@ -2316,7 +2316,7 @@ fn line_suffix(marker: Option<&str>, content_bytes: usize) -> [&str; 3] {
 }
 
 /// Flags are display hints, not an encoding: literal suffixes stay untouched.
-fn format_output_line(marker: Option<&str>, content: &str) -> String {
+pub(super) fn format_output_line(marker: Option<&str>, content: &str) -> String {
     let mut line = content.to_owned();
     line.extend(line_suffix(marker, content.len()));
     line

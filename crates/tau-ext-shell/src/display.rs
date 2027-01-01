@@ -219,7 +219,7 @@ pub(crate) fn describe_output_limits(display: &mut ToolUseState, result: &CborVa
         let truncated = output
             .retention()
             .is_some_and(|retention| retention.omission.is_some());
-        let limited = header("limit_reached") == Some("true");
+        let limited = header("limit_reached") == Some("true") || header("next_offset").is_some();
         let invalid_utf8 = header("valid_utf8") == Some("false");
         if truncated {
             display.info_chips.push("truncated".to_owned());
@@ -242,6 +242,7 @@ pub(crate) fn describe_output_limits(display: &mut ToolUseState, result: &CborVa
                         | "saved_output_bytes"
                         | "saved_output_unavailable"
                         | "limit_reached"
+                        | "next_offset"
                 )
             })
             .map(|header| format!("{}: {}", header.key, header.value))

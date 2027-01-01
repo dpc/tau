@@ -163,7 +163,7 @@ fn apply_line_replacements(
     result
 }
 
-fn edit_display_payload(
+pub(super) fn edit_display_payload(
     original_bytes: &[u8],
     result: &[u8],
     changed: bool,
@@ -447,7 +447,7 @@ fn context_line_mismatch_failure(
     failure
 }
 
-fn read_original_or_empty(
+pub(super) fn read_original_or_empty(
     path: &Path,
     display_args: &str,
     world: &mut ShellWorld,
@@ -462,7 +462,7 @@ fn read_original_or_empty(
     }
 }
 
-fn create_missing_parent_dirs(
+pub(super) fn create_missing_parent_dirs(
     path: &Path,
     display_args: &str,
     world: &mut ShellWorld,

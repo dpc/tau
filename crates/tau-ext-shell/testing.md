@@ -75,10 +75,15 @@ stdout. The generic CLI sample-catalog test renders producer-exported synthetic
 descriptors at narrow and normal widths in compact/full modes and checks the
 existing theme roles.
 
+`pi_read` and `pi_write` tests check continuation headers, line flags,
+page bounds, byte preservation and symlink targets. The harness exercises
+a write/read/edit cycle with the real Python worker and checks that
+alternative edit arguments conform to the strict schema after conversion.
+
 The internal `replace` / provider-visible `edit` tests cover strict object
-shape, alias registration, snapshot-wide exact matching, all-or-nothing
+shape, alias registration, snapshot-wide exact and fuzzy matching, all-or-nothing
 failure, BOM and mixed-line-ending preservation, local inserted line endings,
-compact results, no-op diff suppression, and the ordinary durable structured
+compact results, no-op rejection, and the ordinary durable structured
 diff for changed UTF-8 files. Harness lifecycle coverage preserves visible
 `edit` requests and terminals while ext-shell receives and reports `replace`.
 
@@ -217,7 +222,7 @@ Closed-output tests pause before reap to check cancellation ordering and before
 the first exit observation to check that a late cancellation preserves status
 without signalling or releasing the PID.
 
-Saved-output regressions cover representative native read/list/user-shell
+Saved-output regressions cover representative native numbered read/list/user-shell
 renderings under the 10 KiB visible cap and the model-shell native `output`
 body under the 15 KiB cap, the 16 MiB hard cap,
 honest complete/incomplete metadata, exact-path privacy,

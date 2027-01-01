@@ -1541,6 +1541,8 @@ dependencies = [
  "socket2",
  "tempfile",
  "tracing",
+ "unicode-normalization",
+ "unicode-segmentation",
 ]
 
 [[package]]

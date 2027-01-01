@@ -60,7 +60,13 @@ fn inventory_agent(h: &mut Harness, style: ShellToolStyle, main: bool) -> tau_pr
             .filter(|s| {
                 !matches!(
                     s.name.as_str(),
-                    "edit" | "replace" | "apply_patch" | "echo" | "agent_start" | "agent_watch"
+                    "edit"
+                        | "write"
+                        | "replace"
+                        | "apply_patch"
+                        | "echo"
+                        | "agent_start"
+                        | "agent_watch"
                 )
             })
             .map(|s| s.model_visible_name.as_ref().unwrap_or(&s.name).clone()),
@@ -229,7 +235,11 @@ fn exec_inventory_matches_granted_direct_backings() {
         assert_eq!(direct.contains_key("agent_watch"), main);
         assert!(direct.contains_key("agent_list"));
         assert!(direct.contains_key("message"));
-        assert!(direct.contains_key("read"));
+        assert_eq!(direct["read"].as_str(), "read_text");
+        assert_eq!(
+            direct.contains_key("write"),
+            style == ShellToolStyle::Replace
+        );
         assert_eq!(direct["workdir"].as_str(), "workdir");
         assert!(!direct.contains_key("status") && !direct.contains_key("request_attention"));
         assert_eq!(
@@ -296,18 +306,17 @@ fn exec_inventory_matches_granted_direct_backings() {
             status_target.signature(&h, &status),
             attention_target.signature(&h, &attention),
         ];
+        // Rebuilding the same effective catalog once per tool can time
+        // out under load. Validate all the required names in one pass.
+        h.config
+            .available_roles
+            .get_mut(&role)
+            .expect("role")
+            .required_tools = direct.keys().cloned().collect();
+        h.validate_required_tools_for_role_model(&role, Some(&model))
+            .expect("all direct tools available");
         for (visible, backing) in direct {
             let supported = !DIRECT_ONLY.contains(&backing.as_str());
-            h.config
-                .available_roles
-                .get_mut(&role)
-                .expect("role")
-                .required_tools = vec![visible.clone()];
-            assert!(
-                h.validate_required_tools_for_role_model(&role, Some(&model))
-                    .is_ok(),
-                "{visible}"
-            );
             let target = h.exec_target(&cid, &outer, &visible);
             assert_eq!(target.is_ok(), supported, "{visible}");
             if let Ok(target) = target {

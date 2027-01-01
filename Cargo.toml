@@ -249,6 +249,7 @@ tungstenite = { version = "0.29", default-features = false, features = [
   "rustls-tls-native-roots",
 ] }
 unicode-general-category = "1"
+unicode-normalization = "0.1"
 unicode-segmentation = { version = "1", default-features = false }
 unicode-width = { version = "0.2", default-features = false }
 ureq = { version = "3", default-features = false, features = [

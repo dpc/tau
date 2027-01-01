@@ -81,7 +81,7 @@ use crate::tools::shell::{ShellAccessMode, ShellCommandMode};
 use crate::tools::{
     APPLY_PATCH_TOOL_NAME, EDIT_TOOL_NAME, EXPORT_TOOL_NAME, FIND_TOOL_NAME, GPT_SHELL_TOOL_NAME,
     GREP_TOOL_NAME, IMPORT_TOOL_NAME, LS_TOOL_NAME, READ_TOOL_NAME, REPLACE_TOOL_NAME,
-    SHELL_TOOL_NAME, WORKDIR_TOOL_NAME, execute_tool,
+    SHELL_TOOL_NAME, TEXT_READ_TOOL_NAME, WORKDIR_TOOL_NAME, WRITE_TOOL_NAME, execute_tool,
 };
 use crate::ui_shell_shutdown_generation::{
     UiShellShutdownGeneration, UiShellShutdownGenerationCounter,
@@ -652,7 +652,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
             "additionalProperties": false
         })),
         format: None,
-        tags: tool_tags(&["shell:read", tau_proto::TURN_DATA_FETCH_TOOL_TAG]),
+        tags: tool_tags(&["shell:read", "shell:read:line", tau_proto::TURN_DATA_FETCH_TOOL_TAG]),
         enabled_by_default: true,
         background_support: None,
         examples: vec![ToolExample {
@@ -662,6 +662,26 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
             note: Some("Use only the path field for a full-file read.".to_owned()),
             subcommand: None,
         }],
+    };
+    // Pi callers expect line offsets, not line coordinates or a tail preview.
+    // Spell out how to continue and which suffixes are not file content.
+    let text_read_tool = ToolSpec {
+        name: tau_proto::ToolName::new(TEXT_READ_TOOL_NAME),
+        model_visible_name: Some(tau_proto::ToolName::new(READ_TOOL_NAME)),
+        exec_signature: Some("(*, path: str, offset: int = 1, limit: int = ...) -> str; 1-based offset and line count. Up to 2000 lines / 15 KiB; next_offset header if more. Line flags: [crlf], [cr], [no_nl], [invalid-utf8].".into()),
+        description: Some("Read a text file (up to 10 MiB). Optional 1-based line offset and line count limit. Returns up to 2000 lines / 15 KiB with a next_offset header if more remain. Line suffix flags mark [crlf], [cr], [no_nl] and [invalid-utf8].".into()),
+        parameters: Some(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "offset": {"type": "integer", "minimum": 1, "description":"First line (1-based)"},
+                "limit": {"type": "integer", "minimum": 1, "description":"Maximum number of lines"}
+            },
+            "required":["path"],
+            "additionalProperties":false
+        })),
+        tags: tool_tags(&["shell:read", "shell:read:text", tau_proto::TURN_DATA_FETCH_TOOL_TAG]),
+        ..read_tool.clone()
     };
     // See specs/GATE-model-facing-prompt-guidance.md. Explain the Markdown
     // autolink at export and the tool-argument spelling at import. Keep both
@@ -849,8 +869,10 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         background_support: None,
         examples: Vec::new(),
     };
+    // Models copying read output must omit flags. Describe the fallback
+    // without suggesting that arbitrary whitespace changes will match.
     let replace_tool = ToolSpec {
-        exec_signature: Some("(*, path: str, edits: list[{oldText: str, newText: str}]) -> {edits: int, changed: bool, total_bytes: int, lock_wait_duration_seconds?: int}; update: {call_id: str, tool_name: str, message: str}. Each oldText must match exactly once in the original file; omit read line numbers and flags, and preserve indentation.".into()),
+        exec_signature: Some("(*, path: str, edits: list[{oldText: str, newText: str}]) -> {edits: int, changed: bool, total_bytes: int, lock_wait_duration_seconds?: int}; update: {call_id: str, tool_name: str, message: str}. Each oldText must match exactly once in the original file; omit read flags and preserve indentation. Falls back to Unicode and trailing whitespace normalization.".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(REPLACE_TOOL_NAME),
@@ -858,7 +880,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         description: Some(
             "Replace exact text in one existing UTF-8 file. Each oldText must occur exactly \
              once in the same original file snapshot; all edits apply atomically. Matching \
-             ignores only an initial UTF-8 BOM and normalizes CRLF/CR to LF. Use newText \
+             ignores an initial UTF-8 BOM and normalizes CRLF/CR to LF. If exact matching fails, it normalizes Unicode, quotes, dashes and trailing whitespace. Omit read flags. Use newText \
              as an empty string to delete text."
                 .to_owned(),
         ),
@@ -895,6 +917,20 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         enabled_by_default: false,
         background_support: None,
         examples: Vec::new(),
+    };
+    // Keep complete rewrites distinct from snapshot edits. In particular,
+    // write does not append a final newline or preserve the original BOM.
+    let write_tool = ToolSpec {
+        name: tau_proto::ToolName::new(WRITE_TOOL_NAME),
+        model_visible_name: None,
+        description: Some("Create or completely overwrite a file with the supplied UTF-8 content, creating parent directories. No newline is added. Existing file limit: 10 MiB.".into()),
+        exec_signature: Some("(*, path: str, content: str) -> {created: bool, changed: bool, total_bytes: int}; update: {call_id: str, tool_name: str, message: str}. Create parents and write verbatim, replacing the entire file.".into()),
+        parameters: Some(serde_json::json!({
+            "type":"object",
+            "properties":{"path":{"type":"string","minLength":1},"content":{"type":"string"}},
+            "required":["path","content"],"additionalProperties":false
+        })),
+        ..replace_tool.clone()
     };
     let dir_lock_tool = dir_lock_tool_spec(dir_lock_enabled, false);
     let grep_tool = ToolSpec {
@@ -1219,6 +1255,8 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
     };
     let builtin_tools = [
         read_tool,
+        text_read_tool,
+        write_tool,
         export_tool,
         import_tool,
         edit_tool,
@@ -1738,8 +1776,10 @@ fn rewrite_invoke_for_cwd(
     let field = match invoke.tool_name.as_str() {
         SHELL_TOOL_NAME => path_crate_tools::ShellSurface::Generic.directory_argument(),
         GPT_SHELL_TOOL_NAME => path_crate_tools::ShellSurface::ChatGpt.directory_argument(),
-        READ_TOOL_NAME | EXPORT_TOOL_NAME | EDIT_TOOL_NAME | REPLACE_TOOL_NAME | FIND_TOOL_NAME
-        | GREP_TOOL_NAME | LS_TOOL_NAME => "path",
+        READ_TOOL_NAME | TEXT_READ_TOOL_NAME | WRITE_TOOL_NAME | EXPORT_TOOL_NAME
+        | EDIT_TOOL_NAME | REPLACE_TOOL_NAME | FIND_TOOL_NAME | GREP_TOOL_NAME | LS_TOOL_NAME => {
+            "path"
+        }
         DIR_LOCK_TOOL_NAME => "directory",
         _ => return invoke,
     };
@@ -2173,6 +2213,7 @@ fn priority_for_tool(invoke: &tau_proto::ToolStarted, config: &ExtConfig) -> Wor
     if matches!(
         invoke.tool_name.as_str(),
         READ_TOOL_NAME
+            | TEXT_READ_TOOL_NAME
             | EXPORT_TOOL_NAME
             | IMPORT_TOOL_NAME
             | GREP_TOOL_NAME
@@ -3030,10 +3071,12 @@ fn is_shell_tool(name: &str) -> bool {
     matches!(
         name,
         READ_TOOL_NAME
+            | TEXT_READ_TOOL_NAME
             | EXPORT_TOOL_NAME
             | IMPORT_TOOL_NAME
             | EDIT_TOOL_NAME
             | REPLACE_TOOL_NAME
+            | WRITE_TOOL_NAME
             | APPLY_PATCH_TOOL_NAME
             | GREP_TOOL_NAME
             | FIND_TOOL_NAME
@@ -3063,6 +3106,7 @@ fn is_dir_lock_update_tool(name: &str) -> bool {
         name,
         EDIT_TOOL_NAME
             | REPLACE_TOOL_NAME
+            | WRITE_TOOL_NAME
             | APPLY_PATCH_TOOL_NAME
             | SHELL_TOOL_NAME
             | GPT_SHELL_TOOL_NAME
