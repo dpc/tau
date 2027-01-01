@@ -3997,6 +3997,68 @@ fn discovery_survives_a_window_with_a_temporary_alias_collision() {
     h.shutdown().expect("shutdown");
 }
 
+#[test]
+fn registered_family_change_updates_catalog_and_live_discovery() {
+    let dir = TempDir::new().expect("state");
+    let mut h = real_shell_harness(dir.path(), Codemode::ExecOnly);
+    connect_ready_configured_extension(
+        &mut h,
+        "inventory",
+        "inventory",
+        tau_proto::ClientKind::Tool,
+    );
+    let owner = crate::test_connection_id("inventory");
+    let register = |h: &mut Harness, name, group: Option<&str>| {
+        let mut tool = shared_test_tool_spec(name);
+        tool.exec_signature = Some("() -> str".into());
+        h.tool_routing.registry.register_with_prompt_fragment(
+            &owner,
+            tau_core::ToolRegistration {
+                tool,
+                tool_group: group.map(|group| tau_proto::ToolGroup {
+                    name: tau_proto::ToolGroupName::new(group),
+                    prompt_fragment: None,
+                }),
+                prompt_fragment: None,
+            },
+        );
+    };
+    register(&mut h, "fleet_lookup", None);
+    register(&mut h, "yard_lookup", Some("Vehicles"));
+    let prompt = start_exec_prompt(&mut h, true);
+    let cid = prompt.agent_id.clone();
+    let baseline = prompt.system_prompt.clone();
+    pressure::finish(&mut h, prompt);
+    register(&mut h, "fleet_lookup", Some("vehicles"));
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("next".into()))
+        .expect("dispatch");
+    let prompt = read_nth_prompt_created(&h, 1);
+    assert_eq!(prompt.system_prompt, baseline);
+    let items = prompt.context.flatten();
+    let update = items
+        .iter()
+        .filter_map(text_part)
+        .rfind(|s| s.contains("<tool_availability"))
+        .expect("update");
+    assert!(
+        update.contains("Exec family fleet no longer available.")
+            && update.contains("Exec family vehicles changed")
+            && !update.contains("Exec family Vehicles changed"),
+        "{update}"
+    );
+    assert_snippet(
+        &mut h,
+        &prompt,
+        r#"
+assert await tools.tool(query="vehicles") == "fleet_lookup() -> str"
+assert await tools.tool(query="Vehicles") == "yard_lookup() -> str"
+print("matched", end="")
+"#,
+        "matched",
+    );
+    h.shutdown().expect("shutdown");
+}
+
 /// Existing journals can contain an answer instead of the next inference.
 #[test]
 fn exec_restart_distinguishes_tool_result_from_recorded_answer() {

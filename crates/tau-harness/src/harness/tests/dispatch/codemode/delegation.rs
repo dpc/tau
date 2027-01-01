@@ -4,21 +4,15 @@ fn coordinator(td: &TempDir, ephemeral: bool) -> (Harness, AgentPromptCreated) {
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     enable_worker(&mut h, Codemode::ExecOnly);
     h.install_internal_tool_handlers(crate::worker_builtins::builtin_handlers());
-    h.config
+    let role = h
+        .config
         .available_roles
         .get_mut(&h.config.selected_role)
-        .expect("configured role")
-        .enable_tools
-        .extend(
-            [
-                "exec",
-                "agent_list",
-                "agent_watch",
-                "agent_start",
-                "message",
-            ]
-            .map(ToolName::new),
-        );
+        .expect("configured role");
+    role.enable_tool_groups
+        .push(tau_proto::ToolGroupName::new("agent"));
+    role.enable_tools
+        .extend(["exec", "agent_list", "message"].map(ToolName::new));
     h.handle_ui_create_agent_from(
         &crate::test_connection_id("fixture-ui"),
         tau_proto::UiCreateAgent {
@@ -73,8 +67,9 @@ fn exclusive_exec_delegates_and_contacts_a_real_child() {
 start = tools.agent_start
 family = await tools.tool(query="agent")
 assert "agent_start(" in family and "Roles: " in family and "engineer" in family, family
-assert "agent_list(" in family and "agent_watch(" in family
+assert "agent_watch(" in family and "agent_list(" not in family, family
 look = import_tool("functions", "tool")
+assert "agent_list(" in (await look(query="agent_discovery"))
 assert "agent_start(" in (await look(query="agent_start"))
 bound = tools.tool
 assert (await bound(query="AGENT")) == family

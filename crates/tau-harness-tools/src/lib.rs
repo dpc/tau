@@ -238,6 +238,7 @@ impl InternalToolHandler for BuiltinTools {
 
     fn tool_group(&self, internal_tool_name: &ToolName) -> Option<tau_proto::ToolGroup> {
         let name = match internal_tool_name.as_str() {
+            AGENT_START_TOOL_NAME | AGENT_WATCH_TOOL_NAME => "agent",
             COMPACT_TOOL_NAME => "compaction",
             AGENT_COMPACT_TOOL_NAME => "cross_agent_compaction",
             SESSION_LIST_TOOL_NAME => "session_discovery",

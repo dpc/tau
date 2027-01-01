@@ -4,9 +4,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tau_config::settings::{Codemode, CodemodeSelection, Interpreter};
-use tau_proto::{ToolSpec, ToolStarted};
+use tau_proto::{ToolGroupName, ToolSpec, ToolStarted};
 
-use super::catalog_window::ExecCatalog;
+use super::catalog_window::{ExecCatalog, ExecCatalogEntry};
 use super::*;
 
 pub(super) const BACKING: &str = "__tau_exec_discovery";
@@ -33,7 +33,7 @@ pub(super) fn spec() -> ToolSpec {
     }
 }
 
-fn family<'a>(name: &'a str, spec: &ToolSpec) -> Option<&'a str> {
+fn family<'a>(name: &'a str, spec: &ToolSpec, group: Option<&'a ToolGroupName>) -> Option<&'a str> {
     if matches!(
         name,
         "skill" | "cancel" | "message" | "self_info" | "papercut" | "blob_import" | "blob_export"
@@ -45,6 +45,11 @@ fn family<'a>(name: &'a str, spec: &ToolSpec) -> Option<&'a str> {
             .any(|t| t.as_str() == "tool:core" || t.as_str().starts_with("shell:"))
     {
         return None;
+    }
+    // Use the configured group for discovery, but never use the display-only
+    // fallback to grant tools. Inline placement is independent of both.
+    if let Some(group) = group {
+        return Some(group.as_str());
     }
     Some(match name {
         "status" | "request_attention" => "work_status",
@@ -76,22 +81,22 @@ impl ExecCatalog {
         }
         self.aliases
             .get_key_value("exec_command")
-            .filter(|(_, (_, _, spec))| is_shell_signature(spec))
+            .filter(|(_, entry)| is_shell_signature(&entry.spec))
             .or_else(|| {
                 self.aliases
                     .iter()
-                    .find(|(_, (_, _, spec))| is_shell_signature(spec))
+                    .find(|(_, entry)| is_shell_signature(&entry.spec))
             })
             .map(|(alias, _)| alias.as_str())
     }
 
     pub(super) fn display_signature<'a>(
         &self,
-        signature: &'a str,
-        spec: &ToolSpec,
+        entry: &'a ExecCatalogEntry,
         shell_guidance: bool,
     ) -> Cow<'a, str> {
-        if self.interpreter != Interpreter::Python || !is_shell_signature(spec) {
+        let signature = entry.signature.as_str();
+        if self.interpreter != Interpreter::Python || !is_shell_signature(&entry.spec) {
             return signature.into();
         }
 
@@ -124,7 +129,10 @@ impl ExecCatalog {
         }
         self.aliases
             .iter()
-            .filter_map(|(n, e)| family(n, &e.2).map(|f| (n.as_str(), f)))
+            .filter_map(|(name, entry)| {
+                family(name, &entry.spec, entry.group.as_ref())
+                    .map(|family| (name.as_str(), family))
+            })
             .collect()
     }
 
@@ -133,10 +141,10 @@ impl ExecCatalog {
         let shell_guidance = self.shell_guidance_alias();
         let mut full = Vec::new();
         let mut lines = Vec::new();
-        for (name, (signature, _, spec)) in &self.aliases {
-            full.push(signature.as_str());
+        for (name, entry) in &self.aliases {
+            full.push(entry.signature.as_str());
             if !hidden.contains_key(name.as_str()) {
-                lines.push(self.display_signature(signature, spec, shell_guidance == Some(name)));
+                lines.push(self.display_signature(entry, shell_guidance == Some(name)));
             }
         }
         full.sort_unstable();
@@ -258,9 +266,15 @@ impl Harness {
             let target = self
                 .resolve_exec_target(cid, outer, name, None, selected.as_deref())
                 .ok()?;
+            let group = self
+                .tool_routing
+                .registry
+                .resolve_provider(spec.name.as_str())
+                .and_then(|provider| provider.tool_group.as_ref())
+                .map(|group| &group.name);
             Some(Entry {
                 kind: EntryKind::Tool(name.as_str()),
-                group: family(name.as_str(), spec),
+                group: family(name.as_str(), spec, group),
                 signature: target.signature(self, name),
                 description: spec.description.as_deref().unwrap_or(""),
             })
@@ -353,6 +367,7 @@ fn lookup(entries: &[Entry<'_>], query: &str) -> String {
         Keywords(usize),
         Name,
         Family,
+        ExactFamily,
     }
     let mut best = Rank::Keywords(0);
     let mut alias = false;
@@ -364,7 +379,11 @@ fn lookup(entries: &[Entry<'_>], query: &str) -> String {
                 continue;
             }
             Rank::Name
-        } else if entry.group.is_some_and(|g| g.to_lowercase() == q) {
+        // Registered group names are case-sensitive. Prefer an exact spelling,
+        // without taking case-insensitive discovery away from callers.
+        } else if entry.group == Some(query) {
+            Rank::ExactFamily
+        } else if entry.group.is_some_and(|g| g.eq_ignore_ascii_case(query)) {
             Rank::Family
         } else if named {
             Rank::Name
@@ -395,8 +414,8 @@ fn lookup(entries: &[Entry<'_>], query: &str) -> String {
             families(entries.iter().filter_map(|e| e.group))
         );
     }
-    let detail =
-        matches.len() == 1 && (best != Rank::Family || matches[0].kind == EntryKind::Tool(query));
+    let family_match = matches!(best, Rank::Family | Rank::ExactFamily);
+    let detail = matches.len() == 1 && (!family_match || matches[0].kind == EntryKind::Tool(query));
     for entry in &matches {
         if !text.is_empty() {
             text.push('\n');
@@ -410,9 +429,9 @@ fn lookup(entries: &[Entry<'_>], query: &str) -> String {
             break;
         }
     }
-    if best == Rank::Family && alias && !detail {
+    if family_match && alias && !detail {
         text.push_str(&format!("\nUse ={query} for the exact tool."));
-    } else if matches.len() > 1 && best != Rank::Family {
+    } else if matches.len() > 1 && !family_match {
         text.push_str("\nUse an exact name for details.");
     }
     if text.len() > 15000 {

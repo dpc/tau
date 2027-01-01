@@ -4,17 +4,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use tau_config::settings::{CodemodeSelection, Interpreter};
 use tau_proto::{
     AgentHead, ContextBlock, ContextItem, ContextRole, MessageItem, ModelId, PromptContext,
-    SemanticEnvelope, ToolDefinition, ToolName,
+    SemanticEnvelope, ToolDefinition, ToolGroupName, ToolName, ToolSpec,
 };
 
 /// Nested declarations and their presentation. Only real registrations
 /// participate in template capability checks.
 #[derive(Clone, Debug, Default)]
 pub(super) struct ExecCatalog {
-    pub(super) aliases: BTreeMap<String, (String, tau_proto::ConnectionId, tau_proto::ToolSpec)>,
+    pub(super) aliases: BTreeMap<String, ExecCatalogEntry>,
     pub(super) interpreter: Interpreter,
     pub(super) discovery: Option<String>,
     pub(super) media: String,
+}
+
+/// A nested declaration and the registration identity used to detect changes.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ExecCatalogEntry {
+    pub(super) signature: String,
+    pub(super) connection: tau_proto::ConnectionId,
+    pub(super) spec: ToolSpec,
+    pub(super) group: Option<ToolGroupName>,
 }
 
 #[derive(Clone, Debug)]
@@ -152,8 +161,8 @@ impl CatalogWindow {
         for (name, entry) in &exec.aliases {
             let lost_details = self.exec.discovery.is_some()
                 && exec.discovery.is_none()
-                && self.exec.display_signature(&entry.0, &entry.2, false)
-                    != exec.display_signature(&entry.0, &entry.2, false);
+                && self.exec.display_signature(entry, false)
+                    != exec.display_signature(entry, false);
             if self.exec.aliases.get(name) != Some(entry)
                 || old.get(name.as_str()) != new.get(name.as_str())
                 || lost_details
@@ -161,8 +170,7 @@ impl CatalogWindow {
                 if let Some(group) = new.get(name.as_str()) {
                     changed.insert(*group);
                 } else {
-                    let signature =
-                        exec.display_signature(&entry.0, &entry.2, shell_guidance == Some(name));
+                    let signature = exec.display_signature(entry, shell_guidance == Some(name));
                     updates.push(format!("New or updated in exec (bind again): {signature}"));
                 }
             }

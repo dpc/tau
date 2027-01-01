@@ -5,7 +5,7 @@
 
 use tau_config::settings::{Codemode, CodemodeSelection, Interpreter};
 
-use super::catalog_window::{CatalogWindow, ExecCatalog};
+use super::catalog_window::{CatalogWindow, ExecCatalog, ExecCatalogEntry};
 use super::prompt_discovery_render::PromptRenderMetadata;
 #[cfg(test)]
 use super::prompt_materialization_timing::note_count_work;
@@ -3029,7 +3029,12 @@ impl Harness {
                 );
                 exec_catalog.aliases.insert(
                     alias.to_string(),
-                    (signature, provider.connection_id.clone(), spec.clone()),
+                    ExecCatalogEntry {
+                        signature,
+                        connection: provider.connection_id.clone(),
+                        spec: spec.clone(),
+                        group: provider.tool_group.as_ref().map(|group| group.name.clone()),
+                    },
                 );
             }
             exec_catalog.discovery = self.discovery_line(selection, tool_specs);

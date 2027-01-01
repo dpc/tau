@@ -639,6 +639,11 @@ and shared SDK updates.
 
 Missing provider/model fields use `agents` defaults first, then group defaults, then provider-published fallback knobs for the role's resolved model. `required_skills` from `agents`, groups, and roles are additive and de-duplicated. After startup skill discovery, Tau disables any role whose required skills cannot be found by exact name, are hidden from model-side skill loading, or cannot be read; this emits a mandatory `harness.config_error` notice and removes the role from selection and delegation. If the selected/default startup role is disabled this way, startup fails clearly instead of falling back to another role. Tools start from extension default enablement, then harness `tool_policy.rules` apply by provider/tool tags. Role overrides run afterward in broad-to-specific order: `disable_tool_tags`, `enable_tool_tags`, `disable_tool_groups`, `enable_tool_groups`, `disable_tools`, then `enable_tools`. `tools` remains an explicit role allow-list base when set. This order lets a role disable `shell:*` and keep `shell:workdir`, or disable a group and keep one named tool. When the successor fields are omitted, `inference_compaction` uses the provider default and the built-in named `compactions.default` policy uses the model's published standalone threshold. Set `enable: false` on a role in a higher-precedence config layer to remove it from the effective role list and role-group cycling after all layers merge.
 
+Use the same registered tool groups to configure role access in traditional and
+code mode: `agent` for `agent_start` and `agent_watch`, `agent_discovery` for
+`agent_list`, and `agent_tracing` for trace tools. You can enable or disable each group
+independently. Named tool overrides still take precedence.
+
 Named role controls use the public, model-visible tool name. For example, use
 `enable_tools: [generate_image]`; provider account names and extension backing
 identifiers are not role configuration. Tau applies the role policy first, then

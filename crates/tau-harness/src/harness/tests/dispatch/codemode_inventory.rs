@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use tau_config::settings::{Codemode, ShellToolStyle};
+use tau_proto::ToolGroupName;
 
 use super::*;
 
@@ -56,11 +57,20 @@ fn inventory_agent(h: &mut Harness, style: ShellToolStyle, main: bool) -> tau_pr
             .registry
             .all_tools()
             .into_iter()
-            .filter(|s| !matches!(s.name.as_str(), "edit" | "replace" | "apply_patch" | "echo"))
+            .filter(|s| {
+                !matches!(
+                    s.name.as_str(),
+                    "edit" | "replace" | "apply_patch" | "echo" | "agent_start" | "agent_watch"
+                )
+            })
             .map(|s| s.model_visible_name.as_ref().unwrap_or(&s.name).clone()),
     );
+    policy.disable_tool_groups.push(ToolGroupName::new("agent"));
+    if main {
+        policy.enable_tool_groups.push(ToolGroupName::new("agent"));
+    }
     if !main {
-        let denied = ["skill", "agent_start", "dir_lock"].map(ToolName::new);
+        let denied = ["skill", "dir_lock"].map(ToolName::new);
         policy.enable_tools.retain(|name| !denied.contains(name));
         policy.disable_tools.extend(denied);
     }
@@ -114,6 +124,20 @@ fn assert_live_authority(h: &mut Harness, cid: &tau_proto::AgentId, outer: &tau_
     policy.required_tools.clear();
     policy.enable_tools.retain(|name| name != &read);
     policy.disable_tools.push(read.clone());
+    policy
+        .enable_tool_groups
+        .retain(|group| group.as_str() != "agent");
+    for name in ["agent_start", "agent_watch"] {
+        assert!(h.exec_target(cid, outer, &ToolName::new(name)).is_err());
+        assert!(
+            !h.discover(cid, outer, &format!("={name}"))
+                .contains(&format!("{name}("))
+        );
+    }
+    assert!(
+        h.discover(cid, outer, "agent_discovery")
+            .contains("agent_list(")
+    );
     assert!(h.exec_target(cid, outer, &read).is_err());
     assert!(
         !h.discover(cid, outer, "read")
@@ -144,12 +168,23 @@ fn exec_inventory_matches_granted_direct_backings() {
             lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
         install_inventory(&mut h, Codemode::Disabled);
         connect_ready_configured_extension(&mut h, "family", "family", tau_proto::ClientKind::Tool);
-        for name in ["generate_image", "papercut_read"] {
+        for (name, group) in [
+            ("generate_image", None),
+            ("papercut_read", Some("papercut_history")),
+        ] {
             let mut spec = shared_test_tool_spec(name);
             spec.exec_signature = Some("() -> str".into());
-            h.tool_routing
-                .registry
-                .register(&crate::test_connection_id("family"), spec);
+            h.tool_routing.registry.register_with_prompt_fragment(
+                &crate::test_connection_id("family"),
+                tau_core::ToolRegistration {
+                    tool: spec,
+                    tool_group: group.map(|group| tau_proto::ToolGroup {
+                        name: ToolGroupName::new(group),
+                        prompt_fragment: None,
+                    }),
+                    prompt_fragment: None,
+                },
+            );
         }
         enable_remote_compaction_for_test_model(&mut h);
         let model = tau_proto::ModelId::from("test/model");
@@ -191,7 +226,8 @@ fn exec_inventory_matches_granted_direct_backings() {
         assert_eq!(direct.contains_key("skill"), main, "{direct:?}");
         assert_eq!(direct.contains_key("dir_lock"), main);
         assert_eq!(direct.contains_key("agent_start"), main);
-        assert!(direct.contains_key("agent_list") && direct.contains_key("agent_watch"));
+        assert_eq!(direct.contains_key("agent_watch"), main);
+        assert!(direct.contains_key("agent_list"));
         assert!(direct.contains_key("message"));
         assert!(direct.contains_key("read"));
         assert_eq!(direct["workdir"].as_str(), "workdir");
@@ -237,6 +273,7 @@ fn exec_inventory_matches_granted_direct_backings() {
             for name in [
                 "skill",
                 "agent_start",
+                "agent_watch",
                 "dir_lock",
                 "exec_command",
                 "gpt_shell",
@@ -344,18 +381,28 @@ fn exec_inventory_matches_granted_direct_backings() {
             }
         }
         let families = families.expect("families").split(", ").collect::<Vec<_>>();
-        for group in ["work_status", "papercuts", "media"] {
+        for group in [
+            "work_status",
+            "papercut_history",
+            "media",
+            "agent_discovery",
+        ] {
             assert!(families.contains(&group), "{families:?}");
         }
-        for group in ["self", "generate"] {
+        assert_eq!(families.contains(&"agent"), main, "{families:?}");
+        assert_eq!(families.contains(&"agent_tracing"), main, "{families:?}");
+        for group in ["self", "generate", "papercuts"] {
             assert!(!families.contains(&group), "{families:?}");
         }
         for group in families {
             let discovered = h.discover(&cid, &outer, group);
             let tools: &[&str] = match group {
                 "work_status" => &["status(", "request_attention("],
-                "papercuts" => &["papercut_read("],
+                "papercut_history" => &["papercut_read("],
                 "media" => &["generate_image("],
+                "agent" => &["agent_start(", "agent_watch("],
+                "agent_discovery" => &["agent_list("],
+                "agent_tracing" => &["agent_trace_export(", "agent_trace_summary("],
                 _ => &[],
             };
             for tool in tools {
