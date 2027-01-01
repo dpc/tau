@@ -2,17 +2,14 @@ use tempfile::TempDir;
 
 use super::*;
 
-const GENERIC: ShellCommandOrigin = ShellCommandOrigin::Agent(crate::tools::ShellSurface::Generic);
+const GENERIC: ShellCommandOrigin = ShellCommandOrigin::Agent(ShellSurface::Generic);
 
 /// The wrapper must see the correct interpreter even when sh is itself Bash.
 #[test]
 fn shell_prefix_preserves_surface_defaults_and_explicit_command() {
     for (origin, default) in [
         (GENERIC, "bash"),
-        (
-            ShellCommandOrigin::Agent(crate::tools::ShellSurface::ChatGpt),
-            "sh",
-        ),
+        (ShellCommandOrigin::Agent(ShellSurface::ChatGpt), "sh"),
         (ShellCommandOrigin::User, "sh"),
     ] {
         for explicit in [None, Some("sh"), Some("/custom shell")] {

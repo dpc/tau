@@ -19,6 +19,7 @@ use shell_allowlist::{ShellAllowRule, deserialize_shell_allowlist};
 
 use crate::isolation::{apply_command_isolation, apply_read_only_cwd_mount};
 use crate::shell_process::ShellProcess;
+use crate::tools::ShellSurface;
 
 /// Pager variables protected at the shared model/user shell spawn boundary.
 const NON_INTERACTIVE_PAGER_ENV: [(&str, &str); 6] = [
@@ -34,7 +35,7 @@ const NON_INTERACTIVE_PAGER_ENV: [(&str, &str); 6] = [
 #[derive(Clone, Copy)]
 pub(crate) enum ShellCommandOrigin {
     /// An agent requested a shell tool call.
-    Agent(crate::tools::ShellSurface),
+    Agent(ShellSurface),
     /// A person submitted a user-shell command.
     User,
 }
@@ -259,9 +260,8 @@ impl ShellConfig {
     fn command_for(&self, origin: ShellCommandOrigin, command: &str) -> Command {
         let mut argv = self.prefix.clone();
         let default = match origin {
-            ShellCommandOrigin::Agent(crate::tools::ShellSurface::Generic) => "bash",
-            ShellCommandOrigin::Agent(crate::tools::ShellSurface::ChatGpt)
-            | ShellCommandOrigin::User => "sh",
+            ShellCommandOrigin::Agent(ShellSurface::Generic) => "bash",
+            ShellCommandOrigin::Agent(ShellSurface::ChatGpt) | ShellCommandOrigin::User => "sh",
         };
         argv.push(self.command.as_deref().unwrap_or(default).to_owned());
         let (program, args) = argv.split_first().expect("shell command appended");

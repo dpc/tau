@@ -2,6 +2,7 @@
 //! Input stays with the regular event pump. Only the redraw owner publishes
 //! trees; no separate tty reader/writer or action modes.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -238,8 +239,8 @@ impl Publisher {
         let count = chunks.len();
         for (n, chunk) in chunks.enumerate() {
             let mut header = format!("\x1b]508;t=update:f=1{}", frame.key);
-            if count > 1 {
-                header.push_str(&format!(":i={}:n={n}", self.seq));
+            if 1 < count {
+                let _ = write!(&mut header, ":i={}:n={n}", self.seq);
                 if n + 1 < count {
                     header.push_str(":m=1");
                 }

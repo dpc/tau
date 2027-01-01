@@ -103,7 +103,7 @@ fn transient_shell_spawn_recovers_without_replaying_nonzero_exit() {
             2 => Err(path_std_io::Error::from_raw_os_error(libc::ETXTBSY)),
             _ => ShellConfig::default().spawn_isolated(
                 "printf executed >> effects; exit 7",
-                ShellCommandOrigin::Agent(crate::tools::ShellSurface::Generic),
+                ShellCommandOrigin::Agent(path_crate_tools::ShellSurface::Generic),
                 Some(directory.path()),
                 false,
                 false,

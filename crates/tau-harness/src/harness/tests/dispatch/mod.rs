@@ -285,7 +285,7 @@ fn shell_workdir_prompt_fixture() -> (TempDir, Harness, tau_proto::AgentId) {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path()).expect("harness");
     h.config.tool_policy.default_shell_tool_style =
-        Some(tau_config::settings::ShellToolStyle::Replace);
+        Some(path_tau_config_settings::ShellToolStyle::Replace);
     let cid = ensure_test_user_agent(&mut h);
     let agent_id = crate::parse_agent_id(
         h.agent_runtime.agent_registry.agents[&cid]
