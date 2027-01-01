@@ -769,13 +769,15 @@ fn shell_alias_and_signature_are_in_the_injected_catalog() {
 
 #[test]
 fn shell_example_in_the_rendered_fragment_runs_as_written() {
+    use std::process::Command;
+
     for (mode, shell_alias, command_arg) in [
         (Codemode::Hybrid, "shell", "command"),
         (Codemode::ExecOnly, "exec_command", "cmd"),
     ] {
         let state = TempDir::new().expect("test state");
         let mut h = real_shell_harness(state.path(), mode);
-        let repo = std::process::Command::new("git")
+        let repo = Command::new("git")
             .args(["init", "--quiet"])
             .current_dir(&h.session_runtime.project_root)
             .output()
