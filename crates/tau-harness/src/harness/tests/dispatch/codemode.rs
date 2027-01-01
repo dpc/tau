@@ -629,7 +629,7 @@ print(recall(a.handle))"#;
     assert_eq!(
         output.as_text().expect("formatted output"),
         format!(
-            "2 exec_command: printf west >&2; exit 3\nexit: 3\n\nwest [no_nl]\n\n{east}\n{east}\n\ncall-trace:\n1 exec_command ok\n2 exec_command exit 3"
+            "2 exec_command: printf west >&2; exit 3\nexit: 3\n\nwest [no_nl]\n\n{east}\n{east}\n\ncall-trace:\n1 exec_command ok\n2 exec_command exit 3 stderr"
         )
     );
     h.shutdown().expect("shutdown");

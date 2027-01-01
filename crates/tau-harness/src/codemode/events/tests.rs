@@ -583,6 +583,37 @@ fn recall_evicts_consumed_snapshots_before_unread_results_under_byte_pressure() 
 }
 
 #[test]
+fn compact_log_flags_nonempty_shell_stderr() {
+    let mut ev = start(1, 4, 4096);
+    for (stderr, exit, truncated, valid_utf8) in [
+        ("", 0, false, true),
+        ("\n", 0, false, true),
+        ("diagnostic", 7, true, false),
+    ] {
+        let Admission::Live(id) = ev
+            .allocate(false, false, Some(("exec_command", Some("example"))))
+            .expect("terminal fixture")
+        else {
+            panic!()
+        };
+        ev.arrive(
+            id,
+            Some(json!({"result":{
+                "stderr":stderr,
+                "shell_process_facts":{"reason":"exit","exit_code":exit},
+                "truncated":truncated,
+                "valid_utf8":valid_utf8,
+            }})),
+            true,
+        );
+    }
+    assert_eq!(
+        ev.footer(),
+        "call-trace:\n1 exec_command ok\n2 exec_command ok stderr\n3 exec_command exit 7 truncated lossy stderr"
+    );
+}
+
+#[test]
 fn compact_log_keeps_errors_and_review_state_under_success_pressure() {
     let mut ev = start(1, 2, 1024);
     let mut call = |name: &str, event| {

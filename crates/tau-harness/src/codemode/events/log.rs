@@ -186,7 +186,8 @@ fn shell_status(result: &Value) -> Option<String> {
     let success = facts["reason"] == "exit" && facts["exit_code"] == 0;
     let truncated = result["truncated"] == true;
     let lossy = result["valid_utf8"] == false;
-    if success && !truncated && !lossy {
+    let stderr = result["stderr"].as_str().is_some_and(|s| !s.is_empty());
+    if success && !truncated && !lossy && !stderr {
         return None;
     }
     let mut status = if success {
@@ -210,6 +211,9 @@ fn shell_status(result: &Value) -> Option<String> {
     }
     if lossy {
         status.push_str(" lossy");
+    }
+    if stderr {
+        status.push_str(" stderr");
     }
     Some(status)
 }
