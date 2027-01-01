@@ -664,7 +664,8 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     // Pi callers expect line offsets, not line coordinates or a tail preview.
-    // Spell out how to continue and which suffixes are not file content.
+    // Spell out line units, continuation and flags once in the description,
+    // rather than duplicating the offset and limit guidance in the parameters.
     let text_read_tool = ToolSpec {
         name: tau_proto::ToolName::new(TEXT_READ_TOOL_NAME),
         model_visible_name: Some(tau_proto::ToolName::new(READ_TOOL_NAME)),
@@ -674,8 +675,8 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "minLength": 1},
-                "offset": {"type": "integer", "minimum": 1, "description":"First line (1-based)"},
-                "limit": {"type": "integer", "minimum": 1, "description":"Maximum number of lines"}
+                "offset": {"type": "integer", "minimum": 1},
+                "limit": {"type": "integer", "minimum": 1}
             },
             "required":["path"],
             "additionalProperties":false
@@ -933,6 +934,9 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         ..replace_tool.clone()
     };
     let dir_lock_tool = dir_lock_tool_spec(dir_lock_enabled, false);
+    // Keep search mode, path scope and display limits visible before call time.
+    // Avoid repeating these in parameter descriptions; keep defaults and bounds
+    // that are not stated in the tool description.
     let grep_tool = ToolSpec {
         exec_signature: Some("(*, pattern: str, path: str = ..., glob: str = ..., ignoreCase: bool = False, regex: bool = False, context: int = 0, limit: int = 100) -> str".into()),
         cancellable: true,
@@ -940,10 +944,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         name: tau_proto::ToolName::new(GREP_TOOL_NAME),
         model_visible_name: None,
         description: Some(
-            "Search file contents for a pattern using in-process ripgrep libraries. Patterns are literal by default; \
-             regex metacharacters like `|` require `regex: true`. Returns matching lines \
-             with file paths and line numbers. Respects .gitignore. Output is truncated at \
-             `limit` matches or 10 KiB of visible output. Visible-cap truncation provides a private saved-output path, or explicit unavailable metadata when storage fails; limit-only and per-line truncation retain native metadata. Long lines are truncated to 500 chars."
+            "Search file contents with ripgrep; respects .gitignore. Literal by default; use regex:true for alternation like a|b. Returns paths and numbered matches (500 chars/line, 10 KiB total)."
                 .to_owned(),
         ),
         tool_type: tau_proto::ToolType::Function,
@@ -951,8 +952,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
             "type": "object",
             "properties": {
                 "pattern": {
-                    "type": "string",
-                    "description": "Search pattern. Treated as a literal string by default. Set `regex: true` to interpret as a regex."
+                    "type": "string"
                 },
                 "path": {
                     "type": "string",
@@ -967,8 +967,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
                     "description": "Case-insensitive search (default: false)"
                 },
                 "regex": {
-                    "type": "boolean",
-                    "description": "Interpret `pattern` as a regex instead of a literal string (default: false)"
+                    "type": "boolean"
                 },
                 "context": {
                     "type": "integer",
@@ -1009,10 +1008,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         name: tau_proto::ToolName::new(FIND_TOOL_NAME),
         model_visible_name: None,
         description: Some(
-            "Search for files by glob pattern. Returns only file paths (directories are \
-             never included, even with '**/*') relative to the search directory. Respects \
-             .gitignore. Output is truncated at `limit` results or 10 KiB of visible output. Visible-cap truncation provides a private saved-output path, or explicit unavailable metadata when storage fails; limit-only truncation retains native metadata. Use the ls tool \
-             if you want to see directory entries."
+            "Find files by glob relative to path (default cwd); respects .gitignore. **/*.rs includes top-level files. No directories. Output capped at 10 KiB."
                 .to_owned(),
         ),
         tool_type: tau_proto::ToolType::Function,
@@ -1020,12 +1016,10 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
             "type": "object",
             "properties": {
                 "pattern": {
-                    "type": "string",
-                    "description": "Glob pattern matched against file paths relative to `path`. `**` matches any number of intermediate directories, including zero — so `**/*.rs` finds both top-level `a.rs` and nested `src/a.rs`. Directories are not returned, even with `**/*`."
+                    "type": "string"
                 },
                 "path": {
-                    "type": "string",
-                    "description": "Directory to search (default: current directory)"
+                    "type": "string"
                 },
                 "limit": {
                     "type": "integer",
@@ -1061,12 +1055,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         name: tau_proto::ToolName::new(LS_TOOL_NAME),
         model_visible_name: None,
         description: Some(
-            "List directory contents. Returns entries sorted alphabetically, with '/' suffix \
-             for directories. Includes dotfiles. Output lines are prefixed with 1-based \
-             entry numbers plus flags such as `escaped`, `invalid-utf8`, or `truncated`; \
-             output is capped at `limit` entries, 2000 lines, or 10 KiB of visible output with saved-output metadata and standard truncation headers. \
-             When `limit_reached` is true, entries are a bounded filesystem-order sample sorted \
-             for display, not a complete alphabetic prefix."
+            "List directory entries including dotfiles; / marks directories. Numbered and sorted. If limit_reached, sample only, not an alphabetic prefix. Display: 2000 lines / 10 KiB."
                 .to_owned(),
         ),
         tool_type: tau_proto::ToolType::Function,
@@ -1130,6 +1119,9 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
             subcommand: None,
         }],
     };
+    // Command exit status can be nonzero on tool success. Distinguish partial
+    // lines from EOF and rendered saved output from raw bytes so agents know
+    // how to interpret the result without repeating the full output contract.
     let shell_tool = ToolSpec {
         exec_signature: Some(shell_exec_signature(
             path_crate_tools::ShellSurface::Generic,
@@ -1139,31 +1131,16 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         name: tau_proto::ToolName::new(SHELL_TOOL_NAME),
         model_visible_name: None,
         description: Some(format!(
-            "Execute a shell command via `sh -c`. \
-             {dir_lock_guidance}\
-             Non-zero exits are returned as structured command results with output details. \
-             Commands have no implicit execution timeout. \
-             The native `output` body is capped at 2000 lines / 15 KiB; small result \
-             metadata is deliberately outside that budget, which does not cap fully \
-             rendered provider text. Truncated output keeps the first 1000 and last 1000 lines \
-             separated by a literal `...` line. Stdout and stderr appear in observed order without stream labels. \
-             Trailing `[crlf]` and `[cr]` mark non-LF endings. \
-             `[no_nl]` means no source newline at this segment boundary, not process EOF. \
-             Later same-pipe output can continue it across updates or intervening stderr/stdout. \
-             Invalid UTF-8 is shown with Unicode replacement characters and \
-             an `invalid-utf8` line flag. Lines that would exceed the 15 KiB output budget \
-             are marker-only, e.g. `[truncated]`. Truncated results include complete totals, a warning, and normally an exact temporary path to up to 16 MiB of rendered output; output beyond that saved cap is explicitly marked incomplete, while platforms or filesystems that cannot enforce private storage report `saved_output_unavailable: true`. Byte totals and artifacts count the complete rendered UTF-8 records, including flags and separators, rather than raw process bytes. \
-             Stdin is at EOF; stdout can be a 120×40 terminal, stderr is a separate pipe, and `TERM` defaults to `dumb`. \
-             Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors. \
-             Commands taking longer than 5 seconds include duration metadata."
+            "Run noninteractive `sh -c` without implicit timeout. {dir_lock_guidance}\
+             Check exit status even on tool success. Output merges stdout/stderr in observed order; `[no_nl]` marks a fragment, not EOF. \
+             Preview ≤2000 lines / 15 KiB; saved output if available is rendered text (≤16 MiB), not raw bytes."
         )),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
             "properties": {
                 "command": {
-                    "type": "string",
-                    "description": "The shell command to execute"
+                    "type": "string"
                 },
                 "stream": {
                     "type": "boolean",
