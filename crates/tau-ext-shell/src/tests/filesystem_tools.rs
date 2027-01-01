@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::tools::TextMode;
+use crate::tools::read::read_text;
 
 #[test]
 fn edit_adds_missing_line_ending_before_following_content() {
@@ -2238,8 +2239,7 @@ fn pi_read_pages_have_absolute_offsets_plain_lines_and_no_spool() {
         let args = tau_proto::json_to_cbor(
             &serde_json::json!({"path":path,"offset":offset,"limit":limit}),
         );
-        let out =
-            crate::tools::read::read_text(&args, &mut crate::tools::world::ShellWorld::real())?;
+        let out = read_text(&args, &mut path_crate_tools_world::ShellWorld::real())?;
         let output = tau_proto::ToolOutput::from_cbor(&out.result).expect("file fixture");
         assert!(output.retention().is_none());
         Ok::<_, crate::display::ToolFailure>(output.into_response().expect("file fixture").render())
@@ -2296,7 +2296,7 @@ fn pi_write_creates_and_overwrites_verbatim_through_symlink() {
         else {
             unreachable!()
         };
-        let events = crate::tools::execute_tool(invoke, crate::tools::world::ShellWorld::real());
+        let events = crate::tools::execute_tool(invoke, path_crate_tools_world::ShellWorld::real());
         let [Event::ToolResult(result)] = events.as_slice() else {
             panic!("{events:?}")
         };

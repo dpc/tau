@@ -1,5 +1,6 @@
 //! `read` tool: read a file (optionally a line slice).
 
+use std::borrow::Cow;
 use std::io as path_std_io;
 use std::num::NonZeroUsize;
 
@@ -75,7 +76,7 @@ fn page(bytes: &[u8], offset: usize, limit: usize) -> Result<tau_proto::ToolOutp
     let mut number = 0;
     while !remaining.is_empty() {
         number += 1;
-        if number >= offset && number - offset == limit {
+        if offset <= number && number - offset == limit {
             output = output.custom_header("next_offset", number.to_string());
             break;
         }
@@ -97,7 +98,7 @@ fn page(bytes: &[u8], offset: usize, limit: usize) -> Result<tau_proto::ToolOutp
         let rendered = (line.len() <= MAX_BYTES).then(|| {
             let text = String::from_utf8_lossy(line);
             let flags = match text {
-                std::borrow::Cow::Owned(_) => Some(flag.map_or_else(
+                Cow::Owned(_) => Some(flag.map_or_else(
                     || "invalid-utf8".to_owned(),
                     |f| format!("invalid-utf8,{f}"),
                 )),

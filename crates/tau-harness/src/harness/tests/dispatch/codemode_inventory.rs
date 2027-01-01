@@ -162,276 +162,286 @@ fn assert_live_authority(h: &mut Harness, cid: &tau_proto::AgentId, outer: &tau_
 }
 
 #[test]
-fn exec_inventory_matches_granted_direct_backings() {
+fn exec_inventory_matches_granted_direct_backings_codex() {
+    assert_exec_inventory(ShellToolStyle::Codex, true);
+}
+
+#[test]
+fn exec_inventory_matches_granted_direct_backings_replace() {
+    assert_exec_inventory(ShellToolStyle::Replace, true);
+}
+
+#[test]
+fn exec_inventory_matches_granted_direct_backings_child() {
+    assert_exec_inventory(ShellToolStyle::Replace, false);
+}
+
+fn assert_exec_inventory(style: ShellToolStyle, main: bool) {
     let mut gaps = BTreeSet::new();
-    for (style, main) in [
-        (ShellToolStyle::Codex, true),
-        (ShellToolStyle::Replace, true),
-        (ShellToolStyle::Replace, false),
+    let state = TempDir::new().expect("test state");
+    let mut h = lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+    install_inventory(&mut h, Codemode::Disabled);
+    connect_ready_configured_extension(&mut h, "family", "family", tau_proto::ClientKind::Tool);
+    for (name, group) in [
+        ("generate_image", None),
+        ("papercut_read", Some("papercut_history")),
     ] {
-        let state = TempDir::new().expect("test state");
-        let mut h =
-            lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
-        install_inventory(&mut h, Codemode::Disabled);
-        connect_ready_configured_extension(&mut h, "family", "family", tau_proto::ClientKind::Tool);
-        for (name, group) in [
-            ("generate_image", None),
-            ("papercut_read", Some("papercut_history")),
-        ] {
-            let mut spec = shared_test_tool_spec(name);
-            spec.exec_signature = Some("() -> str".into());
-            h.tool_routing.registry.register_with_prompt_fragment(
-                &crate::test_connection_id("family"),
-                tau_core::ToolRegistration {
-                    tool: spec,
-                    tool_group: group.map(|group| tau_proto::ToolGroup {
-                        name: ToolGroupName::new(group),
-                        prompt_fragment: None,
-                    }),
+        let mut spec = shared_test_tool_spec(name);
+        spec.exec_signature = Some("() -> str".into());
+        h.tool_routing.registry.register_with_prompt_fragment(
+            &crate::test_connection_id("family"),
+            tau_core::ToolRegistration {
+                tool: spec,
+                tool_group: group.map(|group| tau_proto::ToolGroup {
+                    name: ToolGroupName::new(group),
                     prompt_fragment: None,
-                },
-            );
-        }
-        enable_remote_compaction_for_test_model(&mut h);
-        let model = tau_proto::ModelId::from("test/model");
-        h.provider_runtime
-            .model_info
-            .get_mut(&model)
-            .expect("model")
-            .supported_tool_types
-            .push(tau_proto::ToolType::Custom);
-        let role = h.config.selected_role.clone();
-        let cid = inventory_agent(&mut h, style, main);
-        let (definitions, _) = h
-            .prepare_tool_surface_for_dispatch(&role, &cid, &model)
-            .expect("direct");
-        let patch = definitions
-            .iter()
-            .find(|d| d.name.as_str() == "apply_patch");
-        assert_eq!(patch.is_some(), style == ShellToolStyle::Codex);
-        if let Some(patch) = patch {
-            assert_eq!(patch.tool_type, tau_proto::ToolType::Custom);
-            assert!(matches!(
-                patch.format,
-                Some(tau_proto::ToolFormat::Grammar {
-                    syntax: tau_proto::ToolGrammarSyntax::Lark,
-                    ..
-                })
-            ));
-        }
-        let direct: HashMap<_, _> = definitions
-            .into_iter()
-            .map(|d| {
-                (
-                    d.model_visible_name.unwrap_or_else(|| d.name.clone()),
-                    d.name,
-                )
+                }),
+                prompt_fragment: None,
+            },
+        );
+    }
+    enable_remote_compaction_for_test_model(&mut h);
+    let model = tau_proto::ModelId::from("test/model");
+    h.provider_runtime
+        .model_info
+        .get_mut(&model)
+        .expect("model")
+        .supported_tool_types
+        .push(tau_proto::ToolType::Custom);
+    let role = h.config.selected_role.clone();
+    let cid = inventory_agent(&mut h, style, main);
+    let (definitions, _) = h
+        .prepare_tool_surface_for_dispatch(&role, &cid, &model)
+        .expect("direct");
+    let patch = definitions
+        .iter()
+        .find(|d| d.name.as_str() == "apply_patch");
+    assert_eq!(patch.is_some(), style == ShellToolStyle::Codex);
+    if let Some(patch) = patch {
+        assert_eq!(patch.tool_type, tau_proto::ToolType::Custom);
+        assert!(matches!(
+            patch.format,
+            Some(tau_proto::ToolFormat::Grammar {
+                syntax: tau_proto::ToolGrammarSyntax::Lark,
+                ..
             })
-            .collect();
-        assert_eq!(direct.contains_key("exec_command"), main, "{direct:?}");
-        assert_eq!(direct.contains_key("skill"), main, "{direct:?}");
-        assert_eq!(direct.contains_key("dir_lock"), main);
-        assert_eq!(direct.contains_key("agent_start"), main);
-        assert_eq!(direct.contains_key("agent_watch"), main);
-        assert!(direct.contains_key("agent_list"));
-        assert!(direct.contains_key("message"));
-        assert_eq!(direct["read"].as_str(), "read_text");
-        assert_eq!(
-            direct.contains_key("write"),
-            style == ShellToolStyle::Replace
+        ));
+    }
+    let direct: HashMap<_, _> = definitions
+        .into_iter()
+        .map(|d| {
+            (
+                d.model_visible_name.unwrap_or_else(|| d.name.clone()),
+                d.name,
+            )
+        })
+        .collect();
+    assert_eq!(direct.contains_key("exec_command"), main, "{direct:?}");
+    assert_eq!(direct.contains_key("skill"), main, "{direct:?}");
+    assert_eq!(direct.contains_key("dir_lock"), main);
+    assert_eq!(direct.contains_key("agent_start"), main);
+    assert_eq!(direct.contains_key("agent_watch"), main);
+    assert!(direct.contains_key("agent_list"));
+    assert!(direct.contains_key("message"));
+    assert_eq!(direct["read"].as_str(), "read_text");
+    assert_eq!(
+        direct.contains_key("write"),
+        style == ShellToolStyle::Replace
+    );
+    assert_eq!(direct["workdir"].as_str(), "workdir");
+    assert!(!direct.contains_key("status") && !direct.contains_key("request_attention"));
+    assert_eq!(
+        direct.get("edit").map(ToolName::as_str),
+        (style == ShellToolStyle::Replace).then_some("replace"),
+        "{direct:?}"
+    );
+    install_inventory(&mut h, Codemode::ExecOnly);
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("role")
+        .enable_tools
+        .push(ToolName::new("exec"));
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inventory".into()))
+        .expect("dispatch");
+    let prompt = read_nth_prompt_created(&h, 0);
+    assert_eq!(
+        prompt
+            .tools
+            .iter()
+            .map(|spec| spec.name.as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        BTreeSet::from(["agent_compact", "compact", "exec", "shutdown", "wait"])
+    );
+    assert!(prompt.system_prompt.contains("Use native `wait`"));
+    assert_eq!(prompt.system_prompt.contains("For child replies"), main);
+    assert_eq!(prompt.system_prompt.contains("Delegation available."), main);
+    assert!(!prompt.system_prompt.contains("agent_start("));
+    let outer = tau_proto::ToolCallId::from("inventory");
+    h.prompt_coordination
+        .prompt_runtime
+        .record_tool_call_prompt(outer.clone(), prompt.agent_prompt_id.clone());
+    for name in ["exec", "message_release", "message_reject"] {
+        assert!(
+            h.exec_target(&cid, &outer, &ToolName::new(name)).is_err(),
+            "{name}"
         );
-        assert_eq!(direct["workdir"].as_str(), "workdir");
-        assert!(!direct.contains_key("status") && !direct.contains_key("request_attention"));
-        assert_eq!(
-            direct.get("edit").map(ToolName::as_str),
-            (style == ShellToolStyle::Replace).then_some("replace"),
-            "{direct:?}"
-        );
-        install_inventory(&mut h, Codemode::ExecOnly);
-        h.config
-            .available_roles
-            .get_mut(&role)
-            .expect("role")
-            .enable_tools
-            .push(ToolName::new("exec"));
-        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("inventory".into()))
-            .expect("dispatch");
-        let prompt = read_nth_prompt_created(&h, 0);
-        assert_eq!(
-            prompt
-                .tools
-                .iter()
-                .map(|spec| spec.name.as_str())
-                .collect::<std::collections::BTreeSet<_>>(),
-            BTreeSet::from(["agent_compact", "compact", "exec", "shutdown", "wait"])
-        );
-        assert!(prompt.system_prompt.contains("Use native `wait`"));
-        assert_eq!(prompt.system_prompt.contains("For child replies"), main);
-        assert_eq!(prompt.system_prompt.contains("Delegation available."), main);
-        assert!(!prompt.system_prompt.contains("agent_start("));
-        let outer = tau_proto::ToolCallId::from("inventory");
-        h.prompt_coordination
-            .prompt_runtime
-            .record_tool_call_prompt(outer.clone(), prompt.agent_prompt_id.clone());
-        for name in ["exec", "message_release", "message_reject"] {
+    }
+    if !main {
+        for name in [
+            "skill",
+            "agent_start",
+            "agent_watch",
+            "dir_lock",
+            "exec_command",
+            "gpt_shell",
+            "agent_trace_export",
+            "agent_trace_summary",
+        ] {
             assert!(
                 h.exec_target(&cid, &outer, &ToolName::new(name)).is_err(),
                 "{name}"
             );
         }
-        if !main {
-            for name in [
-                "skill",
-                "agent_start",
-                "agent_watch",
-                "dir_lock",
-                "exec_command",
-                "gpt_shell",
-                "agent_trace_export",
-                "agent_trace_summary",
+    }
+    let status = ToolName::new("status");
+    let status_target = h.exec_target(&cid, &outer, &status).expect("nested status");
+    let attention = ToolName::new("request_attention");
+    let attention_target = h
+        .exec_target(&cid, &outer, &attention)
+        .expect("nested attention");
+    let mut expected = vec![
+        status_target.signature(&h, &status),
+        attention_target.signature(&h, &attention),
+    ];
+    // Rebuilding the same effective catalog once per tool can time
+    // out under load. Validate all the required names in one pass.
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("role")
+        .required_tools = direct.keys().cloned().collect();
+    h.validate_required_tools_for_role_model(&role, Some(&model))
+        .expect("all direct tools available");
+    // The grants stay fixed through this loop. Project them once as in
+    // discovery; assert_live_authority exercises fresh per-call lookups.
+    let selected = h.selected_backings(&cid);
+    for (visible, backing) in direct {
+        let supported = !DIRECT_ONLY.contains(&backing.as_str());
+        let target = h.resolve_exec_target(&cid, &outer, &visible, None, selected.as_deref());
+        assert_eq!(target.is_ok(), supported, "{visible}");
+        if let Ok(target) = target {
+            let spec = h
+                .frozen_tool_spec_for_prompt(&visible, &prompt.agent_prompt_id)
+                .expect("frozen");
+            assert_eq!(spec.name, backing);
+            expected.push(target.signature(&h, &visible));
+            if visible != backing {
+                assert!(h.exec_target(&cid, &outer, &backing).is_err());
+            }
+        } else {
+            gaps.insert(backing.to_string());
+        }
+    }
+    expected.sort();
+    let catalog = prompt
+        .system_prompt
+        .split_once("### Python functions inside `exec`")
+        .expect("exec catalog")
+        .1;
+    assert!(!prompt.system_prompt.contains("Shell: use"));
+    let warning = "Nonzero exit isn't a `ToolError`; check `shell_process_facts.exit_code`.";
+    assert_eq!(catalog.matches(warning).count(), 1);
+    let message = catalog
+        .lines()
+        .find(|line| line.starts_with("message("))
+        .expect("message catalog entry");
+    assert!(message.contains("recipient_id:") && !message.contains("delivery_delay"));
+    let mut actual = Vec::new();
+    let mut families = None;
+    for line in catalog
+        .split_once("```\n")
+        .expect("catalog")
+        .1
+        .split_once("\n```")
+        .expect("end")
+        .0
+        .lines()
+    {
+        if let Some(list) = line.strip_prefix("More families: ") {
+            families = Some(list);
+        } else if let Some((alias @ ("shell" | "exec_command"), _)) = line.split_once('(') {
+            assert!(line.contains("output_retention: {...}"), "{line}");
+            assert!(
+                !line.contains("; update:") && !line.contains("saved:"),
+                "{line}"
+            );
+            assert_eq!(
+                line.ends_with(warning),
+                alias == if main { "exec_command" } else { "shell" },
+                "{line}"
+            );
+            let exact = h.discover(&cid, &outer, &format!("={alias}"));
+            let signature = exact
+                .lines()
+                .find(|line| line.starts_with(alias))
+                .expect(&exact);
+            for field in [
+                "rendered_bytes_omitted:",
+                "retained_rendered_bytes:",
+                "; update:",
+                "omitted_bytes:",
+                "call_id:",
             ] {
-                assert!(
-                    h.exec_target(&cid, &outer, &ToolName::new(name)).is_err(),
-                    "{name}"
-                );
+                assert!(signature.contains(field), "{signature}");
             }
+            actual.push(signature.to_owned());
+        } else if !line.starts_with("tool(") && !line.starts_with("For native message") {
+            actual.push(line.to_owned());
         }
-        let status = ToolName::new("status");
-        let status_target = h.exec_target(&cid, &outer, &status).expect("nested status");
-        let attention = ToolName::new("request_attention");
-        let attention_target = h
-            .exec_target(&cid, &outer, &attention)
-            .expect("nested attention");
-        let mut expected = vec![
-            status_target.signature(&h, &status),
-            attention_target.signature(&h, &attention),
-        ];
-        // Rebuilding the same effective catalog once per tool can time
-        // out under load. Validate all the required names in one pass.
-        h.config
-            .available_roles
-            .get_mut(&role)
-            .expect("role")
-            .required_tools = direct.keys().cloned().collect();
-        h.validate_required_tools_for_role_model(&role, Some(&model))
-            .expect("all direct tools available");
-        for (visible, backing) in direct {
-            let supported = !DIRECT_ONLY.contains(&backing.as_str());
-            let target = h.exec_target(&cid, &outer, &visible);
-            assert_eq!(target.is_ok(), supported, "{visible}");
-            if let Ok(target) = target {
-                let spec = h
-                    .frozen_tool_spec_for_prompt(&visible, &prompt.agent_prompt_id)
-                    .expect("frozen");
-                assert_eq!(spec.name, backing);
-                expected.push(target.signature(&h, &visible));
-                if visible != backing {
-                    assert!(h.exec_target(&cid, &outer, &backing).is_err());
-                }
-            } else {
-                gaps.insert(backing.to_string());
-            }
-        }
-        expected.sort();
-        let catalog = prompt
-            .system_prompt
-            .split_once("### Python functions inside `exec`")
-            .expect("exec catalog")
-            .1;
-        assert!(!prompt.system_prompt.contains("Shell: use"));
-        let warning = "Nonzero exit isn't a `ToolError`; check `shell_process_facts.exit_code`.";
-        assert_eq!(catalog.matches(warning).count(), 1);
-        let message = catalog
-            .lines()
-            .find(|line| line.starts_with("message("))
-            .expect("message catalog entry");
-        assert!(message.contains("recipient_id:") && !message.contains("delivery_delay"));
-        let mut actual = Vec::new();
-        let mut families = None;
-        for line in catalog
-            .split_once("```\n")
-            .expect("catalog")
-            .1
-            .split_once("\n```")
-            .expect("end")
-            .0
-            .lines()
-        {
-            if let Some(list) = line.strip_prefix("More families: ") {
-                families = Some(list);
-            } else if let Some((alias @ ("shell" | "exec_command"), _)) = line.split_once('(') {
-                assert!(line.contains("output_retention: {...}"), "{line}");
-                assert!(
-                    !line.contains("; update:") && !line.contains("saved:"),
-                    "{line}"
-                );
-                assert_eq!(
-                    line.ends_with(warning),
-                    alias == if main { "exec_command" } else { "shell" },
-                    "{line}"
-                );
-                let exact = h.discover(&cid, &outer, &format!("={alias}"));
-                let signature = exact
-                    .lines()
-                    .find(|line| line.starts_with(alias))
-                    .expect(&exact);
-                for field in [
-                    "rendered_bytes_omitted:",
-                    "retained_rendered_bytes:",
-                    "; update:",
-                    "omitted_bytes:",
-                    "call_id:",
-                ] {
-                    assert!(signature.contains(field), "{signature}");
-                }
-                actual.push(signature.to_owned());
-            } else if !line.starts_with("tool(") && !line.starts_with("For native message") {
-                actual.push(line.to_owned());
-            }
-        }
-        let families = families.expect("families").split(", ").collect::<Vec<_>>();
-        for group in [
-            "work_status",
-            "papercut_history",
-            "media",
-            "agent_discovery",
-        ] {
-            assert!(families.contains(&group), "{families:?}");
-        }
-        assert_eq!(families.contains(&"agent"), main, "{families:?}");
-        assert_eq!(families.contains(&"agent_tracing"), main, "{families:?}");
-        for group in ["self", "generate", "papercuts"] {
-            assert!(!families.contains(&group), "{families:?}");
-        }
-        for group in families {
-            let discovered = h.discover(&cid, &outer, group);
-            let tools: &[&str] = match group {
-                "work_status" => &["status(", "request_attention("],
-                "papercut_history" => &["papercut_read("],
-                "media" => &["generate_image("],
-                "agent" => &["agent_start(", "agent_watch("],
-                "agent_discovery" => &["agent_list("],
-                "agent_tracing" => &["agent_trace_export(", "agent_trace_summary("],
-                _ => &[],
-            };
-            for tool in tools {
-                assert!(
-                    discovered.lines().any(|line| line.starts_with(tool)),
-                    "{discovered}"
-                );
-            }
-            actual.extend(
-                discovered
-                    .lines()
-                    .filter(|line| line.split_once("(").is_some_and(|(n, _)| !n.contains(" ")))
-                    .map(str::to_owned),
+    }
+    let families = families.expect("families").split(", ").collect::<Vec<_>>();
+    for group in [
+        "work_status",
+        "papercut_history",
+        "media",
+        "agent_discovery",
+    ] {
+        assert!(families.contains(&group), "{families:?}");
+    }
+    assert_eq!(families.contains(&"agent"), main, "{families:?}");
+    assert_eq!(families.contains(&"agent_tracing"), main, "{families:?}");
+    for group in ["self", "generate", "papercuts"] {
+        assert!(!families.contains(&group), "{families:?}");
+    }
+    for group in families {
+        let discovered = h.discover(&cid, &outer, group);
+        let tools: &[&str] = match group {
+            "work_status" => &["status(", "request_attention("],
+            "papercut_history" => &["papercut_read("],
+            "media" => &["generate_image("],
+            "agent" => &["agent_start(", "agent_watch("],
+            "agent_discovery" => &["agent_list("],
+            "agent_tracing" => &["agent_trace_export(", "agent_trace_summary("],
+            _ => &[],
+        };
+        for tool in tools {
+            assert!(
+                discovered.lines().any(|line| line.starts_with(tool)),
+                "{discovered}"
             );
         }
-        actual.sort();
-        assert_eq!(actual, expected, "catalog mismatch: {main} {style:?}");
-        assert_live_authority(&mut h, &cid, &outer);
-        h.shutdown().expect("shutdown");
+        actual.extend(
+            discovered
+                .lines()
+                .filter(|line| line.split_once("(").is_some_and(|(n, _)| !n.contains(" ")))
+                .map(str::to_owned),
+        );
     }
+    actual.sort();
+    assert_eq!(actual, expected, "catalog mismatch: {main} {style:?}");
+    assert_live_authority(&mut h, &cid, &outer);
+    h.shutdown().expect("shutdown");
     assert_eq!(gaps, DIRECT_ONLY.iter().map(|s| s.to_string()).collect());
 }
 

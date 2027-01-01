@@ -2,7 +2,7 @@
 
 use std::os::unix::fs::symlink;
 
-use tau_config::settings::{Codemode, Interpreter};
+use tau_config::settings::{Codemode, Interpreter, ShellToolStyle};
 
 use super::*;
 
@@ -964,8 +964,7 @@ fn rendered_guidance_matches_direct_grants_and_omits_example_without_shell() {
 fn nested_pi_files_use_real_worker_and_public_names() {
     let state = TempDir::new().expect("test state");
     let mut h = real_shell_harness(state.path(), Codemode::Hybrid);
-    h.config.tool_policy.default_shell_tool_style =
-        Some(tau_config::settings::ShellToolStyle::Replace);
+    h.config.tool_policy.default_shell_tool_style = Some(ShellToolStyle::Replace);
     h.config
         .available_roles
         .get_mut(&h.config.selected_role)
@@ -1019,8 +1018,7 @@ fn nested_numbered_read_passes_a_full_mib_to_python_before_display() {
         .expect("role")
         .enable_tools
         .push(ToolName::new("read"));
-    h.config.tool_policy.default_shell_tool_style =
-        Some(tau_config::settings::ShellToolStyle::Edit);
+    h.config.tool_policy.default_shell_tool_style = Some(ShellToolStyle::Edit);
     let path = h.session_runtime.project_root.join("input");
     // Count the rendered "1 " prefix but not the final source newline.
     std::fs::write(path, format!("{}end\n", "x".repeat(1048576 - 5))).expect("write fixture");
