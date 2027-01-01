@@ -29,7 +29,7 @@ print(results)
 {{!-- Change svtouruq aimed to reduce delimiter tracking while composing long tool arguments.
      This is a design rationale, not a measured improvement. --}}
 Prefer shallow nesting. Assign long arguments to variables and use triple quotes for multiline strings.
-Start independent calls together.{{#if capabilities.tools.exec_shell}} Prefer separate shell calls for independent commands so they can overlap and report individual exit statuses.{{/if}}
+Start independent calls together. Prefer parallel tool calls over sequential shell commands.
 
 {{!-- Explicit display avoids relying on a REPL echo. Give the size limit where agents
      choose what to show; the truncation notice itself identifies overflow recovery.

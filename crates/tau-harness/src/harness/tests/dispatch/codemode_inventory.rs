@@ -599,7 +599,10 @@ fn function_prompt_matches_mode_and_grants() {
                 "save the `update` future",
                 python && !denied.contains(&"dir_lock"),
             ),
-            ("Start independent calls together.", python),
+            (
+                "Start independent calls together. Prefer parallel tool calls over sequential shell commands.",
+                python,
+            ),
             ("pending_calls()", python),
             ("async for event in updates(f)", python),
             (
@@ -619,10 +622,6 @@ fn function_prompt_matches_mode_and_grants() {
             (
                 "workdir(*, path: str = ...) -> str; Get or change the working directory.",
                 python,
-            ),
-            (
-                "Prefer separate shell calls for independent commands",
-                python && (!denied.contains(&"shell") || !denied.contains(&"exec_command")),
             ),
             (
                 "```python",
