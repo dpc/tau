@@ -692,6 +692,7 @@ fn retry_detail(plan: &tau_proto::ProviderRetryPlan) -> String {
         Category::UsageWindow => "usage window",
         Category::Account => "account",
         Category::Auth => "auth",
+        Category::Unknown if plan.incomplete_thinking => "incomplete thinking",
         Category::Unknown => "unknown",
     };
     format!(

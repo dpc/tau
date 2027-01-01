@@ -66,8 +66,15 @@ provider process.
 ## Cadence and limits
 
 Ordinary inference remains pending until success, cancellation, shutdown, or a
-terminal classification; its logical retry policy is unbounded. Unknown remote
-failures retry rather than defaulting to terminal rejection.
+terminal classification. Unknown remote failures retry without a fixed limit.
+
+The structured `incomplete_thinking` identifier signals a model generation
+failure, not overload. It refines the `unknown` category. The first occurrence
+permits one immediate retry without advancing Fibonacci backoff or imposing
+a shared cooldown. A second consecutive occurrence in the same episode is
+terminal, including after restart. An intervening failure of another class
+breaks the streak. Normal admission, trusted delay hints and standalone limits
+still apply. Generic `server_error` remains overload.
 
 Standalone compaction allows five-attempt transport bursts. Only typed
 pre-semantic-output transport failures may continue beyond the fifth attempt.

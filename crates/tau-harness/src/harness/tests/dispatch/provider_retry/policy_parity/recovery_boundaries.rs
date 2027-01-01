@@ -5,6 +5,173 @@ use super::super::super::{interrupted_inference, provider_responses};
 use super::terminal_continuations::preparations;
 use super::*;
 
+/// The failed attempt and terminal each own exactly one usage snapshot,
+/// even when the scheduler restarts between the two generations.
+#[test]
+fn incomplete_thinking_stops_after_one_immediate_retry() {
+    for restart in [false, true] {
+        let temp = TempDir::new().expect("temp");
+        let mut f = PolicyHarness::new(temp.path());
+        let mut cid = f.ordinary();
+        let first = f.request(&cid);
+        f.admit(&first);
+        incomplete_thinking(&mut f, &first, 12_716);
+        let plan = &f.h.prompt_coordination.provider_admission.retries[&cid]
+            .failed
+            .retry;
+        assert!(plan.incomplete_thinking);
+        assert_eq!(plan.delay_millis, 0);
+        assert!(!f.cooling());
+        if restart {
+            let records = snapshot(&f, &first.agent_id);
+            f.h.shutdown().expect("shutdown");
+            interrupted_inference::install_agent_crash_cut(
+                temp.path(),
+                first.agent_id.as_str(),
+                &records,
+            );
+            f = resume_provider(temp.path(), false);
+            cid =
+                f.h.runtime_agent_id_for_target_agent(Some(first.agent_id.as_str()))
+                    .expect("agent");
+        }
+        f.h.process_provider_retry_deadlines(Instant::now());
+        let second = f.request(&cid);
+        assert_eq!(second.attempt.get(), 2);
+        f.admit(&second);
+        incomplete_thinking(&mut f, &second, 12_196);
+        f.h.process_provider_retry_deadlines(Instant::now() + Duration::from_secs(3600));
+        assert_settled(&f, &cid, &first.agent_id, &[&second.agent_prompt_id]);
+        assert!(
+            !f.h.prompt_coordination
+                .provider_admission
+                .retries
+                .contains_key(&cid)
+        );
+        // Running totals start anew on resume; durable usage spans both runs.
+        let live = &f.h.session_runtime.current_session_state.token_usage.total;
+        assert_eq!(live.received_tokens, if restart { 12_196 } else { 24_912 });
+        let records = snapshot(&f, &first.agent_id);
+        let counts = records
+            .iter()
+            .filter_map(|r| match &r.event {
+                Event::ProviderAttemptFailed(failed) => failed.usage.as_ref(),
+                Event::ProviderResponseFinished(response) => {
+                    assert_eq!(response.stop_reason, tau_proto::ProviderStopReason::Error);
+                    assert!(
+                        response
+                            .error
+                            .as_deref()
+                            .is_some_and(|e| e.contains("incomplete_thinking"))
+                    );
+                    assert!(response.output_items.is_empty());
+                    response.usage.as_ref()
+                }
+                _ => None,
+            })
+            .map(|usage| usage.response_received_tokens)
+            .collect::<Vec<_>>();
+        assert_eq!(counts, [12_716, 12_196]);
+        f.h.shutdown().expect("shutdown");
+    }
+}
+
+/// Standalone accounting owns both pre-output attempts, without another
+/// budget of three retries or a second charge for the failure fact.
+#[test]
+fn incomplete_thinking_stops_pre_output_compaction() {
+    let temp = TempDir::new().expect("temp");
+    let mut f = PolicyHarness::new(temp.path());
+    let cid = f.compact();
+    for tokens in [7, 10] {
+        let request = f.request(&cid);
+        f.admit(&request);
+        incomplete_thinking(&mut f, &request, tokens);
+        f.h.process_provider_retry_deadlines(Instant::now());
+    }
+    assert!(
+        !f.h.prompt_coordination
+            .provider_admission
+            .retries
+            .contains_key(&cid)
+    );
+    assert_eq!(
+        event_log_count(&f.h, |event| matches!(
+            event,
+            Event::AgentStandaloneCompactionFailed(failed)
+                if failed.description().contains("incomplete_thinking")
+        )),
+        1
+    );
+    assert_eq!(
+        event_log_count(&f.h, |event| matches!(
+            event,
+            Event::ProviderStandaloneExecutionAccounted(_)
+        )),
+        2
+    );
+    assert_eq!(
+        f.h.session_runtime
+            .current_session_state
+            .token_usage
+            .total
+            .received_tokens,
+        17
+    );
+    f.h.shutdown().expect("shutdown");
+}
+
+/// An intervening infrastructure failure breaks the generation failure streak.
+#[test]
+fn incomplete_thinking_allows_recovery_after_intervening_overload() {
+    let temp = TempDir::new().expect("temp");
+    let mut f = PolicyHarness::new(temp.path());
+    let cid = f.ordinary();
+    let first = f.request(&cid);
+    f.admit(&first);
+    incomplete_thinking(&mut f, &first, 7);
+    f.h.process_provider_retry_deadlines(Instant::now());
+    let second = f.request(&cid);
+    f.admit(&second);
+    f.fail(&second, tau_proto::ProviderRetryCategory::Overload, None);
+    assert!(f.deadline(&cid) > Instant::now());
+    make_retry_due(&mut f.h, &cid);
+    let third = f.request(&cid);
+    f.admit(&third);
+    incomplete_thinking(&mut f, &third, 10);
+    f.h.process_provider_retry_deadlines(Instant::now());
+    let fourth = f.request(&cid);
+    f.admit(&fourth);
+    f.succeed(&cid);
+    assert_settled(&f, &cid, &first.agent_id, &[&fourth.agent_prompt_id]);
+    f.h.shutdown().expect("shutdown");
+}
+
+fn incomplete_thinking(
+    f: &mut PolicyHarness,
+    request: &tau_proto::ProviderAttemptPreparation,
+    tokens: u64,
+) {
+    let report = tau_proto::ProviderAttemptFailedReport {
+        incomplete_thinking: true,
+        dispatch_to_first_semantic_us: None,
+        agent_prompt_id: request.agent_prompt_id.clone(),
+        agent_id: request.agent_id.clone(),
+        category: tau_proto::ProviderRetryCategory::Unknown,
+        retry_after_millis: None,
+        error: None,
+        usage: Some(tau_proto::ProviderTokenUsage {
+            response_received_tokens: tokens,
+            ..Default::default()
+        }),
+        backend: None,
+        provider_response_id: None,
+        ws_pool_delta: None,
+    };
+    f.h.handle_extension_event_inner(&f.source, Event::ProviderAttemptFailedReported(report))
+        .expect("failure");
+}
+
 /// Cold retry debt must reserve its durable successor on a new connection and
 /// profile, not inherit the failed process's consumed grant or current UI
 /// model.

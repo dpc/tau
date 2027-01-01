@@ -11,6 +11,19 @@ pub(super) fn retry_class_provider_category(class: RetryClass) -> tau_proto::Pro
         RetryClass::UsageWindow => tau_proto::ProviderRetryCategory::UsageWindow,
         RetryClass::Account => tau_proto::ProviderRetryCategory::Account,
         RetryClass::Auth => tau_proto::ProviderRetryCategory::Auth,
-        RetryClass::Unknown => tau_proto::ProviderRetryCategory::Unknown,
+        RetryClass::IncompleteThinking | RetryClass::Unknown => {
+            tau_proto::ProviderRetryCategory::Unknown
+        }
+    }
+}
+
+/// Keep a fixed diagnosis when semantic progress rules out a retry report.
+pub(super) fn describe_summary_failure(
+    terminal: &mut tau_proto::ProviderResponseFinishedReport,
+    class: RetryClass,
+) {
+    if class == RetryClass::IncompleteThinking {
+        terminal.error_category = Some(tau_proto::ProviderErrorCategory::IncompleteThinking);
+        terminal.error = Some(class.public_reason().to_owned());
     }
 }

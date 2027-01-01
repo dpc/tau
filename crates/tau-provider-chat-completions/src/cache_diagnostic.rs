@@ -252,6 +252,7 @@ fn retry_label(class: tau_provider::retry_policy::RetryClass) -> &'static str {
     use tau_provider::retry_policy::RetryClass;
     match class {
         RetryClass::Transport => "transport",
+        RetryClass::IncompleteThinking => "incomplete_thinking",
         RetryClass::Overload => "overload",
         RetryClass::Throttle => "throttle",
         RetryClass::UsageWindow => "usage_window",

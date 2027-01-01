@@ -273,6 +273,7 @@ fn cancel_owns_parked_rolling_successor() {
             h.handle_extension_event_inner(
                 &crate::test_connection_id("retry-provider"),
                 Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+                    incomplete_thinking: false,
                     dispatch_to_first_semantic_us: None,
                     agent_prompt_id: first.agent_prompt_id.clone(),
                     agent_id: first.agent_id.clone(),

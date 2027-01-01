@@ -11,7 +11,10 @@ use super::*;
 
 /// Converts a provider's normalized observation into the shared scheduling
 /// policy.
-fn retry_class(category: tau_proto::ProviderRetryCategory) -> RetryClass {
+fn retry_class(
+    category: tau_proto::ProviderRetryCategory,
+    incomplete_thinking: bool,
+) -> RetryClass {
     match category {
         tau_proto::ProviderRetryCategory::Transport => RetryClass::Transport,
         tau_proto::ProviderRetryCategory::Overload => RetryClass::Overload,
@@ -19,6 +22,9 @@ fn retry_class(category: tau_proto::ProviderRetryCategory) -> RetryClass {
         tau_proto::ProviderRetryCategory::UsageWindow => RetryClass::UsageWindow,
         tau_proto::ProviderRetryCategory::Account => RetryClass::Account,
         tau_proto::ProviderRetryCategory::Auth => RetryClass::Auth,
+        tau_proto::ProviderRetryCategory::Unknown if incomplete_thinking => {
+            RetryClass::IncompleteThinking
+        }
         tau_proto::ProviderRetryCategory::Unknown => RetryClass::Unknown,
     }
 }
@@ -113,12 +119,15 @@ impl Harness {
         let attempt = u32::try_from(failed.retry.failed_attempts).unwrap_or(u32::MAX);
         let delay = Duration::from_millis(remaining_millis);
         let seconds = u32::try_from(delay.as_millis().div_ceil(1_000)).unwrap_or(u32::MAX);
-        let class = retry_class(failed.retry.category);
+        let class = retry_class(failed.retry.category, failed.retry.incomplete_thinking);
         let reason = failed.error.as_ref().map_or_else(
             || class.public_reason().to_owned(),
             |detail| format!("{}: {detail}", class.public_reason()),
         );
         let recovery = match (started.operation, class) {
+            (_, RetryClass::IncompleteThinking) => {
+                "Tau will retry once. If thinking ends incomplete again, Tau will stop."
+            }
             (tau_proto::PromptOperation::StandaloneCompaction, RetryClass::Transport) => {
                 "Compaction remains pending; Tau will retry connection failures in bounded bursts. Use :retry to retry now, or cancel to stop. Restart requires explicit compaction recovery."
             }
@@ -614,21 +623,28 @@ impl Harness {
     /// Earliest bounded retry wake, shared by ordinary and standalone
     /// operations.
     pub(super) fn next_provider_retry_deadline(&self) -> Option<Instant> {
-        self.prompt_coordination
-            .provider_admission
-            .deadlines
-            .first()
-            .map(|(due, _)| *due)
+        self.runnable_retry_deadlines().next().map(|(due, _)| *due)
+    }
+
+    /// Startup pumps timers before restored agents have context. Do not
+    /// consume their wake before dispatch is possible, or spin on an expired
+    /// deadline while waiting for readiness.
+    fn runnable_retry_deadlines(&self) -> impl Iterator<Item = &(Instant, AgentId)> {
+        let state = &self.prompt_coordination.provider_admission;
+        state.deadlines.iter().filter(|(_, cid)| {
+            !state
+                .retries
+                .get(cid)
+                .is_some_and(|retry| retry.restore_profile)
+                || self.agent_context_ready_for(cid)
+        })
     }
 
     /// Resumes one due cohort without moving a materialized request through
     /// time.
     pub(super) fn process_provider_retry_deadlines(&mut self, now: Instant) {
         let due: Vec<_> = self
-            .prompt_coordination
-            .provider_admission
-            .deadlines
-            .iter()
+            .runnable_retry_deadlines()
             .take_while(|(due, _)| *due <= now)
             .take(64)
             .cloned()
@@ -718,10 +734,20 @@ impl Harness {
                 previous: failed.retry.previous_delay_millis,
                 current: failed.retry.current_delay_millis,
             });
-        let class = retry_class(report.category);
+        let class = retry_class(report.category, report.incomplete_thinking);
+        let repeated = class == RetryClass::IncompleteThinking
+            && previous.is_some_and(|failed| {
+                retry_class(failed.retry.category, failed.retry.incomplete_thinking) == class
+            });
         self.start_turn_floor(&cid, &report.agent_prompt_id);
-        let disposition = PromptRetryPolicy::for_operation(started.operation)
-            .after_failure(cadence.attempts, class);
+        let disposition = if repeated {
+            PromptRetryDisposition::Terminal(provider_attempt_admission::attempt_after_failures(
+                cadence.attempts,
+            ))
+        } else {
+            PromptRetryPolicy::for_operation(started.operation)
+                .after_failure(cadence.attempts, class)
+        };
         self.prompt_coordination
             .prompt_runtime
             .agents
@@ -824,6 +850,7 @@ impl Harness {
             agent_id: started.agent_id,
             agent_prompt_id: report.agent_prompt_id.clone(),
             retry: tau_proto::ProviderRetryPlan {
+                incomplete_thinking: class == RetryClass::IncompleteThinking,
                 episode_id,
                 successor_agent_prompt_id: successor,
                 failed_attempts: cadence.attempts,
@@ -872,6 +899,19 @@ impl Harness {
         originator: tau_proto::PromptOriginator,
         attempt: tau_proto::ProviderAttempt,
     ) -> ProviderResponseFinished {
+        let incomplete = retry_class(report.category, report.incomplete_thinking)
+            == RetryClass::IncompleteThinking;
+        let (error, failure_kind) = if incomplete {
+            (
+                RetryClass::IncompleteThinking.public_reason(),
+                tau_proto::ProviderFailureKind::Unknown,
+            )
+        } else {
+            (
+                "provider retry budget exhausted during standalone compaction",
+                tau_proto::ProviderFailureKind::TransientCompactionExhausted,
+            )
+        };
         tau_proto::ProviderResponseFinishedReport {
             dispatch_to_first_semantic_us: report.dispatch_to_first_semantic_us,
             compaction_input_bytes: None,
@@ -879,9 +919,10 @@ impl Harness {
             agent_id: report.agent_id,
             output_items: Vec::new(),
             stop_reason: tau_proto::ProviderStopReason::Error,
-            error: Some("provider retry budget exhausted during standalone compaction".to_owned()),
-            failure_kind: Some(tau_proto::ProviderFailureKind::TransientCompactionExhausted),
-            error_category: None,
+            error: Some(error.to_owned()),
+            failure_kind: Some(failure_kind),
+            error_category: incomplete
+                .then_some(tau_proto::ProviderErrorCategory::IncompleteThinking),
             context_limit_telemetry: None,
             recovery_disposition: Default::default(),
             output_length_disposition: Default::default(),

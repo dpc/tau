@@ -6857,6 +6857,8 @@ pub enum ProviderErrorCategory {
     RequestRejected,
     /// The provider rejected the prompt as invalid.
     InvalidPrompt,
+    /// The model stopped before closing its thinking block.
+    IncompleteThinking,
     /// The provider said it flagged the prompt under its usage policy.
     PromptFlagged,
     /// No more specific display-safe category is available.
@@ -6876,6 +6878,9 @@ impl ProviderErrorCategory {
             Self::InvalidResponse => "invalid provider response",
             Self::RequestRejected => "provider rejected the request",
             Self::InvalidPrompt => "provider rejected the prompt as invalid",
+            Self::IncompleteThinking => {
+                "model stopped before closing its thinking block (incomplete_thinking)"
+            }
             Self::PromptFlagged => "provider flagged prompt under its usage policy",
             Self::Unknown => "unclassified provider failure",
         }

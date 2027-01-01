@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Protocol 30.5 adds `incomplete_thinking` to `ProviderAttemptFailedReport`
+and `ProviderRetryPlan`. Set it to `false` in existing Rust literals. Only
+`Unknown` can carry this refinement. Older peers omit or ignore it, so upgrade
+the provider and harness together to enforce the one-retry limit.
+Handle `ProviderErrorCategory::IncompleteThinking` in exhaustive matches;
+older readers display an unclassified failure.
+
 Protocol 30.4 adds `HarnessRoleDetails.configured_model` for role editors.
 Set it to `None` in existing Rust literals. Older harnesses omit the field;
 keep checking `model` before displaying effective parameters.

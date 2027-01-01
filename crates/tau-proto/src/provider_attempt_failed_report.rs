@@ -24,6 +24,9 @@ pub struct ProviderAttemptFailedReport {
     pub agent_id: AgentId,
     /// Provider-local classification of the observed failure.
     pub category: ProviderRetryCategory,
+    /// Refines `Unknown` when the model stopped inside its thinking block.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete_thinking: bool,
     /// Trusted backend timing hint relative to failure, when available.
     ///
     /// The harness decides which classes may use it; usage-window reset

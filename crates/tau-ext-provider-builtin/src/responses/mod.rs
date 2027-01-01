@@ -576,7 +576,7 @@ pub(crate) fn run_selected_prompt_attempt<S: ProviderReportSink>(
         }
         tau_provider_responses::AttemptOutcome::Retryable {
             decision,
-            progress,
+            mut progress,
             canonical_unauthorized,
         } => {
             if chatgpt_plan && compact_prompt.is_none() {
@@ -593,6 +593,27 @@ pub(crate) fn run_selected_prompt_attempt<S: ProviderReportSink>(
                 );
             }
             if summary_retry_is_terminal(compact_prompt.is_some(), &progress) {
+                if decision.class == crate::RetryClass::IncompleteThinking {
+                    let mut terminal = finished(
+                        agent_prompt_id,
+                        prompt,
+                        provider,
+                        Vec::new(),
+                        tau_proto::ProviderStopReason::Error,
+                        None,
+                        Some(tau_proto::ProviderFailureKind::Unknown),
+                        progress.accounting.usage.take(),
+                        progress.accounting.provider_response_id.take(),
+                        backend_reached,
+                        provider_attempt,
+                    );
+                    crate::retry_status::describe_summary_failure(&mut terminal, decision.class);
+                    progress.output_items.clear();
+                    return PromptAttemptOutcome::Terminal {
+                        finished: Box::new(terminal),
+                        progress,
+                    };
+                }
                 return invalid_compaction(
                     agent_prompt_id,
                     prompt,

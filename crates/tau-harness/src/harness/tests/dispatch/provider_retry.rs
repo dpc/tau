@@ -487,6 +487,7 @@ pub(in crate::harness::tests) fn fail_transport(
     h.handle_extension_event_inner(
         &provider,
         Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+            incomplete_thinking: false,
             dispatch_to_first_semantic_us: Some(1234),
             agent_prompt_id: prompt.clone(),
             agent_id,
@@ -771,6 +772,7 @@ fn provider_retry_rematerializes_new_context_without_failed_assistant() {
     h.handle_extension_event_inner(
         &source,
         Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+            incomplete_thinking: false,
             dispatch_to_first_semantic_us: None,
             agent_prompt_id: prompt.clone(),
             agent_id: agent_id.clone(),
@@ -936,6 +938,7 @@ fn standalone_provider_retry_preserves_transaction_and_installs_one_boundary() {
     h.handle_extension_event_inner(
         &crate::test_connection_id("retry-provider"),
         Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+            incomplete_thinking: false,
             dispatch_to_first_semantic_us: Some(12),
             agent_prompt_id: first.agent_prompt_id.clone(),
             agent_id: first.agent_id.clone(),
@@ -1355,6 +1358,7 @@ fn shared_cooldown_parks_queued_first_attempt_and_profile_rotation_releases_it()
     h.handle_extension_event_inner(
         &source,
         Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+            incomplete_thinking: false,
             dispatch_to_first_semantic_us: None,
             agent_prompt_id: first.agent_prompt_id.clone(),
             agent_id: first.agent_id.clone(),

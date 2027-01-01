@@ -1309,6 +1309,7 @@ fn full_prompt_debug_projection_is_fixed_shape_and_content_free() {
 #[test]
 fn finite_failure_debug_projection_omits_provider_payload_in_every_path() {
     let failed = tau_proto::ProviderAttemptFailedReport {
+        incomplete_thinking: false,
         dispatch_to_first_semantic_us: None,
         agent_id: "main".parse().expect("agent"),
         agent_prompt_id: "failed-prompt".parse().expect("prompt"),
@@ -1333,6 +1334,7 @@ fn finite_failure_debug_projection_omits_provider_payload_in_every_path() {
         agent_id: failed.agent_id.clone(),
         agent_prompt_id: failed.agent_prompt_id.clone(),
         retry: tau_proto::ProviderRetryPlan {
+            incomplete_thinking: false,
             episode_id: failed.agent_prompt_id.clone(),
             successor_agent_prompt_id: "successor".parse().expect("successor"),
             failed_attempts: 1,

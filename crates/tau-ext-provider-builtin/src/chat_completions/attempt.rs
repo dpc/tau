@@ -398,23 +398,26 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
             accounting,
             progress,
             facts,
+            decision,
             ..
         } if prompt.operation == tau_proto::PromptOperation::StandaloneCompaction
             && progress == tau_provider_chat_completions::SemanticProgress::Parsed =>
         {
+            let mut terminal = finished(
+                agent_prompt_id,
+                prompt,
+                &provider.base_url,
+                Vec::new(),
+                tau_proto::ProviderStopReason::Error,
+                Some("summary compactor failed after semantic output".to_owned()),
+                Some(tau_proto::ProviderFailureKind::Unknown),
+                accounting.usage,
+                facts.backend_reached,
+                facts.provider_attempt,
+            );
+            crate::retry_status::describe_summary_failure(&mut terminal, decision.class);
             PromptAttemptOutcome::Terminal {
-                finished: Box::new(finished(
-                    agent_prompt_id,
-                    prompt,
-                    &provider.base_url,
-                    Vec::new(),
-                    tau_proto::ProviderStopReason::Error,
-                    Some("summary compactor failed after semantic output".to_owned()),
-                    Some(tau_proto::ProviderFailureKind::Unknown),
-                    accounting.usage,
-                    facts.backend_reached,
-                    facts.provider_attempt,
-                )),
+                finished: Box::new(terminal),
                 progress,
             }
         }

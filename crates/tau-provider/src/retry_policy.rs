@@ -18,6 +18,8 @@ pub use prompt_retry_state::{PromptRetryState, stable_retry_hash};
 pub enum RetryClass {
     /// A connection, I/O, or per-attempt watchdog failure.
     Transport,
+    /// Model generation stopped before closing its thinking block.
+    IncompleteThinking,
     /// Temporary provider overload or server failure.
     Overload,
     /// Request-rate throttling, normally HTTP 429.
@@ -37,6 +39,9 @@ impl RetryClass {
     #[must_use]
     pub const fn public_reason(self) -> &'static str {
         match self {
+            Self::IncompleteThinking => {
+                tau_proto::ProviderErrorCategory::IncompleteThinking.description()
+            }
             Self::Transport => "provider connection interrupted",
             Self::Overload => "provider temporarily unavailable",
             Self::Throttle => "provider request rate limited",
@@ -51,6 +56,7 @@ impl RetryClass {
     #[must_use]
     pub const fn generated_delay_ceiling(self) -> Duration {
         match self {
+            Self::IncompleteThinking => Duration::ZERO,
             Self::Transport | Self::Overload | Self::Throttle => Duration::from_secs(60),
             Self::UsageWindow | Self::Account | Self::Auth | Self::Unknown => {
                 Duration::from_secs(30 * 60)
@@ -168,6 +174,7 @@ fn find_error_code(value: &serde_json::Value) -> Option<&str> {
 #[must_use]
 pub fn classify_error_code(code: &str) -> RetryClass {
     match code {
+        "incomplete_thinking" => RetryClass::IncompleteThinking,
         "usage_limit_reached" => RetryClass::UsageWindow,
         "rate_limit_exceeded" | "slow_down" => RetryClass::Throttle,
         "quota_exceeded"

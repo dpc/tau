@@ -1103,6 +1103,31 @@ fn run_prompt_attempt_terminalizes_parsed_retryable_local_summary() {
     );
 }
 
+/// Incomplete reasoning still counts even though no summary is installed.
+#[test]
+fn incomplete_thinking_after_summary_progress_retains_usage() {
+    let outcome = run_scripted_local_summary_attempt(concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"private\"}}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"completion_tokens\":7}}\n\n",
+        "data: {\"error\":{\"code\":\"incomplete_thinking\",\"type\":\"server_error\"}}\n\n"
+    ));
+    let PromptAttemptOutcome::Terminal { finished, .. } = outcome else {
+        panic!("must terminalize");
+    };
+    assert_eq!(
+        finished.error_category,
+        Some(tau_proto::ProviderErrorCategory::IncompleteThinking)
+    );
+    assert!(finished.output_items.is_empty());
+    assert_eq!(
+        finished
+            .usage
+            .expect("observed usage")
+            .response_received_tokens,
+        7
+    );
+}
+
 /// Private semantic output must not disappear into an empty capacity terminal
 /// that authorizes another compact dispatch at a smaller prefix.
 #[test]

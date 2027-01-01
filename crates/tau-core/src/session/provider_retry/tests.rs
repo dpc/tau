@@ -208,6 +208,7 @@ fn retry_fixture() -> (
         agent_id: agent_id.clone(),
         agent_prompt_id: prompt_id.clone(),
         retry: tau_proto::ProviderRetryPlan {
+            incomplete_thinking: false,
             episode_id: prompt_id,
             successor_agent_prompt_id: "retry-second".parse().expect("successor"),
             failed_attempts: 1,

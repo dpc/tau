@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 30.5 adds the optional `incomplete_thinking` flag to finite failure
+reports and retry plans. Older peers omit or ignore the flag and retain
+ordinary `unknown` retry behavior for these reports. The display-only
+`incomplete_thinking` error category decodes as `unknown` on older peers.
+
 Protocol 30.4 adds optional `HarnessRoleDetails.configured_model`. Older clients
 ignore it and newer clients fall back to `model` when it is absent.
 

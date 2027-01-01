@@ -822,6 +822,7 @@ pub(crate) fn retryable_attempt_failure(
     let agent_prompt_id = test_agent_prompt_id(predecessor);
     tau_proto::ProviderAttemptFailed {
         retry: tau_proto::ProviderRetryPlan {
+            incomplete_thinking: false,
             episode_id: agent_prompt_id.clone(),
             successor_agent_prompt_id: test_agent_prompt_id(successor),
             failed_attempts: 1,

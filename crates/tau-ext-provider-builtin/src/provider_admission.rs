@@ -351,6 +351,7 @@ where
         });
         handle.emit_transient(Event::ProviderAttemptFailedReported(
             tau_proto::ProviderAttemptFailedReport {
+                incomplete_thinking: decision.class == RetryClass::IncompleteThinking,
                 dispatch_to_first_semantic_us: job.dispatch_to_first_semantic_us,
                 agent_prompt_id: job.agent_prompt_id.clone(),
                 agent_id: job.prompt.agent_id.clone(),

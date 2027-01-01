@@ -699,6 +699,7 @@ fn production_scheduler_seventy_retries_account_and_replay_once() {
         h.handle_extension_event_inner(
             &provider,
             Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+                incomplete_thinking: false,
                 dispatch_to_first_semantic_us: None,
                 agent_prompt_id: prompt.agent_prompt_id.clone(),
                 agent_id: prompt.agent_id.clone(),

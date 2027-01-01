@@ -30,6 +30,9 @@ impl PromptRetryState {
         base_delay: Duration,
     ) -> Duration {
         self.attempts = self.attempts.saturating_add(1);
+        if class == RetryClass::IncompleteThinking {
+            return Duration::ZERO;
+        }
         let base_millis: u64 = base_delay.as_millis().try_into().unwrap_or(u64::MAX);
         let fibonacci = if self.current == 0 {
             self.previous = base_millis;

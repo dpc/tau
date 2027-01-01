@@ -618,6 +618,7 @@ fn exec_timeout_distinguishes_pending_inference_from_failed_attempts() {
         agent_id: started.agent_id.clone(),
         agent_prompt_id: started.agent_prompt_id.clone(),
         retry: tau_proto::ProviderRetryPlan {
+            incomplete_thinking: false,
             episode_id: started.agent_prompt_id.clone(),
             successor_agent_prompt_id: successor.clone(),
             failed_attempts: 3,

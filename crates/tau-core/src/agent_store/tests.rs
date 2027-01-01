@@ -960,6 +960,7 @@ fn managed_history_prompt_cursor_covers_all_id_families() {
             agent_id: agent_id.clone(),
             agent_prompt_id: "attempt-65".parse().expect("prompt"),
             retry: tau_proto::ProviderRetryPlan {
+                incomplete_thinking: false,
                 episode_id: "attempt-65".parse().expect("episode"),
                 successor_agent_prompt_id: "reserved-70".parse().expect("successor"),
                 failed_attempts: 1,

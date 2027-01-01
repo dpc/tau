@@ -25,6 +25,9 @@ pub struct ProviderRetryPlan {
     pub current_delay_millis: u64,
     /// Closed classification selected from the admitted failure observation.
     pub category: ProviderRetryCategory,
+    /// Refines `Unknown` when the model stopped inside its thinking block.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete_thinking: bool,
     /// Chosen independent delay, excluding a mutable shared-profile cooldown.
     pub delay_millis: u64,
     /// Wall-clock deadline in milliseconds since the Unix epoch.

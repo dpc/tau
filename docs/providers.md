@@ -2160,8 +2160,11 @@ when the server reset boundary passes. After quota state is cleared, an empty
 capability snapshot remains replayable for the running harness so both live and
 late clients show neutral unknown.
 
-Required inference work has no attempt-count or elapsed-time retry limit during
-the running session. Standalone compaction retries pre-output connection failures
+When a model stops inside its thinking block (`incomplete_thinking`), Tau
+retries once without congestion backoff. A second consecutive occurrence
+ends the request. Tau counts any usage reported for both generations.
+Other retryable inference failures have no attempt-count or elapsed-time
+limit during the running session. Standalone compaction retries pre-output connection failures
 in five-attempt bursts, waiting one, two, four, then at most five minutes between
 bursts. It retains the same logical transaction until success or cancellation, without
 occupying a provider worker or requiring an agent timer. Later trusted provider

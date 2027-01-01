@@ -533,6 +533,49 @@ fn production_context_rejection_exposes_guarded_recovery_facts() {
     }
 }
 
+/// Private output prohibits a retry, but not a diagnostic or accounting.
+#[test]
+fn incomplete_thinking_after_summary_progress_retains_usage() {
+    let model: ResponsesModel =
+        serde_json::from_value(serde_json::json!({"id": "test-model"})).expect("model");
+    let mut prompt = crate::openai_tests::prompt();
+    prompt.operation = tau_proto::PromptOperation::StandaloneCompaction;
+    prompt.context = tau_proto::PromptContext {
+        blocks: vec![tau_proto::ContextBlock::UserInput(
+            tau_proto::UserInputBlock {
+                items: vec![tau_proto::ContextItem::CompactionTrigger],
+            },
+        )],
+    };
+    let body = concat!(
+        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"private draft\"}]}}\n\n",
+        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"incomplete_thinking\"},\"usage\":{\"input_tokens\":21,\"output_tokens\":7}}}\n\n"
+    );
+    let outcome = run_loopback_attempt(
+        &prompt,
+        &model,
+        &format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    let PromptAttemptOutcome::Terminal { finished, progress } = outcome else {
+        panic!("must terminalize");
+    };
+    assert_eq!(
+        finished.error_category,
+        Some(tau_proto::ProviderErrorCategory::IncompleteThinking)
+    );
+    assert!(finished.output_items.is_empty() && progress.output_items.is_empty());
+    assert_eq!(
+        finished
+            .usage
+            .expect("observed usage")
+            .response_received_tokens,
+        7
+    );
+}
+
 /// Only pre-output compact capacity failures authorize retreat. Ordinary
 /// inference keeps its existing category even after accepted semantic output.
 #[test]

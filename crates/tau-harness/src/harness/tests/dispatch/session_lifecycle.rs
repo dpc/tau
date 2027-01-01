@@ -3531,6 +3531,7 @@ fn delegate_retry_is_unsettled_and_busy() {
     h.handle_extension_event_inner(
         &source,
         Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+            incomplete_thinking: false,
             dispatch_to_first_semantic_us: None,
             agent_prompt_id: prompt,
             agent_id: id.clone(),

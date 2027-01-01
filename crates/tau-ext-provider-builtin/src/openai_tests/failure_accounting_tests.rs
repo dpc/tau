@@ -60,6 +60,9 @@ fn run_public_failure_accounting(
                 socket.read_exact(&mut body).expect("request body");
                 let request: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
                 assert!(request.get("previous_response_id").is_none());
+                if transport.is_none() {
+                    assert_eq!(request["stream_options"]["include_usage"], true);
+                }
                 let events = match attempt {
                     PublicFailure::Stream(events) => events,
                     PublicFailure::Unavailable(error) => {
@@ -101,6 +104,10 @@ fn run_public_failure_accounting(
             base_url: format!("http://{address}"),
             api_key: "test-key".to_owned(),
             models: vec![chat_model("accounting-model")],
+            compat: crate::chat_completions::ChatCompletionsCompat {
+                stream_options: true,
+                ..Default::default()
+            },
             ..Default::default()
         }),
     };
@@ -176,6 +183,76 @@ fn public_responses_failed_attempt_accounting_is_response_local() {
         assert!(failures[1].usage.is_none());
         assert!(failures[1].provider_response_id.is_none());
     }
+}
+
+/// Generation failures retain usage without leaking reasoning, treating a
+/// generic server error as a generation failure, or inferring missing counts.
+#[test]
+fn incomplete_thinking_preserves_failed_usage_and_overrides_server_error() {
+    use serde_json::json;
+    let error = json!({"code":"incomplete_thinking","type":"server_error","message":"private"});
+    let usage = json!({"prompt_tokens":41,"completion_tokens":12716});
+    let failures = run_public_failure_accounting(
+        None,
+        vec![
+            PublicFailure::Stream(vec![
+                json!({"choices":[{"delta":{"reasoning_content":"private"}}]}),
+                json!({"id":"failed-chat","choices":[],"usage":usage}),
+                json!({"error":error}),
+            ]),
+            PublicFailure::Unavailable(json!({"error":error,"usage":usage})),
+            PublicFailure::Stream(vec![
+                json!({"error":{"code":"server_error","message":"incomplete_thinking"}}),
+            ]),
+        ],
+    );
+    for failure in &failures[..2] {
+        assert!(failure.incomplete_thinking);
+        assert_eq!(failure.category, tau_proto::ProviderRetryCategory::Unknown);
+        assert_eq!(failure.error, None);
+        assert_eq!(
+            failure
+                .usage
+                .as_ref()
+                .expect("reported usage")
+                .response_received_tokens,
+            12716
+        );
+    }
+    assert_eq!(
+        failures[0].provider_response_id.as_deref(),
+        Some("failed-chat")
+    );
+    assert!(!failures[2].incomplete_thinking);
+    assert_eq!(
+        failures[2].category,
+        tau_proto::ProviderRetryCategory::Overload
+    );
+    assert!(failures[2].usage.is_none());
+
+    let failures = run_public_failure_accounting(
+        Some(tau_provider_responses::Transport::Sse),
+        vec![
+            PublicFailure::Stream(vec![json!({"type":"response.failed","response":{
+                "id":"failed","error":{"code":"incomplete_thinking"},
+                "usage":{"input_tokens":41,"output_tokens":12196}
+            }})]),
+            PublicFailure::Stream(vec![
+                json!({"type":"error","code":"incomplete_thinking","error":{"code":"incomplete_thinking"}}),
+            ]),
+            PublicFailure::Unavailable(json!({"error":error})),
+        ],
+    );
+    assert!(failures.iter().all(|f| f.incomplete_thinking));
+    assert_eq!(
+        failures[0]
+            .usage
+            .as_ref()
+            .expect("reported usage")
+            .response_received_tokens,
+        12196
+    );
+    assert!(failures[1..].iter().all(|f| f.usage.is_none()));
 }
 
 /// Preserve admission facts without copying prose, changing delay authority,

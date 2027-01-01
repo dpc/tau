@@ -640,7 +640,9 @@ their selected models.
 - **`provider.attempt_failed_reported`** — Transient finite failure evidence for
   the exact materialized attempt, including closed retry class, optional timing
   hint, and available response-local usage, response ID, backend and transport
-  measurements. It grants neither assistant-output nor response-chain authority.
+  measurements. The optional `incomplete_thinking` flag distinguishes an
+  unfinished thinking block from other `unknown` failures. The report grants
+  neither assistant-output nor response-chain authority.
 - **`provider.attempt_failed`** — Harness-only durable failed-attempt fact.
   It closes that prompt without assistant output and records the captured
   episode, cadence and reserved fresh successor. The harness accounts for ordinary failure usage once; standalone execution facts

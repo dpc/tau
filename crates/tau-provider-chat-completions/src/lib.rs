@@ -2110,6 +2110,12 @@ async fn chat_completions_stream_async(
             })?;
         }
     };
+    let mut state = StreamState::with_remaining_output(
+        context.provider.compat.cache_usage,
+        context.remaining_output,
+    );
+    state.cache = context.cache;
+    state.accounting = context.accounting;
     if !response.status().is_success() {
         let code = response.status().as_u16();
         if let Some(error) = network.proxy_response_error(context.url, code) {
@@ -2162,17 +2168,20 @@ async fn chat_completions_stream_async(
             tau_provider::OutboundPhase::Body,
         )?;
         let body = String::from_utf8_lossy(&bytes).into_owned();
+        // A generation can fail before SSE headers, with the same usage
+        // snapshot the streaming route sends before the error.
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body)
+            && CanonicalIdentifierFamily::from_http_envelope(&value).classified()
+                == Some("incomplete_thinking")
+            && let Some(usage) = value.get("usage")
+        {
+            capture_usage(&mut state, usage);
+        }
         return Err(match retry_after {
             Some(delay) => LlmError::HttpStatusHinted(code, body, delay),
             None => LlmError::HttpStatus(code, body),
         });
     }
-    let mut state = StreamState::with_remaining_output(
-        context.provider.compat.cache_usage,
-        context.remaining_output,
-    );
-    state.cache = context.cache;
-    state.accounting = context.accounting;
     let mut raw_events = DebugEventCapture::new(context.capture_raw_events);
     let mut pending = Vec::new();
     loop {

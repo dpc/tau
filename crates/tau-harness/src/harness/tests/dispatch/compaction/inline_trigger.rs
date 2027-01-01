@@ -236,6 +236,7 @@ fn inline_trigger_follows_only_the_retry_successor() {
     h.handle_extension_event_inner(
         &source,
         Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+            incomplete_thinking: false,
             dispatch_to_first_semantic_us: None,
             agent_prompt_id: first.agent_prompt_id,
             agent_id: first.agent_id,
