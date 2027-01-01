@@ -2,15 +2,34 @@
 {{#if capabilities.tools.exec_only}}
 Call catalog functions as Python inside `exec`; tool syntax in a final answer is plain text.
 {{/if}}
-{{!-- Calling starts the work; awaiting gets the result or raises ToolError.
-     Keep that distinction in the Python instructions, not the native wait guidance. --}}
-`exec` runs restricted Python. Use catalog tools for external I/O, not `open`, `os`, or `subprocess`. {{#if capabilities.tools.exec_bare_tools}}Bare aliases: {{#each capabilities.tools.exec_bare_tools}}`{{this}}`{{#unless @last}}, {{/unless}}{{/each}}. {{/if}}Bind `f = tools.NAME` or use `f = import_tool("functions", name)` for dynamic names, Python keywords or leading `_`. Binding does not call the tool. Call `f(keyword=value)` to start work; invalid calls raise. Inside Python, await catalog calls for their result or `ToolError` (`.message`, `.details`, `.cancelled`).
+{{!-- Calling starts the work; awaiting returns the result or a ToolError value.
+     Keep that distinction in the Python instructions, not the native wait guidance.
+     Demonstrate bare calls using the available shell alias instead of listing aliases
+     or teaching standard Python concurrency. Separate shell calls expose each exit
+     status and can overlap; this is a design rationale, not a measured improvement. --}}
+`exec` runs restricted Python. Use catalog tools for external I/O, not `open`, `os`, or `subprocess`.
 
-Fresh Python VMs already import `asyncio`, `json`, and `re`; use them directly.
+`tools.NAME(keyword=value)` starts a call and returns an awaitable. Invalid calls raise. Await for a result or `ToolError` (`.message`, `.details`, `.cancelled`).
+
+Use `import_tool("functions", name)` for dynamic or Python-incompatible names.
+{{#if capabilities.tools.exec_shell}}
+
+```python
+{{#unless capabilities.tools.exec_shell_bare}}
+run = import_tool("functions", "{{capabilities.tools.exec_shell}}")
+{{/unless}}
+a = {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}run{{/if}}({{capabilities.tools.exec_shell_command_arg}}="git status --short")
+b = {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}run{{/if}}({{capabilities.tools.exec_shell_command_arg}}="git diff --stat")
+results = await asyncio.gather(a, b)
+view(results)
+```
+{{/if}}
+
+`asyncio`, `json`, and `re` are pre-imported.
 {{!-- Change svtouruq aimed to reduce delimiter tracking while composing long tool arguments.
      This is a design rationale, not a measured improvement. --}}
 Prefer shallow nesting. Assign long arguments to variables and use triple quotes for multiline strings.
-Start independent calls together. For dependent chains, put each item’s chain in `async def work(x)`, then `await asyncio.gather(*(work(x) for x in items))`. Results follow input order. To react to the first completion, create tasks and use `asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)`. Share a task when multiple coroutines await one call.{{#if capabilities.tools.exec_shell}} Use separate `{{capabilities.tools.exec_shell}}` calls, not `;` or `&&`.{{/if}}
+Start independent calls together.{{#if capabilities.tools.exec_shell}} Prefer separate shell calls for independent commands so they can overlap and report individual exit statuses.{{/if}}
 
 Final expressions aren’t shown. `view(x)` displays formatted output and returns `x` unchanged. Pass a tool result or list of results; shell output is sanitized.
 Filter bulk output to relevant fields (16 KiB display including errors; 1 MiB per tool).
@@ -42,14 +61,6 @@ For directory locks, save the `update` future in a VM global. Response barriers 
 {{#if capabilities.tools.exec_shell}}
 
 Shell: use `view` directly on whole results for formatted output with status and omission warnings. For programmatic use check `r["shell_process_facts"]["exit_code"]` (nonzero isn't ToolError), `truncated`, `valid_utf8`. `stdout` + `stderr` ≤1 MiB; `body` preserves order but can be shorter. `stream=False` skips updates only. Stdout may use a terminal; stdin is at EOF. Redirect stdout for machine output. Pipelines can mask upstream exit status.
-
-```python
-run = {{#if capabilities.tools.exec_shell_bare}}{{capabilities.tools.exec_shell}}{{else}}import_tool("functions", "{{capabilities.tools.exec_shell}}"){{/if}}
-one = run({{capabilities.tools.exec_shell_command_arg}}="echo one")
-two = run({{capabilities.tools.exec_shell_command_arg}}="echo two")
-results = await asyncio.gather(one, two)
-view(results)
-```
 {{/if}}
 
 ### Python functions inside `exec`

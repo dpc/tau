@@ -455,12 +455,6 @@ fn function_prompt_matches_mode_and_grants() {
                 python && granted && (native || name != "agent_start"),
                 "{case}: nested {name}"
             );
-            let bare = matches!(name, "read" | "edit" | "shell" | "exec_command");
-            assert_eq!(
-                advertises_bare_alias(text, name),
-                bare && python && granted,
-                "{case}: bare {name}"
-            );
         }
         for name in ["shell", "exec_command"] {
             if let Some(shell) = direct(name) {
@@ -511,7 +505,8 @@ fn function_prompt_matches_mode_and_grants() {
         for (needle, expected) in [
             ("`exec`", python),
             ("### Python functions inside `exec`", python),
-            ("Inside Python, await catalog calls", python),
+            ("`tools.NAME(keyword=value)` starts a call", python),
+            ("Bare aliases: ", false),
             ("Prefer `exec`", python && native),
             ("Call catalog functions as Python", python && !native),
             (
@@ -533,7 +528,7 @@ fn function_prompt_matches_mode_and_grants() {
                 "save the `update` future",
                 python && !denied.contains(&"dir_lock"),
             ),
-            ("asyncio.gather(", python),
+            ("Start independent calls together.", python),
             ("pending_calls()", python),
             ("async for event in updates(f):", python),
             (
@@ -541,27 +536,23 @@ fn function_prompt_matches_mode_and_grants() {
                 python && !denied.contains(&"cancel"),
             ),
             (
-                "Use separate `shell` calls, not `;` or `&&`.",
-                python && !denied.contains(&"shell"),
-            ),
-            (
-                "Use separate `exec_command` calls, not `;` or `&&`.",
-                python && denied.contains(&"shell") && !denied.contains(&"exec_command"),
+                "Prefer separate shell calls for independent commands",
+                python && (!denied.contains(&"shell") || !denied.contains(&"exec_command")),
             ),
             (
                 "```python",
                 python && (!denied.contains(&"shell") || !denied.contains(&"exec_command")),
             ),
             (
-                "run = shell\none = run(command=\"echo one\")",
+                "a = shell(command=\"git status --short\")\nb = shell(command=\"git diff --stat\")",
                 python && !denied.contains(&"shell"),
             ),
             (
-                "run = exec_command\none = run(cmd=\"echo one\")",
+                "a = exec_command(cmd=\"git status --short\")\nb = exec_command(cmd=\"git diff --stat\")",
                 python && denied.contains(&"shell") && !denied.contains(&"exec_command"),
             ),
             (
-                "results = await asyncio.gather(one, two)\nview(results)",
+                "results = await asyncio.gather(a, b)\nview(results)",
                 python && (!denied.contains(&"shell") || !denied.contains(&"exec_command")),
             ),
             ("print_image", false),
