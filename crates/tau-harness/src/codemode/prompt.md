@@ -27,8 +27,11 @@ print(results)
 
 `asyncio`, `json`, and `re` are pre-imported.
 {{!-- Change svtouruq aimed to reduce delimiter tracking while composing long tool arguments.
-     This is a design rationale, not a measured improvement. --}}
-Prefer shallow nesting. Assign long arguments to variables and use triple quotes for multiline strings.
+     The 24-run Sol/Astra stock-vs-Q trial (baseline a20d540a, report/README.md)
+     found that naming a default shifted triple-single use from 2/36 to 24/30
+     parseable direct multiline literals. Syntax errors were too sparse to
+     establish that this default reduces delimiter collisions. --}}
+Default to `'''` for multiline literals.
 Start independent calls together. Prefer parallel tool calls over sequential shell commands.
 
 {{!-- Explicit display avoids relying on a REPL echo. Give the size limit where agents
