@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// Largest accepted whole-second cancellation delay (one year).
-pub(crate) const MAX_CANCELLATION_TIMEOUT: u64 = 31_536_000;
+/// Largest effective whole-second cancellation delay (one year).
+const MAX_CANCELLATION_TIMEOUT: u64 = 31_536_000;
 
 /// Live deadline and irreversible effective-request state for one invocation.
 pub(super) struct ToolCancellationSchedule {
@@ -144,9 +144,7 @@ impl Harness {
     ) -> Result<(), String> {
         let child = completion.as_ref().is_some_and(|c| c.child);
         self.validate_tool_cancellation(owner, &target, child)?;
-        if MAX_CANCELLATION_TIMEOUT < timeout {
-            return Err("cancellation-timeout-out-of-range".to_owned());
-        }
+        let timeout = timeout.min(MAX_CANCELLATION_TIMEOUT);
         let now = Instant::now();
         #[cfg(test)]
         let now = self

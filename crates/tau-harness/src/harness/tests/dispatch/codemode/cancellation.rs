@@ -40,6 +40,11 @@ fn cancel_live_handle_at_capacity_replaces_delay_and_delivers_one_real_terminal(
         .pop()
         .expect("live shell");
     let prompt = read_nth_prompt_created(&h, 1);
+    let accepted_at = Instant::now();
+    h.tool_routing
+        .tool_runtime
+        .cancellation
+        .fixed_acceptance_time = Some(accepted_at);
     batch(
         &mut h,
         &prompt,
@@ -55,7 +60,7 @@ try:
     assert False
 except RuntimeError:
     pass
-assert await tools.cancel(handle=job.handle, timeout=300) is None
+assert await tools.cancel(handle=job.handle, timeout=31536001) is None
 assert await tools.cancel(handle=job.handle) is None
 assert (await job).cancelled
 assert await next_update(job.handle) is None
@@ -69,12 +74,20 @@ print('cancelled', end='')
             .replace("CHILD", child.as_str()),
         )],
     );
+    let mut saw_capped_deadline = false;
     while h
         .next_tool_cancellation_deadline()
         .is_none_or(|t| t > Instant::now())
     {
         callback(&mut h);
+        if let Some(deadline) = h.next_tool_cancellation_deadline()
+            && deadline > Instant::now()
+        {
+            assert_eq!(deadline, accepted_at + Duration::from_secs(31_536_000));
+            saw_capped_deadline = true;
+        }
     }
+    assert!(saw_capped_deadline);
     h.process_tool_cancellation_deadlines(Instant::now());
     assert_snippet_result(&mut h, "cancelled");
     assert_eq!(nested_calls(&h, "outer", "cancel").len(), 3);

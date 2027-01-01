@@ -376,11 +376,9 @@ impl Harness {
     ) -> String {
         // Extension-provided suffixes are opaque type metadata, not programs.
         if is_exec_patch(spec) && accepts_positional_patch(visible, spec, interpreter) {
-            return concat!(
-                "apply_patch(patch: str) -> str",
-                " Assign patch text to `patch`, then use `result = await apply_patch(patch)`."
-            )
-            .into();
+            // The positional signature already shows how to call it; name the
+            // patch format so callers know what text the backing expects.
+            return "apply_patch(patch: str) -> str; Codex *** Begin Patch format.".into();
         }
         let mut signature = match interpreter {
             Interpreter::Python => format!("{visible}{suffix}"),

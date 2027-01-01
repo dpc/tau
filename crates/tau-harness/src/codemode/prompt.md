@@ -47,10 +47,6 @@ VM state can expire.
      wake the agent. Move conditional streaming details into bundled help so
      agents that don't stream don't pay for them on every prompt. --}}
 For streaming progress, use `async for event in updates(f)`. Updates are best-effort; await `f` for the final result. In monitor mode, `notify(text)` can wake you before completion.{{#if capabilities.tools.exec_skill}} For framing, limits, and an example, load `tau-self-knowledge-codemode-streaming`.{{/if}}
-{{#if capabilities.tools.exec_cancel}}
-
-To request cancellation of a nested call, `await tools.cancel(handle=f.handle)`, then `await f` for its final outcome.
-{{/if}}
 {{#if capabilities.tools.exec_dir_lock}}
 
 For directory locks, save the `update` future in a VM global. Response barriers apply only to direct calls, so await acquisition before starting protected work and await that work before calling `unlock`. Canceling the snippet can leave the request pending, and it can still acquire the lock. Await the saved future in a later snippet on the same VM to recover the result. If you acquired the lock, call `unlock` when you're done.

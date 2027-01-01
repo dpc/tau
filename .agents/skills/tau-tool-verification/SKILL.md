@@ -269,8 +269,9 @@ Mode remains UI metadata only. Background placeholders use
 completion notice or envelope status attribute. Canceled source retains its
 `status: canceled` header, available tail, and unavailable-capture diagnostics.
 Model shell schemas have no `timeout` argument or implicit execution budget.
-Verify `cancel` accepts bounded whole-second `timeout` (default zero), measured
-from harness acceptance, replaces pending delays in both directions, rejects
+Verify `cancel` accepts nonnegative whole-second `timeout` (default zero),
+measured from harness acceptance, silently caps oversized delays at 31,536,000
+seconds, replaces pending delays in both directions, rejects
 noncancellable or foreign calls, and cannot retract an effective request. Each accepted update emits informational
 `tool.cancellation_scheduled` before the effective `tool.cancel_request`; the
 information alone must not stop the extension. Expiry must not settle `wait`

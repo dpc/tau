@@ -47,8 +47,9 @@ fn family<'a>(name: &'a str, spec: &ToolSpec) -> Option<&'a str> {
         return None;
     }
     Some(match name {
-        "status" | "request_attention" => "self",
-        n if n.starts_with("papercut_") => "self",
+        "status" | "request_attention" => "work_status",
+        n if n.starts_with("papercut_") => "papercuts",
+        "generate_image" => "media",
         "route" => "session",
         "timer" => "timer",
         _ => name

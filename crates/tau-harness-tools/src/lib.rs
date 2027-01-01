@@ -2175,7 +2175,7 @@ fn delegate_result_value(_self_agent_id: &str, agent_id: &str) -> CborValue {
     )])
 }
 
-/// Validate a bounded whole-second delay without coercion or silent clamping.
+/// Parse nonnegative whole seconds; the scheduler applies the effective cap.
 fn parse_cancel_timeout(arguments: &CborValue) -> Result<u64, String> {
     let CborValue::Map(entries) = arguments else {
         return Err("arguments must be an object".to_owned());
@@ -2193,9 +2193,6 @@ fn parse_cancel_timeout(arguments: &CborValue) -> Result<u64, String> {
         };
         let value =
             u64::try_from(*value).map_err(|_| "`timeout` must be nonnegative".to_owned())?;
-        if 31_536_000 < value {
-            return Err("`timeout` must not exceed 31536000 seconds".to_owned());
-        }
         timeout = Some(value);
     }
     Ok(timeout.unwrap_or(0))
@@ -2356,10 +2353,11 @@ fn agent_list_tool_spec() -> ToolSpec {
 
 fn cancel_tool_spec() -> ToolSpec {
     ToolSpec {
+        // Acceptance isn't the target's outcome; keep that distinction by the selectors.
         exec_signature: Some(concat!(
             "(*, handle: int = ..., tool_call_id: str = ..., timeout: int = 0); ",
-            "choose one live VM handle or another owned outer call ID. Replace the delay ",
-            "(0..31536000 seconds) before cooperative cancellation. Wait separately for the outcome."
+            "Request cooperative cancellation by future handle (`f.handle`) or outer call ID. ",
+            "`timeout` sets or replaces the delay in seconds. Await the original call for its outcome."
         ).into()),
         cancellable: false,
         provider_scope: None,
@@ -2370,7 +2368,7 @@ fn cancel_tool_spec() -> ToolSpec {
         ),
         tool_type: ToolType::Function,
         parameters: Some(
-            serde_json::json!({"type":"object","properties":{"tool_call_id":{"type":"string"},"timeout":{"type":"integer","minimum":0,"maximum":31536000,"description":"Seconds from acceptance; default 0 (now)."}},"required":["tool_call_id"],"additionalProperties":false}),
+            serde_json::json!({"type":"object","properties":{"tool_call_id":{"type":"string"},"timeout":{"type":"integer","minimum":0,"description":"Seconds from acceptance; default 0 (now)."}},"required":["tool_call_id"],"additionalProperties":false}),
         ),
         format: None,
         tags: Vec::new(),

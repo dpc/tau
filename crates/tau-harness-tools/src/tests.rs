@@ -1526,12 +1526,12 @@ fn message_error_display_keeps_recipient_when_message_is_invalid() {
     }
 }
 
-/// The advertised delay is bounded integer seconds, with zero as immediate
-/// rather than a disarm operation. Invalid inputs must never arm a timer.
+/// Accept whole seconds for the scheduler to cap, without coercing invalid
+/// inputs.
 #[test]
-fn cancellation_timeout_validates_units_default_and_range() {
+fn cancellation_timeout_validates_units_and_default() {
     assert_eq!(parse_cancel_timeout(&CborValue::Map(Vec::new())), Ok(0));
-    for value in [0u64, 30, 31_536_000] {
+    for value in [0u64, 30, 31_536_000, 31_536_001, u64::MAX] {
         let args = CborValue::Map(vec![(
             CborValue::Text("timeout".into()),
             CborValue::Integer(value.into()),
@@ -1540,10 +1540,9 @@ fn cancellation_timeout_validates_units_default_and_range() {
     }
     for value in [
         CborValue::Integer((-1).into()),
-        CborValue::Integer(31_536_001u64.into()),
-        CborValue::Integer(u64::MAX.into()),
         CborValue::Float(1.5),
         CborValue::Text("30".into()),
+        CborValue::Bool(true),
         CborValue::Null,
     ] {
         assert!(

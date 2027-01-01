@@ -13,7 +13,8 @@ freezes the selected backing's capability for each invocation. Noncancellable to
 The `cancel` tool accepts an optional whole-second `timeout`, default zero.
 Each accepted update replaces the pending deadline. The delay runs from harness
 acceptance, not the original tool start. Zero requests immediate cancellation;
-it does not disarm. Invalid or out-of-range delays are rejected, not clamped.
+it does not disarm. The effective delay is capped silently at 31,536,000
+seconds. Negative and non-integer delays are rejected.
 Once the effective request is submitted, later updates cannot retract it.
 
 The protected transient `tool.cancellation_scheduled` event reports an already

@@ -115,7 +115,11 @@ fn assert_live_authority(h: &mut Harness, cid: &tau_proto::AgentId, outer: &tau_
     policy.enable_tools.retain(|name| name != &read);
     policy.disable_tools.push(read.clone());
     assert!(h.exec_target(cid, outer, &read).is_err());
-    assert!(!h.discover(cid, outer, "read").contains("read("));
+    assert!(
+        !h.discover(cid, outer, "read")
+            .lines()
+            .any(|line| line.starts_with("read("))
+    );
     let registry = &mut h.tool_routing.registry;
     let provider = registry.resolve_provider("workdir").expect("shell").clone();
     assert!(registry.unregister(&provider.connection_id, "workdir"));
@@ -139,6 +143,14 @@ fn exec_inventory_matches_granted_direct_backings() {
         let mut h =
             lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
         install_inventory(&mut h, Codemode::Disabled);
+        connect_ready_configured_extension(&mut h, "family", "family", tau_proto::ClientKind::Tool);
+        for name in ["generate_image", "papercut_read"] {
+            let mut spec = shared_test_tool_spec(name);
+            spec.exec_signature = Some("() -> str".into());
+            h.tool_routing
+                .registry
+                .register(&crate::test_connection_id("family"), spec);
+        }
         enable_remote_compaction_for_test_model(&mut h);
         let model = tau_proto::ModelId::from("test/model");
         h.provider_runtime
@@ -331,8 +343,27 @@ fn exec_inventory_matches_granted_direct_backings() {
                 actual.push(line.to_owned());
             }
         }
-        for group in families.expect("families").split(", ") {
+        let families = families.expect("families").split(", ").collect::<Vec<_>>();
+        for group in ["work_status", "papercuts", "media"] {
+            assert!(families.contains(&group), "{families:?}");
+        }
+        for group in ["self", "generate"] {
+            assert!(!families.contains(&group), "{families:?}");
+        }
+        for group in families {
             let discovered = h.discover(&cid, &outer, group);
+            let tools: &[&str] = match group {
+                "work_status" => &["status(", "request_attention("],
+                "papercuts" => &["papercut_read("],
+                "media" => &["generate_image("],
+                _ => &[],
+            };
+            for tool in tools {
+                assert!(
+                    discovered.lines().any(|line| line.starts_with(tool)),
+                    "{discovered}"
+                );
+            }
             actual.extend(
                 discovered
                     .lines()
@@ -569,9 +600,14 @@ fn function_prompt_matches_mode_and_grants() {
                 "load `tau-self-knowledge-codemode-streaming`",
                 python && !denied.contains(&"skill"),
             ),
+            ("await tools.cancel(handle=f.handle)", false),
             (
-                "await tools.cancel(handle=f.handle)",
+                "cancel(*, handle: int = ..., tool_call_id: str = ..., timeout: int = 0); Request cooperative cancellation by future handle (`f.handle`) or outer call ID. `timeout` sets or replaces the delay in seconds. Await the original call for its outcome.",
                 python && !denied.contains(&"cancel"),
+            ),
+            (
+                "workdir(*, path: str = ...) -> str; Get or change the working directory.",
+                python,
             ),
             (
                 "Prefer separate shell calls for independent commands",

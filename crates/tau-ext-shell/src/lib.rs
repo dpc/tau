@@ -1066,7 +1066,11 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let workdir_tool = ToolSpec {
-        exec_signature: Some("(*, path: str = ...) -> str".into()),
+        // A bare optional path doesn't distinguish reading cwd from resetting
+        // it.
+        exec_signature: Some(
+            "(*, path: str = ...) -> str; Get or change the working directory.".into(),
+        ),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(WORKDIR_TOOL_NAME),

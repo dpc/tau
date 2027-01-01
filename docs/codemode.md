@@ -231,7 +231,7 @@ them await a shared task. Tasks belong to the snippet that scheduled them.
 Save the underlying tool future in a global to await it in a later snippet on
 the same VM.
 
-In exclusive mode, the `exec` prompt lists core signatures and names additional tool families. To see a family’s signatures, use `print(await tools.tool(query="agent"))` in Python or `(wait ((import-tool "functions" "tool") 'query "agent"))` in Scheme. Search by keyword (`trace export`) or by tool name (`=agent_start` forces an exact lookup, even if a family has the same name). Query `media` for instructions on the available image and audio helpers. If you know the tool, you can call it without a lookup. Lookups start like other nested calls, so you can run independent calls while a lookup is in progress.
+In exclusive mode, the `exec` prompt lists core signatures and names additional tool families. To see a family’s signatures, use `print(await tools.tool(query="agent"))` in Python or `(wait ((import-tool "functions" "tool") 'query "agent"))` in Scheme. Search by keyword (`trace export`) or by tool name (`=agent_start` forces an exact lookup, even if a family has the same name). Query `media` for the available image and audio helpers and the `generate_image` signature, when granted. If you know the tool, you can call it without a lookup. Lookups start like other nested calls, so you can run independent calls while a lookup is in progress.
 
 The harness lists shell tools, common operations such as `skill`, `message` and `papercut`, and granted nested tools tagged `tool:core` inline. The tag controls presentation; it does not grant access. The prompt lists the full catalog in hybrid mode and in exclusive mode if another tool already owns the name `tool`.
 
@@ -393,6 +393,7 @@ With the `cancel` grant, `await tools.cancel(handle=f.handle)` returns
 call on this VM. On success, Scheme returns `null` and a traditional call has
 empty output. To cancel an outer call you own, pass `tool_call_id` instead of
 `handle`. `timeout` replaces the cancellation delay in seconds (default: 0).
+Tau silently caps the delay at 31,536,000 seconds.
 To learn how the target call ended, await its future for a nested call or use
 `wait` for an outer call.
 

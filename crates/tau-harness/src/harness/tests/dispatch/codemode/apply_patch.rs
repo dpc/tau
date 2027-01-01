@@ -45,14 +45,13 @@ fn bare_apply_patch_binding_and_call_follow_the_role_grant() {
         assert_eq!(
             prompt
                 .system_prompt
-                .contains("result = await apply_patch(patch)"),
+                .contains("apply_patch(patch: str) -> str; Codex *** Begin Patch format."),
             granted
         );
-        assert_eq!(
-            prompt
+        assert!(
+            !prompt
                 .system_prompt
-                .contains("apply_patch(patch: str) -> str"),
-            granted
+                .contains("result = await apply_patch(patch)")
         );
         assert!(!prompt.system_prompt.contains("apply_patch(*, patch: str)"));
 
