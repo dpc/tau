@@ -281,7 +281,7 @@ pub(crate) fn exec_spec(
         } else if let Some(parameters) = &mut spec.parameters {
             parameters["properties"]["monitor"] = serde_json::json!({
                 "type":"boolean",
-                "description":"Enable notify(text) in this Python snippet. Text only, 8 KiB final output. Default false."
+                "description":"Enable notify(text) in this text-only Python snippet. Default false."
             });
         }
         return spec;
@@ -289,7 +289,7 @@ pub(crate) fn exec_spec(
     let prefix = pragma(interpreter);
     let options = match interpreter {
         Interpreter::Python => {
-            "All fields are optional. Add \"monitor\":true to enable notify(text) for this snippet (text only, 8 KiB final output)."
+            "All fields are optional. Add \"monitor\":true to enable notify(text) for this text-only snippet."
         }
         Interpreter::Scheme => "Both fields are optional.",
     };

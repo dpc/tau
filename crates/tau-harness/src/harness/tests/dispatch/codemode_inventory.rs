@@ -530,7 +530,16 @@ fn function_prompt_matches_mode_and_grants() {
             ),
             ("Start independent calls together.", python),
             ("pending_calls()", python),
-            ("async for event in updates(f):", python),
+            ("async for event in updates(f)", python),
+            (
+                "Updates are best-effort; await `f` for the final result.",
+                python,
+            ),
+            ("notify(text)` can wake you before completion", python),
+            (
+                "load `tau-self-knowledge-codemode-streaming`",
+                python && !denied.contains(&"skill"),
+            ),
             (
                 "await tools.cancel(handle=f.handle)",
                 python && !denied.contains(&"cancel"),

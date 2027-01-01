@@ -416,6 +416,10 @@ const BUILT_IN_SKILL_SOURCES: &[BuiltInSkillSource] = &[
         content: include_str!("../self-knowledge/tau-self-knowledge-exec.md"),
     },
     BuiltInSkillSource {
+        diagnostic_path: "tau-self-knowledge-codemode-streaming.md",
+        content: include_str!("../self-knowledge/tau-self-knowledge-codemode-streaming.md"),
+    },
+    BuiltInSkillSource {
         diagnostic_path: "tau-self-knowledge-model-evals.md",
         content: include_str!("../self-knowledge/tau-self-knowledge-model-evals.md"),
     },

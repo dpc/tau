@@ -43,11 +43,10 @@ Tool calls can outlive a snippet; Python tasks cannot.
 Check `pending_calls()` for live or unread calls, or `recall(id)` for recent results, before repeating side effects.
 VM state can expire.
 
-For progress, launch without awaiting (`f = tools.NAME(...)`), then read `event["update"]` in `async for event in updates(f):`. Updates are best effort (`{"omitted": True}` for gaps); UI-only reports stay out of Python. Use `r = await f` for the final result.{{#if capabilities.tools.exec_shell}} Shell updates can miss the tail: check final `r["stdout"]`. In update `text`, records start with a newline rather than ending with one; trailing `[no_nl]` marks fragments.{{/if}}
-
-For live alerts, set `monitor: true`, with `vm_id` and `wait_seconds` alongside `code` in JSON, or first line `# tau: {"monitor":true,"vm_id":"watch","wait_seconds":120}` in raw Python. Filter updates and call `notify(text)` without awaiting; `print` waits for completion. Use another VM to react concurrently. Monitoring a saved future on its VM does not replay missed updates.
-
-`notify` returns None on admission, not delivery. Alerts may batch (~10s plus buffering) or arrive with completion. Nonblank text: 8 KiB each, 64 alerts and 64 KiB per monitor. Monitors capture 8 KiB final text; no media.
+{{!-- Keep progress distinct from the final result and surface the option to
+     wake the agent. Move conditional streaming details into bundled help so
+     agents that don't stream don't pay for them on every prompt. --}}
+For streaming progress, use `async for event in updates(f)`. Updates are best-effort; await `f` for the final result. In monitor mode, `notify(text)` can wake you before completion.{{#if capabilities.tools.exec_skill}} For framing, limits, and an example, load `tau-self-knowledge-codemode-streaming`.{{/if}}
 {{#if capabilities.tools.exec_cancel}}
 
 To request cancellation of a nested call, `await tools.cancel(handle=f.handle)`, then `await f` for its final outcome.
