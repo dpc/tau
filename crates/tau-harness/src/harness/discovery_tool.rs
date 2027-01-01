@@ -35,9 +35,9 @@ pub(super) fn spec() -> ToolSpec {
 fn family<'a>(name: &'a str, spec: &ToolSpec) -> Option<&'a str> {
     if matches!(
         name,
-        "skill" | "cancel" | "message" | "self_info" | "papercut" | "import" | "export"
-    ) || (name.ends_with("_import") && spec.tags.iter().any(|t| t.as_str() == "blob:read"))
-        || (name.ends_with("_export") && spec.tags.iter().any(|t| t.as_str() == "blob:write"))
+        "skill" | "cancel" | "message" | "self_info" | "papercut" | "blob_import" | "blob_export"
+    ) || (name.ends_with("_blob_import") && spec.tags.iter().any(|t| t.as_str() == "blob:read"))
+        || (name.ends_with("_blob_export") && spec.tags.iter().any(|t| t.as_str() == "blob:write"))
         || spec
             .tags
             .iter()

@@ -677,7 +677,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         name: tau_proto::ToolName::new(EXPORT_TOOL_NAME),
         model_visible_name: None,
         description: Some(format!(
-            "Share a local file or directory as a blob; returns its key. {BLOB_MARKDOWN_GUIDANCE}"
+            "Store a local file or directory as a blob. {BLOB_MARKDOWN_GUIDANCE}"
         )),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
@@ -698,7 +698,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
             title: Some("Export an original".to_owned()),
             arguments: CborValue::Map(vec![example_field("path", example_text("output.png"))]),
             note: Some(
-                "Pass only the reference to view_image or import; import restores the recorded filename and MIME.".to_owned(),
+                "Pass only the reference to view_image or blob_import; blob_import restores the recorded filename and MIME.".to_owned(),
             ),
             subcommand: None,
         }],
@@ -712,7 +712,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         name: tau_proto::ToolName::new(IMPORT_TOOL_NAME),
         model_visible_name: None,
         description: Some(format!(
-            "Import a blob key as a local path. {BLOB_KEY_GUIDANCE}"
+            "Materialize a blob as a local file or directory. {BLOB_KEY_GUIDANCE}"
         )),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({

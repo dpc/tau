@@ -70,7 +70,7 @@ the agent did, set
 `"format":"agent-tools-jsonl"`. This format includes lite text, reasoning,
 messages, tool arguments, and outputs that may contain secrets.
 
-Pass the returned `blob` key to `import` to read the JSONL without shell access
+Pass the returned `blob` key to `blob_import` to read the JSONL without shell access
 to the journal. Trace scope controls who can create the blob. Anyone with the
 key and read access to the same store can read it.
 

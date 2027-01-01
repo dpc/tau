@@ -4,8 +4,8 @@ description: Find missing details in the pre-compaction archive linked by a Tau 
 advertise: false
 ---
 
-If the summary covers what you need, skip recall. Otherwise, import the bare
-blob key from the recall notice and run commands in the returned directory.
+If the summary covers what you need, skip recall. Otherwise, pass the bare
+blob key from the recall notice to `blob_import` and run commands in the returned directory.
 Search for the detail you need without listing the tree or dumping whole files.
 
 - Locate lines containing a phrase:

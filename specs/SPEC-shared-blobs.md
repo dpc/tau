@@ -313,12 +313,12 @@ Partial backups or independently deleted metadata subtrees are not safe cleanup
 inputs; restore the complete registry, rather than treating absent owners as an
 authoritative empty set.
 
-The shell `export` consumer reads one bounded local regular file using its
+The shell `blob_export` consumer reads one bounded local regular file using its
 ordinary remembered-workdir filesystem authority and performs a new explicit
 upload. Its model-facing result exposes only kind and bare blob key.
 Export persists the bounded basename and the explicit file MIME override, or the
 MIME inferred from a known extension. Directory bundles record their fixed MIME.
-Shell `import` normalizes a bare key, plain URI, or Markdown autolink, verifies the complete
+Shell `blob_import` normalizes a bare key, plain URI, or Markdown autolink, verifies the complete
 download, and returns kind, private path, payload size and recorded MIME when
 present. A safe filename becomes a mode-0600 child inside a fresh mode-0700
 `tau-blob-*` directory. Missing, unsafe or unusable filenames fall back to a

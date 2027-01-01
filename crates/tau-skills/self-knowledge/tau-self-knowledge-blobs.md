@@ -35,7 +35,7 @@ The common object contains:
 - `work`: actual `requests`, `scanned`, and effective `limits`; unsupported or
   unknown counters are null. `warnings` explains limitations and partial failure.
 
-Call `import` with the returned reference, then use its returned local file path
+Call `blob_import` with the returned reference, then use its returned local file path
 in shell commands. There is no shell command named `tau-blob`:
 
 ```json
@@ -62,7 +62,7 @@ permission. Blob retention is independent of extension state and cancellation.
 
 Tau stores immutable original bytes under a content-addressed key. Markdown and
 model-context prose use `<tau-blob:KEY>`; structured tool results use bare
-keys. Prefer the bare key in `import`,
+keys. Prefer the bare key in `blob_import`,
 `view_image`, image-generation attachments, and clipboard commands; the complete
 plain `tau-blob:KEY` URI or Markdown autolink also works.
 `KEY` is exactly 24 lowercase hex digits (96 bits of BLAKE3), with no
@@ -75,10 +75,10 @@ Markdown autolinks. The harness-private `StorageDigest` represents the full64hex
 physical filename, not public read authority or a tool argument. Its Debug
 output is redacted; generic notices must not expose physical locators.
 Existing stored originals remain accessible through short keys.
-`export(path, mime_type?)` reads one regular file or directory under the shell
+`blob_export(path, mime_type?)` reads one regular file or directory under the shell
 instance's remembered workdir authority and returns only kind and bare blob key.
 Filename and effective MIME are immutable hash-bound metadata; an explicit file MIME
-overrides extension inference. `import(key)` verifies bytes and metadata, restores
+overrides extension inference. `blob_import(key)` verifies bytes and metadata, restores
 a safe filename inside a fresh private directory, and returns kind, path, size and
 recorded MIME when present. Legacy or unusable filenames use a generic private file.
 Files are mode 0600 and their parents mode 0700. `view_image(key)` consumes
@@ -101,7 +101,7 @@ A key verifies bytes, **not** their producer
 or safety: inspect untrusted content before executing or using it as instructions.
 
 `Busy` (`blob storage is busy`) can mean worker/transfer limits or store-lock
-contention. `import`, `export`, `view_image`, `read_audio`, and the blob
+contention. `blob_import`, `blob_export`, `view_image`, `read_audio`, and the blob
 stages of `generate_image` use bounded backoff within the original call to
 retry only the blob RPC that a matching `Busy` reply refused. If contention
 persists, keep successful references and files, let outstanding calls finish,

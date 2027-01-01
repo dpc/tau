@@ -2415,7 +2415,7 @@ available. Success returns `blob`, `size`, and `mime_type` output headers;
 The complete original PNG (up to 16 MiB, preserving alpha and metadata) lives
 in the harness-wide [blob store](blobs.md), independently of session
 lifetime. Pass the returned bare key directly to
-`view_image` if the model supports image tool results. Use shell `import(key)`
+`view_image` if the model supports image tool results. Use shell `blob_import(key)`
 only when another filesystem tool
 needs a private local copy. No inline image or host storage path is returned by
 generation.

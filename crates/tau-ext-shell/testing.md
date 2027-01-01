@@ -35,8 +35,8 @@ UI labels. Existing partial-patch, saved-output, cancellation, lock-progress and
 terminal-budget fixtures retain their outcome and UI evidence while error
 diagnostics move from headers into payloads.
 
-Blob round-trip coverage checks that model-facing export results keep the bare
-key and that import and export status links carry the original filename.
+Blob round-trip coverage checks that model-facing `blob_export` results keep the bare
+key and that `blob_import` and `blob_export` status links carry the original filename.
 Import accepts a bare key, URI, or Markdown autolink through `BlobReference`.
 
 User-endpoint tests distinguish execution intent from live authenticated activity

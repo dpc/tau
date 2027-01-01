@@ -12,7 +12,7 @@ Use when asked to verify Tau tool behavior or Tau tool-verification skills.
 Tau exposes different tool sets depending on configuration, provider/model
 capabilities, and extension setup. Common sets include:
 
-* ext-shell's `read`, `export`, `import`, `edit`, and `shell` tools, plus related
+* ext-shell's `read`, `blob_export`, `blob_import`, `edit`, and `shell` tools, plus related
   tools such as `dir_lock`, and std-utils' blob-backed `view_image`;
   `view_image` appears only on explicitly
   image-capable provider routes;
@@ -48,7 +48,7 @@ that overlong and blank text get field-specific diagnostics before dispatch.
 Run the offline rendered catalog regression with
 `cargo nextest run -p dpc-tau --test dev_previews -E 'test(=print_prompt_renders_python_tool_contracts)'`.
 
-When `export` and `import` are exposed, verify a small original round trip:
+When `blob_export` and `blob_import` are exposed, verify a small original round trip:
 export a local regular file and confirm only `kind` and `blob` output headers,
 using a bare 24-digit lowercase hex key rather than a URI or Markdown autolink,
 with no trailing blank line. Import the returned blob using each accepted
@@ -71,7 +71,7 @@ Export a small nested directory with an empty directory and binary member, then
 import using only its reference. Check `kind: directory`, the fixed directory
 MIME, exact member bytes and private non-executable permissions. Check that
 directory symlinks are rejected and malformed directory archives fail closed.
-Cancel a directory `export` while it is packing and check for exactly one
+Cancel a directory `blob_export` while it is packing and check for exactly one
 cancelled terminal, not `blob-transfer-failed` or a blob reference.
 Verify that standard zstd/tar tools decode the stored bytes without a custom header.
 Exporting the same tar.zst bytes as a regular file must import as a file, while

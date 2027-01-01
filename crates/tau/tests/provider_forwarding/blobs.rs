@@ -176,7 +176,7 @@ fn recursive_blob_projection_uses_only_the_root_store() {
     fs::create_dir(&dir).expect("bundle");
     fs::write(dir.join("actual.png"), &bytes).expect("source");
     let packed = tau_blob::pack(&dir, Default::default(), || false).expect("pack");
-    let result = leaf.tool("export", json!({"path":"bundle"}));
+    let result = leaf.tool("blob_export", json!({"path":"bundle"}));
     let expected = BlobDescriptor::from_bytes(
         &packed,
         BlobIdentity::metadata(Some("bundle".into()), Some(tau_blob::DIRECTORY_MIME.into()))
@@ -196,7 +196,7 @@ fn recursive_blob_projection_uses_only_the_root_store() {
             }
             assert_eq!(download.into_bytes().expect("data"), bytes);
         });
-        let result = root.tool("import", json!({"key":expected.key.as_str()}));
+        let result = root.tool("blob_import", json!({"key":expected.key.as_str()}));
         concurrent.join().expect("concurrent download");
         result
     });

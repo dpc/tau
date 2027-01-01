@@ -24,8 +24,8 @@ pub(crate) mod world;
 #[cfg(any(test, feature = "echo-agent"))]
 pub const ECHO_TOOL_NAME: &str = "echo";
 pub const READ_TOOL_NAME: &str = "read";
-pub const EXPORT_TOOL_NAME: &str = "export";
-pub const IMPORT_TOOL_NAME: &str = "import";
+pub const EXPORT_TOOL_NAME: &str = "blob_export";
+pub const IMPORT_TOOL_NAME: &str = "blob_import";
 pub const EDIT_TOOL_NAME: &str = "edit";
 pub const REPLACE_TOOL_NAME: &str = "replace";
 pub const APPLY_PATCH_TOOL_NAME: &str = "apply_patch";

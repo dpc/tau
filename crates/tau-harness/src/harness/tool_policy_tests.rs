@@ -1351,11 +1351,11 @@ fn chatgpt_codex_default_policy_keeps_blob_transfers_available() {
     let mut policy = chatgpt_policy(AgentRole::default());
     for (name, tags) in [
         (
-            "export",
+            "blob_export",
             vec!["blob:write", tau_proto::TURN_DATA_FETCH_TOOL_TAG],
         ),
         (
-            "import",
+            "blob_import",
             vec!["blob:read", tau_proto::TURN_DATA_FETCH_TOOL_TAG],
         ),
         ("grep", vec!["shell:read"]),
@@ -1372,7 +1372,7 @@ fn chatgpt_codex_default_policy_keeps_blob_transfers_available() {
         policy.harness.config.selected_model.as_ref(),
     );
     let names: BTreeSet<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
-    for name in ["import", "export"] {
+    for name in ["blob_import", "blob_export"] {
         assert!(
             names.contains(name),
             "{name} must remain available by default"

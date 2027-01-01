@@ -1278,7 +1278,7 @@ agents:
       roles:
         catalog:
           model: chatgpt/gpt-5.6-luna
-          tools: [exec, read, edit, web_search]
+          tools: [exec, read, edit, blob_export, blob_import, web_search]
           prompt_fragments:
             - name: preview.full
               priority: 10
@@ -1334,6 +1334,11 @@ agents:
                 ],
             ),
             ("edit", edit_guidance),
+            ("blob_export", ["path: str", "<tau-blob:KEY>"]),
+            (
+                "blob_import",
+                ["key: str", "bare 24-digit lowercase hex key"],
+            ),
             (
                 "web_search",
                 [

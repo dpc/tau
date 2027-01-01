@@ -133,7 +133,7 @@ fn configure(
             "role_groups": {
                 "e2e": {
                     "enable": true,
-                    "roles": {"image-oracle": {"model": model, "tools": ["export", "read_image"]}}
+                    "roles": {"image-oracle": {"model": model, "tools": ["blob_export", "read_image"]}}
                 }
             }
         },

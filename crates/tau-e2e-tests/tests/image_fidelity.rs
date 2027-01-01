@@ -46,7 +46,7 @@ fn read_image_live_fidelity_oracle() -> Result<(), Box<dyn std::error::Error>> {
     let overview = run_case(
         "read_image_fidelity_overview",
         &png,
-        "Export fidelity.png exactly once, then pass its returned blob reference to view_image exactly once \
+        "Call blob_export on fidelity.png exactly once, then pass its returned blob reference to view_image exactly once \
          with mode overview and no region. Report the \
          two large panel colors from left to right as exactly OVERVIEW=<LEFT>-<RIGHT>, replacing \
          the placeholders with uppercase color names and adding no other text.",
@@ -66,7 +66,7 @@ fn read_image_live_fidelity_oracle() -> Result<(), Box<dyn std::error::Error>> {
     let high = run_case(
         "read_image_fidelity_high",
         &png,
-        "Export fidelity.png exactly once, then pass its returned blob reference to view_image exactly once \
+        "Call blob_export on fidelity.png exactly once, then pass its returned blob reference to view_image exactly once \
          with mode high and no region. Count the \
          narrow black vertical bars inside the white target card near the lower right. Answer \
          exactly HIGH=<COUNT>, replacing the placeholder with the integer and adding no other text.",
@@ -86,7 +86,7 @@ fn read_image_live_fidelity_oracle() -> Result<(), Box<dyn std::error::Error>> {
     let crop = run_case(
         "read_image_fidelity_crop",
         &png,
-        "Export fidelity.png exactly once, then pass its returned blob reference to view_image exactly once \
+        "Call blob_export on fidelity.png exactly once, then pass its returned blob reference to view_image exactly once \
          with mode high and region \
          x=1450,y=750,width=200,height=120. Count the narrow black vertical bars in that crop. \
          Answer exactly CROP=<COUNT>, replacing the placeholder with the integer and adding no \
@@ -156,7 +156,7 @@ fn assert_transform(
     let mut exports = outcome
         .tool_calls
         .iter()
-        .filter(|call| call.name.as_str() == "export");
+        .filter(|call| call.name.as_str() == "blob_export");
     let call = exports.next().expect("export call");
     assert!(exports.next().is_none(), "expected exactly one export");
     assert_eq!(
@@ -166,7 +166,7 @@ fn assert_transform(
     let export = outcome
         .tool_results
         .iter()
-        .find(|result| result.tool_name.as_str() == "export" && result.call_id == call.call_id)
+        .find(|result| result.tool_name.as_str() == "blob_export" && result.call_id == call.call_id)
         .expect("correlated export result");
     let key: tau_proto::BlobReference = map_value(&calls[0].arguments, "key")
         .expect("image key")

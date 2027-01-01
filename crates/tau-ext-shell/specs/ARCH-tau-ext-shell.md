@@ -2,9 +2,9 @@
 
 `tau-ext-shell` owns Tau's local filesystem and subprocess tools. It must avoid process-global cwd changes after startup: concurrent tool workers resolve paths against per-agent state instead.
 
-`export` reads a regular file or encodes a directory off the protocol loop under
+`blob_export` reads a regular file or encodes a directory off the protocol loop under
 the same remembered workdir authority, then the main loop drives one typed
-Blob upload operation at a time. `import` drives a verified typed download on
+Blob upload operation at a time. `blob_import` drives a verified typed download on
 that loop and hands the completed bounded bytes to a shell worker, which creates
 an original-basename mode-0600 file inside a fresh mode-0700 private parent, a
 generic private fallback file, or validates and extracts a standard tar+zstd

@@ -629,7 +629,7 @@ impl Harness {
         // input without teaching compaction precedence in every stock prompt.
         match result {
             Ok(descriptor) => Some(format!(
-                "For earlier details, import {}. Search transcript.toon for hints if present; i is the line in events.jsonl (full evidence). Filter before reading; bound output. Help: tau-self-knowledge-pre-compaction-record. Reasoning, opaque payloads and media bytes omitted. manifest.json links the prior archive or marks a gap. Ordinary blob retention applies.",
+                "For earlier details, use blob_import on {}. Search transcript.toon for hints if present; i is the line in events.jsonl (full evidence). Filter before reading; bound output. Help: tau-self-knowledge-pre-compaction-record. Reasoning, opaque payloads and media bytes omitted. manifest.json links the prior archive or marks a gap. Ordinary blob retention applies.",
                 tau_proto::blob_reference(&descriptor.key),
             )),
             Err(RecallFailure::ReplayLimit) => Some(
