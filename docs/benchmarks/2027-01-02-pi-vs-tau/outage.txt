@@ -1,0 +1,1 @@
+Repair the outage audit service. The fallback evaluator is slow and reports wrong answers for corrected records and inconsistent wiring. Follow README.md; keep the existing API. Add regression tests in test_outage.py that fail an assertion on the original implementation, and run them. Edit only outage.py, wiring.py, windows.py and test_outage.py.

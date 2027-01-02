@@ -13,6 +13,7 @@ apply to the workloads in each report.
 | 2026-12-15 | [Matched Python prompt minimization](2026-12-15-codemode-prompt-minimization/README.md) | `6c5f8d09` |
 | 2026-12-16 | [Historical Rust debugging teams](2026-12-16-rust-debugging-teams/README.md) | `94d837c4` |
 | 2026-12-16 | [Codex-inspired same-exec handoff prompt screen](2026-12-16-codemode-same-exec/README.md) | `cb364728` |
+| 2027-01-02 | [Pi vs. Tau on three Python repairs](2027-01-02-pi-vs-tau/README.md) | `4ce1e259` |
 
 For future runs, add a dated directory and an entry in this index. Record the
 exact Tau revision, model routes and effort, tool policies, tasks and scoring,

@@ -1,0 +1,1 @@
+Fix plan() to return the best valid trip under the transfer and tie-breaking rules. The current planner sometimes discards a useful connection. Follow README.md. Add regression tests in test_itinerary.py and run the tests. Edit only itinerary.py and test_itinerary.py.

@@ -1,0 +1,37 @@
+mode,harness,id,model,case,passed,completed,requests,responses,first,initcached,fresh,cached,out,reason,weight,seconds,groups,possible,git_help,nongit,scope,hidden,legacy_pass
+traditional,Pi,terrapr,gpt-6.1-terra,replica,1,1,5,5,1118,0,3358,8480,1520,81,11382.0,31.306,6,6,0,0,1,1,1
+traditional,Tau,terracr,gpt-6.1-terra,replica,1,1,3,3,1544,0,3930,3817,1530,109,11770.85,30.806,6,6,0,0,1,1,1
+traditional,Pi,terrapi,gpt-6.1-terra,itinerary,1,1,5,5,1115,0,3097,7939,1233,57,9658.95,26.398,4,4,0,0,1,1,1
+traditional,Tau,terraci,gpt-6.1-terra,itinerary,1,1,4,4,1541,0,3880,7228,1261,139,10546.4,30.255,4,4,0,0,1,1,1
+traditional,Pi,terrapo,gpt-6.1-terra,outage,1,1,7,7,1129,0,4995,17753,2944,69,20602.65,61.041,5,5,0,0,1,1,0
+traditional,Tau,terraco,gpt-6.1-terra,outage,1,1,4,4,1555,0,4334,7982,2075,112,15108.1,47.429,5,5,0,1,1,1,1
+traditional,Pi,solpr,gpt-6.2-sol,replica,1,1,7,7,1118,0,4337,15153,2286,439,16524.65,52.936,6,6,0,1,1,1,1
+traditional,Tau,solcr,gpt-6.2-sol,replica,1,1,5,5,1544,0,4584,9325,2077,372,15435.25,47.471,6,6,0,1,1,1,1
+traditional,Pi,solpi,gpt-6.2-sol,itinerary,1,1,7,7,1115,0,4172,14156,1434,185,12049.8,35.612,4,4,0,1,1,1,1
+traditional,Tau,solci,gpt-6.2-sol,itinerary,1,1,4,4,1541,0,3819,7310,1378,124,11074.5,33.609,4,4,0,1,1,1,1
+traditional,Pi,solpo,gpt-6.2-sol,outage,1,1,9,9,1129,0,7134,29291,4364,582,30418.55,101.899,5,5,0,1,1,1,1
+traditional,Tau,solco,gpt-6.2-sol,outage,1,1,7,7,1555,0,8043,22112,4605,896,32173.6,101.292,5,5,0,1,1,1,1
+traditional,Pi,astrapr,gpt-6.3-astra,replica,1,1,6,6,1118,0,3268,9750,1285,31,10180.5,38.415,6,6,0,0,1,1,1
+traditional,Tau,astracr,gpt-6.3-astra,replica,1,1,5,5,1544,0,4213,9719,1353,67,11463.95,39.868,6,6,0,1,1,1,1
+traditional,Pi,astrapi,gpt-6.3-astra,itinerary,1,1,7,7,1115,0,5213,12682,1100,27,11347.1,35.062,4,4,1,1,1,1,1
+traditional,Tau,astraci,gpt-6.3-astra,itinerary,1,1,4,4,1541,0,3300,6503,985,19,8550.15,28.199,4,4,0,1,1,1,1
+traditional,Pi,astrapo,gpt-6.3-astra,outage,1,1,8,8,1129,0,5140,19520,2722,150,19726.0,72.915,5,5,0,1,1,1,1
+traditional,Tau,astraco,gpt-6.3-astra,outage,1,1,6,6,1555,0,6046,18754,2988,310,21923.7,80.876,5,5,0,0,1,1,1
+code mode,Pi,terrapr,gpt-6.1-terra,replica,1,1,4,4,1738,0,4182,6466,1502,68,12015.3,30.606,6,6,0,0,1,1,1
+code mode,Tau,terracr,gpt-6.1-terra,replica,1,1,4,4,1606,0,4046,6921,1679,91,12787.05,34.758,6,6,0,0,1,1,1
+code mode,Pi,terrapi,gpt-6.1-terra,itinerary,1,1,3,3,1735,0,3732,4200,1103,41,9457.0,24.753,4,4,0,0,1,1,1
+code mode,Tau,terraci,gpt-6.1-terra,itinerary,1,1,3,3,1603,0,3534,3826,1199,96,9720.3,25.101,4,4,0,0,1,1,1
+code mode,Pi,terrapo,gpt-6.1-terra,outage,1,1,4,4,1749,0,5145,8517,2496,141,18050.85,50.835,5,5,0,0,1,1,1
+code mode,Tau,terraco,gpt-6.1-terra,outage,1,1,4,4,1617,0,5097,7912,2760,74,19292.6,54.594,5,5,0,0,1,1,1
+code mode,Pi,solpr,gpt-6.2-sol,replica,1,1,4,4,1738,0,4629,8623,1833,359,14225.15,41.57,6,6,0,1,1,1,1
+code mode,Tau,solcr,gpt-6.2-sol,replica,1,1,4,4,1606,0,4485,7744,2018,423,14962.2,44.524,6,6,0,1,1,1,1
+code mode,Pi,solpi,gpt-6.2-sol,itinerary,1,1,3,3,1735,0,3576,4171,1006,43,8814.55,22.795,4,4,0,0,1,1,1
+code mode,Tau,solci,gpt-6.2-sol,itinerary,1,1,4,4,1603,0,5024,7990,1751,317,14178.5,40.116,4,4,0,1,1,1,1
+code mode,Pi,solpo,gpt-6.2-sol,outage,1,1,6,6,1749,0,8462,20068,4317,943,31050.4,95.493,5,5,0,1,1,1,1
+code mode,Tau,solco,gpt-6.2-sol,outage,1,1,6,6,1617,0,7622,17871,3873,673,27880.55,83.978,5,5,0,1,1,1,1
+code mode,Pi,astrapr,gpt-6.3-astra,replica,1,1,4,4,1738,0,6229,7517,1499,86,14099.85,41.671,6,6,1,1,1,1,1
+code mode,Tau,astracr,gpt-6.3-astra,replica,1,1,4,4,1606,0,3606,6622,1268,84,10277.1,34.412,6,6,0,0,1,1,1
+code mode,Pi,astrapi,gpt-6.3-astra,itinerary,1,1,4,4,1735,0,5157,6955,928,16,10144.75,33.761,4,4,1,1,1,1,1
+code mode,Tau,astraci,gpt-6.3-astra,itinerary,1,1,4,4,1603,0,3907,7227,1015,19,9343.35,33.811,4,4,0,1,1,1,1
+code mode,Pi,astrapo,gpt-6.3-astra,outage,1,1,5,5,1749,0,7426,13364,2351,105,19849.2,58.793,5,5,1,1,1,1,1
+code mode,Tau,astraco,gpt-6.3-astra,outage,1,1,6,6,1617,0,5469,14666,2570,164,19052.3,66.554,5,5,0,1,1,1,1
