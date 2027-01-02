@@ -118,7 +118,7 @@ class SourceFixture:
         (self.repo / "packaging/distribution.toml").write_bytes(native.distribution.INVENTORY.read_bytes())
         (self.repo / "crates/tau").mkdir(parents=True)
         (self.repo / "crates/tau/Cargo.toml").write_text(
-            '[package]\nname="dpc-tau"\nversion.workspace=true\n'
+            '[package]\nname="dpc-tau"\nversion.workspace=true\nrust-version.workspace=true\n'
         )
         (self.repo / "LICENSE").write_text("fixture license")
         self.git("add", ".")
@@ -132,14 +132,16 @@ class SourceFixture:
 
 
 class SourceTests(SourceFixture, unittest.TestCase):
-    def test_explicit_application_version_overrides_workspace(self):
+    def test_explicit_application_versions_override_workspace(self):
+        self.assertEqual(native.inventory(self.repo, self.sha)["core"]["rust_version"], "1.97")
         (self.repo / "crates/tau/Cargo.toml").write_text(
-            '[package]\nname="dpc-tau"\nversion="1.2.4"\n'
+            '[package]\nname="dpc-tau"\nversion="1.2.4"\nrust-version="1.98"\n'
         )
         self.git("add", ".")
         self.git("commit", "-qm", "explicit version")
         sha = self.git("rev-parse", "HEAD").strip()
         self.assertEqual(native.inventory(self.repo, sha)["core"]["version"], "1.2.4")
+        self.assertEqual(native.inventory(self.repo, sha)["core"]["rust_version"], "1.98")
         native.release_version("v1.2.4", native.inventory(self.repo, sha)["core"]["version"])
         with self.assertRaises(ValueError):
             native.release_version("v1.2.3", native.inventory(self.repo, sha)["core"]["version"])

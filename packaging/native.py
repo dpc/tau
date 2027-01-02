@@ -95,11 +95,13 @@ def inventory(repo, source_sha):
     application = tomllib.loads(
         source_file(repo, source_sha, "crates/tau/Cargo.toml").decode()
     )["package"]
-    version = application["version"]
-    if version == {"workspace": True}:
-        version = cargo["version"]
-    if not isinstance(version, str):
-        raise ValueError("invalid application version")
+    def application_field(name):
+        value = application[name]
+        if value == {"workspace": True}:
+            value = cargo[name]
+        if not isinstance(value, str):
+            raise ValueError(f"invalid application {name}")
+        return value
     return {
         "schema": 1,
         "purpose": "non-release-candidate",
@@ -110,9 +112,9 @@ def inventory(repo, source_sha):
         ),
         "core": {
             "binary": "tau",
-            "version": version,
+            "version": application_field("version"),
             "license": cargo["license"],
-            "rust_version": cargo["rust-version"],
+            "rust_version": application_field("rust-version"),
         },
         "source_file_sha256": {
             name: sha256(source_file(repo, source_sha, name))

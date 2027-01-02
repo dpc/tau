@@ -1,6 +1,6 @@
 [package]
 name = "dpc-tau-actions"
-version.workspace = true
+version = "0.1.1"
 edition.workspace = true
 description = "Shared action schemas and command parser for Tau extensions."
 repository.workspace = true

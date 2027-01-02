@@ -80,7 +80,7 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(30, 0));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(30, 5));
     assert!(decoded.supports_directional_peers());
     assert!(!tau_proto::ProtocolVersion::new(29, 65).supports_directional_peers());
     assert!(tau_proto::socket::capabilities_supported(Some(decoded)));

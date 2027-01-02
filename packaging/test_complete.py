@@ -257,6 +257,7 @@ class PublicationTests(SourceFixture, unittest.TestCase):
             for product in products:
                 version, revision = complete.package_version(product, "1.2.3", self.sha, True)
                 core = product["name"] == "tau"
+                sdk = "0.73.0" if core else "0.72.0"
                 source = ({"source_sha": self.sha} if core else next(
                     p for p in manifest["external"] if p["input"] == product["project"]))
                 files = {"Cargo.toml", "Cargo.lock", "LICENSE"}
@@ -270,8 +271,8 @@ class PublicationTests(SourceFixture, unittest.TestCase):
                 }, "source": source, "source_file_sha256": dict.fromkeys(files, "a" * 64),
                     "third_party_notices_sha256": "b" * 64,
                     "sdk_lock_versions": {
-                        "dpc-tau-client": ["0.72.0"],
-                        "dpc-tau-proto": ["0.72.0"],
+                        "dpc-tau-client": [sdk],
+                        "dpc-tau-proto": [sdk],
                     },
                                    "package_version": version, "package_revision": revision})
             prefix = f"tau-1.2.3-{arch}"
@@ -336,6 +337,8 @@ class PublicationTests(SourceFixture, unittest.TestCase):
         build = json.loads(buildfile.read_text())
         for name, dependency, versions in (
             ("tau", "dpc-tau-proto", ["0.70.0"]),
+            ("tau", "dpc-tau-proto", ["0.72.0"]),
+            ("tau-ext-pim", "dpc-tau-client", ["0.73.0"]),
             ("tau", "dpc-tau-client", ["0.72.1"]),
             ("tau-ext-pim", "dpc-tau-proto", ["0.51.0"]),
             ("tau-ext-rhai", "dpc-tau-client", ["0.42.0"]),

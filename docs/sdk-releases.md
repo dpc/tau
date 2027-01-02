@@ -1,6 +1,6 @@
 # Extension SDK releases
 
-## Unreleased
+## SDK 0.73.0 / skills 0.30.0
 
 Protocol 30.5 adds `incomplete_thinking` to `ProviderAttemptFailedReport`
 and `ProviderRetryPlan`. Set it to `false` in existing Rust literals. Only

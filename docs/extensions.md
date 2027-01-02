@@ -1,42 +1,48 @@
 # Configuring extensions
 
-This checkout declares protocol **27.0** in `crates/tau-proto/src/lib.rs`.
-Configured extensions must use a compatible protocol major; an executable
-built for an older major is rejected before configuration. Separately
-maintained extension inputs may have their own release and compatibility
-status: check their pinned revisions and owning projects before enabling them.
-Equal majors with different minors are admitted best-effort with a warning;
-Cargo SDK package versions do not identify wire revisions.
+This checkout declares protocol **30.5** in `crates/tau-proto/src/lib.rs`.
+Use extensions with a compatible protocol major. Tau rejects executables
+built for an older major before configuration. If the major matches but
+the minor differs, Tau admits the extension on a best-effort basis and
+warns you. Cargo SDK package versions do not identify wire revisions.
 
-See the [protocol-27 rollout checklist](protocol-27-rollout.md) for the seven
-compatible extension pins in this checkout and the separate downstream
-activation requirements.
+Extension inputs maintained in other projects may have different release
+and compatibility status. Check their pinned revisions and the projects
+that maintain them before enabling those extensions.
+
+This checkout pins external extensions built against SDK 0.72.0 (protocol
+30.0). Avoid duplicate tool names with these versions. See the
+[SDK release notes](sdk-releases.md) for observer handling in protocol 30.3
+and later.
 
 ## Upgrading the ext-shell filesystem lock backend
 
-For either an upgrade or a downgrade, pause new mutating work and let
-running commands finish before stopping ext-shell. Confirm that any
-detached shell jobs that still write to locked directories have finished
-before removing the old registry or restarting.
+Before upgrading or downgrading, pause new mutating work and let running
+commands finish before you stop ext-shell. Before you delete the registry
+or restart ext-shell, make sure any detached shell jobs still writing to
+locked directories have finished.
 
 The filesystem lock registry switches from JSON to CBOR but keeps the name
-\`registry.json\`. Both versions use the same path and reject each other's
-format. A missing registry starts fresh. The memory backend is unaffected.
+`registry.json`. Both versions use the same path and reject each other's
+format. If the registry file is missing, ext-shell starts with an empty
+registry. The memory backend is unaffected.
 
 For each shared lock state directory:
 
 1. Stop all ext-shell instances that use the directory. Prevent any harness
    from respawning them during the cutover.
-2. Delete \`registry.json\` if it exists. Keep \`registry.lock\`.
+2. Delete `registry.json` if it exists. Keep `registry.lock`.
 3. Start only instances running the upgraded version.
 
 To downgrade across the same format change, follow the same steps: stop all
-instances and prevent respawns, delete the CBOR \`registry.json\` while keeping
-\`registry.lock\`, then start only instances running the older version.
+instances and prevent respawns, delete the CBOR `registry.json` while keeping
+`registry.lock`, then start only instances running the older version.
 
-Set the directory with \`dir_lock.state_dir\`. On Unix, the default is
-\`$XDG_RUNTIME_DIR/tau/ext-shell-dir-locks\`, or
-\`\${TMPDIR:-/tmp}/tau-ext-shell-dir-locks-$USER\` if \`XDG_RUNTIME_DIR\` is unset.
+Set the directory with `dir_lock.state_dir`. On Unix, the default is
+`$XDG_RUNTIME_DIR/tau/ext-shell-dir-locks`. If `XDG_RUNTIME_DIR` is unset,
+the default is `${TMPDIR:-/tmp}/tau-ext-shell-dir-locks-$USER`. Check these
+variables in the ext-shell process environment. If `USER` is absent,
+ext-shell uses `unknown`.
 
 ## Extension-owned guides
 
@@ -430,7 +436,7 @@ optional (`require: false`). Tau does not bundle its source or executable.
 Install `tau-ext-swarm`, ensure it is available through `PATH`, and then enable
 the instance. Its standalone project owns the authoritative configuration,
 bounds, retry, process-memory semantics, and implementation tests. The
-extension speaks Tau protocol 15.0 using exact registry SDK 0.15.0 and registers
+extension speaks Tau protocol 30.0 using exact registry SDK 0.72.0 and registers
 the agent-scoped `task_info`, `task_blocker`, and
 `task_update` tools, but none is model-visible by default even after the
 extension starts. Opt in deliberately for selected roles:
@@ -525,7 +531,7 @@ prefixing, network policy, and stdio supervision semantics. Running a separate
 executable does not widen its ingress, reply, reaction, proactive-send, or
 dynamic-DM authority. The standalone project owns the detailed setup,
 migration, security, routing, testing, and troubleshooting documentation.
-The pinned executable speaks Tau protocol 27.0 using exact registry SDK 0.42.0.
+The pinned executable speaks Tau protocol 30.0 using exact registry SDK 0.72.0.
 The removed `prefix_agent_id` option is rejected; replies and proactive sends use the
 agent-supplied message unchanged.
 
@@ -558,7 +564,7 @@ supervision semantics. Running a separate executable does not widen Telegram
 sender, chat, registration, reply, gateway endpoint, or gateway-client access
 authority. The standalone project owns detailed setup, migration, security,
 gateway, testing, and troubleshooting documentation.
-The pinned executable speaks Tau protocol 15.0 using exact registry SDK 0.15.0.
+The pinned executable speaks Tau protocol 30.0 using exact registry SDK 0.72.0.
 The separate authenticated gateway protocol remains 0. Telegram's
 `gateway_fixed_chat_send` mode uses an already-declared gateway client secret
 and the gateway's fixed chat to provide send-only access to an exact agent
