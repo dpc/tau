@@ -651,7 +651,7 @@ agents:
     engineer:
       roles:
         engineer:
-          enable_tools: [timer, request_attention, workdir]
+          enable_tools: [timer, request_attention]
         engineer-junior:
           disable_tools: [status, request_attention, agent_start, web_fetch]
           disable_tool_tags: ["shell:workdir"]
@@ -724,7 +724,7 @@ fn print_prompt_omits_conditionally_empty_extension_fragment() {
     std::fs::create_dir_all(&config_dir).expect("create config directory");
     std::fs::write(
         config_dir.join("harness.yaml"),
-        "extensions:\n  core-shell:\n    enable: false\nagents:\n  enable_tools: [workdir]\n",
+        "extensions:\n  core-shell:\n    enable: false\n",
     )
     .expect("write harness config");
 
@@ -787,7 +787,7 @@ fn print_prompt_supplies_workdir_context_to_strict_role_template() {
     .expect("write strict workdir template");
     std::fs::write(
         config_dir.join("harness.yaml"),
-        "agents:\n  role_groups:\n    engineer:\n      roles:\n        engineer:\n          prompt_override: workdir\n          enable_tools: [workdir]\n",
+        "agents:\n  role_groups:\n    engineer:\n      roles:\n        engineer:\n          prompt_override: workdir\n",
     )
     .expect("write harness config");
 
@@ -1455,7 +1455,12 @@ fn print_tools_requires_usable_exact_route_metadata() {
     };
     for role in ["codex-default", "ordinary-default"] {
         let tools = names(role);
-        assert!(tools.iter().any(|name| name == "bash"), "{role}: {tools:?}");
+        for visible in ["bash", "workdir", "blob_import", "blob_export"] {
+            assert!(
+                tools.iter().any(|name| name == visible),
+                "{role}: missing {visible} in {tools:?}"
+            );
+        }
         for hidden in [
             "shell",
             "exec_command",
@@ -1467,9 +1472,6 @@ fn print_tools_requires_usable_exact_route_metadata() {
             "grep",
             "ls",
             "find",
-            "workdir",
-            "blob_import",
-            "blob_export",
         ] {
             assert!(
                 !tools.iter().any(|name| name == hidden),

@@ -554,13 +554,15 @@ fn real_shell_harness(state: &std::path::Path, mode: Codemode) -> Harness {
     h
 }
 
-/// Real registrations must project the same default file tools to direct
-/// definitions and the nested catalog. Exercise both the alias and interpreter.
+/// Real registrations keep workdir, locks, and blob transfers alongside Bash
+/// in both direct definitions and the nested catalog.
 #[test]
-fn generic_bash_default_across_modes() {
+fn generic_bash_keeps_auxiliary_tools_across_modes() {
     for mode in [Codemode::Disabled, Codemode::Hybrid, Codemode::ExecOnly] {
         let state = TempDir::new().expect("test state");
-        let mut h = real_shell_harness(state.path(), mode);
+        let mut h =
+            lock_loss::boot_locking_shell(state.path(), tau_proto::SessionStartReason::Initial);
+        enable_worker(&mut h, mode);
         let role = h
             .config
             .available_roles
@@ -580,6 +582,7 @@ fn generic_bash_default_across_modes() {
             "find",
             "ls",
             "workdir",
+            "dir_lock",
             "blob_export",
             "blob_import",
         ] {
@@ -591,14 +594,18 @@ fn generic_bash_default_across_modes() {
                 .system_prompt
                 .lines()
                 .any(|line| line.starts_with(&format!("{name}(")));
+            let default_enabled = matches!(
+                name,
+                "bash" | "workdir" | "dir_lock" | "blob_export" | "blob_import"
+            );
             assert_eq!(
                 direct,
-                name == "bash" && mode != Codemode::ExecOnly,
+                default_enabled && mode != Codemode::ExecOnly,
                 "{mode:?}: direct {name}"
             );
             assert_eq!(
                 nested,
-                name == "bash" && mode != Codemode::Disabled,
+                default_enabled && mode != Codemode::Disabled,
                 "{mode:?}: nested {name}"
             );
         }

@@ -110,10 +110,10 @@ providers publish model `ModelTag`s (such as `shell:chatgpt` and
 Before ordinary policy, the harness selects one shell edit implementation from
 `tool_policy.default_shell_tool_style`, one explicit `shell:tool-style:*` model
 tag, or its default. For generic models without an explicit selector, the
-harness enables only `bash` (internal `shell`) for file and command work in
-every mode. It starts with separate read, search, list, edit, write, blob
-transfer and workdir tools disabled. Locking and unrelated tools keep their
-defaults. Explicit grants use the exact-text `replace` implementation by
+harness uses `bash` (internal `shell`) for local file and command work in
+every mode. It starts with separate read, search, list, edit, and write tools
+disabled. Workdir, locking, blob transfers, and unrelated tools keep their
+registered defaults. Explicit grants use the exact-text `replace` implementation by
 default; `shell:chatgpt` models use the Codex `apply_patch` surface.
 The `edit`, `replace`, and `codex` selectors continue to choose the
 line-coordinate, exact-text, and apply-patch implementations respectively.

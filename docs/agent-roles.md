@@ -653,7 +653,7 @@ still fails closed.
 
 Configure global harness policy under `tool_policy`. Set `default_shell_tool_style` to `codex`, `edit`, or `replace` to choose the apply-patch, line-coordinate, or exact-text implementation. Missing, null, or whitespace-only values restore the model default.
 
-- By default, generic models use only `bash` for file and command work in both traditional and code modes. The default omits separate tools for reading, editing, searching, listing and transferring blobs, as well as `workdir`. Configured locks and orchestration tools such as `wait` remain available.
+- By default, generic models use `bash` for local file and command work in both traditional and code modes, without separate read, edit, search, or list tools. `workdir`, blob transfers (`blob_import` and `blob_export`), configured locks, and orchestration tools such as `wait` remain available.
 - ChatGPT/Codex keeps `apply_patch` and `exec_command`.
 - To restore the generic file tools, select `replace` or grant individual tools by name. A role that denies `shell` in `disable_tools` also denies the generic `bash` backing, even if another tool exposes `shell` as its public name. The same rule applies to prefixed `shell` names. Grants still resolve public names first.
 

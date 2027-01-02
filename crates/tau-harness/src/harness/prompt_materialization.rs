@@ -4251,16 +4251,14 @@ impl Harness {
         model_tags: &[tau_proto::ModelTag],
     ) -> bool {
         // Generic models use bash for file work. Preserve the selected
-        // reader/editor dialect for explicit role and policy grants. Blob
-        // transfers are not shell:*; media consumers have more specific tags.
+        // reader/editor dialect for explicit role and policy grants. Working
+        // directory, lock, and blob tools are not competing file tools.
         if !self.has_explicit_shell_style(model_tags)
             && !model_tags.iter().any(|tag| tag.as_str() == "shell:chatgpt")
-            && spec.tags.iter().any(|tag| {
-                matches!(
-                    tag.as_str(),
-                    "shell:read" | "shell:edit" | "shell:workdir" | "blob:read" | "blob:write"
-                )
-            })
+            && spec
+                .tags
+                .iter()
+                .any(|tag| matches!(tag.as_str(), "shell:read" | "shell:edit"))
         {
             return false;
         }
