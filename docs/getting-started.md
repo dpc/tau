@@ -15,7 +15,7 @@ Choose a native package, Nix, or Cargo. For an existing installation, read
 
 ### Native Linux packages
 
-[Tau v0.4.1](https://github.com/dpc/tau/releases/tag/v0.4.1) includes DEB, RPM,
+[Tau v0.5.0](https://github.com/dpc/tau/releases/tag/v0.5.0) includes DEB, RPM,
 and tar.gz packages for **amd64** (x86-64) and **arm64** (AArch64).
 The packages require glibc 2.34 or later. Default restricted extension startup
 requires Linux 5.12 or later. Archive, ELF, license and checksum checks passed;
@@ -28,8 +28,8 @@ For a user-local Tau-only tarball installation, select your architecture:
 
 ```sh
 arch=amd64 # use arm64 for AArch64
-base=https://github.com/dpc/tau/releases/download/v0.4.1
-archive="tau-0.4.1-${arch}.tar.gz"
+base=https://github.com/dpc/tau/releases/download/v0.5.0
+archive="tau-0.5.0-${arch}.tar.gz"
 curl --fail --location --output "$archive" "$base/$archive" &&
 curl --fail --location --output SHA256SUMS "$base/SHA256SUMS" &&
 grep -F "  $archive" SHA256SUMS | sha256sum --check --strict &&
@@ -41,13 +41,13 @@ tau --version
 
 Keep `$HOME/.local/bin` on your shell's `PATH`. For all ten binaries (Tau,
 eight external extensions, and the Telegram gateway), use
-`tau-full-0.4.1-${arch}.tar.gz` instead. Installing those binaries does not
+`tau-full-0.5.0-${arch}.tar.gz` instead. Installing those binaries does not
 configure accounts or enable services.
 
 For DEB/RPM, download the matching architecture's files from the release and
 verify each against `SHA256SUMS` before using your package manager. For example,
-install the Tau-only package with `sudo apt install ./tau-0.4.1-amd64.deb` or
-`sudo dnf install ./tau-0.4.1-amd64.rpm`. For `tau-full`, download the
+install the Tau-only package with `sudo apt install ./tau-0.5.0-amd64.deb` or
+`sudo dnf install ./tau-0.5.0-amd64.rpm`. For `tau-full`, download the
 metapackage and its ten matching component packages. Pass all eleven local
 package files to the package manager in one transaction. These commands do not
 configure a Tau package repository.
@@ -57,20 +57,20 @@ configure a Tau package repository.
 With a Nix installation that has flakes and the `nix` command enabled:
 
 ```sh
-nix run github:dpc/tau/v0.4.1 -- --version
+nix run github:dpc/tau/v0.5.0 -- --version
 ```
 
 This runs Tau through its flake; it does not install a persistent `tau` command.
 In the remaining examples, replace `tau` with
-`nix run github:dpc/tau/v0.4.1 --` if you use this route.
+`nix run github:dpc/tau/v0.5.0 --` if you use this route.
 
 ### Install with Cargo
 
-This route requires Rust 1.97 and the native build tools needed by the
+This route requires Rust 1.98 and the native build tools needed by the
 dependencies:
 
 ```sh
-cargo install --locked dpc-tau --version '=0.4.1'
+cargo install --locked dpc-tau --version '=0.5.0'
 tau --version
 ```
 
@@ -78,7 +78,7 @@ The installed binary includes the CLI, harness, built-in providers, and standard
 extensions. NixOS is not required, but Tau is Unix-first and the default
 restricted extension startup requires Linux 5.12 or later. Cargo does not install
 the separately maintained external integration binaries. See the
-[v0.4.1 release notes](releases/v0.4.1.md) for SDK/protocol compatibility and
+[v0.5.0 release notes](releases/v0.5.0.md) for SDK/protocol compatibility and
 the limits of native runtime qualification.
 
 ## 2. Create the starter configuration
@@ -250,8 +250,8 @@ provider capture by default.
 An already-running daemon keeps using its existing binary and startup
 configuration. Before replacing Tau:
 
-1. Read the [v0.4.1 release notes](releases/v0.4.1.md#before-upgrading) for state
-   migration and extension compatibility.
+1. Read the [v0.5.0 upgrade notes](releases/v0.5.0.md#before-upgrading-from-v041)
+   for state migration and extension compatibility.
 2. Finish or stop active work and use `:quit-session` for daemons you intend to
    replace.
 3. Record `tau --version`.
@@ -261,7 +261,9 @@ configuration. Before replacing Tau:
    `${XDG_STATE_HOME:-$HOME/.local/state}/tau/` while Tau is stopped.
 6. Repeat your install route. Cargo users can add `--force` to the install
    command when replacing an existing binary.
-7. Run `tau --version`, then `tau resume SESSION_ID`.
+7. Run `tau --version`. Start a new session when upgrading from v0.4.1. To
+   resume a v0.4.1 session, use the old binary with its own copy of the old
+   state.
 
 Tau does not promise backward compatibility while under heavy development. Do
 not delete persisted state to fix an upgrade failure; keep the old binary and
