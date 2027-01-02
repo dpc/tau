@@ -20,9 +20,16 @@ session_idle_shutdown: 48h
 agent_idle_unload: 4h
 agent_retention: 30d
 
-# Send ordinary remote worker messages to canonical main for review.
+# Give new sessions a short suffix so parallel sessions have distinct IDs.
+session_id_template: "{{cwd_basename}}-{{random_alphanumeric 4}}"
+show_introduction_notice: false
+
+# Cross-session discovery and messaging default to deny. Both sessions must
+# allow the peer project. Replace these fictional roots on both sides.
 inter_session:
-  review_direct_messages: true
+  allow_project_roots:
+    - /home/example/projects/example-project
+    - /home/example/projects/other-project
 
 extensions:
   # External web search for models without a native search tool.
@@ -49,11 +56,9 @@ extensions:
         # Optional filesystem-level read-only binding (disabled for this jj workflow).
         enforce_ro_bind: false
       shell:
-        # Use the cached direnv environment for each command, including Nix dev shells.
-        #
-        # `direnv-dpc` is my fork of direnv.
+        # Run each shell command in the project's direnv environment.
         prefix:
-          - direnv-dpc
+          - direnv
           - exec
           - .
 
@@ -104,59 +109,28 @@ extensions:
     #     service: <conference.example.org>
     config: {}
 
-  # Optional notifications via OSC 1337 or custom commands.
-  #
-  # I stopped using these because they became too noisy with dozens of sessions.
+  # Notify only when the coordinator explicitly asks for attention.
+  # The terminal must handle the OSC 1337 user variable below.
   std-notifications:
-    enable: false
+    enable: true
+    require: false
     config:
-      # agent-start:
-      #   - osc1337:
-      #       key: user-notification
-      #       value: protoss-probe-ack
-
-      # agent-end:
-      #   - osc1337:
-      #       key: user-notification
-      #       value: protoss-upgrade-complete
-
-      # agent_idle_all:
-      #   - delay_seconds: 5
-      #     agent_summary: false
-      #     osc1337:
-      #       key: user-tts-notification
-      #       value: 'Tau in {{cwd_basename}} on {{host}} is done.'
-
-      #   - delay_seconds: 600
-      #     agent_summary: false
-      #     osc1337:
-      #       key: user-tts-notification
-      #       value: 'Tau in {{cwd_basename}} on {{host}} is idle.'
-
-      # agent_idle:
-      #   - delay_seconds: 15
-      #     agent_summary: false
-      #     osc1337:
-      #       key: user-tts-notification
-      #       value: 'The agent in {{cwd_basename}} is waiting.'
-
-      # - delay_seconds: 15
-      #   agent_summary: false
-      #   osc1337:
-      #     key: user-text-notification
-      #     value: '{"urgency":"normal","title":"Tau agent idle","body":"host: {{host}}, project: {{cwd_basename}}","app_name":"tau"}'
-
+      request_attention:
+        - osc1337:
+            key: user-text-notification
+            value: '{"urgency":"normal","title":"Tau","body":{{json (concat agent.address ": " reason)}},"app_name":"tau"}'
 
 # Agent configurations
 agents:
   id_template: "{{role}}-{{random_alphanumeric 4}}"
   compactions:
-    # Compact before a new outer turn when the context is large and the agent's last
-    # reported status is done (for example, before starting its next task).
+    # Leave time for follow-ups. New work cancels the idle timer.
+    # Compaction can incur provider costs even if you don't return.
     compact-after-done:
       threshold: 150000
       when:
-        at: outer_turn_starting
+        at: idle
+        idle: 5 minutes
         statuses: [done]
 
     # Large contexts increase the cost of each turn. Compact before a new outer turn at
@@ -207,15 +181,6 @@ agents:
         ## Technical preferences
 
         Skills with names containing `dpc` often document the user's technical preferences. Load relevant ones before making technical choices. Avoid choices that conflict with those preferences or otherwise seem out of character; clarify with the user before proceeding if such a choice appears warranted.
-
-    - name: swarm.collaboration
-      priority: 10
-      text: |-
-        {{#if (tool_available capabilities.tools "task_blocker")}}
-        ## Tau Swarm reporting
-
-        Use `task_info` only to publish or replace the current task's title and description, `task_update` to publish major milestones (typically just completion), and `task_blocker` to report blockers. A blocker is a dependency you cannot resolve within your authority and available means, such as required user input, approval, or access. A failed check or unknown cause alone is not a blocker.
-        {{/if}}
 
     # A structural Rust search tool helps agents navigate Rust projects.
     - name: user.rust-symbol-lookups
@@ -507,30 +472,24 @@ agents:
       # Other agents cannot start this role directly.
       visible: false
 
-      # Add task and external-service tools to the built-in coordinator
+      # Add discovery and integration tools to the built-in coordinator
       # defaults (timer, self_info, and agent_tracing).
-      enable_tools:
-        - task_info
-        - task_update
-        - task_blocker
       enable_tool_groups:
         - fedi_slack
         - session_discovery
-        - swarm
       roles:
         coordinator:
           main_priority: 100
+          enable_tools: [request_attention]
           description: Coordinates work across agents and delivers the integrated result.
           order: 0
           compactions:
 
-            # Coordinators are reused so often that, once past 115k tokens, another
-            # prompt is likely. Compact after the turn finishes so compaction is
-            # ready by then, reducing latency for the user's next response.
+            # The coordinator uses the same idle delay but also compacts
+            # while waiting. At 150k, compact immediately at turn end.
             compact-after-done:
               threshold: 115000
               when:
-                at: outer_turn_finished
                 statuses: [done, waiting]
             compact-turn-end-any-status:
               threshold: 150000
@@ -675,11 +634,6 @@ agents:
 
                 Treat actionable findings as follow-up tasks. Add them to the active queue, considering priority, confidence, and whether they need user approval or fit existing approval for proactive work.
 
-                {{#if (tool_available capabilities.tools "task_blocker")}}
-                ## Change reporting
-
-                Use `task_info` only to publish or replace a task's title and description, `task_update` to report progress, and `task_blocker` to report blockers.
-                {{/if}}
                 ## Blocker reminders
 
                 If a reported blocker remains unresolved for 30 minutes, send the unresolved blocker status with `message` to `recipient_id: "&tau-zulip-bot"`.
@@ -841,7 +795,7 @@ profiles:
         coordinator:
           roles:
             coordinator:
-              # Add history tools to the coordinator's inherited task tools.
+              # Add history tools to the coordinator's attention tool.
               enable_tools:
                 - papercut_list
                 - papercut_read
